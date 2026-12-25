@@ -362,18 +362,64 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
     test("scrubs nested inputs and results before writing every representation", async () => {
       const id = newChat();
       const token = `ghp_${"d".repeat(36)}`;
+      const uuid = ["1".repeat(8), "2".repeat(4), "4aaa", "8bbb", "c".repeat(12)].join("-");
+      const headers = { "Project-Access-Token": uuid };
       await ingestAntigravityConversation(db, id, [
         prompt(token),
         {
           ...plan,
-          tool_calls: [{ name: lookup, args: { inner: [token] }, outcome: { text: token } }],
+          tool_calls: [
+            {
+              name: lookup,
+              args: { inner: [token, headers] },
+              outcome: { text: token, RAILWAY_TOKEN: [uuid] },
+            },
+          ],
         },
-        { ...generic, content: { text: token } },
+        { ...generic, content: { text: token, RAILWAY_API_TOKEN: uuid } },
       ]);
       const rows = await client`select line from transcript_lines where agent_session_id=${id}`;
       const data = JSON.stringify([rows, await turnsOf(id), await transcriptOf(id)]);
+      expect(data.includes(uuid)).toBe(false);
       expect(data.includes(token)).toBe(false);
       expect(data.includes("REDACTED")).toBe(true);
+    });
+
+    test("rolls back the append when a concurrent writer claims the capture ordinal", async () => {
+      const id = newChat();
+      await ingestAntigravityConversation(db, id, [prompt("start")]);
+      const prior = await transcriptOf(id);
+      const turns = await turnsOf(id);
+      const child = typed("competing child", 5);
+      const writing = Promise.withResolvers<void>();
+      const observed = drizzle(client, {
+        logger: {
+          logQuery(query) {
+            if (/^insert into "transcript_lines"/i.test(query)) writing.resolve();
+          },
+        },
+      });
+      let saving: Promise<unknown> | undefined;
+      await db.transaction(async (tx) => {
+        await tx.insert(transcriptLinesTable).values({
+          agentSessionId: id,
+          lineOrdinal: 1,
+          lineType: "user",
+          line: child,
+        });
+        saving = ingestAntigravityConversation(observed, id, [prompt("start"), plan]);
+        await Promise.race([writing.promise, saving]);
+      });
+      if (!saving) throw new Error("No competing capture");
+      await expect(saving).rejects.toThrow("Concurrent transcript capture");
+      expect(await transcriptOf(id)).toEqual(prior);
+      expect(await turnsOf(id)).toEqual(turns);
+      expect(
+        await client`select ordinal from agent_tool_call_projection where agent_session_id=${id}`
+      ).toHaveLength(0);
+      const rows =
+        await client`select line from transcript_lines where agent_session_id=${id} order by line_ordinal`;
+      expect(rows.map((row) => row.line)).toEqual([...prior, child]);
     });
 
     test("rejects harness collisions in both directions and changed or shortened prefixes", async () => {

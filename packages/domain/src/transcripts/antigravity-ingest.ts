@@ -21,7 +21,7 @@ import { sanitizeForPostgresDeep } from "../storage/postgres-text-safety";
 import { agentTranscriptsTable as chats } from "../storage/schemas/agent-transcripts-schema";
 import { transcriptLinesTable as captured } from "../storage/schemas/transcript-lines-schema";
 import { readAntigravitySteps, type AntigravityStep } from "./antigravity-steps";
-import { scrubValueDeep } from "./credential-scrubber";
+import { scrubText } from "./credential-scrubber";
 import { lockChat, referencesForAppend } from "./stored-transcript";
 import { writeCapturedLines } from "./transcript-line-capture";
 import {
@@ -34,19 +34,26 @@ import { classifyWriteOutcome, writeStoredTurns } from "./turn-writer";
 
 const timestampSchema = z.string().datetime({ offset: true });
 
-// The credential scrubber visits values only. Renaming a key could merge
-// unrelated inputs or change the shape a downstream reader sees.
-function checkKeys(value: unknown): void {
-  if (value === null || typeof value !== "object") return;
-  if (Array.isArray(value)) {
-    value.forEach(checkKeys);
-    return;
+// Keep field context through arrays. Some detectors recognize an otherwise
+// ordinary identifier only beside its header or environment variable name.
+function scrubFields(value: unknown, field = ""): unknown {
+  if (typeof value === "string") {
+    const clean = scrubText(value).text;
+    const prefix = `${field}: `;
+    const contextual = scrubText(prefix + clean).text;
+    if (!contextual.startsWith(prefix)) throw new Error("Unsafe Antigravity object key");
+    return contextual.slice(prefix.length);
   }
-  for (const [key, child] of Object.entries(value)) {
-    if (key === "__proto__" || key.includes("\u0000") || scrubValueDeep(key).redactions.length)
-      throw new Error("Unsafe Antigravity object key");
-    checkKeys(child);
-  }
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map((child) => scrubFields(child, field));
+  return Object.fromEntries(
+    Object.entries(value).map(([key, child]) => {
+      // Renaming a key could merge unrelated inputs.
+      if (key === "__proto__" || key.includes("\u0000") || scrubText(key).redactions.length)
+        throw new Error("Unsafe Antigravity object key");
+      return [key, scrubFields(child, key)];
+    })
+  );
 }
 
 function lineOf(
@@ -87,8 +94,7 @@ function lineOf(
                 },
         }),
   };
-  checkKeys(line);
-  const { value } = sanitizeForPostgresDeep(scrubValueDeep(line).value);
+  const { value } = sanitizeForPostgresDeep(scrubFields(line));
   // Drop undefined fields exactly as JSONB does before comparing a replay.
   return JSON.parse(JSON.stringify(value));
 }
@@ -102,7 +108,7 @@ export function projectAntigravityConversation(
     typeof conversationId !== "string" ||
     !/^[a-zA-Z0-9_-]+$/.test(conversationId) ||
     conversationId.startsWith(WORKER_CONVERSATION_PREFIX) ||
-    scrubValueDeep(conversationId).redactions.length
+    scrubText(conversationId).redactions.length
   )
     throw new Error("Invalid Antigravity conversation identity");
   const { steps, diagnostics } = readAntigravitySteps(conversationId, records);
@@ -181,7 +187,8 @@ export async function ingestAntigravityConversation(
         lineOrdinal: offset + i,
         line,
         lineType: line.type,
-      }))
+      })),
+      "reject"
     );
     if (lines.some((line) => line.type === "user" || line.type === "assistant")) {
       const { result } = await writeStoredTurns(tx, conversationId);
