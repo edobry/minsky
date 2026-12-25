@@ -38,6 +38,7 @@ import type { DispatchStamp } from "@minsky/shared/dispatch-stamp";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "../errors/index";
 import { appendWaitingLinesLocked, lockChat } from "./stored-transcript";
+import { ToolCallProjectionPipeline } from "./tool-call-projection-pipeline";
 import { readCapturedOrdinalHighWater } from "./transcript-line-capture";
 import { extractTurns, type ExtractedTurn } from "./turn-extractor";
 import type { TailTurns } from "./turn-tail";
@@ -932,15 +933,32 @@ export function formatExtractAllTurnsResult(result: ExtractAllTurnsResult): stri
 }
 
 /**
- * Writes the turns of a chat from its stored transcript.
+ * Rebuilds turns and tool-call links together from the stored transcript.
+ * A turn failure returns the existing partial-write result. A projection
+ * failure rejects the transaction so callers cannot mistake it for success.
  *
  * Lines that wait are appended first, and nobody else can write the chat in between. Their
  * turns exist already, and a pass over an older transcript would delete them (mt#5974).
  */
-export async function writeStoredTurns(
+export function writeStoredTurns(
   db: PostgresJsDatabase,
   agentSessionId: string,
   logSink: TurnWriterLogSink = defaultLogSink
+) {
+  return rebuildStoredTurns(db, agentSessionId, logSink, "rebuild");
+}
+
+/** File ingest owns its projection pass for both whole and tail writes. It
+ * records unfinished work for retry if that pass fails. */
+export function writeStoredTurnsForIngest(db: PostgresJsDatabase, agentSessionId: string) {
+  return rebuildStoredTurns(db, agentSessionId, defaultLogSink, "ingest");
+}
+
+async function rebuildStoredTurns(
+  db: PostgresJsDatabase,
+  agentSessionId: string,
+  logSink: TurnWriterLogSink,
+  caller: "rebuild" | "ingest"
 ): Promise<{
   result: WriteTurnsResult;
   /** The whole chat. The first line of a worker's chat carries its launch, if that is known. */
@@ -960,8 +978,28 @@ export async function writeStoredTurns(
       .limit(1);
     const launch = await findWorkerLaunch(tx, agentSessionId);
     const lines = markLaunch(row?.transcript, launch);
+    const result = await writeTurnsOfLines(tx, agentSessionId, lines, logSink);
+    // Keep partial writes and zero-yield safeguards intact. Even an unchanged
+    // set of turns can have stale or missing calls. Run under the same lock
+    // and roll back this rebuild if the projector reports a failure.
+    if (
+      caller === "rebuild" &&
+      result.extracted > 0 &&
+      classifyWriteOutcome(result).bucket !== "errored"
+    ) {
+      const projection = await new ToolCallProjectionPipeline(tx).runForSession(agentSessionId);
+      if (
+        projection.turnsErrored ||
+        projection.orphanDeleteFailed ||
+        projection.firstError !== undefined
+      ) {
+        throw new Error("Tool call projection failed during stored turn rebuild", {
+          cause: projection.firstError,
+        });
+      }
+    }
     return {
-      result: await writeTurnsOfLines(tx, agentSessionId, lines, logSink),
+      result,
       lines,
       launchKnown: launch !== null,
       cwd: row?.cwd ?? null,
