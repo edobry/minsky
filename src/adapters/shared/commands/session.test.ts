@@ -9,9 +9,22 @@
  * re-introduction of either alias family fails a test instead of only being
  * caught by a code-review grep.
  */
-import { describe, it, expect, afterAll } from "bun:test";
+import { describe, it, expect, afterAll, mock } from "bun:test";
 import { registerSessionCommands } from "./session";
-import { sharedCommandRegistry, CommandCategory } from "../command-registry";
+import {
+  sharedCommandRegistry,
+  CommandCategory,
+  createSharedCommandRegistry,
+} from "../command-registry";
+import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
+import { FakeGitService } from "@minsky/domain/git/fake-git-service";
+import { FakePersistenceProvider } from "@minsky/domain/persistence/fake-persistence-provider";
+import { createTestDeps } from "../../../utils/test-utils/dependencies";
+import { createSessionGetCommand, createSessionDirCommand } from "./session/basic-commands";
+import {
+  createSessionDeleteCommand,
+  createSessionUpdateCommand,
+} from "./session/management-commands";
 
 describe("registerSessionCommands (mt#2611)", () => {
   const registeredIds: string[] = [];
@@ -67,5 +80,113 @@ describe("registerSessionCommands (mt#2611)", () => {
     for (const id of registeredIds) {
       sharedCommandRegistry.unregisterCommand(id);
     }
+  });
+});
+
+describe("Workspace operations through the registry", () => {
+  const sessionId = "work-1";
+  const taskId = "mt#789";
+  const workdir = "/fixture/work-1";
+  const branch = "task/mt-789";
+
+  function fixture() {
+    const registry = createSharedCommandRegistry();
+    const sessionProvider = new FakeSessionProvider({
+      initialSessions: [
+        {
+          sessionId,
+          taskId,
+          repoName: "fixture",
+          repoUrl: "https://example.invalid/fixture.git",
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    });
+    sessionProvider.getSessionWorkdir = async (id) => `/fixture/${id}`;
+    const gitService = new FakeGitService({ defaultBranch: branch });
+    const update = mock(async () => ({ workdir, updated: true, skipped: false }));
+    gitService.smartSessionUpdate = update;
+    const deps = createTestDeps({ sessionDB: sessionProvider, gitService });
+    const getDeps = async () => ({
+      ...deps,
+      sessionProvider,
+      getCurrentSession: async () => null,
+      getRepositoryBackend: async (): Promise<never> => {
+        throw new Error("No remote backend in this fixture");
+      },
+    });
+
+    // A missing connection makes the real presence guard refuse the deletion.
+    const queried: FakePersistenceProvider[] = [];
+    const provider = Object.assign(new FakePersistenceProvider(), {
+      async getDatabaseConnection(this: FakePersistenceProvider) {
+        queried.push(this);
+        return null;
+      },
+    });
+    const fs = { existsSync: () => false, removeDirectory: mock(async () => {}) };
+    registry.registerCommand(createSessionGetCommand(getDeps));
+    registry.registerCommand(createSessionDirCommand(getDeps));
+    registry.registerCommand(createSessionUpdateCommand(getDeps));
+    registry.registerCommand(createSessionDeleteCommand(getDeps, () => provider, fs));
+    return { registry, sessionProvider, gitService, update, provider, queried, fs };
+  }
+
+  it("session.get reads the workspace matching the requested ID", async () => {
+    const { registry } = fixture();
+
+    const result = await registry.getCommand("session.get")?.execute({ sessionId }, {});
+
+    expect(result).toMatchObject({ success: true, session: { sessionId, taskId } });
+  });
+
+  it("session.dir resolves the requested workspace directory", async () => {
+    const { registry } = fixture();
+
+    const result = await registry.getCommand("session.dir")?.execute({ sessionId }, {});
+
+    expect(result).toEqual({ success: true, directory: workdir });
+  });
+
+  it("session.delete consults the supplied provider and refuses an uncertain deletion", async () => {
+    const { registry, sessionProvider, provider, queried } = fixture();
+
+    const result = await registry.getCommand("session.delete")?.execute({ sessionId }, {});
+
+    expect(queried[0]).toBe(provider);
+    expect(result).toMatchObject({ success: false, session: sessionId });
+    expect(await sessionProvider.getSession(sessionId)).toMatchObject({ taskId });
+  });
+
+  it("session.delete forwards the explicit reason to the workspace guards", async () => {
+    const { registry, sessionProvider, fs } = fixture();
+    const params = { sessionId, overrideReason: "synthetic guard test with no checkout" };
+
+    const result = await registry.getCommand("session.delete")?.execute(params, {});
+
+    expect(result).toMatchObject({ success: true, session: sessionId });
+    expect(await sessionProvider.getSession(sessionId)).toBeNull();
+    expect(fs.removeDirectory).not.toHaveBeenCalled();
+  });
+
+  it("session.update forwards the branch, merge options and cancellation signal", async () => {
+    const { registry, gitService, update } = fixture();
+    const callSignal = new AbortController().signal;
+    const params = {
+      sessionId,
+      branch: "release",
+      noStash: true,
+      autoResolveDeleteConflicts: true,
+      skipIfAlreadyMerged: true,
+      pushTimeoutMs: 4123,
+    };
+
+    await registry.getCommand("session.update")?.execute(params, { callSignal });
+
+    expect(update).toHaveBeenCalledWith(workdir, branch, params.branch, {
+      skipIfAlreadyMerged: true,
+      autoResolveConflicts: true,
+    });
+    expect(gitService.pushConfigs).toEqual([{ pushTimeoutMs: params.pushTimeoutMs, callSignal }]);
   });
 });

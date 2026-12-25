@@ -29,30 +29,78 @@ describe("ConflictDetectionService Integration", () => {
     expect(typeof ConflictDetectionService.smartSessionUpdate).toBe("function");
   });
 
+  it("skips the update when the workspace is two commits ahead and none behind", async () => {
+    const replies = new Map([
+      ["rev-list --left-right --count 'origin/main...feature'", "0\t2"],
+      ["merge-base 'origin/main' 'feature'", "abc123"],
+      ["rev-list 'origin/main..feature'", "def456\n123456"],
+      ["rev-parse 'feature^{tree}'", "aaaaaa"],
+      ["rev-parse 'origin/main^{tree}'", "bbbbbb"],
+    ]);
+    const unexpected: string[] = [];
+    const result = await ConflictDetectionService.smartSessionUpdate(
+      "/repo",
+      "feature",
+      "main",
+      undefined,
+      {
+        gitFetchWithTimeout: async () => ({
+          stdout: "",
+          stderr: "",
+          command: "git fetch origin main",
+          executionTimeMs: 1,
+        }),
+        execAsync: async (command) => {
+          for (const [suffix, stdout] of replies) {
+            if (command.endsWith(suffix)) return { stdout, stderr: "" };
+          }
+          unexpected.push(command);
+          throw new Error(`Unexpected Git command: ${command}`);
+        },
+        log: createMockLogger(),
+      }
+    );
+
+    expect(result).toMatchObject({
+      skipped: true,
+      updated: false,
+      divergenceAnalysis: {
+        divergenceType: "ahead",
+        aheadCommits: 2,
+        behindCommits: 0,
+        sessionChangesInBase: false,
+      },
+    });
+    expect(unexpected).toEqual([]);
+  });
+
   it("should have correct enum values defined", () => {
-    // Test ConflictType enum
-    expect(ConflictType.NONE).toBe(ConflictType.NONE);
-    expect(ConflictType.CONTENT_CONFLICT).toBe(ConflictType.CONTENT_CONFLICT);
-    expect(ConflictType.DELETE_MODIFY).toBe(ConflictType.DELETE_MODIFY);
-    expect(ConflictType.RENAME_CONFLICT).toBe(ConflictType.RENAME_CONFLICT);
-    expect(ConflictType.MODE_CONFLICT).toBe(ConflictType.MODE_CONFLICT);
-    expect(ConflictType.ALREADY_MERGED).toBe(ConflictType.ALREADY_MERGED);
+    expect(ConflictType).toMatchObject({
+      NONE: "none",
+      CONTENT_CONFLICT: "content_conflict",
+      DELETE_MODIFY: "delete_modify",
+      RENAME_CONFLICT: "rename_conflict",
+      MODE_CONFLICT: "mode_conflict",
+      ALREADY_MERGED: "already_merged",
+    });
 
-    // Test ConflictSeverity enum
-    expect(ConflictSeverity.NONE).toBe(ConflictSeverity.NONE);
-    expect(ConflictSeverity.AUTO_RESOLVABLE).toBe(ConflictSeverity.AUTO_RESOLVABLE);
-    expect(ConflictSeverity.MANUAL_SIMPLE).toBe(ConflictSeverity.MANUAL_SIMPLE);
-    expect(ConflictSeverity.MANUAL_COMPLEX).toBe(ConflictSeverity.MANUAL_COMPLEX);
-    expect(ConflictSeverity.BLOCKING).toBe(ConflictSeverity.BLOCKING);
+    expect(ConflictSeverity).toMatchObject({
+      NONE: "none",
+      AUTO_RESOLVABLE: "auto_resolvable",
+      MANUAL_SIMPLE: "manual_simple",
+      MANUAL_COMPLEX: "manual_complex",
+      BLOCKING: "blocking",
+    });
 
-    // Test FileConflictStatus enum
-    expect(FileConflictStatus.CLEAN).toBe(FileConflictStatus.CLEAN);
-    expect(FileConflictStatus.MODIFIED_BOTH).toBe(FileConflictStatus.MODIFIED_BOTH);
-    expect(FileConflictStatus.DELETED_BY_US).toBe(FileConflictStatus.DELETED_BY_US);
-    expect(FileConflictStatus.DELETED_BY_THEM).toBe(FileConflictStatus.DELETED_BY_THEM);
-    expect(FileConflictStatus.ADDED_BY_US).toBe(FileConflictStatus.ADDED_BY_US);
-    expect(FileConflictStatus.ADDED_BY_THEM).toBe(FileConflictStatus.ADDED_BY_THEM);
-    expect(FileConflictStatus.RENAMED).toBe(FileConflictStatus.RENAMED);
+    expect(FileConflictStatus).toMatchObject({
+      CLEAN: "clean",
+      MODIFIED_BOTH: "modified_both",
+      DELETED_BY_US: "deleted_by_us",
+      DELETED_BY_THEM: "deleted_by_them",
+      ADDED_BY_US: "added_by_us",
+      ADDED_BY_THEM: "added_by_them",
+      RENAMED: "renamed",
+    });
   });
 
   it("should provide proper interface structure for ConflictPrediction", () => {

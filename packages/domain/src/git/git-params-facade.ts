@@ -81,13 +81,16 @@ export async function mergePrFromParams(params: {
 /**
  * Interface-agnostic function to clone a repository
  */
-export async function cloneFromParams(params: {
-  url: string;
-  workdir: string;
-  session?: string;
-  branch?: string;
-}): Promise<CloneResult> {
-  return await modularGitCommandsManager.cloneFromParams(params);
+export async function cloneFromParams(
+  params: {
+    url: string;
+    workdir: string;
+    session?: string;
+    branch?: string;
+  },
+  commands = modularGitCommandsManager
+): Promise<CloneResult> {
+  return await commands.cloneFromParams(params);
 }
 
 /**
@@ -103,14 +106,17 @@ export async function branchFromParams(params: {
 /**
  * Interface-agnostic function to push changes to a remote repository
  */
-export async function pushFromParams(params: {
-  repo?: string;
-  remote?: string;
-  force?: boolean;
-  debug?: boolean;
-  authToken?: string;
-}): Promise<PushResult> {
-  return await modularGitCommandsManager.pushFromParams(params);
+export async function pushFromParams(
+  params: {
+    repo?: string;
+    remote?: string;
+    force?: boolean;
+    debug?: boolean;
+    authToken?: string;
+  },
+  commands = modularGitCommandsManager
+): Promise<PushResult> {
+  return await commands.pushFromParams(params);
 }
 
 /**

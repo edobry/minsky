@@ -5,6 +5,7 @@
  */
 import { CommandCategory, type CommandDefinition } from "../../command-registry";
 import { ValidationError } from "@minsky/domain/errors/index";
+import type { deleteSessionImpl } from "@minsky/domain/session/session-lifecycle-operations";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
 import { type LazySessionDeps, withErrorLogging } from "./types";
 import { assertTaskNamesOneSession } from "./pr-shared-helpers";
@@ -23,7 +24,8 @@ export function createSessionDeleteCommand(
    * mt#3021 guard.overridden audit sink. Absent (e.g. CLI without a DB), the
    * liveness gate fail-closes for non-terminal sessions.
    */
-  getPersistenceProvider?: () => PersistenceProvider | undefined
+  getPersistenceProvider?: () => PersistenceProvider | undefined,
+  fs?: Parameters<typeof deleteSessionImpl>[1]["fs"]
 ): CommandDefinition {
   return {
     id: "session.delete",
@@ -65,6 +67,7 @@ export function createSessionDeleteCommand(
           sessionDB: deps.sessionProvider,
           gitService: deps.gitService,
           persistenceProvider: getPersistenceProvider?.(),
+          fs,
         }
       );
 

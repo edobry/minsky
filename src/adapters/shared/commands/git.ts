@@ -8,7 +8,7 @@
 
 import { z } from "zod";
 import {
-  sharedCommandRegistry,
+  sharedCommandRegistry as defaultRegistry,
   CommandCategory,
   type CommandParameterMap,
 } from "../command-registry";
@@ -1141,10 +1141,17 @@ async function resolveSessionToRepo(
   return repo;
 }
 
-/**
- * Register the git commands in the shared command registry
- */
-export function registerGitCommands(container?: AppContainerInterface): void {
+type GitWriteCommands = Pick<
+  typeof import("@minsky/domain/git"),
+  "commitChangesFromParams" | "pushFromParamsWithConfirmation"
+>;
+
+/** Register the git commands without loading domain operations until execution. */
+export function registerGitCommands(
+  container?: AppContainerInterface,
+  sharedCommandRegistry = defaultRegistry,
+  loadCommands: () => Promise<GitWriteCommands> = () => import("@minsky/domain/git")
+): void {
   // Register git commit command
   sharedCommandRegistry.registerCommand({
     id: "git.commit",
@@ -1154,7 +1161,7 @@ export function registerGitCommands(container?: AppContainerInterface): void {
     parameters: commitCommandParams,
     execute: async (params, context) => {
       log.debug("Executing git.commit command", { params });
-      const { commitChangesFromParams } = await import("@minsky/domain/git");
+      const { commitChangesFromParams } = await loadCommands();
 
       const repo = await resolveSessionToRepo(params.session, params.repo, container);
 
@@ -1191,7 +1198,7 @@ export function registerGitCommands(container?: AppContainerInterface): void {
       // comment in push-operations.ts for the root-cause context (a direct
       // git_push call hanging the full ~1800s MCP-transport idle-timeout
       // while the underlying push had already landed server-side).
-      const { pushFromParamsWithConfirmation } = await import("@minsky/domain/git");
+      const { pushFromParamsWithConfirmation } = await loadCommands();
 
       const repo = await resolveSessionToRepo(params.session, params.repo, container);
 
