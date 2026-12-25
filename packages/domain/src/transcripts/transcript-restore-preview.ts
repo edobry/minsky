@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
-import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import type { Sql } from "postgres";
+import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { DispatchStamp } from "@minsky/shared/dispatch-stamp";
 import type { ConversationId } from "../ids";
 import { agentSpawnsTable as spawns } from "../storage/schemas/agent-spawns-schema";
@@ -16,6 +17,9 @@ import { WORKER_CONVERSATION_PREFIX } from "./turn-extractor";
 import { DEFAULT_EXTRACT_ALL_BATCH_SIZE } from "./turn-writer";
 
 const CLAUDE = "claude_code";
+
+/** Supply when constructing a dedicated postgres-js client, before any connection is opened. */
+export const previewClientOptions = Object.freeze({ debug: false, onnotice: () => {} });
 
 // Same preference and key forms as findWorkerLaunch, in the bulk transcript read.
 // Never fall back after a database error, or log query parameters.
@@ -58,6 +62,7 @@ async function readSnapshot(tx: PostgresJsDatabase, ids: ConversationId[]) {
       id,
       harness: chats.harness,
       readable: chats.transcript,
+      missing: sql<boolean>`${chats.transcript} IS NULL`,
       waiting: sql<boolean>`${chats.ingestedAt} < ${chats.lastIngestedJsonlTimestamp}`,
       spawn: { parent: spawn.parent, tool: spawn.tool },
       hook: { parent: hook.parent, tool: hook.tool },
@@ -106,9 +111,10 @@ function validLine(value: unknown): value is RawTurnLine {
  * Only use a local tokenizer. Results count incremental embedding work, excluding backlog.
  */
 export async function previewTranscriptRestore(
-  db: Pick<PostgresJsDatabase, "transaction">,
+  source: { readonly $client: Sql },
   requested: readonly ConversationId[],
-  countTokens: (text: string) => number
+  countTokens: (text: string) => number,
+  onStatement?: () => void
 ) {
   const ids = [...new Set(requested)];
   if (
@@ -119,6 +125,31 @@ export async function previewTranscriptRestore(
     throw new Error("Invalid preview batch");
 
   try {
+    // Do not inherit a Drizzle logger, which would receive the bound IDs.
+    // Use a dedicated, unmodified postgres-js handle with the quiet defaults
+    // above. Reject driver query debugging, notice sinks and result transforms.
+    const client = source.$client;
+    const { debug, onnotice, transform, types } = client.options;
+    if (
+      debug !== false ||
+      onnotice !== previewClientOptions.onnotice ||
+      transform.column.from ||
+      transform.column.to ||
+      transform.row.from ||
+      transform.value.from ||
+      transform.value.to ||
+      Object.keys(types).length
+    )
+      throw new Error("Unsafe preview client");
+    const db = drizzle(client, {
+      logger: onStatement
+        ? {
+            logQuery() {
+              onStatement();
+            },
+          }
+        : false,
+    });
     const { rows, grouped } = await db.transaction((tx) => readSnapshot(tx, ids), {
       isolationLevel: "repeatable read",
       accessMode: "read only",
@@ -129,7 +160,7 @@ export async function previewTranscriptRestore(
       const capture = grouped.get(row.id);
       if (row.harness !== CLAUDE) excluded.unsupportedHarness++;
       else if (row.waiting) excluded.unsafe++;
-      else if (row.readable === null) excluded.missingData++;
+      else if (row.missing) excluded.missingData++;
       else if (!Array.isArray(row.readable) || !row.readable.every(validLine)) excluded.unsafe++;
       else if (!capture) excluded.missingData++;
       else {
