@@ -37,7 +37,7 @@ import type { PostMergeStateSyncResult } from "./session-merge-status-sync";
 export type TaskSyncOutcome = "updated" | "already-terminal" | "write-failed" | "no-task";
 
 /** The sync fields `SessionMergeResult` carries, mirroring the sibling command's set. */
-export interface MergeSyncFields {
+export interface MergeSyncFields extends MergeGoalNotice {
   taskStatusUpdated?: boolean;
   taskTerminalStatus?: string;
   sessionStatusUpdated?: boolean;
@@ -48,6 +48,36 @@ export interface MergeSyncFields {
   /** Boxes of the task that were open when the merge set it to DONE. */
   openBoxes?: Array<{ id: string; text: string }>;
   openBoxesNoteError?: string;
+}
+
+export interface MergeGoalNotice {
+  goalsWithoutSteps?: Array<{ id: string; message: string }>;
+  goalCheckError?: string;
+}
+
+export type ReadGoalsWithoutSteps = (taskId: string) => Promise<string[]>;
+
+export async function checkMergedGoals(
+  sync: PostMergeStateSyncResult,
+  taskId: string | undefined,
+  read: ReadGoalsWithoutSteps | undefined
+): Promise<MergeGoalNotice> {
+  if (!taskId || sync.taskUpdateError !== undefined) return {};
+  const unavailable = { goalCheckError: "Could not check for goals without an open step." };
+  if (!read) return unavailable;
+  try {
+    const ids = await read(taskId);
+    if (!ids.length) return {};
+    return {
+      goalsWithoutSteps: ids.map((id) => ({
+        id,
+        message: `${id} is still open. No task holds the next step.`,
+      })),
+    };
+  } catch {
+    // intentional-swallow: expose the failure without returning private goal tags or driver details.
+    return unavailable;
+  }
 }
 
 export interface MergeSyncReport {
@@ -100,7 +130,10 @@ export function openBoxesLines(
  *
  * Pure: no IO, no clock, no logging. The caller decides whether to print `lines`.
  */
-export function buildMergeSyncReport(result: PostMergeStateSyncResult): MergeSyncReport {
+export function buildMergeSyncReport(
+  result: PostMergeStateSyncResult,
+  goals: MergeGoalNotice = {}
+): MergeSyncReport {
   const outcome = classifyTaskSyncOutcome(result);
   const terminal = result.taskTerminalStatus ?? "DONE";
   const lines: string[] = [];
@@ -137,10 +170,14 @@ export function buildMergeSyncReport(result: PostMergeStateSyncResult): MergeSyn
     lines.push(`⚠️  ${result.sessionCleanup.errors.length} cleanup errors occurred`);
   }
 
+  for (const goal of goals.goalsWithoutSteps ?? []) lines.push(goal.message);
+  if (goals.goalCheckError) lines.push(goals.goalCheckError);
+
   return {
     outcome,
     lines,
     fields: {
+      ...goals,
       taskStatusUpdated: result.taskStatusUpdated,
       taskTerminalStatus: result.taskTerminalStatus,
       sessionStatusUpdated: result.sessionStatusUpdated,

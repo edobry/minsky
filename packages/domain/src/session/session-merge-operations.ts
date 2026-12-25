@@ -51,7 +51,12 @@ import type { ResolvedConfig } from "../configuration/types";
 import type { AskRepository } from "../ask/repository";
 import { closeAskAsResolved, selectOpenReviewAsksForMergedPr } from "../ask/close-as-resolved";
 import { applyPostMergeStateSync } from "./session-merge-status-sync";
-import { buildMergeSyncReport } from "./session-merge-sync-report";
+import {
+  buildMergeSyncReport,
+  checkMergedGoals,
+  type MergeGoalNotice,
+  type ReadGoalsWithoutSteps,
+} from "./session-merge-sync-report";
 import type { MergeTurn, MergeTurnReport } from "./merge-turn/merge-turn";
 import { classifyAndRecordMergeDeploySurface } from "../deployment/merge-deploy-surface-record";
 import {
@@ -129,7 +134,7 @@ export interface SessionMergeParams {
 /**
  * Result of session merge operation
  */
-export interface SessionMergeResult {
+export interface SessionMergeResult extends MergeGoalNotice {
   session: string;
   taskId?: string;
   prBranch?: string;
@@ -188,6 +193,7 @@ export interface SessionMergeResult {
  * gitService has an internal fallback but callers should provide it for testability.
  */
 export interface SessionMergeDependencies {
+  readGoalsWithoutSteps?: ReadGoalsWithoutSteps;
   sessionDB: SessionProviderInterface;
   taskService: TaskServiceInterface;
   /** Lets one merge at a time through. Required, so that no caller can forget it. */
@@ -814,7 +820,12 @@ export async function mergeSessionPr(
   // fields and the CLI lines were previously two independent readings of the same
   // value, and they disagreed — the CLI branch reported a FAILED task write as
   // "already marked as DONE", while the JSON surface reported nothing at all.
-  const syncReport = buildMergeSyncReport(syncResult);
+  const goals = await checkMergedGoals(
+    syncResult,
+    syncResult.taskId ?? sessionRecord.taskId,
+    deps.readGoalsWithoutSteps
+  );
+  const syncReport = buildMergeSyncReport(syncResult, goals);
 
   if (!params.json) {
     for (const line of syncReport.lines) {

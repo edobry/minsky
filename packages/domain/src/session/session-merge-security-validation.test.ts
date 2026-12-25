@@ -282,8 +282,12 @@ describe("Session Merge Security Validation", () => {
         json: false,
       };
 
-      // This should succeed and call the repository backend
+      // The explicit merge result must carry the advisory even in text mode.
+      const readGoalsWithoutSteps = mock(async (id: string) =>
+        id === approvedSession.taskId ? ["mt#241"] : []
+      );
       const result = await mergeSessionPr(params, {
+        readGoalsWithoutSteps,
         sessionDB: mockSessionProvider,
         persistenceProvider: { capabilities: { sql: false, vector: false } } as any,
         createRepositoryBackend: (_config: any) => Promise.resolve(mockRepositoryBackend as any),
@@ -298,6 +302,9 @@ describe("Session Merge Security Validation", () => {
       expect(result).toBeDefined();
       expect(result.session).toBe(SESSION_TEST_PATTERNS.APPROVED_SESSION);
       expect(result.taskId).toBe("task-999");
+      expect(result.goalsWithoutSteps).toEqual([
+        { id: "mt#241", message: "mt#241 is still open. No task holds the next step." },
+      ]);
 
       // Repository backend should be called for approved sessions.
       // Third argument (MergePROptions) varies by runtime context (service-account
