@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 
 import * as os from "node:os";
 import { delimiter, join } from "node:path";
-import { afterAll, mock } from "bun:test";
+import { afterAll, beforeEach, mock } from "bun:test";
 import { dotenvVariables, machineSettings } from "../src/utils/test-utils/machine-settings";
 import { mockLogger } from "../src/utils/test-utils/mock-logger";
 import { TEST_LOGGER_SILENCED_FLAG } from "@minsky/shared/logger";
@@ -145,7 +145,74 @@ mock.module("node:os", () => ({ ...isolatedOs, default: isolatedOs }));
 const startEnvironment = { ...process.env };
 type SpawnOptions = Record<string, unknown>;
 type AnySpawn = (command: unknown, options?: SpawnOptions) => unknown;
-const withStartEnvironment = (start: AnySpawn): AnySpawn => {
+
+// Bun's preload afterAll runs once per process. The next file's first beforeEach is
+// the first point where the previous file's own afterAll hooks have all finished.
+// Capture the real scheduler before the preload wraps it or a test fakes time.
+const nextTurn = setImmediate;
+
+type Kind = "interval" | "timeout" | "child";
+interface Work {
+  kind: Kind;
+  handle: WeakRef<object>;
+}
+
+function live({ kind, handle }: Work): boolean {
+  const resource = handle.deref();
+  if (!resource) return false;
+  if (kind === "child") {
+    const child = resource as Bun.Subprocess;
+    return child.exitCode === null && child.signalCode === null;
+  }
+  // Bun 1.5: hasRef() is false for both unref'ed and cleared timers.
+  // Only the latter have _destroyed set. Ignore foreign/fake handles.
+  return "_destroyed" in resource && resource._destroyed === false;
+}
+
+function trackPendingWork() {
+  const files = new Map<string, Work[]>();
+  let current: string | undefined;
+
+  function record(file: string, kind: Kind, handle: unknown): void {
+    if (typeof handle !== "object" || handle === null) return;
+    const entries = files.get(file) ?? [];
+    entries.push({ kind, handle: new WeakRef(handle) });
+    files.set(file, entries);
+  }
+
+  async function check(next?: string): Promise<void> {
+    current = next;
+    // Bound the scan even when a callback adds work on every turn during shutdown.
+    for (const [file, entries] of [...files]) {
+      if (file === next) continue;
+      files.delete(file);
+      if (!entries.some(live)) continue;
+      // Allow queued cleanup and child exit notifications to run without a fixed sleep.
+      await new Promise<void>((resolve) => nextTurn(() => nextTurn(resolve)));
+      const counts = { interval: 0, timeout: 0, child: 0 };
+      for (const entry of entries) {
+        if (live(entry)) counts[entry.kind]++;
+      }
+      const { interval, timeout, child } = counts;
+      if (interval || timeout || child) {
+        process.stderr.write(
+          `[test-leak] ${file} interval=${interval} timeout=${timeout} child=${child}\n`
+        );
+      }
+    }
+  }
+
+  return {
+    record,
+    beforeTest: () => {
+      if (current !== Bun.main) return check(Bun.main);
+    },
+    finish: () => check(),
+  };
+}
+
+const pending = trackPendingWork();
+const withStartEnvironment = (start: AnySpawn, asyncChild = false): AnySpawn => {
   // An environment that a test builds itself keeps the two files out as well, and keeps no
   // transpiler cache, unless it sets these variables too. `node:child_process` is included: Bun
   // runs it on top of these two functions.
@@ -156,13 +223,16 @@ const withStartEnvironment = (start: AnySpawn): AnySpawn => {
       : startEnvironment,
   });
   // `Bun.spawn(["ls"], options)` or `Bun.spawn({ cmd: ["ls"], ...options })`
-  return (command, options) =>
-    Array.isArray(command)
+  return (command, options) => {
+    const result = Array.isArray(command)
       ? start(command, complete(options))
       : start(complete(command as SpawnOptions));
+    if (asyncChild) pending.record(Bun.main, "child", result);
+    return result;
+  };
 };
 Object.assign(Bun, {
-  spawn: withStartEnvironment(Bun.spawn as AnySpawn),
+  spawn: withStartEnvironment(Bun.spawn as AnySpawn, true),
   spawnSync: withStartEnvironment(Bun.spawnSync as AnySpawn),
 });
 
@@ -219,7 +289,8 @@ interface TimerOrigin {
 let runningTimer: TimerOrigin | undefined;
 
 const rememberOrigin = <Start extends typeof setTimeout | typeof setInterval | typeof setImmediate>(
-  start: Start
+  start: Start,
+  kind?: "timeout" | "interval"
 ): Start =>
   new Proxy(start, {
     apply(target, self, [callback, ...rest]: unknown[]) {
@@ -238,7 +309,9 @@ const rememberOrigin = <Start extends typeof setTimeout | typeof setInterval | t
           runningTimer = before;
         }
       };
-      return Reflect.apply(target, self, [run, ...rest]);
+      const handle = Reflect.apply(target, self, [run, ...rest]);
+      if (kind) pending.record(origin.file, kind, handle);
+      return handle;
     },
   });
 
@@ -251,8 +324,10 @@ const describeTimer = ({ created, file }: TimerOrigin): string =>
   `a timer created while ${file} ran:\n${callersIn(created)}`;
 
 if (runsTests) {
-  globalThis.setTimeout = rememberOrigin(setTimeout);
-  globalThis.setInterval = rememberOrigin(setInterval);
+  beforeEach(pending.beforeTest);
+  afterAll(pending.finish);
+  globalThis.setTimeout = rememberOrigin(setTimeout, "timeout");
+  globalThis.setInterval = rememberOrigin(setInterval, "interval");
   globalThis.setImmediate = rememberOrigin(setImmediate);
 
   const exit = process.exit.bind(process);

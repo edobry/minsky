@@ -82,6 +82,34 @@ test("case", async () => {
 });
 `;
 
+test("the preload names only the file leaving a timer and child alive", async () => {
+  const dirs = makeRoot();
+  // EOF on the pipe ends the child even in the deliberately leaking case.
+  const start = `
+    const timer = setInterval(() => {}, 60_000);
+    const deadline = setTimeout(() => {}, 60_000).unref();
+    const child = Bun.spawn(["bun", "-e", "await Bun.stdin.text()"], { stdin: "pipe" });
+  `;
+  writeFileSync(join(dirs.root, "leaking.test.ts"), testFile(start));
+
+  const { output, exitCode } = await runTestFile(
+    dirs,
+    testFile(`${start}
+      clearInterval(timer);
+      clearTimeout(deadline);
+      child.stdin.end();
+      await child.exited;
+    `),
+    { args: ["./leaking.test.ts"] }
+  );
+
+  expect(exitCode).toBe(0);
+  const reports = output.split("\n").filter((line) => line.startsWith("[test-leak]"));
+  expect(reports).toEqual([
+    expect.stringMatching(/leaking\.test\.ts interval=1 timeout=1 child=1/),
+  ]);
+});
+
 describe("tests/setup.ts removes the state folder it created", () => {
   const endings = [
     { ending: "passes", body: "expect(1).toBe(1);", exitCode: 0 },
