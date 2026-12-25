@@ -14,6 +14,10 @@
  * health probe uses, so there is one cache across both surfaces.
  */
 import { useEffect, useRef } from "react";
+import { useQuery } from "@tanstack/react-query";
+import type { HostSleep } from "../../host-sleep";
+import { apiFetchJson } from "../lib/api-client";
+import { formatDurationShort } from "../lib/format-duration";
 import { useLocation } from "react-router-dom";
 import { InstanceScopeCue } from "../components/InstanceScopeCue";
 import { ErrorBoundary } from "../components/ErrorBoundary";
@@ -42,6 +46,37 @@ export const SERVICES: {
   { id: COCKPIT_DAEMON_WIDGET_ID, label: "cockpit", Card: CockpitDaemonStatus },
   { id: "embeddings-health", label: "embeddings", Card: EmbeddingsHealth },
 ];
+
+function HostSleepLine() {
+  const { data, isPending, isError } = useQuery({
+    queryKey: ["host-sleep"],
+    queryFn: ({ signal }) =>
+      apiFetchJson<HostSleep>("/api/host-sleep", undefined, { global: true }, { signal }),
+    staleTime: 20_000,
+    refetchInterval: 30_000,
+    retry: false,
+  });
+
+  let label = "Host sleep data unavailable.";
+  if (isPending) label = "Checking host sleep…";
+  else if (!isError && data?.state === "none") label = "No Mac sleep recorded since boot.";
+  else if (
+    !isError &&
+    data?.state === "recorded" &&
+    Number.isFinite(data.sleptAtMs) &&
+    Number.isFinite(data.wokeAtMs) &&
+    data.sleptAtMs > 0 &&
+    data.wokeAtMs > data.sleptAtMs
+  ) {
+    const start = new Date(data.sleptAtMs).toLocaleString(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
+    const length = formatDurationShort(data.wokeAtMs - data.sleptAtMs);
+    label = `Mac last slept ${start} for ${length} (macOS kernel).`;
+  }
+  return <p className="text-sm text-muted-foreground">{label}</p>;
+}
 
 export function ServicesPage() {
   const { hash } = useLocation();
@@ -85,7 +120,10 @@ export function ServicesPage() {
           and the embeddings pipeline, whether or not anything is wrong.
         </p>
         {/* These services are single instances serving every project. */}
-        <InstanceScopeCue className="mt-1" />
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+          <InstanceScopeCue />
+          <HostSleepLine />
+        </div>
       </header>
 
       <div ref={gridRef} className="grid grid-cols-1 md:grid-cols-2 gap-3">

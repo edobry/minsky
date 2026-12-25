@@ -129,9 +129,12 @@ const OPS_PAYLOAD = {
   anomalies: { ...DAEMON_PAYLOAD.anomalies, loopErroring: false, loopOverdue: false },
 };
 
-function stubHealthy() {
+function stubHealthy(hostSleep: unknown = { state: "none" }) {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
+    if (url === "/api/host-sleep") {
+      return hostSleep instanceof Response ? hostSleep : Response.json(hostSleep);
+    }
     const json = (payload: unknown) =>
       new Response(JSON.stringify({ state: "ok", payload }), {
         status: 200,
@@ -148,7 +151,9 @@ function stubHealthy() {
 }
 
 function renderServices(path = "/services") {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[path]}>
@@ -165,7 +170,40 @@ afterEach(() => {
   cleanup();
 });
 
+const UNAVAILABLE = "Host sleep data unavailable.";
+
 describe("ServicesPage", () => {
+  test("shows the local date, time and length of a host sleep", async () => {
+    const sleptAtMs = Date.parse(NOW);
+    stubHealthy({ state: "recorded", sleptAtMs, wokeAtMs: sleptAtMs + 180_000 });
+    renderServices();
+    const line = await screen.findByText(/Mac last slept/);
+    expect(line.textContent).toContain(
+      new Date(sleptAtMs).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
+    );
+    expect(line.textContent).toContain("for 3m");
+    expect(line.textContent).toContain("macOS kernel");
+  });
+
+  test("reports a successful empty sample", async () => {
+    stubHealthy();
+    renderServices();
+    expect(await screen.findByText("No Mac sleep recorded since boot.")).toBeDefined();
+  });
+
+  test("an incomplete interval is unavailable", async () => {
+    stubHealthy({ state: "recorded", sleptAtMs: Date.parse(NOW) });
+    renderServices();
+    expect(await screen.findByText(UNAVAILABLE)).toBeDefined();
+  });
+
+  test("a failed sleep request does not hide service health", async () => {
+    stubHealthy(new Response(null, { status: 503 }));
+    renderServices();
+    expect(await screen.findByText(UNAVAILABLE)).toBeDefined();
+    expect(await screen.findByText(/package-lifecycle/)).toBeDefined();
+  });
+
   test("every card settles to healthy content, none crashed", async () => {
     stubHealthy();
     const { container } = renderServices();
