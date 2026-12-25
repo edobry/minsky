@@ -419,6 +419,8 @@ const NEIGHBOUR_FORMS: ReadonlyArray<[string, (values: string[]) => string]> = [
   ["space separated", (v) => v.join(" ")],
 ];
 
+const EXAMPLE_HOST = "db.example.invalid";
+const NEIGHBOUR = "fakeNeighbour";
 const EXAMPLE_EMAIL = "a@example.invalid";
 const DB_SCHEMES = [
   "postgresql",
@@ -432,7 +434,7 @@ const DB_SCHEMES = [
   "amqp",
 ];
 const dbUrl = (scheme: string, password: string, user = "fakeuser") =>
-  `${scheme}://${user}:${password}@db.example.invalid`;
+  `${scheme}://${user}:${password}@${EXAMPLE_HOST}`;
 
 function* databaseExamples() {
   // Fixed-seed LCG. Keep a marker on both sides of punctuation to catch partial leaks.
@@ -484,9 +486,16 @@ function* databaseExamples() {
         const start = `${draw()}fakeStart${draw()}`;
         const end = `fakeEnd${draw()}`;
         const password = `${start}${middle}${end}`;
-        const first = dbUrl(pick(DB_SCHEMES), "fakeNeighbour");
+        const first = dbUrl(pick(DB_SCHEMES), NEIGHBOUR);
         const second = dbUrl(scheme, password, user);
-        yield { input: first + separator + second, markers: ["fakeNeighbour", start, end] };
+        yield { input: first + separator + second, markers: [NEIGHBOUR, start, end] };
+      }
+      // The number touches the punctuation here, which can be mistaken for a port.
+      for (const punctuation of ["-", "_", ".", "~", "+", "%", "/"]) {
+        const end = `fakeTail${draw()}`;
+        const password = `${draw()}${punctuation}${pick(DB_SCHEMES)}://${end}`;
+        const input = dbUrl("postgres", NEIGHBOUR) + separator + dbUrl(scheme, password);
+        yield { input, markers: [NEIGHBOUR, end] };
       }
     }
   }
@@ -509,21 +518,20 @@ describe("database URL credentials", () => {
     });
 
     test(`${scheme} without credentials leaves the next email field intact`, () => {
-      for (const suffix of ["", ":5432", "/db", ":5432/db"]) {
-        const bare = `${scheme}://db.example.invalid${suffix}`;
-        const json = JSON.stringify({ url: bare, email: EXAMPLE_EMAIL });
-        expect(scrubText(json).text === json).toBe(true);
-        const nested = JSON.stringify({ json });
-        expect(scrubText(nested).text === nested).toBe(true);
+      for (const host of [EXAMPLE_HOST, "[::1]", "[fe80::2%25en0]"]) {
+        for (const suffix of ["", ":5432", "/db", ":5432/db"]) {
+          const bare = `${scheme}://${host}${suffix}`;
+          const json = JSON.stringify({ url: bare, email: EXAMPLE_EMAIL });
+          expect(scrubText(json).text === json).toBe(true);
+          const nested = JSON.stringify({ json });
+          expect(scrubText(nested).text === nested).toBe(true);
+        }
       }
     });
 
     test(`${scheme} keeps the host delimiters and removes the password`, () => {
       for (const host of ["[::1]", "h1:123,h2:456", ""]) {
-        const url = dbUrl(scheme, "//fakeInside", "my-postgres").replace(
-          "db.example.invalid",
-          host
-        );
+        const url = dbUrl(scheme, "//fakeInside", "my-postgres").replace(EXAMPLE_HOST, host);
         const result = scrubText(JSON.stringify([url, "after"]));
         expect(result.text.includes("fakeInside")).toBe(false);
         expect(JSON.parse(result.text)[1]).toBe("after");
@@ -902,7 +910,7 @@ describe("mt#6065 — the secret scan's rule for database addresses", () => {
     "`",
     " ",
   ])("reports a real address after a masked one: %j", async (separator) => {
-    const real = pgUrl("fakesecondpw", "db.example.invalid");
+    const real = pgUrl("fakesecondpw", EXAMPLE_HOST);
     expect(await secretScanFindings(`${masked}${separator}${real}`)).toEqual([real]);
   });
 

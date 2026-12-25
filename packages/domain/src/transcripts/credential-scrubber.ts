@@ -97,13 +97,18 @@ const JSON_BOUNDARY = String.raw`["'][,}\]:]`;
  * So one without a password of its own counts only behind a character that no name holds.
  */
 const DB_USERNAME =
+  // The first colon in a bracketed IPv6 authority does not start a password.
+  String.raw`(?!\[[a-fA-F0-9]*:[\w:.%~-]+\](?::\d+)?(?=[\s\/"'\\,;|&]|$))` +
   String.raw`(?:(?!${JSON_BOUNDARY}|${DB_NEXT_WITH_PASSWORD})` +
   String.raw`(?!(?:(?<![\w\/.~%+-])|${AFTER_ESCAPED_BREAK})${DB_NEXT})[^:\s\/@])*:`;
 /**
  * A port before another address or the end of a JSON value is not a password.
  * Else keep reading until @, even across a scheme inside the password.
  */
-const AFTER_PORT = String.raw`(?:[^A-Za-z0-9@\s]|<br>|\)\(|\\r\\n|\\[rnt])`;
+// A number, a list separator and a new scheme are read as two URLs even if the
+// second has only a username. A raw password with that exact prefix is ambiguous:
+// encode the separator. A hyphen, slash or dot alone is never a list separator.
+const AFTER_PORT = String.raw`(?:[,;|&"']|<br>|\)\(|\\r\\n|\\[rnt])`;
 const PORT_END = String.raw`(?:\\*|\/[^@\s"']*)${JSON_BOUNDARY}`;
 const DB_PASSWORD = String.raw`(?!\d+(?:${PORT_END}|${AFTER_PORT}${DB_NEXT}))[^@\s]*@`;
 /**
