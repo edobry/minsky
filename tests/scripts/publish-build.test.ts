@@ -177,3 +177,281 @@ test("a new build clears away what stopped ones left, and nothing of a running o
   expect(existsSync(join(root, `dist.new-${stopped}`))).toBe(false);
   expect(existsSync(join(root, `dist.new-${process.ppid}`))).toBe(true);
 });
+
+const RETRY_MESSAGE = "start a new build";
+const STATE = "dist.new.json";
+const DIST = "dist";
+const WEB = "src/cockpit/web/dist";
+
+test("a failed state rename leaves the previous record and page intact", () => {
+  const parts = [{ source: built, target: DIST }];
+  writeBuild(1);
+  publishBuild(root, 10, parts);
+  writeBuild(2);
+
+  const failRename = (from: string, to: string) => {
+    expect(to).toBe(join(root, STATE));
+    // The previous completion survives alongside the new reservation.
+    expect(JSON.parse(read(from))).toEqual({
+      dist: 20,
+      "$pending:dist": 20,
+      "$completed:dist": 10,
+    });
+    expect(JSON.parse(read(root, STATE))).toEqual({ dist: 10 });
+    throw new Error("rename denied");
+  };
+  expect(() => publishBuild(root, 20, parts, { rename: failRename })).toThrow("rename denied");
+  expect(JSON.parse(read(root, STATE))).toEqual({ dist: 10 });
+  expect(readAll(inUse).page).toBe("page-1.js");
+  expect(publishBuild(root, 20, parts)).toEqual([]);
+  expect(readAll(inUse).page).toBe("page-2.js");
+});
+
+test("an interrupted folder update fences only its own target", () => {
+  const parts = [{ source: built, target: DIST }];
+  writeBuild(2);
+  const stop = () => {
+    publishFolder(built, inUse);
+    throw new Error("interrupted");
+  };
+  expect(() => publishBuild(root, 20, parts, { publish: stop })).toThrow("interrupted");
+  writeBuild(1);
+  // A pending target fails the overall build, but does not block the separate web target.
+  expect(() => publishBuild(root, 10, [...parts, { source: built, target: WEB }])).toThrow(
+    RETRY_MESSAGE
+  );
+  expect(readAll(inUse).migrations).toBe(2);
+  expect(readAll(join(root, WEB)).migrations).toBe(1);
+});
+
+test.each([
+  "{",
+  "null",
+  "[]",
+  '{"dist":"bad"}',
+  '{"dist":-1}',
+  '{"dits":20}',
+  '{"$pending:dist":30}',
+  '{"dist":20,"$pending:dist":30,"$completed:dist":40}',
+])(
+  "a damaged record (%s) prevents every in-flight build from replacing usable files",
+  (damaged) => {
+    const parts = [{ source: built, target: DIST }];
+    writeBuild(2);
+    publishBuild(root, 20, parts);
+    write(root, STATE, damaged);
+    writeBuild(1);
+
+    expect(() => publishBuild(root, 10, parts, { now: () => 30 })).toThrow(RETRY_MESSAGE);
+    expect(publishBuild(root, 31, [{ source: built, target: WEB }])).toEqual([]);
+    // Recovery must fail both entrypoints, since ordinary skips are logged as success.
+    expect(() => publishBuild(root, 30, parts)).toThrow(RETRY_MESSAGE);
+    expect(readAll(inUse).page).toBe("page-2.js");
+    expect(publishBuild(root, 31, parts)).toEqual([]);
+    expect(readAll(inUse).page).toBe("page-1.js");
+  }
+);
+
+test("an interrupted first reservation still allows a missing target to be populated", () => {
+  const parts = [{ source: built, target: DIST }];
+  writeBuild(2);
+  const stop = () => {
+    throw new Error("before copy");
+  };
+  expect(() => publishBuild(root, 20, parts, { publish: stop })).toThrow("before copy");
+  expect(existsSync(inUse)).toBe(false);
+  writeBuild(1);
+  expect(publishBuild(root, 10, parts)).toEqual([]);
+  expect(readAll(inUse).migrations).toBe(1);
+  writeBuild(2);
+  expect(publishBuild(root, 20, parts)).toEqual([]);
+  expect(readAll(inUse).migrations).toBe(2);
+});
+
+test("a first web copy stopped before the index leaves no usable page to skip", () => {
+  const parts = [{ source: join(built, "cockpit-web"), target: WEB }];
+  writeBuild(2);
+  const stop = () => {
+    write(join(root, WEB), "assets/page-2.js", "script 2");
+    throw new Error("before index");
+  };
+  expect(() => publishBuild(root, 20, parts, { publish: stop })).toThrow("before index");
+  writeBuild(1);
+  expect(publishBuild(root, 10, parts)).toEqual([]);
+  expect(read(root, WEB, "index.html")).toBe("page-1.js");
+  expect(read(root, WEB, "assets/page-1.js")).toBe("script 1");
+});
+
+test("a first full build stopped after minsky.js still needs its bundled page", () => {
+  const parts = [
+    { source: built, target: DIST },
+    { source: join(built, "cockpit-web"), target: WEB },
+  ];
+  writeBuild(2);
+  const stop = () => {
+    write(inUse, "minsky.js", "bundle 2");
+    throw new Error("before bundled page");
+  };
+  expect(() => publishBuild(root, 20, parts, { publish: stop })).toThrow("before bundled page");
+  writeBuild(1);
+  expect(publishBuild(root, 10, parts)).toEqual([]);
+  expect(readAll(inUse)).toEqual({ migrations: 1, snapshot: 0, page: "page-1.js" });
+  expect(read(root, WEB, "index.html")).toBe("page-1.js");
+  writeBuild(2);
+  expect(publishBuild(root, 20, parts)).toEqual([]);
+  expect(publishBuild(root, 10, parts)).toEqual([DIST, WEB]);
+  expect(readAll(inUse).migrations).toBe(2);
+});
+
+test.each(["reservation", "bundle", "completion"])(
+  "a stopped update after %s cannot pass off the old page as a completed build",
+  (stage) => {
+    const parts = [{ source: built, target: DIST }];
+    writeBuild(1);
+    publishBuild(root, 10, parts);
+    writeBuild(3);
+    const publish = () => {
+      if (stage === "completion") return publishFolder(built, inUse);
+      if (stage === "bundle") write(inUse, "minsky.js", "bundle 3");
+      throw new Error("stopped");
+    };
+    const rename = (from: string, to: string) => {
+      if (stage === "completion" && !("$pending:dist" in JSON.parse(read(from)))) {
+        throw new Error("stopped");
+      }
+      renameSync(from, to);
+    };
+
+    expect(() => publishBuild(root, 30, parts, { publish, rename })).toThrow("stopped");
+    writeBuild(2);
+    expect(() => publishBuild(root, 20, parts)).toThrow(RETRY_MESSAGE);
+    expect(read(inUse, "minsky.js")).toBe(stage === "reservation" ? "bundle 1" : "bundle 3");
+    expect(readAll(inUse).page).toBe(stage === "completion" ? "page-3.js" : "page-1.js");
+
+    writeBuild(3);
+    expect(publishBuild(root, 30, parts)).toEqual([]);
+    expect(publishBuild(root, 20, parts)).toEqual([DIST]);
+    expect(readAll(inUse).page).toBe("page-3.js");
+  }
+);
+
+// Reproduce exactly the decision made by a build that loaded the publisher before
+// the checkout changed. It knows only the original per-target timestamp.
+function publishLegacy(startedAt: number, target: string, source: string): boolean {
+  const times = JSON.parse(read(root, STATE));
+  if ((times[target] ?? 0) > startedAt && existsSync(join(root, target))) return false;
+  publishFolder(source, join(root, target));
+  times[target] = startedAt;
+  write(root, STATE, JSON.stringify(times));
+  return true;
+}
+
+test("an old publisher cannot replace a newer pending update after copying", () => {
+  const parts = [{ source: built, target: DIST }];
+  writeBuild(1);
+  publishBuild(root, 10, parts);
+  writeBuild(3);
+  const stopAfterCopy = () => {
+    publishFolder(built, inUse);
+    throw new Error("after copy");
+  };
+  expect(() => publishBuild(root, 30, parts, { publish: stopAfterCopy })).toThrow("after copy");
+  writeBuild(2);
+  expect(publishLegacy(20, DIST, built)).toBe(false);
+  expect(readAll(inUse).page).toBe("page-3.js");
+  expect(() => publishBuild(root, 20, parts)).toThrow(RETRY_MESSAGE);
+});
+
+test("recovery protects both targets from old writers even at the recovery millisecond", () => {
+  const web = join(built, "cockpit-web");
+  const parts = [
+    { source: built, target: DIST },
+    { source: web, target: WEB },
+  ];
+  writeBuild(3);
+  publishBuild(root, 20, parts);
+  write(root, STATE, "{");
+  writeBuild(1);
+  expect(() => publishBuild(root, 10, parts, { now: () => 30 })).toThrow(RETRY_MESSAGE);
+  expect(publishLegacy(30, DIST, built)).toBe(false);
+  expect(publishLegacy(30, WEB, web)).toBe(false);
+  expect(readAll(inUse).page).toBe("page-3.js");
+  expect(read(root, WEB, "index.html")).toBe("page-3.js");
+  expect(publishBuild(root, 31, parts)).toEqual([]);
+  expect(readAll(inUse).page).toBe("page-1.js");
+});
+
+test.each([20, 30, 40])(
+  "a legacy restore at %i preserves independent precedence after a first reservation at 30",
+  (legacyStart) => {
+    const dist = [{ source: built, target: DIST }];
+    const web = [{ source: join(built, "cockpit-web"), target: WEB }];
+    writeBuild(5);
+    publishBuild(root, 50, web);
+    const stop = () => {
+      throw new Error("before restore");
+    };
+    expect(() => publishBuild(root, 30, dist, { publish: stop })).toThrow("before restore");
+    writeBuild(2);
+    expect(publishLegacy(legacyStart, DIST, built)).toBe(true);
+    writeBuild(4);
+
+    if (legacyStart > 30) {
+      // Only a strictly later legacy timestamp proves the reservation was superseded.
+      expect(publishBuild(root, 35, dist)).toEqual([DIST]);
+    } else {
+      expect(() => publishBuild(root, 25, dist)).toThrow(RETRY_MESSAGE);
+      expect(publishLegacy(25, DIST, built)).toBe(false);
+    }
+    expect(readAll(inUse).page).toBe("page-2.js");
+    expect(publishBuild(root, 45, [...dist, ...web])).toEqual([WEB]);
+    expect(readAll(inUse).page).toBe("page-4.js");
+    expect(read(root, WEB, "index.html")).toBe("page-5.js");
+  }
+);
+
+test("a fresh build can follow a legacy restore directly without a recovery pass", () => {
+  const parts = [{ source: built, target: DIST }];
+  writeBuild(2);
+  const stop = () => {
+    throw new Error("before restore");
+  };
+  expect(() => publishBuild(root, 30, parts, { publish: stop })).toThrow("before restore");
+  expect(publishLegacy(20, DIST, built)).toBe(true);
+  writeBuild(4);
+  expect(publishBuild(root, 40, parts)).toEqual([]);
+  expect(readAll(inUse).page).toBe("page-4.js");
+});
+
+test("a higher legacy timestamp without the bundled page cannot establish completion", () => {
+  writeBuild(1);
+  const parts = [{ source: built, target: DIST }];
+  publishBuild(root, 10, parts);
+  rmSync(join(inUse, PAGE));
+  write(root, STATE, JSON.stringify({ dist: 40, "$pending:dist": 30, "$completed:dist": 10 }));
+
+  expect(() => publishBuild(root, 35, parts)).toThrow(RETRY_MESSAGE);
+  expect(publishBuild(root, 45, parts)).toEqual([]);
+  expect(readAll(inUse).migrations).toBe(1);
+});
+
+test("a newer legacy web update supersedes only the corresponding pending update", () => {
+  const page = join(built, "cockpit-web");
+  const dist = [{ source: built, target: DIST }];
+  const web = [{ source: page, target: WEB }];
+  writeBuild(1);
+  publishBuild(root, 10, [...dist, ...web]);
+  const stop = () => {
+    throw new Error("pending update");
+  };
+  for (const parts of [dist, web]) {
+    expect(() => publishBuild(root, 30, parts, { publish: stop })).toThrow("pending update");
+  }
+  writeBuild(4);
+  expect(publishLegacy(40, WEB, page)).toBe(true);
+  writeBuild(2);
+  expect(publishBuild(root, 20, web)).toEqual([WEB]);
+  expect(() => publishBuild(root, 20, dist)).toThrow(RETRY_MESSAGE);
+  expect(readAll(inUse).page).toBe("page-1.js");
+  expect(read(root, WEB, "index.html")).toBe("page-4.js");
+});
