@@ -28,6 +28,7 @@ import { AgentSpawnsPipeline } from "@minsky/domain/transcripts/agent-spawns-pip
 import { prepareTranscriptRestore } from "@minsky/domain/transcripts/transcript-restore";
 import {
   writeStoredTurns,
+  writeTurnsForTranscript,
   DEFAULT_EXTRACT_ALL_BATCH_SIZE,
 } from "@minsky/domain/transcripts/turn-writer";
 import { agentSpawnsTable } from "@minsky/domain/storage/schemas/agent-spawns-schema";
@@ -208,6 +209,75 @@ describe.skipIf(!GATED)("chats stored late or with lines missing", () => {
             throw new Error("private");
           })
         ).rejects.toEqual(new Error(previewFailure));
+      });
+    });
+
+    test("excludes a missing interrupt marker that extracts zero turns", async () => {
+      await isolated(async (writer, reader) => {
+        const marker = user("[Request interrupted by user]", 0);
+        await writer`INSERT INTO fixtures(agent_session_id,harness,transcript) VALUES ('interrupt','claude_code','[]')`;
+        await drizzle(writer).insert(transcriptLinesTable).values({
+          agentSessionId: "interrupt",
+          lineOrdinal: 0,
+          line: marker,
+          lineType: marker.type,
+        });
+        const report = await previewAllTranscriptRestores(drizzle(reader));
+        expect(report.candidates).toEqual(zero);
+        expect(report.excluded.unsafe).toBe(1);
+      });
+    });
+
+    test("rejects a quoted tool array even if it decodes to the readable turn", async () => {
+      await isolated(async (writer, reader) => {
+        const id = nextId("tool-array");
+        const first = answer("reply", 1);
+        const call = {
+          ...first,
+          message: {
+            ...first.message,
+            content: [
+              ...first.message.content,
+              { type: "tool_use", name: "Read", id: "tool", input: {} },
+            ],
+          },
+        };
+        const more = user("another", 2);
+        await writer`INSERT INTO fixtures(agent_session_id,harness,transcript) VALUES (${id},'claude_code',${JSON.stringify([call])}::text::jsonb)`;
+        const db = drizzle(writer);
+        await db.insert(transcriptLinesTable).values([
+          { agentSessionId: id, lineOrdinal: 0, line: call, lineType: call.type },
+          { agentSessionId: id, lineOrdinal: 1, line: more, lineType: more.type },
+        ]);
+        await writeTurnsForTranscript(db, id, [call]);
+        const source = drizzle(reader);
+        const valid = await previewAllTranscriptRestores(source);
+        expect(valid.candidates.affectedChats).toBe(1);
+        expect(valid.excluded.unsafe).toBe(0);
+        await writer`UPDATE agent_transcript_turns SET tool_calls=to_jsonb(tool_calls::text) WHERE agent_session_id=${id}`;
+        const invalid = await previewAllTranscriptRestores(source);
+        expect(invalid.candidates).toEqual(zero);
+        expect(invalid.excluded.unsafe).toBe(1);
+      });
+    });
+
+    test("a PostgreSQL read failure after one complete page exposes no partial result or cause", async () => {
+      await isolated(async (writer, reader) => {
+        await writer`INSERT INTO fixtures(agent_session_id,harness,transcript)
+          SELECT lpad(n::text,4,'0'),'claude_code','[]'::jsonb FROM generate_series(1,101) n`;
+        await writer`ALTER TABLE transcript_lines RENAME TO fixture_lines`;
+        await writer`INSERT INTO fixture_lines(agent_session_id,line_ordinal,line_type,line)
+          SELECT agent_session_id,0,'user',${JSON.stringify(user("hello", 1))}::text::jsonb FROM fixtures`;
+        await writer`CREATE VIEW transcript_lines AS SELECT agent_session_id,line_type,line_ordinal,
+          CASE WHEN agent_session_id='0101' THEN ('private-'||agent_session_id)::jsonb ELSE line END AS line
+          FROM fixture_lines`;
+        let finished = 0;
+        await expect(
+          previewAllTranscriptRestores(drizzle(reader), async () => {
+            finished++;
+          })
+        ).rejects.toEqual(new Error(previewFailure));
+        expect(finished).toBe(1);
       });
     });
 

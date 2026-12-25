@@ -39,7 +39,10 @@ function planSpawns(
   for (const row of stored) {
     if (!row.parentToolUseId || before.get(row.parentToolUseId) !== row.parentTurnIndex) refuse();
   }
-  for (const turn of extractTurns(withWorkerLaunch(candidate, input.launch))) {
+  const proposed = extractTurns(withWorkerLaunch(candidate, input.launch));
+  // The writer refuses a non-empty replacement that yields no turns.
+  if (candidate.length > input.readable.length && proposed.length === 0) refuse();
+  for (const turn of proposed) {
     for (const call of findAgentToolCalls(turn.toolCalls)) {
       const key = call.id;
       if (typeof key !== "string" || !key.trim() || seen.has(key)) refuse();
@@ -76,6 +79,9 @@ export async function readRestoreDependencies(
       assistantText: turns.assistantText,
       userOrigin: turns.userOrigin,
       toolCalls: turns.toolCalls,
+      // An encoded string can decode to the expected array. Check the database
+      // type before comparing. SQL NULL means the turn has no tool calls.
+      validCalls: sql<boolean>`${turns.toolCalls} IS NULL OR jsonb_typeof(${turns.toolCalls}) = 'array'`,
       startedAt: turns.startedAt,
       endedAt: turns.endedAt,
       isSpawnBoundary: turns.isSpawnBoundary,
@@ -100,8 +106,8 @@ export async function readRestoreDependencies(
     const records = spawnMap.get(id) ?? [];
     // A divergent turn may have a later redaction or child link.
     const prior = extractTurns(withWorkerLaunch(input.readable, input.launch));
-    for (const { id: _id, version: _version, ...turn } of versions) {
-      if (!Bun.deepEquals(turn, prior[turn.turnIndex])) refuse();
+    for (const { id: _id, version: _version, validCalls, ...turn } of versions) {
+      if (!validCalls || !Bun.deepEquals(turn, prior[turn.turnIndex])) refuse();
     }
     return {
       stored: records,
