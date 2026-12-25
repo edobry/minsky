@@ -1754,8 +1754,8 @@ export function deriveRepoFromGit(repoDir: string): string | null {
 //
 // Enumerates ALL existing children, but treats them by status (mt#2683):
 // ACTIVE children (a concurrent decomposition's children are typically still
-// TODO/IN-PROGRESS at file-time) can BLOCK; TERMINAL children (DONE/CLOSED/
-// COMPLETED — cannot be a concurrent decomposition in flight) only WARN,
+// TODO/IN-PROGRESS at file-time) can BLOCK; TERMINAL children (DONE/CLOSED)
+// cannot be a concurrent decomposition in flight and only WARN,
 // pointing at the re-filing-shipped-work hazard that /plan-task gate (g)(3)
 // owns at planning time. Tokens that appear in the PARENT's own title are
 // discounted from the overlap count — an epic's children legitimately share
@@ -2060,7 +2060,7 @@ export function buildTasksChildrenArgv(parent: string): string[] {
  *   1. `minsky tasks children --task <parent>` → child IDs (one call).
  *   2. `minsky tasks list --json` → one bulk call resolving every ACTIVE child
  *      (TODO/PLANNING/READY/IN-PROGRESS/IN-REVIEW/BLOCKED) by title+status.
- *   3. Only TERMINAL-state children (DONE/CLOSED/COMPLETED — excluded from the
+ *   3. Only TERMINAL-state children (DONE/CLOSED — excluded from the
  *      default list) fall back to a per-child `minsky tasks get <id> --json`,
  *      which is budget-bounded.
  *
@@ -2206,7 +2206,7 @@ export function formatDuplicateBlockMessage(
 
 /**
  * Non-blocking advisory for a token-overlap hit against a TERMINAL sibling
- * (mt#2683). A DONE/CLOSED/COMPLETED sibling cannot be a concurrent agent
+ * (mt#2683). A DONE/CLOSED sibling cannot be a concurrent agent
  * mid-decomposition — the failure mode this guard blocks on — but the overlap
  * may still mean the new task re-files already-shipped work, which /plan-task
  * gate (g)(3) owns at planning time.
@@ -2324,25 +2324,21 @@ export function decideTasksCreateGuard(
   }
 
   const activeMatch = detect(children.filter((c) => !TERMINAL_TASK_STATUSES.has(c.status)));
-  if (activeMatch?.sparse) {
-    return {
-      action: "warn",
-      message:
-        `[parallel-work-guard] Check sibling ${activeMatch.child.id} (${activeMatch.child.title}). ` +
-        `Only [${activeMatch.tokens.join(", ")}] overlap outside the parent title. ` +
-        "Confirm that the two tasks deliver different results.",
-    };
-  }
-  if (activeMatch) {
+  if (activeMatch && !activeMatch.sparse) {
     return { action: "block", message: formatDuplicateBlockMessage(parent, title, activeMatch) };
   }
 
+  const warnings: string[] = [];
   const terminalMatch = detect(children.filter((c) => TERMINAL_TASK_STATUSES.has(c.status)));
-  if (terminalMatch) {
-    return { action: "warn", message: formatTerminalSiblingWarning(parent, title, terminalMatch) };
+  if (terminalMatch) warnings.push(formatTerminalSiblingWarning(parent, title, terminalMatch));
+  if (activeMatch) {
+    warnings.push(
+      `[parallel-work-guard] Check sibling ${activeMatch.child.id} (${activeMatch.child.title}). ` +
+        `Only [${activeMatch.tokens.join(", ")}] overlap outside the parent title. ` +
+        "Confirm that the two tasks deliver different results."
+    );
   }
-
-  return { action: "permit" };
+  return warnings.length ? { action: "warn", message: warnings.join("\n") } : { action: "permit" };
 }
 // ---------------------------------------------------------------------------
 // Override resolution (guard names, env-var + grant-file channels) — split

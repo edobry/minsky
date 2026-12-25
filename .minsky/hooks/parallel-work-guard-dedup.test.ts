@@ -242,6 +242,28 @@ describe("sibling titles with sparse overlap", () => {
       if (create.action === "warn") expect(create.message).toContain(sibling.id);
     });
 
+    it(`blocks a stronger active duplicate alongside ${sibling.id} in either order`, () => {
+      const duplicate = child("mt#704", title, "READY");
+      for (const pool of [
+        [sibling, duplicate],
+        [duplicate, sibling],
+      ]) {
+        const decision = decideTasksCreateGuard({ parent, title }, deps(pool));
+        expect(decision.action).toBe("block");
+        if (decision.action === "block") expect(decision.message).toContain(duplicate.id);
+      }
+    });
+
+    it(`warns for completed work alongside sparse sibling ${sibling.id}`, () => {
+      const shipped = child("mt#705", title, "DONE");
+      const decision = decideTasksCreateGuard({ parent, title }, deps([sibling, shipped]));
+      expect(decision.action).toBe("warn");
+      if (decision.action === "warn") {
+        expect(decision.message).toContain(shipped.id);
+        expect(decision.message).toContain(sibling.id);
+      }
+    });
+
     it(`still blocks exact active copies of ${sibling.id} and warns for completed ones`, () => {
       const input = { parent, title: sibling.title };
       expect(decideTasksCreateGuard(input, deps([sibling])).action).toBe("block");
