@@ -242,6 +242,36 @@ describe("this repository, with its generated outputs removed", () => {
     ".claude/skills/marketing-site-design/references/minsky-myth-2026-05.md",
   ];
 
+  // copySources includes new skills before staging. Count a new output only while both
+  // halves are untracked. Staging a source alone must still fail, as must stale content.
+  function unstagedSkillPairs(): string[] {
+    const files = new Set(
+      execFileSync(
+        "git",
+        [
+          "ls-files",
+          "-z",
+          "--others",
+          "--exclude-standard",
+          "--",
+          ".minsky/skills",
+          ".claude/skills",
+        ],
+        { cwd: REPO, encoding: "utf-8" }
+      ).split("\0")
+    );
+    const pairs: string[] = [];
+    for (const file of files) {
+      const name = /^\.minsky\/skills\/([^/]+)\/(?:SKILL\.md|skill\.ts|content\.md)$/.exec(
+        file
+      )?.[1];
+      if (!name) continue;
+      const output = `.claude/skills/${name}/SKILL.md`;
+      if (files.has(output)) pairs.push(output);
+    }
+    return pairs;
+  }
+
   const tracked = () =>
     execFileSync("git", ["ls-files", "-z", "--", ...OUTPUT_ROOTS], {
       cwd: REPO,
@@ -295,7 +325,9 @@ describe("this repository, with its generated outputs removed", () => {
 
     await runMinskyCompile({ workspacePath: root });
 
-    const expected = [...new Set([...tracked(), ...(await scopedOutputs())])].sort();
+    const expected = [
+      ...new Set([...tracked(), ...unstagedSkillPairs(), ...(await scopedOutputs())]),
+    ].sort();
     expect(written()).toEqual(expected);
     const different = expected.filter(
       (file) => read(file) !== String(readFileSync(join(REPO, file)))
