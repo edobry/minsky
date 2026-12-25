@@ -213,6 +213,14 @@ describe("evaluateRaisedLimits", () => {
   test.each([
     ["a cause", "the check now covers three projects instead of one"],
     [
+      "the concrete macOS background-priority cause from mt#5946",
+      "macOS background scheduling ran the completion generator at lower priority",
+    ],
+    [
+      "a timeout symptom paired with the mt#5946 concrete scheduling cause",
+      "the step timed out because macOS background scheduling ran the generator at lower priority",
+    ],
+    [
       "a concrete cause paired with a statement about the old budget",
       "generation now checks three projects, so 15 s was not enough",
     ],
@@ -267,6 +275,7 @@ describe("evaluateRaisedLimits", () => {
       "the operation exceeded its budget because the machine was busy",
     ],
     ["only that the operation exceeded its budget", "the operation exceeded its budget"],
+    ["vague scheduling jitter without a cause", "macOS scheduling jitter"],
     ["an unknown cause", "the exact cause stays unconfirmed"],
     ["the task of the commit itself as follow-up", "slow scheduling, see mt#5732"],
     ["nothing", ""],

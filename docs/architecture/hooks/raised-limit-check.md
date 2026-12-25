@@ -16,11 +16,15 @@ commits for 16 more hours.
 
 ## What it asks for
 
-The line needs a cause ("the check now covers three projects instead of one") or another task that looks
-for the cause. "Slow", "busy", "load", "unknown", "timed out", "took longer", "needs more time",
-"not enough", "too short" and similar phrases name no cause, so with them a task is required. The task
-of the commit itself does not count. Because the no-cause filter is a phrase list, it cannot catch every
-wording that restates slowness without naming a cause.
+The line needs a concrete cause ("the check now covers three projects instead of one", or "macOS
+background scheduling ran the completion generator at lower priority") or another task that looks for
+the cause. Bare excuses ("slow", "busy", "load", "contention", "flaky", "unknown", "scheduling jitter")
+and symptom or limit-change restatements ("timed out", "took longer", "needs more time", "not enough",
+"too short", "exceeded its budget", "we raised the limit so the step could finish") do not pass on their
+own. They require either a follow-up task (the task of the commit itself does not count) or an explicit
+concrete cause (for example, stated after `because` or `since`, or in another clause when no bare excuse
+is present). Because this filter is phrase-based, it cannot catch every wording that restates slowness
+without naming a cause.
 
 Before you write that the machine was busy, run the same command in a normal shell and compare the times.
 
