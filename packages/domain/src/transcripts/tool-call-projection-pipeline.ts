@@ -11,7 +11,9 @@
  * right after spawn extraction (mirroring mt#3109's placement), so every
  * ingest path — transcripts_ingest, the MCP boot sweep, the SessionEnd hook,
  * and the cadence sweep — writes projection rows with no per-consumer
- * duplication (all four funnel through `ingestSession`).
+ * duplication (all four funnel through `ingestSession`). Outside file ingest,
+ * `writeStoredTurns` runs the same projection under the conversation lock,
+ * in the transaction that writes the turns.
  * `projectToolCallsForAllTranscripts` drives the same per-session logic in a
  * batched, resumable sweep for the one-time backfill
  * (`scripts/backfill-agent-tool-call-projection.ts`), which can walk either
@@ -110,7 +112,7 @@ export interface ToolCallProjectionRunResult {
 }
 
 /** Rows per INSERT. Seven columns each, far below Postgres's limit of 65,535 parameters. */
-const PROJECTION_INSERT_CHUNK_SIZE = 500;
+export const PROJECTION_INSERT_CHUNK_SIZE = 500;
 
 /** What an upsert writes besides the key. */
 const PROJECTION_DATA_COLUMNS = {
@@ -143,7 +145,18 @@ const emptyRunResult = (): ToolCallProjectionRunResult => ({
 // ── Pipeline ──────────────────────────────────────────────────────────────────
 
 export class ToolCallProjectionPipeline {
-  constructor(private readonly db: PostgresJsDatabase) {}
+  constructor(
+    private readonly db: PostgresJsDatabase,
+    private readonly mode: "file-ingest" | "default" = "default"
+  ) {}
+
+  /** File ingest holds the chat lock in an outer transaction. Recoverable
+   * statements need a savepoint so one failure cannot poison that transaction,
+   * lose previous chunks or prevent the next one. Standalone rebuilds instead
+   * reject the entire transaction on a projection error. */
+  private isolated<T>(run: (db: PostgresJsDatabase) => Promise<T>): Promise<T> {
+    return this.mode === "file-ingest" ? this.db.transaction(run) : run(this.db);
+  }
 
   /**
    * Project tool calls for a single session. Used both by the incremental
@@ -202,9 +215,12 @@ export class ToolCallProjectionPipeline {
     // matches AgentSpawnsPipeline's fail-open posture for its own query
     // failures: never let a derived-table writer crash the shared ingest path.
     if (!Array.isArray(rows)) {
-      log.error(
+      const error = new Error(
         `ToolCallProjectionPipeline: turns query for session ${agentSessionId} did not return an array`
       );
+      log.error(error.message);
+      result.turnsErrored++;
+      result.firstError = error;
       return result;
     }
 
@@ -213,7 +229,8 @@ export class ToolCallProjectionPipeline {
 
     const stored = await this.loadStoredRows(agentSessionId, fromTurn, result);
     if (stored === null) {
-      result.turnsErrored = rows.length;
+      // A read failure still blocks orphan cleanup when the last call was removed.
+      result.turnsErrored = Math.max(1, rows.length);
       return result;
     }
 
@@ -228,7 +245,7 @@ export class ToolCallProjectionPipeline {
     for (let start = 0; start < changed.length; start += PROJECTION_INSERT_CHUNK_SIZE) {
       const chunk = changed.slice(start, start + PROJECTION_INSERT_CHUNK_SIZE);
       try {
-        await this.upsertRows(agentSessionId, chunk);
+        await this.isolated((db) => this.upsertRows(db, agentSessionId, chunk));
         result.rowsWritten += chunk.length;
         result.toolCallsProjected += chunk.length;
       } catch (err) {
@@ -308,10 +325,12 @@ export class ToolCallProjectionPipeline {
       // `n`) so this query is distinguishable from `countSkippedNonArray`'s —
       // they read the same table with the same shape, and only the projection
       // alias tells them apart at the call boundary.
-      const rows = await this.db
-        .select({ turnRowCount: sql<number>`count(*)::int` })
-        .from(agentTranscriptTurnsTable)
-        .where(eq(agentTranscriptTurnsTable.agentSessionId, agentSessionId));
+      const rows = await this.isolated((db) =>
+        db
+          .select({ turnRowCount: sql<number>`count(*)::int` })
+          .from(agentTranscriptTurnsTable)
+          .where(eq(agentTranscriptTurnsTable.agentSessionId, agentSessionId))
+      );
       return Number((rows as Array<{ turnRowCount: number }>)?.[0]?.turnRowCount ?? 0);
     } catch (err) {
       log.warn(
@@ -366,12 +385,13 @@ export class ToolCallProjectionPipeline {
     agentSessionId: string
   ): Promise<{ deleted: number; failed: boolean; error?: unknown }> {
     try {
-      const deleted = await this.db
-        .delete(agentToolCallProjectionTable)
-        .where(
-          and(
-            eq(agentToolCallProjectionTable.agentSessionId, agentSessionId),
-            sql`NOT EXISTS (
+      const deleted = await this.isolated((db) =>
+        db
+          .delete(agentToolCallProjectionTable)
+          .where(
+            and(
+              eq(agentToolCallProjectionTable.agentSessionId, agentSessionId),
+              sql`NOT EXISTS (
               SELECT 1
               FROM ${agentTranscriptTurnsTable} t
               WHERE t.agent_session_id = ${agentToolCallProjectionTable.agentSessionId}
@@ -380,7 +400,7 @@ export class ToolCallProjectionPipeline {
                 AND jsonb_typeof(t.tool_calls) = 'array'
                 AND ${agentToolCallProjectionTable.ordinal} < jsonb_array_length(t.tool_calls)
             )`,
-            sql`NOT EXISTS (
+              sql`NOT EXISTS (
               SELECT 1
               FROM ${agentTranscriptTurnsTable} t
               WHERE t.agent_session_id = ${agentToolCallProjectionTable.agentSessionId}
@@ -388,9 +408,10 @@ export class ToolCallProjectionPipeline {
                 AND t.tool_calls IS NOT NULL
                 AND jsonb_typeof(t.tool_calls) <> 'array'
             )`
+            )
           )
-        )
-        .returning({ turnIndex: agentToolCallProjectionTable.turnIndex });
+          .returning({ turnIndex: agentToolCallProjectionTable.turnIndex })
+      );
 
       return { deleted: deleted.length, failed: false };
     } catch (err) {
@@ -413,17 +434,19 @@ export class ToolCallProjectionPipeline {
    */
   private async countSkippedNonArray(agentSessionId: string, fromTurn: number): Promise<number> {
     try {
-      const rows = await this.db
-        .select({ n: sql<number>`count(*)::int` })
-        .from(agentTranscriptTurnsTable)
-        .where(
-          and(
-            eq(agentTranscriptTurnsTable.agentSessionId, agentSessionId),
-            gte(agentTranscriptTurnsTable.turnIndex, fromTurn),
-            sql`${agentTranscriptTurnsTable.toolCalls} IS NOT NULL`,
-            sql`jsonb_typeof(${agentTranscriptTurnsTable.toolCalls}) <> 'array'`
+      const rows = await this.isolated((db) =>
+        db
+          .select({ n: sql<number>`count(*)::int` })
+          .from(agentTranscriptTurnsTable)
+          .where(
+            and(
+              eq(agentTranscriptTurnsTable.agentSessionId, agentSessionId),
+              gte(agentTranscriptTurnsTable.turnIndex, fromTurn),
+              sql`${agentTranscriptTurnsTable.toolCalls} IS NOT NULL`,
+              sql`jsonb_typeof(${agentTranscriptTurnsTable.toolCalls}) <> 'array'`
+            )
           )
-        );
+      );
       return Number((rows as Array<{ n: number }>)?.[0]?.n ?? 0);
     } catch (err) {
       log.warn(
@@ -468,8 +491,12 @@ export class ToolCallProjectionPipeline {
     }
   }
 
-  private async upsertRows(agentSessionId: string, rows: ProjectionRow[]): Promise<void> {
-    await this.db
+  private async upsertRows(
+    db: PostgresJsDatabase,
+    agentSessionId: string,
+    rows: ProjectionRow[]
+  ): Promise<void> {
+    await db
       .insert(agentToolCallProjectionTable)
       .values(rows.map((row) => ({ agentSessionId, ...row })))
       .onConflictDoUpdate({

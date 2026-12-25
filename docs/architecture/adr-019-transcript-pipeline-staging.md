@@ -135,8 +135,15 @@ The seam split is implemented as follows:
   last lines of each chat in memory (`turn-tail.ts`), extracts the turns that a new line can still
   change, and writes only those (`writeTailTurns`). It first compares the stored turns with the ones
   the kept lines give. When they differ, when nothing is kept yet, or when the launch of a worker
-  becomes known, it goes over the whole chat (`writeStoredTurns`). Every process without a watcher
-  always does.
+  becomes known, it goes over the whole chat (`writeStoredTurnsForIngest`). Every process without
+  a watcher always does.
+  - **Implementation note (2026-12-25).** File ingest commits turns first, then runs one tool-call
+    projection pass for the whole chat or the changed tail. That pass holds the conversation lock
+    while reading, comparing and writing calls. Savepoints isolate failed batches, so the turns
+    and successful batches remain and the next ingest retries unfinished work.
+    Standalone `writeStoredTurns` instead refreshes calls in the turn
+    transaction, including on a paged rebuild. Projection failure rolls back that rebuild. Partial
+    turn writes still report their errors and skip standalone projection.
   - **Implementation note (2026-12-25).** After a restart the watcher and its sweep still scan
     the file for forks. They can now rebuild the ending from the last 20 captured lines when
     those match the file and contain a clear turn boundary. An uncertain ending still requires
@@ -148,8 +155,8 @@ The seam split is implemented as follows:
   minutes (`stored-transcript.ts`). While lines wait, `ingested_at` is earlier than
   `last_ingested_jsonl_timestamp`; every writer of the two columns keeps to that. Code that needs the
   newest lines from the transcript calls `appendWaitingLines` first. Code that writes turns from it
-  goes through `writeStoredTurns`, which appends, reads and writes under one lock; from an older
-  transcript it would delete the newest turns.
+  uses the same locked append, read and write sequence in both stored-turn entry points.
+  Using an older transcript would delete the newest turns.
 - **Embedding half — `PerTurnEmbeddingPipeline` is now vector-only.** Its `PipelineRunResult` fields
   changed from transcript-centric (`transcriptsScanned/Processed/Skipped/Errored`, `turnsWritten`) to
   turn-centric: `turnsScanned`, `turnsEmbedded`, `turnsErrored`, `embeddingCallsMade` (now counted **per
@@ -260,7 +267,8 @@ a restated copy can fall out of step with a newly-added error condition.
 
 The delayed append described above still applies to Claude Code. When a caller explicitly
 supplies ordered Codex parts, `ingestCodexConversation` commits the projected lines, readable
-transcript and turns together in one transaction. Each append supplies the whole history
+transcript, turns and tool-call projection together through `writeStoredTurns`. A projection
+failure rolls back the entire save. Each append supplies the whole history
 again so the writer can check the stored prefix. This entry starts no background collection.
 
 ## Cross-references
