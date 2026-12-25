@@ -147,7 +147,8 @@ const emptyRunResult = (): ToolCallProjectionRunResult => ({
 export class ToolCallProjectionPipeline {
   constructor(
     private readonly db: PostgresJsDatabase,
-    private readonly mode: "file-ingest" | "default" = "default"
+    private readonly mode: "file-ingest" | "default" = "default",
+    private readonly sink: Pick<typeof log, "warn" | "error"> = log
   ) {}
 
   /** File ingest holds the chat lock in an outer transaction. Recoverable
@@ -201,9 +202,12 @@ export class ToolCallProjectionPipeline {
           )
         );
     } catch (err) {
-      log.error(`ToolCallProjectionPipeline: failed to load turns for session ${agentSessionId}`, {
-        error: getLoggableErrorSummary(err),
-      });
+      this.sink.error(
+        `ToolCallProjectionPipeline: failed to load turns for session ${agentSessionId}`,
+        {
+          error: getLoggableErrorSummary(err),
+        }
+      );
       result.turnsErrored++;
       result.firstError = err;
       return result;
@@ -218,7 +222,7 @@ export class ToolCallProjectionPipeline {
       const error = new Error(
         `ToolCallProjectionPipeline: turns query for session ${agentSessionId} did not return an array`
       );
-      log.error(error.message);
+      this.sink.error(error.message);
       result.turnsErrored++;
       result.firstError = error;
       return result;
@@ -252,7 +256,7 @@ export class ToolCallProjectionPipeline {
         // The next ingest finds these rows still missing or different, and writes them then.
         result.turnsErrored += new Set(chunk.map((row) => row.turnIndex)).size;
         result.firstError ??= err;
-        log.warn(
+        this.sink.warn(
           `ToolCallProjectionPipeline: failed to write ${chunk.length} row(s) for session ${agentSessionId}`,
           { error: getLoggableErrorSummary(err) }
         );
@@ -287,7 +291,7 @@ export class ToolCallProjectionPipeline {
         result.orphanDeleteFailed = outcome.failed;
         result.firstError ??= outcome.error;
         if (outcome.deleted > 0) {
-          log.warn(
+          this.sink.warn(
             `ToolCallProjectionPipeline: removed ${outcome.deleted} orphaned projection row(s) ` +
               `for ${agentSessionId} — left by an earlier derivation whose turn boundaries or ` +
               `tool-call counts differed from this one`,
@@ -333,7 +337,7 @@ export class ToolCallProjectionPipeline {
       );
       return Number((rows as Array<{ turnRowCount: number }>)?.[0]?.turnRowCount ?? 0);
     } catch (err) {
-      log.warn(
+      this.sink.warn(
         `ToolCallProjectionPipeline: failed to check turn-row presence for ${agentSessionId} — ` +
           `skipping orphan removal rather than risking a delete on an unknown state`,
         { error: getLoggableErrorSummary(err) }
@@ -415,7 +419,7 @@ export class ToolCallProjectionPipeline {
 
       return { deleted: deleted.length, failed: false };
     } catch (err) {
-      log.warn(
+      this.sink.warn(
         `ToolCallProjectionPipeline: failed to remove orphaned projection rows for ${agentSessionId}`,
         { error: getLoggableErrorSummary(err) }
       );
@@ -449,7 +453,7 @@ export class ToolCallProjectionPipeline {
       );
       return Number((rows as Array<{ n: number }>)?.[0]?.n ?? 0);
     } catch (err) {
-      log.warn(
+      this.sink.warn(
         `ToolCallProjectionPipeline: failed to count skipped-non-array turns for session ${agentSessionId}`,
         { error: getLoggableErrorSummary(err) }
       );
@@ -481,7 +485,7 @@ export class ToolCallProjectionPipeline {
           )
         );
     } catch (err) {
-      log.error(
+      this.sink.error(
         `ToolCallProjectionPipeline: failed to load stored rows for session ${agentSessionId}`,
         { error: getLoggableErrorSummary(err) }
       );

@@ -7,6 +7,7 @@
 import { describe, expect, test, mock } from "bun:test";
 import type { Octokit } from "@octokit/rest";
 import { listDirectoryAtRef, normalizeContentPath, readFileAtRef } from "./github-client";
+import { buildReadFileEnvelope } from "./providers";
 
 /** Build a minimal mock Octokit with a stubbed getContent. */
 function makeOctokit(
@@ -36,6 +37,96 @@ describe("readFileAtRef", () => {
 
     const result = await readFileAtRef(octokit, OWNER, REPO, "src/hello.ts", REF);
     expect(result).toEqual({ kind: "text", content: "hello world\n", truncated: false });
+  });
+
+  describe("when Contents omits a nonempty file", () => {
+    const path = "fixtures/large.txt";
+    const sha = "a".repeat(40);
+    const base64 = "base64";
+    type BlobRequest = { file_sha: string; request: { signal: AbortSignal } };
+
+    function omitted(size: number, getBlob: (params: BlobRequest) => unknown) {
+      const data = { type: "file", content: "", encoding: "none", size, sha };
+      return {
+        rest: { repos: { getContent: () => ({ data }) }, git: { getBlob } },
+      } as unknown as Octokit;
+    }
+
+    test("reads the full blob and exposes nonempty first and final windows", async () => {
+      const lines = 100_000;
+      const content = `first\n${"café content\n".repeat(lines)}last`;
+      const bytes = Buffer.from(content);
+      const getBlob = mock(() => ({
+        data: { sha, size: bytes.length, encoding: base64, content: bytes.toString(base64) },
+      }));
+
+      const result = await readFileAtRef(omitted(bytes.length, getBlob), OWNER, REPO, path, REF);
+
+      expect(bytes.length).toBeGreaterThan(1_048_576);
+      expect(result?.kind === "text" && result.content.length).toBe(content.length);
+      expect(result).toEqual({ kind: "text", content, truncated: false });
+      expect(getBlob).toHaveBeenCalledTimes(1);
+      expect(getBlob).toHaveBeenCalledWith(
+        expect.objectContaining({ owner: OWNER, repo: REPO, file_sha: sha })
+      );
+      expect(buildReadFileEnvelope(result)).toMatchObject({
+        ok: true,
+        content: expect.stringContaining("first"),
+        window: { startLine: 1 },
+      });
+      expect(buildReadFileEnvelope(result, lines + 2)).toMatchObject({
+        ok: true,
+        content: expect.stringContaining("last"),
+        window: { startLine: lines + 2 },
+      });
+    });
+
+    test("keeps binary detection for recovered bytes", async () => {
+      const bytes = Buffer.from([0, 1]);
+      const octokit = omitted(bytes.length, () => {
+        return {
+          data: { sha, size: bytes.length, encoding: base64, content: bytes.toString(base64) },
+        };
+      });
+
+      const result = await readFileAtRef(octokit, OWNER, REPO, path, REF);
+
+      expect(result).toEqual({ kind: "binary", size: bytes.length, truncated: false });
+    });
+
+    test("forwards caller cancellation to the blob request", async () => {
+      const controller = new AbortController();
+      const octokit = omitted(2, ({ request }) => {
+        controller.abort(new Error("cancelled read"));
+        request.signal.throwIfAborted();
+        throw new Error("missed cancellation");
+      });
+
+      await expect(
+        readFileAtRef(octokit, OWNER, REPO, path, REF, undefined, controller.signal)
+      ).rejects.toThrow("cancelled read");
+    });
+
+    test.each([
+      { sha: "wrong" },
+      { encoding: "none" },
+      { content: "" },
+      { content: "YQ==" },
+      { size: 1 },
+      { truncated: true },
+    ])("rejects incomplete or unsupported blobs %j", async (overrides) => {
+      const octokit = omitted(2, () => ({
+        data: { sha, size: 2, encoding: base64, content: "YWI=", ...overrides },
+      }));
+      await expect(readFileAtRef(octokit, OWNER, REPO, path, REF)).rejects.toThrow("blob");
+    });
+
+    test("a missing blob is a failed read, not a missing path", async () => {
+      const octokit = omitted(2, () => {
+        throw Object.assign(new Error("blob missing"), { status: 404 });
+      });
+      await expect(readFileAtRef(octokit, OWNER, REPO, path, REF)).rejects.toThrow("blob missing");
+    });
   });
 
   test("returns null on 404", async () => {
