@@ -17,6 +17,7 @@
  * The grouping depends only on the files and on scripts/ci/test-shard-weights.json, so
  * `--shards=N` with the N of a CI step gives the same groups as that step.
  */
+import { enableSynchronousStdout } from "@minsky/shared/stdout-sync";
 import { cpus } from "node:os";
 import { relative } from "node:path";
 import ciWeights from "./ci/test-shard-weights.json";
@@ -159,4 +160,7 @@ export async function runFolderSuite(suite: FolderSuite, args: readonly string[]
   });
 }
 
-if (import.meta.main) process.exit(await runFolderSuite(HOOK_SUITE, process.argv.slice(2)));
+if (import.meta.main) {
+  enableSynchronousStdout();
+  process.exit(await runFolderSuite(HOOK_SUITE, process.argv.slice(2)));
+}
