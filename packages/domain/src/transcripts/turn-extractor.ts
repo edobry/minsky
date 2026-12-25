@@ -383,13 +383,16 @@ const NOTHING_CARRIED: QueuedCarry = { awaited: null, held: null };
  *
  * @param transcript - Array of raw turn lines from agent_transcripts.transcript.
  * @param before - What the lines before `transcript` leave behind; nothing for a whole chat.
+ * @param observeLine Optional source mapping for offline comparisons. A line
+ * belongs to the slot it opened or joined, even if later text supersedes it.
  * @returns Ordered array of ExtractedTurn rows.
  */
 export function extractTurns(
   transcript: RawTurnLine[],
-  before: QueuedCarry = NOTHING_CARRIED
+  before: QueuedCarry = NOTHING_CARRIED,
+  observeLine?: (line: RawTurnLine, turnIndex: number) => void
 ): ExtractedTurn[] {
-  const { turns, carry } = walkTurns(transcript, before);
+  const { turns, carry } = walkTurns(transcript, before, observeLine);
   if (carry.held === null) return turns;
   return [
     ...turns,
@@ -417,7 +420,8 @@ export function queuedCarryAfter(
 /** The turns that are closed or open at the end of `transcript`, and what waits beyond them. */
 function walkTurns(
   transcript: RawTurnLine[],
-  before: QueuedCarry
+  before: QueuedCarry,
+  observeLine?: (line: RawTurnLine, turnIndex: number) => void
 ): { turns: ExtractedTurn[]; carry: QueuedCarry } {
   const turns: ExtractedTurn[] = [];
   let turnIndex = 0;
@@ -509,6 +513,7 @@ function walkTurns(
       const text = queuedPrincipalText(line);
       if (text === null) continue;
       const sentAt = parseTimestamp(line.timestamp);
+      observeLine?.(line, hasPendingAssistant ? turnIndex + 1 : turnIndex);
       if (hasPendingAssistant) {
         const waiting: HeldMessage | null = held;
         held = { text: joined(waiting?.text ?? null, text), sentAt: waiting?.sentAt ?? sentAt };
@@ -554,6 +559,7 @@ function walkTurns(
 
       // His words that came after the output of the turn before go into this one's slot.
       openWithHeld(parseTimestamp(line.timestamp));
+      observeLine?.(line, turnIndex);
 
       const text = extractUserText(blocks);
       const origin = text === null ? null : classifyUserLineOrigin(line);
@@ -599,6 +605,7 @@ function walkTurns(
       // A new answer opens a turn as a `user` line does.
       if (!hasPendingAssistant) openWithHeld(parseTimestamp(line.timestamp));
 
+      observeLine?.(line, turnIndex);
       pendingAssistantBlocks.push(...blocks);
       // Keep the FIRST id seen for this turn: a continuation line that omits its
       // id must not erase the id the boundary check above reads.
