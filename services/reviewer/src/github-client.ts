@@ -1307,50 +1307,69 @@ export async function readFileAtRef(
   callerSignal?: AbortSignal
 ): Promise<ReadFileResult | null> {
   const normalizedPath = normalizeContentPath(path);
-  try {
-    const response = await withTimeout("github.repos.getContent.file", timeoutMs, (innerSignal) => {
-      const signal =
-        callerSignal !== undefined ? AbortSignal.any([innerSignal, callerSignal]) : innerSignal;
-      return octokit.rest.repos.getContent({
-        owner,
-        repo,
-        path: normalizedPath,
-        ref,
-        request: { signal },
-      });
-    });
-    const data = response.data;
-    // getContent returns an array for directories; a single object for files.
-    if (Array.isArray(data)) {
-      throw new Error(`Path "${path}" is a directory, not a file`);
+  return withTimeout<ReadFileResult | null>(
+    "github.repos.getContent.file",
+    timeoutMs,
+    async (innerSignal) => {
+      const signal = callerSignal ? AbortSignal.any([innerSignal, callerSignal]) : innerSignal;
+      let response;
+      try {
+        response = await octokit.rest.repos.getContent({
+          owner,
+          repo,
+          path: normalizedPath,
+          ref,
+          request: { signal },
+        });
+      } catch (err: unknown) {
+        // Only Contents can establish absence. A missing blob is a failed read.
+        if (getErrorStatus(err) === 404) return null;
+        throw err;
+      }
+      const data = response.data;
+      if (Array.isArray(data)) {
+        throw new Error(`Path "${path}" is a directory, not a file`);
+      }
+      if (data.type !== "file") {
+        throw new Error(`Path "${path}" is not a file (type=${data.type})`);
+      }
+      // Contents can omit the bytes of a large file without setting truncated.
+      // Read the exact object resolved above, even if the ref moves in between.
+      let truncated = "truncated" in data && data.truncated === true;
+      let buf: Buffer;
+      if (data.size > 0 && (!data.content || data.encoding === "none")) {
+        if (!data.sha) throw new Error(`Missing blob SHA for "${path}"`);
+        signal.throwIfAborted();
+        const { data: blob } = await octokit.rest.git.getBlob({
+          owner,
+          repo,
+          file_sha: data.sha,
+          request: { signal },
+        });
+        if (
+          blob.encoding !== "base64" ||
+          typeof blob.content !== "string" ||
+          blob.size !== data.size ||
+          blob.sha !== data.sha ||
+          ("truncated" in blob && blob.truncated === true)
+        ) {
+          throw new Error(`Invalid blob response for "${path}"`);
+        }
+        buf = Buffer.from(blob.content, "base64");
+        if (buf.length !== data.size) throw new Error(`Incomplete blob for "${path}"`);
+        truncated = false;
+      } else {
+        if (typeof data.content !== "string") {
+          throw new Error(`Unexpected response shape for "${path}": no content field`);
+        }
+        buf = Buffer.from(data.content, "base64");
+      }
+      if (isBinaryBuffer(buf)) {
+        return { kind: "binary", size: data.size ?? buf.length, truncated };
+      }
+      return { kind: "text", content: buf.toString("utf-8"), truncated };
     }
-    if (data.type !== "file") {
-      throw new Error(`Path "${path}" is not a file (type=${data.type})`);
-    }
-    // Content is base64-encoded by the GitHub API.
-    if (!("content" in data) || typeof data.content !== "string") {
-      throw new Error(`Unexpected response shape for "${path}": no content field`);
-    }
-    const buf = Buffer.from(data.content, "base64");
-    // GitHub's Contents API reports truncation on files above ~1MB; when set,
-    // `content` is only a partial snippet and `data.size` is still the full
-    // repository-stored size. Preserve both facts on the result so callers
-    // (envelope, prompt, model) can disambiguate snippet-vs-file boundaries.
-    const truncated = "truncated" in data && (data as { truncated?: boolean }).truncated === true;
-    const apiSize =
-      typeof (data as { size?: unknown }).size === "number"
-        ? (data as { size: number }).size
-        : buf.length;
-    if (isBinaryBuffer(buf)) {
-      return { kind: "binary", size: apiSize, truncated };
-    }
-    return { kind: "text", content: buf.toString("utf-8"), truncated };
-  } catch (err: unknown) {
-    if (getErrorStatus(err) === 404) {
-      return null;
-    }
-    throw err;
-  }
+  );
 }
 
 /** Result of {@link listPathsAtRef}. */
