@@ -1054,6 +1054,32 @@ describe("ownTimeoutsOf", () => {
     test("twice", () => {}, 2000);
   `);
 
+  it("loads TypeScript only when a runner can inspect a case's source", () => {
+    // A fresh process keeps this check independent of the suite's imports and test order.
+    const probe = `
+      import "./run-tests-components.ts";
+      import "./run-tests-hooks.ts";
+      import { formatSlowReport } from "./run-tests-main-sharded.ts";
+      const loaded = () => Object.hasOwn(require.cache, require.resolve("typescript"));
+      const cases = [{ name: "slow", file: "case.test.ts", classname: "", timeSec: 3 }];
+      formatSlowReport("shard", cases, 10000, () => { throw new Error("missing"); });
+      const before = loaded();
+      const report = formatSlowReport("shard", cases, 10000, () => 'test("slow", () => {}, 5000)');
+      process.stdout.write(JSON.stringify({ before, after: loaded(), report }));
+    `;
+    const result = Bun.spawnSync([process.execPath, "-e", probe], {
+      cwd: import.meta.dir,
+      stderr: "pipe",
+      timeout: FULL_SUITE_PER_TEST_TIMEOUT_MS,
+    });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(JSON.parse(result.stdout.toString())).toEqual({
+      before: false,
+      after: true,
+      report: expect.stringContaining("!    3.00s of 5s (own)  case.test.ts > slow"),
+    });
+  });
+
   it("reads the limit a case declares", () => {
     expect(limitOf("named constant")).toBe(60_000);
     expect(limitOf("literal")).toBe(30_000);
