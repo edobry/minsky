@@ -2,6 +2,9 @@ import { describe, expect, test } from "bun:test";
 import type { PlantedFault } from "./planted-faults.list";
 import {
   checkRun,
+  confirmedFailures,
+  resumeResults,
+  needsFull,
   compareWith,
   judge,
   judgeWithEveryTest,
@@ -173,7 +176,35 @@ describe("one fault", () => {
   });
 });
 
-describe("every test, on several faults together", () => {
+describe("every test, one fault at a time", () => {
+  test("a selected test outside the likely set is still tried", async () => {
+    const { scratch } = repository({
+      quick: { tests: [NEAR, FAR], likely: [NEAR] },
+      fails: { price: [FAR] },
+    });
+    expect((await judge(PRICE, scratch)).caught.quick).toBe(FAR);
+  });
+
+  test("a quick catch in hooks cannot hide a gate miss elsewhere", async () => {
+    const { scratch } = repository({
+      quick: { tests: [HOOK] },
+      fails: { price: [HOOK, FAR] },
+    });
+    const before = await judge(PRICE, scratch);
+    expect(needsFull(before)).toBe(true);
+    const [after] = await judgeWithEveryTest([PRICE], [before], scratch);
+    expect(after && verdicts(after)).toEqual(["caught", "selection fault"]);
+  });
+
+  test("two faults that mask each other are both detected", async () => {
+    const { scratch, plantedNow } = repository({ fails: { price: [FAR], tax: [NEAR] } });
+    const run = scratch.run;
+    scratch.run = async (tests) => (plantedNow().length > 1 ? [] : run(tests));
+    const before = [await judge(PRICE, scratch), await judge(TAX, scratch)];
+    const results = await judgeWithEveryTest([PRICE, TAX], before, scratch);
+    expect(results.map((result) => result.elsewhere)).toEqual([FAR, NEAR]);
+  });
+
   test("a failing test counts for the fault that makes it fail alone", async () => {
     const { scratch } = repository({ fails: { tax: [FAR] }, broken: [FOLDERS] });
     const before = [await judge(PRICE, scratch), await judge(TAX, scratch)];
@@ -252,6 +283,21 @@ describe("the table", () => {
 });
 
 describe("run safeguards", () => {
+  test("a missing result cannot establish a catch or a passing suite", () => {
+    const details = [{ id: "no end", text: "missing report" }];
+    expect(() => confirmedFailures([{ check: "tests", file: FAR, details }])).toThrow(FAR);
+  });
+
+  test("a saved measurement belongs to one source snapshot", () => {
+    const data = { snapshot: "abc", results: [] };
+    expect(resumeResults(data, "abc")).toEqual([]);
+    expect(() => resumeResults(data, "def")).toThrow("snapshot");
+  });
+
+  test("publishing requires a full run", () => {
+    expect(() => checkRun({ resume: false, write: true }, false, false)).toThrow("--full");
+  });
+
   test("refuses to overwrite an earlier measurement without resuming it", () => {
     expect(() => checkRun({ resume: false, write: false }, true, false)).toThrow("--resume");
     expect(() => checkRun({ resume: true, write: false }, true, false)).not.toThrow();
@@ -259,6 +305,6 @@ describe("run safeguards", () => {
 
   test("a partial measurement cannot replace the full table", () => {
     expect(() => checkRun({ resume: false, write: true }, false, true)).toThrow("--only");
-    expect(() => checkRun({ resume: false, write: true }, false, false)).not.toThrow();
+    expect(() => checkRun({ resume: false, write: true, full: true }, false, false)).not.toThrow();
   });
 });

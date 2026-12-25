@@ -11,9 +11,8 @@
  *   bun scripts/planted-faults.ts                     every fault, then the comparison with the
  *                                                     table in docs/planted-faults.md
  *   bun scripts/planted-faults.ts --only <id>,<id>    some faults
- *   bun scripts/planted-faults.ts --full              also every test once, on all the faults
- *                                                     together that no test has found
- *   bun scripts/planted-faults.ts --write             put the new table into the document
+ *   bun scripts/planted-faults.ts --full              test each miss separately with every test
+ *   bun scripts/planted-faults.ts --full --write             put the new table into the document
  *
  * Scratch copies live in a fresh temp folder. With `--work <folder>`, results.json survives
  * cleanup. Pass `--resume` to continue an earlier run from that file.
@@ -23,9 +22,9 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { readTextFileSync } from "@minsky/shared/fs";
-import { planTestRuns, runTests } from "./merge-combination/checks";
+import { NO_END, planTestRuns, runTests } from "./merge-combination/checks";
 import { TEST_FILE } from "./merge-combination/dependencies";
-import type { Exec } from "./merge-combination/install";
+import type { Exec, Finding } from "./merge-combination/install";
 import { generateFiles } from "./merge-combination/run";
 import { NOT_HERE } from "./merge-combination/selection";
 import { FAULTS, type PlantedFault } from "./planted-faults.list";
@@ -80,7 +79,7 @@ export interface Result {
   caught: Partial<Record<Check, string>>;
   /** A test that fails because of the fault and that a check without a catch did not select. */
   elsewhere?: string;
-  /** Every test ran, on this fault or on several together, and none failed because of it. */
+  /** Every test ran, on this fault alone, and none failed because of it. */
   everyTestRan?: true;
   /**
    * Tests beside the file, or that name it, which fail in the copy without the fault too. One of
@@ -194,7 +193,11 @@ export async function judge(
     const open = (): Check[] => CHECKS.filter((check) => result.caught[check] === undefined);
     /** What a check that has caught nothing yet would still run, the likely ones first. */
     const left = (): string[] => {
-      const wanted = open().flatMap((check) => result.selections[check].likely);
+      const wanted = open().flatMap((check) => {
+        const { likely, tests } = result.selections[check];
+        const selected = new Set(tests);
+        return [...likely.filter((test) => selected.has(test)), ...tests];
+      });
       const near = wanted.filter((test) => named.includes(test));
       return [...new Set([...near, ...wanted])].filter((test) => !ran.has(test));
     };
@@ -241,32 +244,40 @@ function noteElsewhere(result: Result): void {
   }
 }
 
-/**
- * Runs every test once on all of these faults together, and each failing test again on each of
- * them alone. For faults that no test has found so far: one that made a selected test fail would
- * hide the others.
- */
+export function needsFull(result: Result): boolean {
+  return (
+    !result.outOfDate &&
+    !result.everyTestRan &&
+    !result.harmless &&
+    CHECKS.some((check) => result.caught[check] === undefined)
+  );
+}
+
+/** A passing combination cannot rule out two faults masking each other. */
 export async function judgeWithEveryTest(
   faults: readonly PlantedFault[],
   results: readonly Result[],
   scratch: Scratch,
   clean: Clean = new Map()
 ): Promise<Result[]> {
-  if (faults.length === 0) return [];
-  if (!(await scratch.plant(faults))) throw new Error("the faults cannot be planted together");
-  const failed = await scratch.run(scratch.allTests());
-  await scratch.restore();
   const judged: Result[] = [];
   for (const fault of faults) {
     const before = results.find(({ id }) => id === fault.id);
     if (before === undefined) continue;
-    const after: Result = { ...before, everyTestRan: true };
-    await scratch.plant([fault]);
-    after.elsewhere = await firstCausedBy([fault], failed, scratch, clean);
-    await scratch.restore();
-    noteElsewhere(after);
-    after.blind = blindFor(fault, scratch.naming(fault), clean);
-    judged.push(after);
+    try {
+      if (!(await scratch.plant([fault]))) throw new Error(`Cannot plant ${fault.id}`);
+      const failed = await scratch.run(scratch.allTests());
+      const after = { ...before, caught: { ...before.caught }, everyTestRan: true as const };
+      // A main-suite witness demonstrates a miss even for the narrower gate.
+      const ordered = failed.toSorted((a, b) => Number(inMainList(b)) - Number(inMainList(a)));
+      const witness = await firstCausedBy([fault], ordered, scratch, clean);
+      if (witness !== undefined) after.elsewhere = witness;
+      noteElsewhere(after);
+      after.blind = blindFor(fault, scratch.naming(fault), clean);
+      judged.push(after);
+    } finally {
+      await scratch.restore();
+    }
   }
   return judged;
 }
@@ -298,6 +309,15 @@ const EMPTY_TESTS = `Bun.plugin({
   },
 });
 `;
+
+export function confirmedFailures(failed: Finding[]): Set<string> {
+  for (const { file, details } of failed) {
+    if (details.some(({ id }) => id === NO_END)) {
+      throw new Error(`Incomplete test run for ${file}`);
+    }
+  }
+  return new Set(failed.map(({ file }) => file));
+}
 
 export class ScratchTree implements Scratch {
   private readonly git: Git;
@@ -455,7 +475,7 @@ export class ScratchTree implements Scratch {
       })
     );
     const failed = (await Promise.all(jobs)).flatMap((outcome) => outcome.failed);
-    const files = new Set(failed.map(({ file }) => file));
+    const files = confirmedFailures(failed);
     return tests.filter((test) => files.has(test));
   }
 }
@@ -546,13 +566,26 @@ export function rateOf(results: readonly Result[]): string[] {
 // The command
 // ---------------------------------------------------------------------------
 
+interface SavedRun {
+  snapshot: string;
+  results: Result[];
+}
+
+export function resumeResults(data: SavedRun, snapshot: string): Result[] {
+  if (data.snapshot !== snapshot || !Array.isArray(data.results)) {
+    throw new Error("The results belong to another source snapshot.");
+  }
+  return data.results;
+}
+
 export function checkRun(
-  options: { resume: boolean; write: boolean },
+  options: { resume: boolean; write: boolean; full?: boolean },
   saved: boolean,
   partial: boolean
 ): void {
   if (saved && !options.resume) throw new Error("Use --resume or a new results folder.");
   if (partial && options.write) throw new Error("Cannot replace the table with --only.");
+  if (options.write && !options.full) throw new Error("Publishing requires --full.");
 }
 
 async function main(): Promise<number> {
@@ -592,12 +625,18 @@ async function main(): Promise<number> {
   };
   const processes = Math.max(1, Number(values.processes) || 1);
   const file = join(folder ?? work, "results.json");
-  const results: Result[] =
-    values.resume && existsSync(file) ? JSON.parse(readTextFileSync(file)) : [];
+  const git = gitWith(startPrograms(environment).exec);
+  const snapshot = (await git(source, "rev-parse", "HEAD")).trim();
+  if (folder && (await git(source, "status", "--porcelain")).trim()) {
+    throw new Error("Saved measurements require a clean checkout.");
+  }
+  const results: Result[] = saved
+    ? resumeResults(JSON.parse(readTextFileSync(file)), snapshot)
+    : [];
   const note = (result: Result): void => {
     const at = results.findIndex(({ id }) => id === result.id);
     results.splice(at < 0 ? results.length : at, 1, result);
-    writeFileSync(file, JSON.stringify(results));
+    writeFileSync(file, JSON.stringify({ snapshot, results }));
     const verdicts = CHECKS.map((check) => `${check} ${cellOf(result, check)}`).join(", ");
     console.log(`${result.id}: ${verdicts}, ${result.seconds} s, ${failingTest(result) ?? "-"}`);
   };
@@ -628,13 +667,13 @@ async function main(): Promise<number> {
     const [tree] = trees;
     if (values.full && tree !== undefined) {
       const open = faults.filter(({ id }) =>
-        results.some(
-          (result) => result.id === id && verdictOf(result, "quick") === "not determined"
-        )
+        results.some((result) => result.id === id && needsFull(result))
       );
       const files = tree.allTests().length;
-      console.log(`Every test (${files} files), on ${open.length} faults that no test has found`);
-      for (const result of await judgeWithEveryTest(open, results, tree, clean)) note(result);
+      for (const fault of open) {
+        console.log(`Every test (${files} files) on ${fault.id}`);
+        for (const result of await judgeWithEveryTest([fault], results, tree, clean)) note(result);
+      }
     }
   } finally {
     rmSync(work, { recursive: true, force: true });
