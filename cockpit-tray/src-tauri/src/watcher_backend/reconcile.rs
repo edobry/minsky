@@ -270,47 +270,87 @@ impl Baseline {
     }
 }
 
-// A path can arrive through either channel first. Suppress repeat reports
-// of the same on-disk version. HEAD alone would hide editor saves.
+// A missing file is a version in its own right. A failed metadata read
+// is different: deliver it without claiming to know that file's version.
 type Stamp = Option<Version>;
 
+#[derive(Clone, Copy)]
+struct Observation {
+    stamp: Option<Stamp>,
+    changed_by: Instant,
+}
+
 #[derive(Default)]
-struct Deliveries(std::collections::HashMap<String, (Stamp, bool)>);
+struct Deliveries {
+    latest: std::collections::HashMap<String, Observation>,
+    order: std::collections::VecDeque<String>,
+}
 
 impl Deliveries {
-    fn accept(&mut self, file: &str, stamp: Stamp, native: bool) -> bool {
-        // Also absorb late batches from this same revision. Absence alone
-        // cannot identify two distinct deletions on a single channel.
-        if self.0.get(file).is_some_and(|(last, via_native)| {
-            *last == stamp && (stamp.is_some() || *via_native != native)
-        }) {
-            return false;
-        }
-        if self.0.len() >= MAX_ENTRIES {
-            self.0.clear();
-        }
-        self.0.insert(file.to_owned(), (stamp, native));
-        true
-    }
+    fn collect(
+        &mut self,
+        native: Option<NativeBatch>,
+        checkout: Option<SourceChange>,
+        stat: impl Fn(&str) -> std::io::Result<Stamp>,
+    ) -> Option<SourceChange> {
+        // Both channels compare against the same pre-batch state. Only an
+        // accepted observation contributes a timestamp to the request.
+        let mut accepted = std::collections::BTreeMap::<String, Observation>::new();
+        let mut consider = |file: String, stamp: Option<Stamp>, changed_by: Instant| {
+            if self.latest.get(&file).is_some_and(|previous| {
+                changed_by < previous.changed_by || stamp.is_some() && stamp == previous.stamp
+            }) {
+                return;
+            }
+            if accepted
+                .get(&file)
+                .is_none_or(|other| changed_by >= other.changed_by)
+            {
+                accepted.insert(file, Observation { stamp, changed_by });
+            }
+        };
 
-    fn native(&mut self, change: &mut SourceChange, versions: &Observed) {
-        // A failed native stat must not be replaced with a later observation.
-        change.files.retain(|file| {
-            versions
-                .get(file)
-                .copied()
-                .flatten()
-                .is_none_or(|stamp| self.accept(file, stamp, true))
-        });
-    }
+        let mut commit = None;
+        if let Some(NativeBatch { change, versions }) = native {
+            commit = change.commit;
+            for file in change.files {
+                let stamp = versions.get(&file).copied().flatten();
+                consider(file, stamp, change.changed_by);
+            }
+        }
+        if let Some(change) = checkout {
+            commit = change.commit.or(commit);
+            for file in change.files {
+                let stamp = stat(&file).ok();
+                consider(file, stamp, change.changed_by);
+            }
+        }
 
-    fn checkout(&mut self, inputs: &impl Inputs, change: &mut SourceChange) {
-        change.files.retain(|file| {
-            inputs
-                .stamp(file)
-                .ok()
-                .is_none_or(|stamp| self.accept(file, stamp, false))
-        });
+        let changed_by = accepted
+            .values()
+            .map(|observation| observation.changed_by)
+            .max()?;
+        let files = accepted
+            .into_iter()
+            .map(|(file, observation)| {
+                // Evict one old entry rather than forgetting every other path.
+                if !self.latest.contains_key(&file) {
+                    if self.order.len() == MAX_ENTRIES {
+                        if let Some(oldest) = self.order.pop_front() {
+                            self.latest.remove(&oldest);
+                        }
+                    }
+                    self.order.push_back(file.clone());
+                }
+                self.latest.insert(file.clone(), observation);
+                file
+            })
+            .collect();
+        Some(SourceChange {
+            changed_by,
+            files,
+            commit,
+        })
     }
 }
 
@@ -444,35 +484,26 @@ fn drive(
     loop {
         match inputs.wait(next) {
             Signal::Stop => return,
-            Signal::Native(NativeBatch {
-                mut change,
-                versions,
-            }) => {
-                // The queued stamp can predate a checkout update on the same
-                // path. Compare each observation before taking the path union.
-                seen.native(&mut change, &versions);
-                // A native batch can name only one of the files the next child
-                // will load. Sample the entire revision BEFORE requesting the
-                // restart. The next poll then compares against that revision,
-                // even if the branch rolled back between ticks.
+            Signal::Native(mut batch) => {
+                // The next child loads the whole checkout. Compare the
+                // revision even if the notification itself is a duplicate.
+                let mut checkout = None;
                 if matches!(baseline, Baseline::Checkout(_)) {
                     let result = baseline.poll(inputs);
                     health.observe("Backend checkout comparison", &result);
                     if let Ok(committed) = result {
-                        if let Some(mut committed) = committed {
-                            seen.checkout(inputs, &mut committed);
-                            change.changed_by = change.changed_by.max(committed.changed_by);
-                            change.files.extend(committed.files);
-                        }
+                        checkout = committed;
                         if let Baseline::Checkout(revisions) = &baseline {
-                            change.commit = revisions
+                            batch.change.commit = revisions
                                 .baseline
                                 .as_ref()
                                 .map(|hash| hash.chars().take(9).collect());
                         }
                     }
                 }
-                if !change.files.is_empty() {
+                if let Some(mut change) =
+                    seen.collect(Some(batch), checkout, |file| inputs.stamp(file))
+                {
                     if let Some(earlier) = pending.take() {
                         change.files.extend(earlier.files);
                         change.changed_by = change.changed_by.max(earlier.changed_by);
@@ -492,11 +523,8 @@ fn drive(
         }
         let result = baseline.poll(inputs);
         health.observe("Backend checkout comparison", &result);
-        if let Ok(Some(mut change)) = result {
-            seen.checkout(inputs, &mut change);
-            if !change.files.is_empty() {
-                pending = Some(change);
-            }
+        if let Ok(Some(change)) = result {
+            pending = seen.collect(None, Some(change), |file| inputs.stamp(file));
         }
         next = inputs.now()
             + if pending.is_some() {
@@ -561,13 +589,27 @@ mod tests {
     fn both_delivery_orders_preserve_later_edits_and_deletions() {
         for native_first in [true, false] {
             let mut seen = Deliveries::default();
+            let mut accept = |file: &str, stamp, native: bool| {
+                let change = SourceChange {
+                    changed_by: Instant::now(),
+                    files: [file.to_owned()].into(),
+                    commit: None,
+                };
+                if native {
+                    let batch = NativeBatch::capture(change, |_| Ok(stamp));
+                    seen.collect(Some(batch), None, |_| panic!("no checkout"))
+                        .is_some()
+                } else {
+                    seen.collect(None, Some(change), |_| Ok(stamp)).is_some()
+                }
+            };
             let file = "src/a.ts";
             let first = Some((1, 2, 3, 4));
-            assert!(seen.accept(file, first, native_first));
-            assert!(!seen.accept(file, first, !native_first));
-            assert!(seen.accept(file, Some((1, 2, 3, 5)), true));
-            assert!(seen.accept(file, None, false));
-            assert!(!seen.accept(file, None, true));
+            assert!(accept(file, first, native_first));
+            assert!(!accept(file, first, !native_first));
+            assert!(accept(file, Some((1, 2, 3, 5)), true));
+            assert!(accept(file, None, false));
+            assert!(!accept(file, None, true));
         }
     }
 
@@ -639,14 +681,14 @@ mod tests {
         mixed: bool,
     ) -> Vec<Vec<String>> {
         let now = Instant::now();
-        let batch = |stamp: Stamp, other: bool| {
+        let batch = |stamp: Stamp, other: bool, changed_by: Instant| {
             let mut files = vec!["src/a.ts".to_owned()];
             if other {
                 files.push("src/other.ts".to_owned());
             }
             NativeBatch::capture(
                 SourceChange {
-                    changed_by: now,
+                    changed_by,
                     files: files.into_iter().collect(),
                     commit: None,
                 },
@@ -656,7 +698,13 @@ mod tests {
         let mut fixture = Fixture {
             clock: now + Duration::from_secs(3600),
             head: A,
-            queued: [(A, batch(cached, false)), (B, batch(native, mixed))].into(),
+            // This pair models a later save. A duplicate checkout must
+            // neither supply nor replace its actual change timestamp.
+            queued: [
+                (A, Some(batch(cached, false, now))),
+                (B, Some(batch(native, mixed, now + Duration::from_secs(60)))),
+            ]
+            .into(),
             changed_paths: b"src/a.ts\0",
             version_b: checkout,
             steps: [(B, None), (B, None)].into(),
@@ -713,10 +761,141 @@ mod tests {
         );
     }
 
+    const C: &str = "cccccccccccccccccccccccccccccccccccccccc";
+
+    fn native_at(stamp: Stamp, changed_by: Instant) -> NativeBatch {
+        NativeBatch::capture(
+            SourceChange {
+                files: ["src/a.ts".to_string()].into(),
+                changed_by,
+                commit: None,
+            },
+            |_| Ok(stamp),
+        )
+    }
+
+    // A poll served V2 before a late native observation of V1 arrived.
+    // A subsequent V2 notification must still find V2 in the cache.
+    async fn late_notification(head: &'static str) -> Vec<Vec<String>> {
+        let now = Instant::now();
+        let mut fixture = Fixture {
+            clock: now,
+            head: A,
+            queued: [
+                (B, None),
+                (B, None),
+                (head, Some(native_at(V1, now - RESTART_DEBOUNCE))),
+                (head, Some(native_at(V2, now + REVISION_INTERVAL))),
+            ]
+            .into(),
+            changed_paths: b"src/a.ts\0",
+            version_b: V2,
+            steps: VecDeque::new(),
+            diffs: Vec::new(),
+        };
+        let mut reports = Vec::new();
+        drive(
+            Baseline::Checkout(Revisions::new(Some(A.into()))),
+            &mut fixture,
+            |change| reports.push(change),
+        );
+        assert_eq!(fixture.diffs.len(), if head == B { 1 } else { 2 });
+        starts_for_changes(reports).await
+    }
+
+    #[tokio::test]
+    async fn older_notification_cannot_promote_an_already_served_checkout() {
+        assert_eq!(late_notification(C).await, [["src/a.ts"]]);
+    }
+
+    #[tokio::test]
+    async fn older_notification_cannot_rewind_the_cache_on_unchanged_head() {
+        assert_eq!(late_notification(B).await, [["src/a.ts"]]);
+    }
+
+    #[tokio::test]
+    async fn repeated_native_deletion_is_one_change_until_recreation() {
+        let now = Instant::now();
+        let later = now + REVISION_INTERVAL;
+        let mut fixture = Fixture {
+            clock: later,
+            head: A,
+            queued: [None, None, V1, V1, None, None]
+                .into_iter()
+                .enumerate()
+                .map(|(i, stamp)| (A, Some(native_at(stamp, if i == 0 { now } else { later }))))
+                .collect(),
+            changed_paths: b"",
+            version_b: V2,
+            steps: VecDeque::new(),
+            diffs: Vec::new(),
+        };
+        let mut reports = Vec::new();
+        drive(
+            Baseline::Checkout(Revisions::new(Some(A.into()))),
+            &mut fixture,
+            |change| reports.push(change),
+        );
+        assert_eq!(reports.len(), 3);
+        assert_eq!(
+            starts_for_changes(reports).await,
+            [["src/a.ts"], ["src/a.ts"], ["src/a.ts"]]
+        );
+    }
+
+    #[test]
+    fn a_batch_keeps_the_latest_accepted_version_in_either_order() {
+        let now = Instant::now();
+        let later = now + RESTART_DEBOUNCE;
+        for (native_time, checkout_time, latest) in [(now, later, V2), (later, now, V1)] {
+            let mut seen = Deliveries::default();
+            let native = native_at(V1, native_time);
+            let checkout = native_at(V2, checkout_time).change;
+            let change = seen
+                .collect(Some(native), Some(checkout), |_| Ok(V2))
+                .unwrap();
+            assert_eq!(change.changed_by, later);
+            assert_eq!(change.files.into_iter().collect::<Vec<_>>(), ["src/a.ts"]);
+            let duplicate = native_at(latest, later);
+            assert!(seen
+                .collect(Some(duplicate), None, |_| panic!("no checkout"))
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn overflowing_delivery_history_keeps_recent_versions_deduplicated() {
+        let now = Instant::now();
+        let mut seen = Deliveries::default();
+        let checkout = SourceChange {
+            changed_by: now,
+            files: (0..MAX_ENTRIES).map(|i| format!("src/{i}.ts")).collect(),
+            commit: None,
+        };
+        assert_eq!(
+            seen.collect(None, Some(checkout), |_| Ok(V1))
+                .unwrap()
+                .files
+                .len(),
+            MAX_ENTRIES
+        );
+        for version in [V1, V2, V1] {
+            let change = native_at(version, now);
+            assert!(seen
+                .collect(Some(change), None, |_| panic!("no checkout"))
+                .is_some());
+        }
+        assert_eq!(seen.latest.len(), MAX_ENTRIES);
+        assert_eq!(seen.order.len(), MAX_ENTRIES);
+        assert!(seen
+            .collect(Some(native_at(V1, now)), None, |_| panic!("no checkout"))
+            .is_none());
+    }
+
     struct Fixture {
         clock: Instant,
         head: &'static str,
-        queued: VecDeque<(&'static str, NativeBatch)>,
+        queued: VecDeque<(&'static str, Option<NativeBatch>)>,
         changed_paths: &'static [u8],
         version_b: Stamp,
         steps: VecDeque<(&'static str, Option<Vec<&'static str>>)>,
@@ -730,7 +909,13 @@ mod tests {
         fn wait(&mut self, deadline: Instant) -> Signal {
             if let Some((head, change)) = self.queued.pop_front() {
                 self.head = head;
-                return Signal::Native(change);
+                return match change {
+                    Some(batch) => Signal::Native(batch),
+                    None => {
+                        self.clock = deadline;
+                        Signal::Tick
+                    }
+                };
             }
             let Some((head, files)) = self.steps.pop_front() else {
                 return Signal::Stop;
@@ -818,8 +1003,11 @@ mod tests {
             head: A,
             // During worker processing both stats would return the second version.
             queued: [
-                (A, NativeBatch::capture(first, |_| Ok(Some((1, 2, 3, 3))))),
-                (A, NativeBatch::capture(second, |_| Ok(V1))),
+                (
+                    A,
+                    Some(NativeBatch::capture(first, |_| Ok(Some((1, 2, 3, 3))))),
+                ),
+                (A, Some(NativeBatch::capture(second, |_| Ok(V1)))),
             ]
             .into(),
             changed_paths: b"",
