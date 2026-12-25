@@ -10,6 +10,7 @@ import type { Server } from "http";
 import express from "express";
 import {
   assembleFilmEvents,
+  filmPickerQuery,
   filmSpawnLinkQuery,
   mountSessionFilmRoutes,
   filterAdmissiblePickerRows,
@@ -41,6 +42,96 @@ afterEach(async () => {
 
 const VALID_ID = "12345678-1234-1234-1234-123456789012";
 const AGENT_ID = "agent-a1000000000000001";
+
+describe("film picker query", () => {
+  const pageSize = 50;
+  const stored = JSON.stringify([{ type: "user" }]);
+  const project = "north";
+  const earlier = "2026-01-01T00:00:00.000Z";
+  const later = "2026-01-02T00:00:00.000Z";
+
+  function pickerFixture() {
+    const fixture = new Database(":memory:");
+    fixture.exec(`CREATE TABLE agent_transcripts (
+      agent_session_id TEXT PRIMARY KEY, project_id TEXT, started_at TEXT,
+      cwd TEXT, ingested_at TEXT, last_ingested_jsonl_timestamp TEXT, transcript TEXT
+    )`);
+    return fixture;
+  }
+
+  // SQLite returns SQL NULLs in these raw rows even though values() omits them in its type.
+  function pick(fixture: Database, projectId?: string): unknown[][] {
+    const { sql, params } = filmPickerQuery(drizzle.mock(), projectId).toSQL();
+    if (!params.every((param) => typeof param === "string" || typeof param === "number")) {
+      throw new TypeError("Expected only project and limit bindings");
+    }
+    // Synthetic JSON text and UTC timestamps only. SQLite also accepts non-arrays in
+    // json_array_length, so a PostgreSQL run must check the CASE guard and index plan.
+    const query = sql
+      .replaceAll("jsonb_typeof", "json_type")
+      .replaceAll("jsonb_array_length", "json_array_length");
+    return fixture.query(query).values(...params);
+  }
+
+  const insert = `INSERT INTO agent_transcripts VALUES (?, ?, ?, NULL, ?, ?, ?)`;
+  const id = (n: number) => `agent-a${n.toString(16).padStart(16, "0")}`;
+
+  test("looks past a page without turns and returns only picker metadata in scope", () => {
+    using fixture = pickerFixture();
+    const rows = fixture.query(insert);
+    const unavailable = [null, "null", "[]", "{}", '"text"', "7"];
+    for (let i = 0; i < pageSize; i++) {
+      rows.run(id(i), project, later, later, later, unavailable[i % unavailable.length] ?? null);
+    }
+    rows.run(VALID_ID, project, earlier, earlier, null, stored);
+    rows.run(AGENT_ID, "south", later, later, null, stored);
+
+    expect(pick(fixture, project)).toEqual([[VALID_ID, earlier, null, earlier]]);
+    expect(pick(fixture)).toEqual([
+      [AGENT_ID, later, null, later],
+      [VALID_ID, earlier, null, earlier],
+    ]);
+  });
+
+  test("only a strictly newer pending batch can admit a row without stored turns", () => {
+    using fixture = pickerFixture();
+    const rows = fixture.query(insert);
+    rows.run(id(1), project, later, earlier, later, null);
+    rows.run(id(2), project, earlier, earlier, later, "[]");
+    rows.run(id(3), project, later, later, later, null);
+    rows.run(id(4), project, later, later, earlier, "[]");
+    rows.run(id(5), project, later, null, later, "[]");
+    rows.run(id(6), project, later, later, null, null);
+    rows.run(id(7), "south", later, earlier, later, null);
+
+    expect(pick(fixture, project).map(([key]) => key)).toEqual([id(1), id(2)]);
+  });
+
+  test("keeps undated films last and caps the newest eligible rows", () => {
+    using fixture = pickerFixture();
+    const rows = fixture.query(insert);
+    rows.run(VALID_ID, project, null, later, null, stored);
+    rows.run(AGENT_ID, project, earlier, earlier, null, stored);
+    expect(pick(fixture).map(([key]) => key)).toEqual([AGENT_ID, VALID_ID]);
+
+    for (let i = 0; i < pageSize; i++) {
+      rows.run(id(i), project, later, later, null, stored);
+    }
+
+    const page = pick(fixture);
+    expect(page).toHaveLength(pageSize);
+    expect(page.every(([, startedAt]) => startedAt === later)).toBe(true);
+  });
+
+  test("returns an empty list for an empty database", () => {
+    using fixture = pickerFixture();
+    expect(pick(fixture)).toEqual([]);
+  });
+
+  test("reports an unavailable database instead of claiming there are no films", () => {
+    expect(() => filmPickerQuery(null)).toThrow("Film picker database unavailable");
+  });
+});
 
 describe("film spawn projection", () => {
   test("requires a known project shared by the parent and child", () => {
