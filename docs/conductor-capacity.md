@@ -31,6 +31,19 @@ arguments.
 The command takes no account, path, credential or time argument. For Claude Code it uses
 the version reported by `claude --version` and the signed-in account in its local config.
 
+The CLI and MCP return `kind: "unknown"` when the Claude version check cannot establish
+which client to use. Check the `reason` before suggesting that someone sign in.
+
+- `version-timeout` means the two-second deadline expired while reading the version or
+  waiting for the command to finish.
+- `version-interrupted` means a signal stopped the command. The signal alone cannot tell
+  whether a deadline expired.
+- `identity-unavailable` still covers a missing executable or an unreadable version.
+
+A timeout or interruption leaves the sign-in state unknown. Neither starts usage collection.
+For these two failures, `capacity recommend` reports `provider-unavailable` for Claude and
+Cockpit reports the reading as unavailable.
+
 For Codex, both assessment and recommendation ask the local `codex app-server` for the
 signed-in account's current limits. This can contact the provider. It starts no conversation
 or model turn. A local caller outside Codex can read the same windows. When `CODEX_THREAD_ID`
