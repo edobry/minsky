@@ -210,23 +210,29 @@ for (const svc of EXPECTED) {
 const OTHER_PROJECT_SVC = "preview-variant";
 const otherDir = join(fixtureRoot, "services", OTHER_PROJECT_SVC);
 await Bun.$`mkdir -p ${otherDir}`.quiet();
-writeFileSync(
-  join(otherDir, "deploy.config.ts"),
-  [
-    "export default defineDeployment({",
-    '  platform: "railway",',
-    "  railway: {",
-    // Same base image, DIFFERENT project and environment.
-    '    projectId: "11111111-1111-1111-1111-111111111111",',
-    '    environmentId: "22222222-2222-2222-2222-222222222222",',
-    '    serviceId: "33333333-3333-3333-3333-333333333333",',
-    '    source: { image: "ghcr.io/edobry/minsky:latest" },',
-    "  },",
-    "});",
-    "",
-  ].join("\n")
-);
+const previewConfig = join(otherDir, "deploy.config.ts");
+const project = "0e054318-7e19-4489-8e1e-de787965161d";
+const environment = "0289b171-1514-4540-ac93-19b30da3e2c0";
+function writePreview(projectId: string, environmentId: string): void {
+  writeFileSync(
+    previewConfig,
+    [
+      "export default defineDeployment({",
+      '  platform: "railway",',
+      "  railway: {",
+      `    projectId: "${projectId}",`,
+      `    environmentId: "${environmentId}",`,
+      '    serviceId: "33333333-3333-3333-3333-333333333333",',
+      '    source: { image: "ghcr.io/edobry/minsky:latest" },',
+      "  },",
+      "});",
+      "",
+    ].join("\n")
+  );
+}
 
+// Vary one identifier at a time so either missing filter fails its own control.
+writePreview("11111111-1111-1111-1111-111111111111", environment);
 const otherProject = await runWorkflowBash(script, fixtureRoot);
 check(
   "does not flag a same-image service in another project",
@@ -239,15 +245,15 @@ check(
   `railway calls:\n        ${otherProject.railwayCalls.join("\n        ")}`
 );
 
-// And the same fixture with the project/environment CHANGED to match this
-// workflow's — proving the exclusion above is the project/environment check
-// doing its job, not the guard having gone blind to the fixture entirely.
-writeFileSync(
-  join(otherDir, "deploy.config.ts"),
-  readFileSync(join(otherDir, "deploy.config.ts"), "utf8")
-    .replace("11111111-1111-1111-1111-111111111111", "0e054318-7e19-4489-8e1e-de787965161d")
-    .replace("22222222-2222-2222-2222-222222222222", "0289b171-1514-4540-ac93-19b30da3e2c0")
+writePreview(project, "22222222-2222-2222-2222-222222222222");
+const otherEnvironment = await runWorkflowBash(script, fixtureRoot);
+check(
+  "does not flag a same-image service in another environment of this project",
+  otherEnvironment.exitCode === 0 && !otherEnvironment.output.includes(OTHER_PROJECT_SVC),
+  `exit=${otherEnvironment.exitCode}\n${otherEnvironment.output}`
 );
+
+writePreview(project, environment);
 const sameProject = await runWorkflowBash(script, fixtureRoot);
 check(
   "DOES flag a same-image service in THIS project",
