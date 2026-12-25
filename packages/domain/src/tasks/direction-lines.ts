@@ -313,6 +313,8 @@ export async function directionLinesFor(
     );
     return { home, lines: shown.map((line) => renderDirectionLine(line, opts.now)), more };
   } catch (error) {
-    return { home, lines: [], more: 0, couldNotLook: getLoggableErrorSummary(error) };
+    // A lookup failure says nothing about the list. A non-null home suppresses
+    // the next opening as if its contents had been read and found unusable.
+    return { home: null, lines: [], more: 0, couldNotLook: getLoggableErrorSummary(error) };
   }
 }

@@ -97,27 +97,45 @@ jobs:
       # server as a throwaway, so it accepts a migration this branch adds
       # (packages/domain/src/persistence/live-database.ts).
       - name: Start Postgres with two empty databases
+        id: postgres-startup
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          docker run -d --name smoke-postgres -p 5432:5432 \
-            -e POSTGRES_USER="$SMOKE_PG_USER" \
-            -e POSTGRES_PASSWORD="$SMOKE_PG_PASSWORD" \
-            -e POSTGRES_DB=minsky_cold_start \
-            ghcr.io/edobry/minsky-ci-mirror/pgvector:pg16 \
-            -c cluster_name=minsky-throwaway
+          # Docker errors may include sensitive registry URLs. Report the
+          # failed phase and keep the command's exit status.
+          if docker_error=$(
+            docker run -d --name smoke-postgres -p 5432:5432 \
+              -e POSTGRES_USER="$SMOKE_PG_USER" \
+              -e POSTGRES_PASSWORD="$SMOKE_PG_PASSWORD" \
+              -e POSTGRES_DB=minsky_cold_start \
+              ghcr.io/edobry/minsky-ci-mirror/pgvector:pg16 \
+              -c cluster_name=minsky-throwaway 2>&1 >/dev/null
+          ); then
+            unset docker_error
+          else
+            code=$?
+            if [[ "$docker_error" == *"failed to copy"* && "$docker_error" == *"EOF"* ]]; then
+              echo "::error::Postgres image transfer interrupted (Docker exit $code)"
+            else
+              echo "::error::Docker could not pull the image or start Postgres (exit $code)"
+            fi
+            exit "$code"
+          fi
           # Ask over TCP: while the image initializes, a temporary server answers
           # on the socket only.
           for _ in $(seq 60); do
-            if docker exec smoke-postgres pg_isready -q -h 127.0.0.1 -U "$SMOKE_PG_USER"; then
-              docker exec smoke-postgres createdb -U "$SMOKE_PG_USER" minsky_pack_smoke
+            if docker exec smoke-postgres pg_isready -q -h 127.0.0.1 -U "$SMOKE_PG_USER" >/dev/null 2>&1; then
+              docker exec smoke-postgres createdb -U "$SMOKE_PG_USER" minsky_pack_smoke >/dev/null 2>&1 || {
+                code=$?
+                echo "::error::Could not create the second smoke database"
+                exit "$code"
+              }
               exit 0
             fi
             sleep 1
           done
           echo "::error::Postgres did not become ready within 60s"
-          docker logs --tail 50 smoke-postgres
           exit 1
 
       # Other users of Minsky have no cluster, but this runner has Docker,
@@ -408,6 +426,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           RESULTS: |
+            Start Postgres with two empty databases=${{ steps.postgres-startup.outcome }}
             bundle-boot-smoke (boot and probe /health)=${{ steps.boot.outcome }}
             bundle-boot-smoke (installed-CLI shim)=${{ steps.shim.outcome }}
             cold-start-hooks=${{ steps.cold-start-hooks.outcome }}
