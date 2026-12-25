@@ -139,8 +139,9 @@ The seam split is implemented as follows:
   a watcher always does.
   - **Implementation note (2026-12-25).** File ingest commits turns first, then runs one tool-call
     projection pass for the whole chat or the changed tail. That pass holds the conversation lock
-    while reading, comparing and writing calls. If it fails, the turns remain and the next ingest
-    retries unfinished work. Standalone `writeStoredTurns` instead refreshes calls in the turn
+    while reading, comparing and writing calls. Savepoints isolate failed batches, so the turns
+    and successful batches remain and the next ingest retries unfinished work.
+    Standalone `writeStoredTurns` instead refreshes calls in the turn
     transaction, including on a paged rebuild. Projection failure rolls back that rebuild. Partial
     turn writes still report their errors and skip standalone projection.
   - **Implementation note (2026-12-25).** After a restart the watcher and its sweep still scan

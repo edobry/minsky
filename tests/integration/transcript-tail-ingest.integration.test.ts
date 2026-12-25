@@ -38,6 +38,7 @@ import { detectToolCallProjectionDrift } from "@minsky/domain/transcripts/tool-c
 import { computeArgFingerprint } from "@minsky/domain/transcripts/tool-call-projection-fields";
 import {
   DEFAULT_PROJECT_ALL_BATCH_SIZE,
+  PROJECTION_INSERT_CHUNK_SIZE,
   ToolCallProjectionPipeline,
 } from "@minsky/domain/transcripts/tool-call-projection-pipeline";
 import { ingestCodexConversation } from "@minsky/domain/transcripts/codex-ingest";
@@ -311,12 +312,17 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
   });
 
   /** Runs `work` while the database refuses one kind of write to one table. */
-  async function whileRefusing(write: string, table: string, work: () => Promise<void>) {
+  async function whileRefusing(
+    write: string,
+    table: string,
+    work: () => Promise<void>,
+    condition = ""
+  ) {
     await client.unsafe(`
       CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
         $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
       CREATE TRIGGER refuse BEFORE ${write} ON ${table}
-        FOR EACH ROW EXECUTE FUNCTION refuse();`);
+        FOR EACH ROW ${condition} EXECUTE FUNCTION refuse();`);
     try {
       await work();
     } finally {
@@ -586,6 +592,29 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       await Promise.all([ingesting, rebuilding]);
       expect(held).toBe(true);
       expect((await storedOf(id)).calls[0]?.[3]).toBe(computeArgFingerprint(two));
+      expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
+    });
+
+    test("file ingest keeps the projection chunks around a refused chunk and retries", async () => {
+      const id = newChat();
+      const chunk = PROJECTION_INSERT_CHUNK_SIZE;
+      const calls = Array.from({ length: 2 * chunk + 1 }, () => call(read));
+      files.lines.set(id, [user("many", 0), answer("work", 1, ...calls)]);
+      await whileRefusing(
+        "INSERT",
+        projectionTable,
+        async () => {
+          const { error } = await serviceWith().ingestSession(files.discovered(id));
+          expect(error?.message).toContain("could not be stored");
+        },
+        `WHEN (NEW.ordinal = ${chunk})`
+      );
+      const kept = (await storedOf(id)).calls;
+      expect(kept).toHaveLength(chunk + 1);
+      expect(kept[0]?.[1]).toBe(0);
+      expect(kept.at(-1)?.[1]).toBe(2 * chunk);
+      await ingestFile(id);
+      expect((await storedOf(id)).calls).toHaveLength(calls.length);
       expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
     });
 

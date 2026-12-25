@@ -298,11 +298,7 @@ function fileProjector(db: PostgresJsDatabase): ToolCallProjector {
     runForSession: (id, fromTurn) =>
       db.transaction(async (tx) => {
         await lockChat(tx, id);
-        const result = await new ToolCallProjectionPipeline(tx).runForSession(id, fromTurn);
-        if (result.turnsErrored || result.orphanDeleteFailed) {
-          throw new Error("some tool calls could not be stored", { cause: result.firstError });
-        }
-        return result;
+        return new ToolCallProjectionPipeline(tx, "file-ingest").runForSession(id, fromTurn);
       }),
   };
 }
