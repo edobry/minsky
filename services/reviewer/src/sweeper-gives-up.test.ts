@@ -8,6 +8,9 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import { APIError as AnthropicError } from "@anthropic-ai/sdk";
+import { GoogleGenerativeAIFetchError } from "@google/generative-ai";
+import { APIError as OpenAIError } from "openai";
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import type { Octokit } from "@octokit/rest";
@@ -444,6 +447,52 @@ describe("a commit that is not given up", () => {
     interrupted.resolve();
     await expect(run).rejects.toThrow("aborted");
     expect(w.table.rowOf(HEAD)).toBeUndefined();
+  });
+});
+
+describe("API key refusals leave the commit eligible for review", () => {
+  const anthropic = (status: number, message: string) =>
+    AnthropicError.generate(status, { type: "error", error: { message } }, undefined, {});
+  const openai = (status: number, code: string) =>
+    OpenAIError.generate(status, { error: { code } }, undefined, {});
+  const google = (status: number, reason: string) =>
+    new GoogleGenerativeAIFetchError("request failed", status, undefined, [{ reason }]);
+
+  const refusals: Array<[string, Error]> = [
+    ["Anthropic authentication", anthropic(401, "invalid x-api-key")],
+    ["Anthropic billing", anthropic(402, "payment required")],
+    [
+      "Anthropic legacy balance",
+      anthropic(400, "Your credit balance is too low to access the Anthropic API."),
+    ],
+    ["OpenAI authentication", openai(401, "invalid_api_key")],
+    ["OpenAI credits", new Error("review failed", { cause: openai(429, "insufficient_quota") })],
+    ["Google authentication", google(401, "UNAUTHENTICATED")],
+    ["Google invalid key", google(400, "API_KEY_INVALID")],
+    ["Google credits", new GoogleGenerativeAIFetchError("Payment Required", 402)],
+  ];
+  test.each(refusals)("%s does not count across eight sweeps", async (_, error) => {
+    const w = world({ config: SECOND_REVIEW_OFF, model: () => error });
+
+    await w.sweeps(8);
+
+    expect(w.starts).toHaveLength(8);
+    expect(w.table.rowOf(HEAD)).toBeUndefined();
+    expect(w.stoppedComments()).toEqual([]);
+    expect(w.asks).toEqual([]);
+    expect(w.state.reviews).toEqual([]);
+  });
+
+  const failures: Array<[string, Error]> = [
+    ["ordinary Anthropic request", anthropic(400, "invalid model")],
+    ["OpenAI rate limit", openai(429, "rate_limit_exceeded")],
+    ["Google rate limit", google(429, "RESOURCE_EXHAUSTED")],
+    ["Google malformed details", Object.assign(google(400, ""), { errorDetails: [null] })],
+    ["Google non-array details", Object.assign(google(400, ""), { errorDetails: {} })],
+    ["unrelated authentication", Object.assign(new Error("unauthorized"), { status: 401 })],
+  ];
+  test.each(failures)("%s still counts", (_, error) => {
+    expect(classifyFailedReview(error)).toBe("review_error");
   });
 });
 

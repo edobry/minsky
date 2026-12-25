@@ -6,6 +6,9 @@
  * and `startMissingReviews` in `sweeper.ts` reads the count before it starts a review.
  */
 
+import { APIError as AnthropicError } from "@anthropic-ai/sdk";
+import { GoogleGenerativeAIFetchError } from "@google/generative-ai";
+import { APIError as OpenAIError } from "openai";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { isPlanOrSignInRefusal } from "./subscription-limit-error";
 import { TimeoutError } from "./with-timeout";
@@ -48,13 +51,56 @@ export function stoppedByFailedReviews(stop: {
   return isFailedReviewClass(stop.errorClass) || stop.consecutiveCount >= FAILED_REVIEW_LIMIT;
 }
 
+// Only accounting uses these refusals. Subscription routing and replay keep their own rules.
+function isAccountRefusal(error: Error): boolean {
+  if (error instanceof GoogleGenerativeAIFetchError) {
+    return (
+      error.status === 401 ||
+      error.status === 402 ||
+      (Array.isArray(error.errorDetails) &&
+        error.errorDetails.some(
+          (detail) => detail?.reason === "API_KEY_INVALID" || detail?.reason === "API_KEY_EXPIRED"
+        ))
+    );
+  }
+  if (error instanceof OpenAIError) {
+    return (
+      error.status === 401 ||
+      (error.status === 429 &&
+        (error.code === "insufficient_quota" || error.type === "insufficient_quota"))
+    );
+  }
+  if (error instanceof AnthropicError) {
+    if (error.status === 401 || error.status === 402) return true;
+    // Older low-credit responses share HTTP 400 with invalid requests. The SDK keeps
+    // the entire envelope, so match only the provider's nested message.
+    const body = error.error;
+    if (!body || typeof body !== "object" || !("error" in body)) return false;
+    const detail = body.error;
+    return (
+      error.status === 400 &&
+      typeof detail === "object" &&
+      detail !== null &&
+      "message" in detail &&
+      typeof detail.message === "string" &&
+      detail.message.startsWith("Your credit balance is too low")
+    );
+  }
+  return false;
+}
+
 /**
- * What a review failed of, or null when the try does not count: the plan was used up or the
+ * What a review failed of, or null when the try does not count: the account ran out of credit or the
  * sign-in refused. That costs next to nothing, hits every open pull request at once and ends
  * without anything being done to the commit.
  */
 export function classifyFailedReview(failure: unknown): FailedReviewClass | null {
   if (isPlanOrSignInRefusal(failure)) return null;
+  let current = failure;
+  for (let depth = 0; depth < 5 && current instanceof Error; depth++) {
+    if (isAccountRefusal(current)) return null;
+    current = current.cause;
+  }
   if (
     failure instanceof TimeoutError ||
     (failure instanceof Error && /tim(?:e|ed)[ -]?out/i.test(`${failure.name} ${failure.message}`))
