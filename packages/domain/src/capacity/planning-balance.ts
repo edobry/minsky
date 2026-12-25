@@ -12,11 +12,13 @@
  * account. Check them against current readings before changing any of them.
  */
 
+import { LAST_READING_MAX_AGE_MS } from "@minsky/shared/constants";
+
+export { LAST_READING_MAX_AGE_MS };
+
 const HOUR_MS = 3_600_000;
 const FULL_PERCENT = 100;
 
-/** Oldest reading the recommendation plans with. 95% of pauses are under 24 min (2026-12-22). */
-export const LAST_READING_MAX_AGE_MS = 30 * 60_000;
 /** Used when no pace is known. The largest rise seen in 30 min was 5.7 points. */
 export const UNKNOWN_PACE_POINTS_PER_HOUR = 12;
 /** Below this room an allowance counts as nearly full: one 30-minute pause can use 5.7 points. */
