@@ -4,7 +4,7 @@
  * Factories for basic session operations (list, get, start, dir, search).
  */
 import { CommandCategory, type CommandDefinition } from "../../command-registry";
-import { type LazySessionDeps, withErrorLogging } from "./types";
+import { type LazySessionDeps, type SessionCommandDependencies, withErrorLogging } from "./types";
 import { sessionStartCallerDir } from "./session-start-caller-dir";
 import { peerActivityFor, peerSourcesFrom, type ResolvePeerSources } from "../tasks/peer-activity";
 import type { SessionService } from "@minsky/domain/session/session-service";
@@ -167,9 +167,16 @@ export function createSessionListCommand(
   };
 }
 
+type ReadService = new (deps: SessionCommandDependencies) => Pick<SessionService, "get" | "getDir">;
+
+async function loadReadService() {
+  return (await import("@minsky/domain/session/session-service")).SessionService;
+}
+
 export function createSessionGetCommand(
   getDeps: LazySessionDeps,
-  getPersistenceProvider?: () => PersistenceProvider | undefined
+  getPersistenceProvider?: () => PersistenceProvider | undefined,
+  loadService: () => Promise<ReadService> = loadReadService
 ): CommandDefinition {
   return {
     id: "session.get",
@@ -178,9 +185,9 @@ export function createSessionGetCommand(
     description: "Get details of a specific session",
     parameters: sessionGetCommandParams,
     execute: withErrorLogging("session.get", async (params: Record<string, unknown>) => {
-      const { SessionService } = await import("@minsky/domain/session/session-service");
+      const Service = await loadService();
       const deps = await getDeps();
-      const service = new SessionService(deps);
+      const service = new Service(deps);
 
       const session = await service.get({
         sessionId: params.sessionId as string | undefined,
@@ -388,7 +395,10 @@ export function createSessionStartCommand(
   };
 }
 
-export function createSessionDirCommand(getDeps: LazySessionDeps): CommandDefinition {
+export function createSessionDirCommand(
+  getDeps: LazySessionDeps,
+  loadService: () => Promise<ReadService> = loadReadService
+): CommandDefinition {
   return {
     id: "session.dir",
     category: CommandCategory.SESSION,
@@ -396,9 +406,9 @@ export function createSessionDirCommand(getDeps: LazySessionDeps): CommandDefini
     description: "Get the directory of a session",
     parameters: sessionDirCommandParams,
     execute: withErrorLogging("session.dir", async (params: Record<string, unknown>) => {
-      const { SessionService } = await import("@minsky/domain/session/session-service");
+      const Service = await loadService();
       const deps = await getDeps();
-      const service = new SessionService(deps);
+      const service = new Service(deps);
 
       const directory = await service.getDir({
         sessionId: params.sessionId as string | undefined,
