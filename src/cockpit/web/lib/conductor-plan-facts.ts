@@ -146,7 +146,7 @@ function firstRunOut(read: PaceRead): VerdictPoint | null {
 export function verdictPoint(read: PaceRead): VerdictPoint | null {
   const { verdict } = read;
   const shared = readLevel(read, "shared-week");
-  if (verdict.value === "unknown") {
+  if (verdict.value === "unknown" || verdict.value === "no-pace-target") {
     return shared ? { kind: "last-reading", at: shared.readAt, percent: shared.usedPercent } : null;
   }
   if (verdict.value === "paused-by-five-hour-window") {

@@ -222,6 +222,22 @@ function partsOf(body: Record<string, unknown>): PaceRead | null {
     events: items("events", itemSchemas.events),
     unread,
   };
+  const { verdict } = read;
+  if (
+    verdict.value === "no-pace-target" &&
+    (read.plan.state !== "active" ||
+      read.roster.state !== "stated" ||
+      !(read.roster.working.length || read.roster.resting.length) ||
+      !read.levels.some(
+        (level) =>
+          level.level === "shared-week" &&
+          level.state === "read" &&
+          level.usedPercent === verdict.usedPercent
+      ))
+  ) {
+    unread.push("verdict");
+    return { ...read, verdict: { value: "unknown", reason: UNREAD } };
+  }
   return unread.length < READ_PARTS.length ? read : null;
 }
 

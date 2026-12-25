@@ -183,6 +183,8 @@ export type Verdict =
       readonly usedPercent: number;
       readonly until: number;
     }
+  /** Current assignment with a known balance and no shared-week pace to compare it to. */
+  | { readonly value: "no-pace-target"; readonly usedPercent: number }
   | { readonly value: "no-plan"; readonly planState: "none" | "ended" }
   | {
       readonly value: "unknown";

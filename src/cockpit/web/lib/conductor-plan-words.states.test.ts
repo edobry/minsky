@@ -4,7 +4,7 @@
  * reading made from a fixture by changing the one block that names the state.
  */
 import { describe, expect, test } from "bun:test";
-import type { PaceRead } from "./conductor-plan";
+import { checkPaceRead, type PaceRead } from "./conductor-plan";
 import { planView, type PlanView } from "./conductor-plan-words";
 import { fixtures } from "./conductor-plan.states.fixtures";
 
@@ -15,6 +15,23 @@ const viewWith = (name: "behind" | "tonight", change: Partial<PaceRead>): PlanVi
 };
 const row = (view: PlanView, label: string) =>
   view.rows.find((item) => item.label === label)?.line.text ?? "";
+
+test("the existing verdict consumer recognizes an assignment without a usage target", () => {
+  const { now, read } = fixtures.tonight;
+  const clock = { now, timeZone: UTC };
+  const result = (usedPercent: unknown) =>
+    planView(
+      checkPaceRead({
+        ...read,
+        plan: { ...read.plan, name: "North only", targets: [] },
+        verdict: { value: "no-pace-target", usedPercent },
+      }),
+      clock
+    );
+  expect(result(61)).toMatchObject({ verdict: "North only", tone: "calm" });
+  expect(result(58)).toMatchObject({ verdict: "Can't tell.", tone: "cant-tell" });
+  expect(result(-1)).toMatchObject({ verdict: "Can't tell.", tone: "cant-tell" });
+});
 
 describe("ahead of plan", () => {
   const view = viewWith("behind", {
