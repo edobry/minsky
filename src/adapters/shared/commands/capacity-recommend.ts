@@ -41,7 +41,6 @@ import {
   UNKNOWN_PACE_POINTS_PER_HOUR,
 } from "@minsky/domain/capacity/planning-balance";
 import {
-  buildRecommendation,
   conciseRecommendation,
   recentPaceFrom,
   type DemandSpec,
@@ -85,9 +84,9 @@ import {
 } from "@minsky/domain/capacity/promotions";
 import {
   countingSince,
-  explainResetBacked,
-  resetStrategy,
+  recommendWithReset,
   type ResetStrategy,
+  type ResetStrategyInput,
 } from "@minsky/domain/capacity/reset-strategy";
 import { planInForce, type StoredPacePlan } from "@minsky/domain/capacity/pace-plan";
 import { createFilePacePlanStore } from "@minsky/domain/capacity/pace-plan-store";
@@ -227,9 +226,10 @@ const params = {
   difficulty: {
     schema: z.enum(["hard", "routine"]),
     description:
-      "hard = design, unclear bugs, risky changes, review of important code: Fable is ranked " +
-      "first while it fits and a Fable reset is recorded. Without a cost estimate it also sets " +
-      "which Claude model is named first: Sonnet for routine or absent, Opus for hard.",
+      "Use hard for design, unclear bugs, risky changes and important reviews. Without an " +
+      "estimate, Claude normally ranks Sonnet first for routine work and Opus for hard work. " +
+      "A confirmed Fable reset favors Fable for hard work and, with enough weekly room, " +
+      "routine work without an estimate.",
     required: false,
   },
   demand: {
@@ -562,21 +562,20 @@ async function readingsSinceConfirmed(
   }
 }
 
-/** The Fable reset strategy for the Claude account (mt#5589); null when there is nothing to say. */
-async function claudeResetStrategy(
+/** Gather the weekly readings and grants for the verified Claude account. */
+async function claudeResetInput(
   deps: RecommendCommandDeps,
   gathered: readonly { handle: string; provider: Provider; value: Gathered }[],
   promotions: Record<string, AccountPromotions> | undefined,
   recentPace: Readonly<Record<string, number>>,
-  assessedAt: number,
-  hard: boolean
-): Promise<ResetStrategy | null> {
+  assessedAt: number
+): Promise<Omit<ResetStrategyInput, "hard"> | null> {
   const claude = gathered.find((g) => g.handle === CLAUDE);
   const view = promotions?.[CLAUDE]?.view;
   if (claude === undefined || view === undefined || view === null) return null;
   const { accountRef, readings } = claude.value.snapshot;
   const own = `${CLAUDE}|`;
-  return resetStrategy({
+  return {
     now: assessedAt,
     grants: view.grants,
     readings,
@@ -586,8 +585,7 @@ async function claudeResetStrategy(
         .filter(([key]) => key.startsWith(own))
         .map(([key, pace]) => [key.slice(own.length), pace])
     ),
-    hard,
-  });
+  };
 }
 
 /**
@@ -855,19 +853,8 @@ async function adviseFromLocal(
     ...(pin === undefined ? {} : { pin }),
   });
   const promotions = await readPromotionViews(deps, gathered, assessedAt);
-  const hard = input.difficulty === "hard";
   const timeZone = zoneOf(deps);
-  const strategy = await claudeResetStrategy(
-    deps,
-    gathered,
-    promotions,
-    recentPace,
-    assessedAt,
-    hard
-  );
-  const resetBacked = hard
-    ? (strategy?.backs ?? []).map((model) => ({ account: CLAUDE, model }))
-    : [];
+  const resetInput = await claudeResetInput(deps, gathered, promotions, recentPace, assessedAt);
   const request = {
     eligibility,
     ...(input.workers === undefined ? {} : { workers: input.workers }),
@@ -885,8 +872,7 @@ async function adviseFromLocal(
     ...(input.difficulty === undefined ? {} : { difficulty: input.difficulty }),
     ...(timeZone === undefined ? {} : { timeZone }),
   };
-  const usual = buildRecommendation(request);
-  const built = resetBacked.length === 0 ? usual : buildRecommendation({ ...request, resetBacked });
+  const { result: built, strategy } = recommendWithReset(request, CLAUDE, resetInput);
   const blocks =
     promotions &&
     Object.fromEntries(Object.entries(promotions).map(([k, p]) => [k, promotionBlock(p)]));
@@ -899,7 +885,7 @@ async function adviseFromLocal(
     ...(pacePlan === undefined ? {} : { pacePlan }),
   });
   if (built.kind !== "recommendation") return { response: withPromotions(built), options: null };
-  const result = withWaitCommand(withResetHint(explainResetBacked(built, usual), strategy));
+  const result = withWaitCommand(withResetHint(built, strategy));
   const runningWork = await runningWorkContext(deps, result, detail);
   return {
     response: {

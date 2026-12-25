@@ -564,6 +564,43 @@ describe("buildRecommendation: pace", () => {
     expect(idOf(itemAt(r.options, 0))).toBe("claude-b/opus");
   });
 
+  describe("recentPaceFrom after a counter fall (mt#6215)", () => {
+    const point = (minutes: number, usedPercent: number, resetAt = CLAUDE_WEEKLY_RESET) => ({
+      observedAt: T0 + minutes * MINUTE,
+      usedPercent,
+      resetAt,
+    });
+    // A reset can lower the meter without moving its renewal. A low first reading can
+    // hide the same fall inside a positive end-to-end change.
+    const after = Array.from({ length: 12 }, (_, i) => point(i * 10, i));
+    const now = T0 + 110 * MINUTE;
+
+    test("measures twelve readings since a fall even when the renewal is unchanged", () => {
+      expect(recentPaceFrom([...after, point(-10, 85)], now)).toBeCloseTo(6);
+    });
+
+    test("does not dilute the new pace with an older low reading", () => {
+      expect(recentPaceFrom([point(-20, 4), point(-10, 85), ...after], now)).toBeCloseTo(6);
+    });
+
+    test("does not join two runs with the same renewal across a different one", () => {
+      const intervening = point(-10, 0, CLAUDE_WEEKLY_RESET + 1);
+      expect(recentPaceFrom([point(-20, 0), intervening, ...after], now)).toBeCloseTo(6);
+    });
+
+    test("splits at one point, even when only a short span remains after the latest fall", () => {
+      const rows = [point(0, 3), point(10, 9), point(20, 8)];
+      expect(recentPaceFrom([...rows, point(21, 9)], now)).toBeNull();
+      expect(recentPaceFrom([...rows, point(30, 9)], now)).toBeCloseTo(6);
+    });
+
+    test("keeps small corrections but never reports a negative pace", () => {
+      const rows = [point(0, 5), point(10, 4.5)];
+      expect(recentPaceFrom(rows, now)).toBeNull();
+      expect(recentPaceFrom([...rows, point(20, 6)], now)).toBeCloseTo(3);
+    });
+  });
+
   test("recentPaceFrom needs two readings of one window over a real span", () => {
     const row = (observedAt: number, usedPercent: number | null, resetAt: number | null = 9) => ({
       observedAt,

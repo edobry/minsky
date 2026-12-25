@@ -113,6 +113,190 @@ const typed = (text: string, id?: string) => {
 };
 const part = (...records: unknown[]) => ({ records: [start(), ...records] });
 
+describe("supplied Codex calls and results", () => {
+  const FUNCTION_CALL = "function_call";
+  const CUSTOM_CALL = "custom_tool_call";
+  const CUSTOM_OUTPUT = "custom_tool_call_output";
+  const firstId = "call-one";
+  const secondId = "call-two";
+  const name = "sample_read";
+  const patch = "sample_patch";
+  const input = { path: "sample.ts" };
+  const call = (fields = {}) =>
+    item({
+      type: FUNCTION_CALL,
+      name,
+      arguments: JSON.stringify(input),
+      id: "source-call",
+      call_id: firstId,
+      ...fields,
+    });
+  const output = (fields = {}) =>
+    item({
+      type: TOOL_OUTPUT,
+      output: "matches",
+      id: "source-output",
+      call_id: firstId,
+      ...fields,
+    });
+  const block = (line: unknown) => readField(readField(readField(line, "message"), "content"), "0");
+  const blocks = (...records: unknown[]) =>
+    readCodexConversation([part(...records)]).lines.map(block);
+
+  test("matches interleaved supplied calls by original ID across parts without changing the audit", () => {
+    const custom = call({
+      type: CUSTOM_CALL,
+      name: patch,
+      id: "source-patch",
+      call_id: secondId,
+      input: "  change\n",
+    });
+    const first = part(typed(PAINT), call(), custom);
+    const later = part(
+      output({
+        type: CUSTOM_OUTPUT,
+        id: "custom-return",
+        call_id: secondId,
+        output: "applied",
+        success: true,
+      }),
+      output({ is_error: true })
+    );
+    const before = readCodexConversation([first]);
+    const all = readCodexConversation([first, later]);
+    expect(all.lines.slice(0, 3)).toEqual(before.lines);
+    expect(readCodexConversation([first, later])).toEqual(all);
+    expect(all.lines.slice(1).map(block)).toMatchObject([
+      { type: "tool_use", id: firstId, name, input, codex_item_id: "source-call" },
+      { type: "tool_use", id: secondId, name: patch, input: "  change\n" },
+      {
+        type: "tool_result",
+        tool_use_id: secondId,
+        content: "applied",
+        is_error: false,
+        outcome: "success",
+        evidence: { success: true },
+      },
+      {
+        type: "tool_result",
+        tool_use_id: firstId,
+        content: "matches",
+        is_error: true,
+        outcome: "error",
+        codex_item_id: "source-output",
+      },
+    ]);
+    expect(all.lines.slice(3).map(classifyUserLineOrigin)).toEqual(["tool_result", "tool_result"]);
+    expect([...codexRolloutLines([session(), call(), custom, ...later.records])]).toEqual([]);
+  });
+
+  test.each([
+    { output: "success" },
+    { output: '{"success":true}' },
+    { status: "completed" },
+    { is_error: "false" },
+    { is_error: true, success: true },
+    { status: "failed", is_error: false },
+  ])("does not report success or an error from ambiguous evidence %#", (fields) => {
+    const [, result] = blocks(call(), output(fields));
+    expect(result).toMatchObject({ call_id: firstId, outcome: "unknown" });
+    expect(result).not.toHaveProperty("is_error");
+    expect(result).not.toHaveProperty("tool_use_id");
+  });
+
+  test.each([
+    [output({ success: true })],
+    [output({ success: true }), call()],
+    [call(), call(), output({ success: true })],
+    [call(), call({ name: patch }), output({ success: true })],
+    [call(), output({ success: true }), output({ success: false })],
+    [call(), output({ success: true, name: patch })],
+    [call(), output({ success: true, type: CUSTOM_OUTPUT })],
+    [call({ arguments: "broken" }), output({ success: true })],
+    [call({ call_id: undefined }), output({ success: true })],
+  ])("does not invent a join for missing, repeated or conflicting calls %#", (...records) => {
+    const results = blocks(...records).filter(
+      (entry) =>
+        readField(entry, "call_id") === firstId && readField(entry, "content") === "matches"
+    );
+    expect(results.length).toBeGreaterThan(0);
+    for (const result of results) expect(result).not.toHaveProperty("tool_use_id");
+  });
+
+  test.each([null, undefined])("retains explicit failure without an output body %#", (body) => {
+    const result = blocks(call(), output({ output: body, is_error: true }))[1];
+    expect(result).toMatchObject({
+      tool_use_id: firstId,
+      is_error: true,
+      outcome: "error",
+      evidence: { is_error: true },
+    });
+    expect(result).not.toHaveProperty("content");
+  });
+
+  test("retains an error without pairing a malformed name", () => {
+    const result = blocks(call(), output({ name: " ", is_error: true }))[1];
+    expect(result).toMatchObject({
+      content: "matches",
+      outcome: "error",
+      evidence: { is_error: true },
+    });
+    expect(result).not.toHaveProperty("tool_use_id");
+  });
+
+  test("masks nested and broken password JSON before storage", () => {
+    const secret = "synthetic-unsafe";
+    const body = JSON.stringify({ password: secret });
+    const damaged = body.replace(/}$/, "");
+    const projected = blocks(
+      call({ arguments: JSON.stringify({ body }) }),
+      output({ output: [{ text: body }, { text: damaged }] })
+    );
+    expect(JSON.stringify(projected)).not.toContain(secret);
+    expect(projected).toMatchObject([
+      { input: { body: JSON.stringify({ password: "[REDACTED]" }) } },
+      { content: [{ text: expect.any(String) }, { text: "[REDACTED]" }] },
+    ]);
+  });
+
+  test("a shared peer delivery ID cannot pair an ordinary result", () => {
+    const result = blocks(
+      call(),
+      output({ name: SEND_TO_THREAD, output: "Peer text" }),
+      output({ success: true })
+    ).at(-1);
+    expect(result).toMatchObject({ call_id: firstId, content: "matches" });
+    expect(result).not.toHaveProperty("tool_use_id");
+  });
+
+  test("a copied boundary call still pairs exactly once", () => {
+    const { lines } = readCodexConversation([part(call()), part(call(), output({ exit_code: 0 }))]);
+    expect(lines.map(block)).toMatchObject([
+      { id: firstId },
+      { tool_use_id: firstId, is_error: false },
+    ]);
+  });
+
+  test("keeps an unanswered call and never substitutes item IDs for missing call IDs", () => {
+    const missing = output({ call_id: undefined, id: firstId, is_error: false });
+    expect(blocks(call(), missing)).toMatchObject([{ type: "tool_use", id: firstId, name, input }]);
+  });
+
+  test("keeps peer delivery apart from a tool result and retains subagent attribution", () => {
+    const records = [
+      start(CHAT, { subagent: {} }),
+      typed(PAINT),
+      call(),
+      output({ name: SEND_TO_THREAD, output: "A separate chat" }),
+    ];
+    const { lines } = readCodexConversation([{ records }]);
+    expect(lines).toHaveLength(3);
+    expect(classifyUserLineOrigin(lines[0])).toBe("subagent");
+    expect(classifyUserLineOrigin(lines[2])).toBe("peer");
+    expect(lines[2]?.message).toEqual({ content: "A separate chat" });
+  });
+});
+
 describe("readCodexConversation", () => {
   test("keeps adjacent visible groups in order with separate provenance and stable replay", () => {
     const mixed = item({
