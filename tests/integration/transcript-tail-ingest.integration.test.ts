@@ -90,7 +90,7 @@ class ChatFiles implements TranscriptSource {
     return structuredClone((this.lines.get(id) ?? []).slice(-20));
   }
   isRetainedLine(line: RawTurnLine): boolean {
-    return ["user", "assistant", "attachment", "system"].includes(line.type);
+    return ["user", "assistant", "attachment", "system", "last-prompt"].includes(line.type);
   }
   getJsonlTimestamp(line: RawTurnLine): string | undefined {
     return line.timestamp;
@@ -262,7 +262,12 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       .where(eq(transcriptLinesTable.agentSessionId, id))
       .orderBy(asc(transcriptLinesTable.lineOrdinal));
     const [row] = await db
-      .select({ lastActivity: agentTranscriptsTable.lastIngestedJsonlTimestamp })
+      .select({
+        lastActivity: agentTranscriptsTable.lastIngestedJsonlTimestamp,
+        tasks: agentTranscriptsTable.relatedTaskIds,
+        prs: agentTranscriptsTable.relatedPrNumbers,
+        leaves: agentTranscriptsTable.divergentTipLeaves,
+      })
       .from(agentTranscriptsTable)
       .where(eq(agentTranscriptsTable.agentSessionId, id));
     return {
@@ -274,6 +279,9 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       attachments: attachments.map((a) => [a.lineIndex, a.content]),
       lines: lines.map(({ line }) => line),
       lastActivity: row?.lastActivity,
+      tasks: row?.tasks,
+      prs: row?.prs,
+      leaves: row?.leaves,
     };
   }
 
@@ -350,6 +358,144 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       expect(await transcriptOf(id)).toEqual(lines);
       expect((await turnsOf(id)).map((turn) => turn.assistantText)).toEqual(["yes", "earlier"]);
     });
+
+    test("a restart saves at the end but still finds a fork in the earlier file", async () => {
+      const id = newChat();
+      const root = { ...user("root", 0), parentUuid: null };
+      const left = { ...answer("left", 1), uuid: nextId("left"), parentUuid: root.uuid };
+      const right = { ...answer("right", 90), uuid: nextId("right"), parentUuid: root.uuid };
+      const previous = [root, left, { type: "last-prompt", leafUuid: left.uuid }, ...talk(40)];
+      const next = [right, { type: "last-prompt", leafUuid: right.uuid }];
+      await ingest(id, previous);
+      files.linesRead = 0;
+
+      await ingest(id, next, new ChatTails());
+
+      expect(files.linesRead).toBe(previous.length + next.length);
+      expect(await appendWaitingLines(db, id)).toBe(1);
+      const saved = await storedOf(id);
+      expect(saved.leaves?.sort()).toEqual([left.uuid, right.uuid].sort());
+      expect(saved).toEqual(await storedInOnePass([...previous, ...next]));
+    });
+
+    test("a delivered queue earlier in the chat does not require a full rewrite", async () => {
+      const id = newChat();
+      const prompt = "check mt#60 and #7";
+      const queued = {
+        ...attachment(1),
+        attachment: { type: "queued_command", origin: { kind: "human" }, prompt },
+      };
+      const previous = [user("start", 0), queued, user(prompt, 2), ...talk(20)];
+      const next = answer("done", 55);
+      await ingest(id, previous);
+
+      await ingest(id, [next], new ChatTails());
+
+      expect(await appendWaitingLines(db, id)).toBe(1);
+      expect(await storedOf(id)).toEqual(await storedInOnePass([...previous, next]));
+    });
+
+    test("a changed captured ending forces a full pass despite matching turn text", async () => {
+      const id = newChat();
+      const lines = [...talk(20), attachment(50)];
+      await ingest(id, lines);
+      files.lines.set(id, [...lines.slice(0, -1), attachment(50)]);
+      const more = user("more", 51);
+      await ingest(id, [more], new ChatTails());
+      expect((await transcriptOf(id)).at(-1)).toEqual(more);
+    });
+
+    test("restarting after every line agrees with one pass including queued references", async () => {
+      const random = randomNumbers(6075);
+      const id = newChat();
+      const previous = talk(20);
+      const next = [
+        ...randomChat(20, random),
+        {
+          ...attachment(70),
+          attachment: { type: "queued_command", origin: { kind: "human" }, prompt: "mt#60 PR #41" },
+        },
+        answer("mt#80 PR #15", 75, call("Read")),
+      ];
+      await ingest(id, previous);
+      for (const line of next) await ingest(id, [line], new ChatTails());
+      await appendWaitingLines(db, id);
+      expect(await storedOf(id)).toEqual(await storedInOnePass([...previous, ...next]));
+    });
+
+    test("the startup sweep captures other chats before appending large transcripts", async () => {
+      const [first, second] = [newChat(), newChat()];
+      const history = talk(20);
+      await ingest(first, history);
+      await ingest(second, history);
+      const added = user("more", 100);
+      let beforeSecond: RawTurnLine[] = [];
+      class Restart extends ChatFiles {
+        override async *discoverSessions() {
+          yield this.discovered(first);
+          beforeSecond = await transcriptOf(first);
+          yield this.discovered(second);
+        }
+      }
+      const source = new Restart();
+      const expected = [...history, added];
+      source.lines.set(first, expected);
+      source.lines.set(second, expected);
+      const service = new AgentTranscriptIngestService(
+        db,
+        source,
+        undefined,
+        undefined,
+        undefined,
+        new ChatTails()
+      );
+
+      const outcome = await service.ingestAll();
+
+      expect(outcome).toMatchObject({ totalIngested: 2, sessionsProcessed: 2, sessionsErrored: 0 });
+      expect(beforeSecond).toHaveLength(history.length);
+      expect(await transcriptOf(first)).toEqual(expected);
+      expect(await transcriptOf(second)).toEqual(expected);
+    });
+
+    test.each(["interrupted", "overlapping"])(
+      "a pending startup append survives an %s sweep",
+      async (mode) => {
+        const id = newChat();
+        const previous = talk(20);
+        const next = user("read mt#42 and PR #31", 100);
+        await ingest(id, previous);
+        class Restart extends ChatFiles {
+          override async *discoverSessions() {
+            yield this.discovered(id);
+            if (mode === "interrupted") throw new Error("discovery stopped");
+            await appendWaitingLines(db, id);
+          }
+        }
+        const source = new Restart();
+        const expected = [...previous, next];
+        source.lines.set(id, expected);
+        const start = (input: ChatFiles) =>
+          new AgentTranscriptIngestService(
+            db,
+            input,
+            undefined,
+            undefined,
+            undefined,
+            new ChatTails()
+          ).ingestAll();
+
+        if (mode === "interrupted") {
+          await expect(start(source)).rejects.toThrow("discovery stopped");
+          expect(await transcriptOf(id)).toEqual(previous);
+          await start(new ChatFiles());
+        } else {
+          expect((await start(source)).sessionsErrored).toBe(0);
+        }
+
+        expect(await storedOf(id)).toEqual(await storedInOnePass(expected));
+      }
+    );
 
     test("random chats in random batches are stored as in one pass", async () => {
       const random = randomNumbers(5_974);

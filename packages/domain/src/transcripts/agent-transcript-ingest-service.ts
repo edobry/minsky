@@ -10,9 +10,9 @@
  *
  * With the end of a chat in memory (`ChatTails`), an ingest writes only the lines, the
  * last turns, and their spawns and tool calls; `stored-transcript.ts` appends the lines
- * to the stored transcript later. Without it, the ingest appends them at once and goes
- * through all turns of the chat. That happens for the first new lines of a chat in each
- * process, and whenever the database does not hold what the end in memory says.
+ * to the stored transcript later. After a restart, the file scan checks the captured end
+ * against the database so the same writer can resume. If the ending is uncertain, ingest
+ * appends at once and goes through all turns of the chat.
  *
  * ## Credential scrubbing (mt#2763)
  *
@@ -88,7 +88,7 @@ import {
   referencesForAppend,
   timesWithoutAppend,
 } from "./stored-transcript";
-import type { ChatTails, FileReading, KeptChat } from "./chat-tails";
+import { CapturedSuffix, type ChatTails, type FileReading, type KeptChat } from "./chat-tails";
 import { FilePositionLostError, type FilePosition } from "./jsonl-lines";
 import { extractTailTurns } from "./turn-tail";
 import { belongsInTranscript } from "./queued-message";
@@ -523,6 +523,10 @@ export class AgentTranscriptIngestService {
     // are read — the only place the signal exists.
     const kept = this.tails?.take(agentSessionId, capturedOrdinalHighWater) ?? null;
     if (opts?.onlyNewLines && (!kept || hasError)) return NEEDS_WHOLE_CHAT;
+    const suffix =
+      this.tails && !kept && !hasError && capturedOrdinalHighWater >= 0
+        ? new CapturedSuffix(capturedOrdinalHighWater)
+        : null;
     const reading = kept?.reading;
     const divergenceScanner = reading ? reading.scanner : new WriterDivergenceScanner();
     const newAttachmentRows: AttachmentRow[] = [];
@@ -583,6 +587,7 @@ export class AgentTranscriptIngestService {
         // ordinal high-water makes this incremental over an append-only file;
         // the PK is the backstop against a concurrent writer.
         const isBehindCaptured = rawOrdinal > capturedOrdinalHighWater;
+        suffix?.observe(rawOrdinal, line, divergenceScanner.hasSeen(line.uuid));
         if (isBehindCaptured) {
           newCaptureRows.push({
             agentSessionId,
@@ -936,8 +941,11 @@ export class AgentTranscriptIngestService {
     // Whether the row says `UNFINISHED` now, so that it has to be taken back at the end.
     let hasNote = true;
     try {
-      if (tail) {
-        const stored = await this.storeAtTail(tail, batch);
+      const recovered =
+        !fileWasCut && suffix ? await suffix.restore(this.db, agentSessionId) : null;
+      const ending = tail ?? recovered;
+      if (ending) {
+        const stored = await this.storeAtTail(ending, batch);
         if (stored) ({ changedFromTurn, hasNote } = stored);
       }
       if (changedFromTurn === null && opts?.onlyNewLines) return NEEDS_WHOLE_CHAT;
@@ -1064,9 +1072,10 @@ export class AgentTranscriptIngestService {
     // try/catch is a last-resort backstop only, matching the
     // `writeCwdMatchLink` posture immediately above.
     try {
+      // On restart look again for children stored after their parent's last pass.
       const spawned = await this.spawnsExtractor.runForSession(
         agentSessionId,
-        changedFromTurn ?? 0
+        kept ? (changedFromTurn ?? 0) : 0
       );
       // Only the whole chat covers a turn that failed here.
       if (spawned.spawnsErrored > 0 || spawned.spawnLinksErrored > 0) {
@@ -1516,15 +1525,30 @@ export class AgentTranscriptIngestService {
       });
     }
 
+    // Rewriting one large JSONB transcript can take longer than capturing all of the
+    // other changes. Drain cold appends last, under the same error and abort handling.
+    const pending: DiscoveredSession[] = [];
+    async function* work(source: TranscriptSource) {
+      for await (const session of source.discoverSessions()) yield { session, appendOnly: false };
+      for (const session of pending) yield { session, appendOnly: true };
+    }
     // eslint-disable-next-line custom/no-db-call-in-loop -- a full sweep takes one chat at a time to bound memory
-    for await (const session of this.source.discoverSessions()) {
-      sessionsProcessed++;
+    for await (const { session, appendOnly } of work(this.source)) {
       try {
+        if (appendOnly) {
+          await appendWaitingLines(this.db, session.agentSessionId);
+          consecutiveInfraFailures = 0;
+          continue;
+        }
+        sessionsProcessed++;
         if (await this.isStoredCompletely(session, capturedEnds)) continue;
+        const cold = this.tails && !this.tails.has(session.agentSessionId);
         const result = await this.ingestSession(session);
         totalIngested += result.ingested;
-        // Nobody else appends the lines that this pass may have left waiting.
-        if (result.ingested > 0) await appendWaitingLines(this.db, session.agentSessionId);
+        if (result.ingested > 0) {
+          if (cold) pending.push(session);
+          else await appendWaitingLines(this.db, session.agentSessionId);
+        }
 
         // mt#4480: track connection-level failures separately from
         // session-level ones. Any outcome that is not an infrastructure
