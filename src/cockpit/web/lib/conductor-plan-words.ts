@@ -100,6 +100,8 @@ function verdictText(read: PaceRead, point: VerdictPoint | null, clock: Clock): 
         : "Stopped: the plan's stop line is reached.";
     case "paused-by-five-hour-window":
       return `Paused until ${moment(verdict.until, clock)}.`;
+    case "no-pace-target":
+      return read.plan.state === "active" ? read.plan.name : "Can't tell.";
     case "no-plan":
       return "No plan set.";
     case "unknown": {
@@ -136,6 +138,8 @@ function subText(read: PaceRead, point: VerdictPoint | null, clock: Clock): stri
       const used = share?.known ? `: ${share.text}` : "";
       return `The 5-hour window is full; work goes on when it renews. The week's plan stays as it is${used}.`;
     }
+    case "no-pace-target":
+      return `Claude's shared week is ${pct(verdict.usedPercent)} used. The plan sets no pace target for it.`;
     case "no-plan": {
       let last = "No plan has been recorded.";
       if (read.plan.state === "ended") last = `The last plan, ${read.plan.name}, has ended.`;

@@ -9,6 +9,7 @@
  * a failed request or a missing route is the "can't tell" state with its reason; nothing here
  * throws.
  */
+import { LAST_READING_MAX_AGE_MS } from "@minsky/shared/constants";
 import type { z } from "zod";
 import {
   LEVEL_IDS,
@@ -183,6 +184,43 @@ function levelsOf(value: unknown, unread: ReadPart[]): LevelBlock[] {
   return levels;
 }
 
+/** Validate the evidence that lets the domain distinguish assignment from unavailable pace. */
+function supportsAssignment(read: PaceRead, usedPercent: number): boolean {
+  const { assembledAt, plan, roster, course, today, levels, unread } = read;
+  if (
+    assembledAt === null ||
+    unread?.some((part) => part === "course" || part === "today" || part === "levels") ||
+    plan.state !== "active" ||
+    plan.chosenAt > assembledAt ||
+    (plan.validUntil.known && plan.validUntil.value <= assembledAt) ||
+    roster.state !== "stated" ||
+    !(roster.working.length || roster.resting.length) ||
+    plan.targets.some((target) => target.level === "shared-week") ||
+    plan.dailySharePoints.known ||
+    plan.pacePerHourNow?.known ||
+    course.state !== "none" ||
+    today.state === "known" ||
+    (plan.stopLinePercent.known && usedPercent >= plan.stopLinePercent.value)
+  ) {
+    return false;
+  }
+  const shared = levels.filter((level) => level.level === "shared-week");
+  const windows = levels.filter((level) => level.level === "five-hour");
+  const week = shared[0];
+  const window = windows[0];
+  if (!week || !window || shared.length !== 1 || windows.length !== 1) return false;
+  return (
+    week.state === "read" &&
+    week.usedPercent === usedPercent &&
+    week.ageMs === assembledAt - week.readAt &&
+    week.ageMs >= 0 &&
+    week.ageMs <= LAST_READING_MAX_AGE_MS &&
+    week.renewsAt > assembledAt &&
+    (window.state === "unknown" ||
+      (window.usedPercent >= 0 && window.usedPercent < 100 && window.renewsAt > assembledAt))
+  );
+}
+
 /** Each part of a pace read, checked on its own. Null when no part checks. */
 function partsOf(body: Record<string, unknown>): PaceRead | null {
   const unread: ReadPart[] = [];
@@ -222,6 +260,11 @@ function partsOf(body: Record<string, unknown>): PaceRead | null {
     events: items("events", itemSchemas.events),
     unread,
   };
+  const { verdict } = read;
+  if (verdict.value === "no-pace-target" && !supportsAssignment(read, verdict.usedPercent)) {
+    unread.push("verdict");
+    return { ...read, verdict: { value: "unknown", reason: UNREAD } };
+  }
   return unread.length < READ_PARTS.length ? read : null;
 }
 
