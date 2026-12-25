@@ -289,6 +289,24 @@ export interface ToolCallProjector {
   runForSession(agentSessionId: string, fromTurn?: number): Promise<ToolCallProjectionRunResult>;
 }
 
+/** Hold the same lock as a standalone rebuild from the first turn read
+ * through the last projection write. Use the transaction's connection so a
+ * single-connection pool can make progress. File ingestion has already
+ * committed its turns and can retry a failed projection independently. */
+function fileProjector(db: PostgresJsDatabase): ToolCallProjector {
+  return {
+    runForSession: (id, fromTurn) =>
+      db.transaction(async (tx) => {
+        await lockChat(tx, id);
+        const result = await new ToolCallProjectionPipeline(tx).runForSession(id, fromTurn);
+        if (result.turnsErrored || result.orphanDeleteFailed) {
+          throw new Error("some tool calls could not be stored", { cause: result.firstError });
+        }
+        return result;
+      }),
+  };
+}
+
 /**
  * Resolve a project uuid for a transcript from its recovered `cwd`, using the
  * same slug resolver the CLI/stdio MCP supplier uses for tasks/sessions/memories/
@@ -406,7 +424,7 @@ export class AgentTranscriptIngestService {
      * `ToolCallProjectionPipeline` bound to `db`. Override only from tests —
      * mirrors `spawnsExtractor` immediately above.
      */
-    private readonly toolCallProjector: ToolCallProjector = new ToolCallProjectionPipeline(db),
+    private readonly toolCallProjector: ToolCallProjector = fileProjector(db),
     /**
      * Injectable warn sink (mt#3628), defaulting to the real shared logger's
      * `warn`. Exists so tests can observe an emission (the missing-genuine-model,
@@ -1125,9 +1143,8 @@ export class AgentTranscriptIngestService {
     // (never the idempotent-no-op early return at step 2), matching step 4d's
     // incremental-by-construction rationale. Idempotent (upserts on
     // (agent_session_id, turn_index, ordinal)) and already defensive
-    // internally — `runForSession` catches its own query/insert failures, logs,
-    // and returns a zeroed result rather than throwing — so this try/catch is a
-    // last-resort backstop only, matching the step 4d posture immediately above.
+    // internally. The default projector rejects its own transaction on failure.
+    // Keep either a thrown error or a reported failure for the next ingest.
     try {
       const projected = await this.toolCallProjector.runForSession(
         agentSessionId,

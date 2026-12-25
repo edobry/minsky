@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { appendFile, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 
@@ -550,6 +550,43 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       expect(await calls()).toEqual(shifted);
       expect((await sweep(id)).transcriptsErrored).toBe(0);
       expect(await calls()).toEqual([]);
+    });
+
+    test("an in-flight ingest cannot restore an old argument after a rebuild", async () => {
+      const id = newChat();
+      files.lines.set(id, [user("one", 0), answer("work", 1, call(read, one))]);
+      const insert = Promise.withResolvers<void>();
+      const observed = drizzle(client, {
+        logger: {
+          logQuery(query) {
+            if (/^insert into "agent_tool_call_projection"/i.test(query)) insert.resolve();
+          },
+        },
+      });
+      const writer = new AgentTranscriptIngestService(observed, files);
+      let ingesting: Promise<unknown> | undefined;
+      let rebuilding: Promise<unknown> | undefined;
+      const held = await db.transaction(async (blocker) => {
+        // Allow reads but pause the actual projection INSERT after derivation.
+        await blocker.execute(sql`LOCK TABLE agent_tool_call_projection IN SHARE MODE`);
+        ingesting = writer.ingestSession(files.discovered(id)).then(({ error }) => {
+          if (error) throw error;
+        });
+        await Promise.race([insert.promise, ingesting]);
+        const [lock] = await blocker.execute(sql`SELECT EXISTS (
+          SELECT 1 FROM pg_locks WHERE locktype='advisory' AND granted AND objid=hashtext(${id})::oid
+        ) AS held`);
+        await db
+          .update(agentTranscriptsTable)
+          .set({ transcript: [user("one", 0), answer("work", 1, call(read, two))] })
+          .where(eq(agentTranscriptsTable.agentSessionId, id));
+        rebuilding = writeStoredTurns(db, id);
+        return lock?.["held"];
+      });
+      await Promise.all([ingesting, rebuilding]);
+      expect(held).toBe(true);
+      expect((await storedOf(id)).calls[0]?.[3]).toBe(computeArgFingerprint(two));
+      expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
     });
 
     test("ordinary whole and tail ingestion each read the stored projection once", async () => {
