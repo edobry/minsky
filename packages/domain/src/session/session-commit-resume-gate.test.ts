@@ -9,10 +9,10 @@
  */
 import { describe, test, expect, afterAll, beforeAll } from "bun:test";
 /* eslint-disable custom/no-real-fs-in-tests -- real git repositories are the thing under test */
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "fs/promises";
+import { chmod, cp, mkdir, mkdtemp, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
-import { join } from "path";
-import { execSync } from "child_process";
+import { basename, join } from "path";
+import { execFileSync, execSync } from "child_process";
 import { sessionCommit } from "./session-commands";
 import { MassDeletionGuardError } from "./mass-deletion-gate";
 import { updateSessionImpl } from "./session-update-operations";
@@ -34,6 +34,7 @@ const COMMIT_SUBJECT = "chore: finish the merge";
 const OVERRIDE_REASON = "made-up files, removed on purpose";
 const PUSH_MAIN = "push origin main";
 const REMOVE_ALL = "rm -q made-up-*.txt";
+const STATUS_PORCELAIN = "status --porcelain";
 const MERGE_MAIN = "merge --no-ff --no-commit origin/main";
 
 const tmpDirs: string[] = [];
@@ -98,21 +99,49 @@ function removeMadeUpFiles(repo: string, from: number, to: number, subject: stri
   git(repo, `commit -m "${subject}"`);
 }
 
-/** `BRANCH`, never pushed, cut from a pushed `main` that holds `fileCount` made-up files. */
-async function makeBranchFromMain(fileCount: number): Promise<string> {
+/** Register the parent before any Git operations so failed setup also gets cleaned up. */
+async function fixtureRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "minsky-resume-gate-"));
+  tmpDirs.push(root);
+  return root;
+}
+
+async function prepareBranchFromMain(fileCount: number) {
+  const root = await fixtureRoot();
   const repo = await makeTmpCleanGitRepo({
-    prefix: "minsky-resume-gate-",
+    // makeTmpCleanGitRepo resolves the prefix below tmpdir().
+    prefix: join(basename(root), "checkout-"),
     branch: "main",
     disableGpgSign: true,
   });
-  const bare = await mkdtemp(join(tmpdir(), "minsky-resume-gate-bare-"));
-  tmpDirs.push(repo, bare);
+  const bare = join(root, "origin.git");
+  await mkdir(bare);
   git(bare, "init --bare");
-  git(repo, `remote add origin "${bare}"`);
+  execFileSync("git", ["remote", "add", "origin", bare], { cwd: repo });
   await addMadeUpFiles(repo, fileCount);
   git(repo, PUSH_MAIN);
   git(repo, `checkout -b ${BRANCH}`);
+  return { repo, bare };
+}
+
+// Build the identical large history once. Only copies ever reach a test.
+let initialBranch: ReturnType<typeof prepareBranchFromMain> | undefined;
+
+async function copyInitialBranch(): Promise<string> {
+  const seed = await (initialBranch ??= prepareBranchFromMain(FILE_COUNT));
+  const root = await fixtureRoot();
+  const repo = join(root, "checkout");
+  const bare = join(root, "origin.git");
+  await cp(seed.repo, repo, { recursive: true });
+  await cp(seed.bare, bare, { recursive: true });
+  execFileSync("git", ["remote", "set-url", "origin", bare], { cwd: repo });
   return repo;
+}
+
+/** `BRANCH`, never pushed, cut from a pushed `main` that holds `fileCount` made-up files. */
+async function makeBranchFromMain(fileCount: number): Promise<string> {
+  if (fileCount === FILE_COUNT) return copyInitialBranch();
+  return (await prepareBranchFromMain(fileCount)).repo;
 }
 
 /** Main removes the made-up files `from` to `to` and pushes that; the branch stays as it is. */
@@ -178,6 +207,33 @@ async function errorOf(call: Promise<unknown>): Promise<unknown> {
 const remoteHead = (repo: string) =>
   git(repo, `ls-remote origin refs/heads/${BRANCH}`).slice(0, 40);
 const localHead = (repo: string) => git(repo, "rev-parse HEAD");
+
+describe("copies of the initial Git history", () => {
+  test("a local commit and push leave other checkouts and their origins unchanged", async () => {
+    const first = await copyInitialBranch();
+    const second = await copyInitialBranch();
+    const initial = localHead(first);
+    const assertFresh = (repo: string) => {
+      expect(localHead(repo)).toBe(initial);
+      expect(git(repo, "rev-parse origin/main")).toBe(initial);
+      expect(git(repo, "ls-remote origin refs/heads/main").split("\t")[0]).toBe(initial);
+      expect(git(repo, "branch --show-current")).toBe(BRANCH);
+      expect(git(repo, STATUS_PORCELAIN)).toBe("");
+      expect(git(repo, "show HEAD:made-up-0.txt")).toBe("0");
+      expect(remoteHead(repo)).toBe("");
+    };
+    assertFresh(first);
+    assertFresh(second);
+
+    await commitOwnWork(first);
+    git(first, `push origin ${BRANCH}`);
+
+    expect(localHead(first)).not.toBe(initial);
+    expect(remoteHead(first)).toBe(localHead(first));
+    assertFresh(second);
+    assertFresh(await copyInitialBranch());
+  });
+});
 
 /** A workspace update as `session_update` runs it, with its real merge and its real push. */
 async function update(repo: string): Promise<unknown> {
@@ -379,7 +435,7 @@ describe("sessionCommit retry on a clean tree: the mass-deletion gate", () => {
     const first = await errorOf(commit(repo, { all: true }));
     expect(first).toBeInstanceOf(MassDeletionGuardError);
     expect(remoteHead(repo)).toBe(pushedBefore);
-    expect(git(repo, "status --porcelain")).toBe("");
+    expect(git(repo, STATUS_PORCELAIN)).toBe("");
 
     const second = await errorOf(commit(repo, { all: true }));
 
@@ -423,7 +479,7 @@ describe("sessionCommit retry on a clean tree: the mass-deletion gate", () => {
     });
     expect(result.message).toContain("git stash pop stash@{0}");
     expect(git(repo, "stash list")).toContain("minsky session update");
-    expect(git(repo, "status --porcelain")).toBe("");
+    expect(git(repo, STATUS_PORCELAIN)).toBe("");
   });
 
   test("a second call with nothing left to push names the parked stash too", async () => {
