@@ -269,6 +269,19 @@ export class Deploy {
       world.say(changes.length ? "Nothing was changed. Add --execute." : "Nothing to change.");
       return true;
     }
+    // An unfinished image has not proved itself. If someone restored another image
+    // instead, its ReplicaSet now has a new revision and the old note is stale.
+    const pending = unfinished?.image === running ? unfinished : undefined;
+    if (!changes.length && !pending) {
+      const answer = await this.answers(`deployment/${service}`);
+      world.say(answer ? `It runs already.` : `It is in use, but does not answer.`);
+      return Boolean(answer);
+    }
+    const before = pending ? pending.before : running;
+    const revision = pending ? pending.revision : live.metadata.annotations?.[REVISION];
+    // Revision zero asks kubectl to choose a previous version, possibly an untested one.
+    if (!revision || !/^[1-9]\d*$/.test(revision) || !Number.isSafeInteger(Number(revision)))
+      throw new Error(`Cannot determine a safe rollback revision for ${service}`);
     const began = world.now();
     const seconds = (from: number) => Math.round((world.now() - from) / SECOND);
     if (changes.length > 0) {
@@ -278,16 +291,9 @@ export class Deploy {
         return false;
       }
       world.say(`The trial start worked after ${seconds(began)} s. Swapping now.`);
-      // An unfinished version was never seen to work, so the way back leads past it.
-      const revision = live.metadata.annotations?.[REVISION] ?? "0";
-      world.remember({ before: running, revision, ...unfinished, image });
+      world.remember({ before, revision, image });
       await this.run(this.kubectl("replace", "-f", "-"), text);
-    } else if (unfinished?.image !== image) {
-      const answer = await this.answers(`deployment/${service}`);
-      world.say(answer ? `It runs already.` : `It is in use, but does not answer.`);
-      return Boolean(answer);
     }
-    const swap = world.unfinished();
     const swapped = world.now();
     const grace = live.spec.template.spec.terminationGracePeriodSeconds ?? 30;
     const answer = await this.arrives(grace);
@@ -297,14 +303,14 @@ export class Deploy {
         `${service} runs ${image} (commit ${answer.commit ?? "unknown"}) after ` +
           `${seconds(began)} s, ${seconds(swapped)} s of them for the swap.`
       );
-      await this.removeOldImages([swap?.before ?? running, image]).catch((error: Error) =>
+      await this.removeOldImages([before, image]).catch((error: Error) =>
         world.say(`Older images could not be removed: ${error.message}`)
       );
       return true;
     }
     await this.sayLastLines(`deployment/${service}`);
-    world.say(`${image} does not answer. Going back to ${swap?.before}.`);
-    const back = ["rollout", "undo", `deployment/${service}`, `--to-revision=${swap?.revision}`];
+    world.say(`${image} does not answer. Going back to ${before}.`);
+    const back = ["rollout", "undo", `deployment/${service}`, `--to-revision=${revision}`];
     await this.run(this.kubectl(...back));
     world.remember(undefined);
     const stop = manifest.spec.template.spec.terminationGracePeriodSeconds ?? 30;

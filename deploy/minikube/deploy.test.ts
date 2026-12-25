@@ -12,7 +12,7 @@ const [OLDER, OLD, NEW] = [0, 1, 2].map(image);
 const imageOf = (spec: PodSpec) => spec.containers[0].image;
 
 /** A cluster that runs one Reviewer, as far as the deploy command can see it. */
-function cluster(options: { replicas?: number } = {}) {
+function cluster(options: { replicas?: number; revision?: string } = {}) {
   const s = {
     time: 0,
     live: renderService("reviewer", OLD),
@@ -41,14 +41,20 @@ function cluster(options: { replicas?: number } = {}) {
     commands: [] as string[],
   };
   s.live.spec.replicas = options.replicas ?? 1;
-  /** Every version that was in use. Its place is the revision, as Kubernetes counts it. */
-  const revisions: Deployment[] = [s.live];
+  const revisions = new Map([[s.generation, s.live]]);
   const swap = (next: Deployment) => {
-    revisions.push(next);
+    revisions.set(s.generation + 1, next);
     s.live = next;
     s.generation++;
     s.oldGone = Math.max(s.time + 1000, s.reviewEnds);
     s.swaps.push(imageOf(next.spec.template.spec));
+  };
+  // Kubernetes assigns a fresh revision to the ReplicaSet it restores.
+  const undo = (revision: number) => {
+    const previous = revisions.get(revision);
+    if (!previous) throw new Error(`Unknown revision ${revision}`);
+    revisions.delete(revision);
+    swap(previous);
   };
   const runs = () => s.time >= s.oldGone;
   const isNewVersion = () => imageOf(s.live.spec.template.spec) === NEW;
@@ -78,7 +84,9 @@ function cluster(options: { replicas?: number } = {}) {
           ...s.live,
           metadata: {
             ...{ name: "reviewer", generation: s.generation },
-            annotations: { "deployment.kubernetes.io/revision": String(revisions.length) },
+            annotations: {
+              "deployment.kubernetes.io/revision": options.revision ?? String(s.generation),
+            },
           },
           status: {
             observedGeneration: s.generation,
@@ -105,7 +113,7 @@ function cluster(options: { replicas?: number } = {}) {
       }
       if (verb === "replace" && line.includes("--dry-run")) return ok(input);
       if (verb === "replace") swap(JSON.parse(input));
-      if (verb === "rollout") swap(revisions[Number(argv.at(-1)?.split("=")[1]) - 1]);
+      if (verb === "rollout") undo(Number(argv.at(-1)?.split("=")[1]));
       if (verb === "create") s.trialStarted = true;
       if (verb === "exec") {
         const up = kind === "reviewer-trial" ? !s.crashesInTrial : works();
@@ -123,7 +131,7 @@ function cluster(options: { replicas?: number } = {}) {
     new Deploy(world, { home: "/lab", profile: "lab", service: "reviewer", image: to }).once(
       execute
     );
-  return Object.assign(s, { deploy });
+  return Object.assign(s, { deploy, undo, swap });
 }
 
 test("an image that starts is swapped in, and the images before the last one are removed", async () => {
@@ -195,13 +203,60 @@ test("a version in use that does not answer is reported, and nothing is swapped"
   expect(lab.said.at(-1)).toBe("It is in use, but does not answer.");
 });
 
-test("a second version after an unfinished one goes back to the last that worked", async () => {
+async function interruptedSwap(to: string) {
   const lab = cluster();
   lab.cutOffAt = "exec deployment/reviewer";
-  await expect(lab.deploy(true, OLDER)).rejects.toThrow("cut off");
-  Object.assign(lab, { cutOffAt: "", crashesLater: true });
+  await expect(lab.deploy(true, to)).rejects.toThrow("cut off");
+  lab.cutOffAt = "";
+  return lab;
+}
+
+test("a second version after an unfinished one goes back to the last that worked", async () => {
+  const lab = await interruptedSwap(OLDER);
+  lab.crashesLater = true;
   expect(await lab.deploy()).toBe(false);
   expect(lab.swaps).toEqual([OLDER, NEW, OLD]);
+});
+
+test("after a manual undo the next failure restores the renumbered revision", async () => {
+  const lab = await interruptedSwap(OLDER);
+  lab.undo(1);
+  lab.time = lab.oldGone;
+  lab.crashesLater = true;
+
+  expect(await lab.deploy()).toBe(false);
+  expect(lab.commands.find((line) => line.includes("rollout undo"))).toEndWith("--to-revision=3");
+  expect(imageOf(lab.live.spec.template.spec)).toBe(OLD);
+  expect(lab.note).toBeUndefined();
+});
+
+test("cleanup preserves the version installed independently after an interrupted swap", async () => {
+  const lab = await interruptedSwap(NEW);
+  lab.swap(renderService("reviewer", OLDER));
+  lab.time = lab.oldGone;
+
+  expect(await lab.deploy()).toBe(true);
+  expect(lab.images).toContain(OLDER);
+  expect(lab.images).not.toContain(OLD);
+  expect(lab.note).toBeUndefined();
+});
+
+test.each(["", "0", "invalid"])("refuses to swap with rollback revision %j", async (revision) => {
+  const lab = cluster({ revision });
+
+  await expect(lab.deploy()).rejects.toThrow("rollback revision");
+  expect(lab.swaps).toEqual([]);
+  expect(lab.note).toBeUndefined();
+});
+
+test("a retry refuses an unspecified rollback target from an old note", async () => {
+  const lab = await interruptedSwap(NEW);
+  lab.note = { image: NEW, before: OLD, revision: "0" };
+  lab.crashesLater = true;
+
+  await expect(lab.deploy()).rejects.toThrow("rollback revision");
+  expect(lab.commands.some((line) => line.includes("rollout undo"))).toBe(false);
+  expect(lab.note).toEqual({ image: NEW, before: OLD, revision: "0" });
 });
 
 test("a deploy still counts when old images cannot be removed", async () => {
@@ -220,10 +275,8 @@ test("a review of 30 minutes may finish, and that is not taken for a failure", a
 });
 
 test("a deploy that was cut off after the swap is finished by repeating it", async () => {
-  const lab = cluster();
-  lab.cutOffAt = "exec deployment/reviewer";
-  await expect(lab.deploy()).rejects.toThrow("cut off");
-  Object.assign(lab, { cutOffAt: "", crashesLater: true, trialStarted: false });
+  const lab = await interruptedSwap(NEW);
+  Object.assign(lab, { crashesLater: true, trialStarted: false });
   expect(await lab.deploy()).toBe(false);
   expect(lab.trialStarted).toBe(false);
   expect(lab.swaps).toEqual([NEW, OLD]);
