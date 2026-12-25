@@ -598,6 +598,34 @@ describe("database URL credentials", () => {
       }
     });
 
+    test(`${scheme} as a JSON key or later array element preserves the whole document`, () => {
+      const url = `${scheme}://db.example.invalid:5432`;
+      const other = dbUrl(scheme, "fakeBeforeAndAfter");
+      const masked = scrubText(other).text;
+      expect(masked.includes("fakeBeforeAndAfter")).toBe(false);
+      const documents = (neighbour: string) => [
+        { [url]: EXAMPLE_EMAIL },
+        { first: neighbour, [url]: EXAMPLE_EMAIL, last: neighbour },
+        [neighbour, url, EXAMPLE_EMAIL, neighbour],
+        [{ nested: true }, url, EXAMPLE_EMAIL],
+        { list: [neighbour, url, neighbour], email: EXAMPLE_EMAIL },
+      ];
+      const expected = documents(masked);
+      for (const [index, document] of documents(other).entries()) {
+        for (const newline of ["", " ", "\t", "\n", "\r\n"]) {
+          const render = (value: unknown) =>
+            JSON.stringify(value, null, newline ? 2 : 0).replaceAll("\n", newline);
+          let input = render(document);
+          let output = render(expected[index]);
+          for (let depth = 0; depth < 3; depth++) {
+            expect(scrubText(input).text === output).toBe(true);
+            input = JSON.stringify({ json: input });
+            output = JSON.stringify({ json: output });
+          }
+        }
+      }
+    });
+
     test(`${scheme} host query preserves the next JSON element`, () => {
       const input = JSON.stringify([`${dbUrl(scheme, "fakeQuerySecret")}?retry=1`, "next"]);
       const { text } = scrubText(input);

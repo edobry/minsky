@@ -97,8 +97,12 @@ const JSON_BOUNDARY = String.raw`["'][,}\]:]`;
 // can be separated by quotes and commas without belonging to any container.
 // The address can follow prose. Walk back over escaped quotes to the value's opener.
 // Only double quotes delimit JSON strings. An apostrophe can be literal userinfo.
-const JSON_OPEN = String.raw`(?<=(?:"\s*:|\[|\[[^\n]*?,)\s*(\\*)"(?:[^"\\]|\\.)*?)`;
-const JSON_CLOSE = String.raw`(?<!\\)\1"\s*[,}\]:]`;
+// Whitespace can itself be escaped when the document is a string in another one.
+// A comma can start another key or element in a container opened on an earlier line.
+const JSON_SPACE = String.raw`(?:\s|\\+[nrt])*`;
+const JSON_POSITION = String.raw`(?:"${JSON_SPACE}:|[\[{](?:[\s\S]*?,)?)`;
+const JSON_OPEN = String.raw`(?<=${JSON_POSITION}${JSON_SPACE}(\\*)"(?:[^"\\]|\\.)*?)`;
+const JSON_CLOSE = String.raw`(?<!\\)\1"${JSON_SPACE}[,}\]:]`;
 // Without an @ before the end of this string there is no inline password.
 // Counting hosts or parsing ports here would miss replica sets and IPv6.
 // Only search backwards for an opener at a possible closing quote.
