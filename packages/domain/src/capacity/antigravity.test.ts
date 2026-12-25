@@ -56,6 +56,18 @@ describe("Antigravity plan", () => {
     expect(JSON.stringify(row)).not.toContain(PRIVATE);
   });
 
+  test("ignores malformed unrelated entries but counts malformed duplicates", () => {
+    const mixed = [weekly, { remaining_fraction: 1 }, null, { id: 42 }, five];
+    const healthy = antigravityPlan(payload(mixed), true, NOW);
+    const duplicate = antigravityPlan(payload([...mixed, { id: five.id }]), true, NOW);
+
+    expect(healthy.groups).toEqual(antigravityPlan(payload(), true, NOW).groups);
+    expect(healthy.availability).toBe("headroom");
+    expect(duplicate.groups[0]).toMatchObject({ availability: "unknown", fiveHour: null });
+    expect(healthy.groups).toHaveLength(2);
+    expect(duplicate.groups.slice(1)).toEqual(healthy.groups.slice(1));
+  });
+
   test("a five-hour zero also rules out headroom, even without a known tier", () => {
     const row = antigravityPlan(payload([{ ...five, remaining_fraction: 0 }, weekly]), false, NOW);
 

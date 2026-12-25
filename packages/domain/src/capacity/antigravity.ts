@@ -11,11 +11,11 @@ const usage = z.object({
   status: z.literal("SUCCESS"),
   command: z.object({
     name: z.literal("usage"),
-    data: z.object({
-      groups: z.array(z.object({ buckets: z.array(z.object({ id: z.string() }).passthrough()) })),
-    }),
+    data: z.object({ groups: z.array(z.unknown()) }),
   }),
 });
+const group = z.object({ buckets: z.array(z.unknown()) });
+const identity = z.object({ id: z.string() });
 const quota = z.object({
   window: z.string(),
   remaining_fraction: z.number().min(0).max(1),
@@ -36,15 +36,15 @@ interface Group {
   readonly fiveHour: Limit | null;
 }
 
-type Bucket = z.infer<typeof usage>["command"]["data"]["groups"][number]["buckets"][number];
-
 function limit(
-  buckets: readonly Bucket[],
+  buckets: readonly unknown[],
   id: string,
   window: "weekly" | "5h",
   now: number
 ): Limit | null {
-  const matches = buckets.filter((b) => b.id === `${id}-${window}`);
+  // Count by identity before validating the value. A malformed duplicate is still ambiguous.
+  const expected = `${id}-${window}`;
+  const matches = buckets.filter((b) => identity.safeParse(b).data?.id === expected);
   if (matches.length !== 1) return null;
   const parsed = quota.safeParse(matches[0]);
   if (!parsed.success || parsed.data.window !== window) return null;
@@ -71,7 +71,9 @@ function readGroups(stdout: string | null, now: number): Group[] {
   }
   const parsed = usage.safeParse(input);
   if (!parsed.success) return [];
-  const buckets = parsed.data.command.data.groups.flatMap((g) => g.buckets);
+  const buckets = parsed.data.command.data.groups.flatMap(
+    (g) => group.safeParse(g).data?.buckets ?? []
+  );
   return GROUPS.map(({ id, models }) => {
     const weekly = limit(buckets, id, "weekly", now);
     const fiveHour = limit(buckets, id, "5h", now);
