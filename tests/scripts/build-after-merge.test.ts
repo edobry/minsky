@@ -142,6 +142,8 @@ test("only the local operator sees the build log and diagnostic fields", () => {
     availableWidgets: new Map(),
     repoRoot: root,
     refreshDb: async () => {},
+    degradedPolls: { count: 0 },
+    launchJobWatch: { current: () => ({ state: "not-checked", slowed: [], checkedAt: null }) },
   });
   const health = routes.get("/api/health");
   if (!health) throw new Error("missing health route");
@@ -159,8 +161,8 @@ test("only the local operator sees the build log and diagnostic fields", () => {
   const failed = {
     pid: 23,
     commit: "private-commit",
-    startedAt: "private-start",
-    finishedAt: "private-finish",
+    startedAt: BUILD.startedAt,
+    finishedAt: BUILD.startedAt,
     error: `private-diagnostic see ${log}`,
   };
   leave(failed);
@@ -173,8 +175,14 @@ test("only the local operator sees the build log and diagnostic fields", () => {
   writeFileSync(lastBuildPath(root), JSON.stringify({ ...failed, commit: null }));
   expect(readHealth()).toMatchObject({ status: "ok" });
   expect(JSON.stringify(body)).not.toMatch(/private|invented/);
-  leave({ ...BUILD, pid: 23, startedAt: "1970-01-01T00:00:00.000Z" });
+  leave({ ...BUILD, pid: 23, startedAt: new Date(Date.now() - 2 * BUILD_LIMIT_MS).toISOString() });
   expect(readHealth()).toMatchObject({ page: { buildProblem: "The last build was interrupted." } });
   leave({ ...BUILD, pid: 23, finishedAt: BUILD.startedAt });
   expect(readHealth()).toMatchObject({ page: { buildProblem: null } });
+});
+
+test("a malformed start time cannot let a live PID block a fresh build", () => {
+  leave({ pid: process.pid, commit: "invalid", startedAt: "private-start" });
+  expect(runLoop(() => null)).toEqual(["first"]);
+  expect(readLastBuild(root)?.commit).toBe("first");
 });

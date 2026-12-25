@@ -11,6 +11,19 @@ database of this machine; `freePort()` in the same file finds it a port. The lin
 `custom/require-isolated-service-start` checks this. A script that needs the real configuration
 disables the rule for that line and says why.
 
+## Recovering a stopped build
+
+If a build reports invalid publication state in `dist.new.json`, it has preserved the
+served files and recorded when it detected the damage. Builds already in progress also
+fail so older work cannot replace those files. Leave the record and lock in place.
+Start a fresh `bun run build` from the checkout root to publish both the bundle and
+Cockpit page, or `bun run cockpit:build` for a page-only build.
+
+For a background build after a merge, read `dist.new.last.json` locally for the
+commit, timing and failure reason, and `dist.new.log` for build output. For a manual
+build, check its terminal output. The public `/api/health` field `page.buildProblem`
+can indicate a failed or interrupted background build, but never includes its diagnostics.
+
 ## Operator tools (invoked directly, part of the normal dev/build/deploy flow)
 
 | Script                           | Description                                                                                                                                                                                                                                                                                                                                                                |

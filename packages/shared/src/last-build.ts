@@ -42,6 +42,7 @@ export function readLastBuild(repoRoot: string): LastBuild | null {
       build.pid <= 0 ||
       typeof build.commit !== "string" ||
       typeof build.startedAt !== "string" ||
+      !Number.isFinite(Date.parse(build.startedAt)) ||
       (build.finishedAt !== undefined && typeof build.finishedAt !== "string") ||
       (build.error !== undefined && typeof build.error !== "string")
     )

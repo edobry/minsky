@@ -141,6 +141,8 @@ interface PublicationDeps {
 // A damaged record loses the start times of ALL targets, including those this build
 // does not write. Keep the recovery time across subsequent single-target publications.
 const RECOVERED_AT = "$recoveredAt";
+export const PAGE_FOLDER = "src/cockpit/web/dist";
+const STATE_KEYS = new Set(["dist", PAGE_FOLDER, RECOVERED_AT]);
 
 function readStartTimes(path: string, deps: PublicationDeps): Record<string, number> {
   let raw: string;
@@ -157,6 +159,7 @@ function readStartTimes(path: string, deps: PublicationDeps): Record<string, num
       typeof times === "object" &&
       !Array.isArray(times) &&
       Object.keys(times).length > 0 &&
+      Object.keys(times).every((key) => STATE_KEYS.has(key)) &&
       Object.values(times).every(
         (time) => typeof time === "number" && Number.isSafeInteger(time) && time >= 0
       )
@@ -189,11 +192,16 @@ export function publishBuild(
     statePath,
     () => {
       const startTimes = readStartTimes(statePath, deps);
+      // Both callers treat a skip as success. Recovery needs a fresh build instead.
+      if ((startTimes[RECOVERED_AT] ?? -1) >= startedAt) {
+        throw new Error("Build predates publication state recovery, start a new build.");
+      }
       for (const { source, target } of parts) {
-        if (
-          (startTimes[target] ?? 0) > startedAt ||
-          (startTimes[RECOVERED_AT] ?? -1) >= startedAt
-        ) {
+        const folder = join(root, target);
+        // A reservation without an entry point is pending. A first web build can
+        // leave only hashed assets behind, which don't constitute a served page.
+        const entry = join(folder, target === PAGE_FOLDER ? "index.html" : "minsky.js");
+        if ((startTimes[target] ?? 0) > startedAt && statSync(entry, { throwIfNoEntry: false })) {
           skipped.push(target);
           continue;
         }
@@ -201,7 +209,7 @@ export function publishBuild(
         // finish an interrupted publication, but an older build cannot roll it back.
         startTimes[target] = startedAt;
         replaceBuildRecord(statePath, startTimes, deps.rename);
-        (deps.publish ?? publishFolder)(source, join(root, target));
+        (deps.publish ?? publishFolder)(source, folder);
       }
     },
     LOCK

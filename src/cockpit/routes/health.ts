@@ -45,7 +45,7 @@ import { getPgRetryCounters } from "@minsky/domain/persistence/postgres-retry";
 import { getSurvivedExceptions } from "../daemon-error-policy";
 import { getPrincipalChannelStatus } from "../principal-channel-launch";
 import { getSchemaReadiness } from "../schema-readiness";
-import { createLaunchJobWatch } from "../launch-job-priority";
+import { createLaunchJobWatch, type LaunchJobWatch } from "../launch-job-priority";
 import { nextConsecutiveDegraded } from "../degraded-run-length";
 import { findRepoRoot } from "../web-dist";
 import { publicBuildProblem } from "@minsky/shared/last-build";
@@ -64,6 +64,9 @@ export function getProcessStartedAtMs(): number {
  * but bounded so one wedged widget cannot pin browser connections forever.
  */
 const WIDGET_FETCH_TIMEOUT_MS = 30_000;
+
+// The tray tracks consecutive degraded DB polls across all mounts in this process.
+const processDegradedPolls = { count: 0 };
 
 // Lazy + memoized: this module loads during CLI command registration (e.g. on
 // `--help`), so a module-level spawn would run `git rev-parse` — and leak
@@ -178,6 +181,8 @@ export interface PageStatus {
 export interface HealthRoutesOptions {
   repoRoot?: string;
   refreshDb?: () => Promise<void>;
+  degradedPolls?: { count: number };
+  launchJobWatch?: LaunchJobWatch;
   /** The page's file, or null in dev mode. */
   indexHtml: string | null;
   /** __dirname of server.ts — used to resolve package.json for the version field. */
@@ -201,10 +206,8 @@ export function readPageStatus(
 export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOptions): void {
   const { serverDirname, availableWidgets, indexHtml } = opts;
 
-  // Count polls across requests to this server. The tray uses the count to distinguish
-  // a transient failure from a sustained outage, and a fresh server starts at zero.
-  let consecutiveDegradedCount = 0;
-  const launchJobWatch = createLaunchJobWatch();
+  const degradedPolls = opts.degradedPolls ?? processDegradedPolls;
+  const launchJobWatch = opts.launchJobWatch ?? createLaunchJobWatch();
 
   // Separate from the public health probe so tray polling never needs a subprocess.
   app.get("/api/host-sleep", async (_req, res) => {
@@ -259,7 +262,7 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
     const dbStatus = getDbStatus();
     // mt#4598: the rule itself lives in `degraded-run-length.ts` so it can be
     // replayed against a recorded failure sequence without driving this handler.
-    consecutiveDegradedCount = nextConsecutiveDegraded(consecutiveDegradedCount, dbStatus);
+    degradedPolls.count = nextConsecutiveDegraded(degradedPolls.count, dbStatus);
 
     res.json({
       status: "ok",
@@ -406,8 +409,8 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
         checkedAt: new Date().toISOString(),
       },
       // consecutiveDegraded: how many consecutive /api/health calls have seen
-      // db !== "ok". Resets to 0 on "ok". Read-only mirror of consecutiveDegradedCount.
-      consecutiveDegraded: consecutiveDegradedCount,
+      // db !== "ok". Resets to 0 on "ok". Read-only mirror of degradedPolls.count.
+      consecutiveDegraded: degradedPolls.count,
       // mt#3857: `activeSessions` carries the LIVE subset only, and the registry
       // total rides alongside as a scalar. This endpoint is the most-polled surface
       // in the system — every 5s by the tray supervisor, 3x/15s by the webview — so

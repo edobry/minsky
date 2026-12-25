@@ -180,6 +180,7 @@ test("a new build clears away what stopped ones left, and nothing of a running o
 
 const STATE = "dist.new.json";
 const DIST = "dist";
+const WEB = "src/cockpit/web/dist";
 
 test("a failed state rename leaves the previous record and page intact", () => {
   const parts = [{ source: built, target: DIST }];
@@ -209,12 +210,12 @@ test("an interrupted folder update fences only its own target", () => {
   };
   expect(() => publishBuild(root, 20, parts, { publish: stop })).toThrow("interrupted");
   writeBuild(1);
-  expect(publishBuild(root, 10, [...parts, { source: built, target: "web" }])).toEqual([DIST]);
+  expect(publishBuild(root, 10, [...parts, { source: built, target: WEB }])).toEqual([DIST]);
   expect(readAll(inUse).migrations).toBe(2);
-  expect(readAll(join(root, "web")).migrations).toBe(1);
+  expect(readAll(join(root, WEB)).migrations).toBe(1);
 });
 
-test.each(["{", "null", "[]", '{"dist":"bad"}', '{"dist":-1}'])(
+test.each(["{", "null", "[]", '{"dist":"bad"}', '{"dist":-1}', '{"dits":20}'])(
   "a damaged record (%s) prevents every in-flight build from replacing usable files",
   (damaged) => {
     const parts = [{ source: built, target: DIST }];
@@ -224,10 +225,41 @@ test.each(["{", "null", "[]", '{"dist":"bad"}', '{"dist":-1}'])(
     writeBuild(1);
 
     expect(() => publishBuild(root, 10, parts, { now: () => 30 })).toThrow("start a new build");
-    expect(publishBuild(root, 31, [{ source: built, target: "web" }])).toEqual([]);
-    expect(publishBuild(root, 30, parts)).toEqual([DIST]);
+    expect(publishBuild(root, 31, [{ source: built, target: WEB }])).toEqual([]);
+    // Recovery must fail both entrypoints, since ordinary skips are logged as success.
+    expect(() => publishBuild(root, 30, parts)).toThrow("start a new build");
     expect(readAll(inUse).page).toBe("page-2.js");
     expect(publishBuild(root, 31, parts)).toEqual([]);
     expect(readAll(inUse).page).toBe("page-1.js");
   }
 );
+
+test("an interrupted first reservation still allows a missing target to be populated", () => {
+  const parts = [{ source: built, target: DIST }];
+  writeBuild(2);
+  const stop = () => {
+    throw new Error("before copy");
+  };
+  expect(() => publishBuild(root, 20, parts, { publish: stop })).toThrow("before copy");
+  expect(existsSync(inUse)).toBe(false);
+  writeBuild(1);
+  expect(publishBuild(root, 10, parts)).toEqual([]);
+  expect(readAll(inUse).migrations).toBe(1);
+  writeBuild(2);
+  expect(publishBuild(root, 20, parts)).toEqual([]);
+  expect(readAll(inUse).migrations).toBe(2);
+});
+
+test("a first web copy stopped before the index leaves no usable page to skip", () => {
+  const parts = [{ source: join(built, "cockpit-web"), target: WEB }];
+  writeBuild(2);
+  const stop = () => {
+    write(join(root, WEB), "assets/page-2.js", "script 2");
+    throw new Error("before index");
+  };
+  expect(() => publishBuild(root, 20, parts, { publish: stop })).toThrow("before index");
+  writeBuild(1);
+  expect(publishBuild(root, 10, parts)).toEqual([]);
+  expect(read(root, WEB, "index.html")).toBe("page-1.js");
+  expect(read(root, WEB, "assets/page-1.js")).toBe("script 1");
+});
