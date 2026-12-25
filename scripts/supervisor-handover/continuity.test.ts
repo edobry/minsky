@@ -115,6 +115,22 @@ describe("idle work", () => {
     expect(check(absorbed, missing)[0]?.decision).toBe("review");
   });
 
+  test("finds a pending contact after an unnamed exhausted boundary", () => {
+    const start = check({ contacts: [WAKE] });
+    const progressed = check({ step: OTHER, progress: true }, start);
+    const boundary = { ordinary: OTHER, step: undefined, eligibility: "exhausted" };
+    const idle = check(boundary, progressed);
+    expect(idle[0]?.decision).toBe(QUIET);
+    const back = check({ ordinary: OTHER }, idle);
+    expect(back).toMatchObject([{ decision: "review", contacts: [WAKE], pending: [] }]);
+    expect(check({ ordinary: OTHER }, back)[0]?.decision).toBe("review");
+  });
+
+  test("never assigns unnamed legacy receipts to a new step", () => {
+    const [sent] = check({ contacts: [WAKE] });
+    expect(check(absorbed, [{ ...sent, step: undefined }])[0]?.decision).toBe(UNCERTAIN);
+  });
+
   test.each([{ progress: true }, { automations: [{ id: OTHER, effect: "progress" }] }])(
     "does not resolve a named contact with unidentified progress %j",
     (patch) => {

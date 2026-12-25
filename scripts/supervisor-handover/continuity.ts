@@ -114,7 +114,9 @@ function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean)
   const old = history[0];
   const pending = old?.pending ?? [];
   const steps = new Set(pending.map((entry) => entry.step));
-  const conflict = steps.size !== pending.length || (old?.step && steps.has(old.step));
+  const conflict =
+    steps.size !== pending.length ||
+    (old?.step ? steps.has(old.step) : Boolean(old?.contacts.length));
   const state = {
     area,
     holder,
@@ -127,7 +129,7 @@ function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean)
     progressed: old?.progressed ?? false,
     failed: old?.failed ?? false,
     pending,
-    contradictory: history.length > 1 || !!old?.contradictory || !!conflict,
+    contradictory: history.length > 1 || !!old?.contradictory || conflict,
     seenIdle: old?.seenIdle ?? false,
     newBoundary: false,
   };
@@ -158,7 +160,9 @@ function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean)
   }
 
   const sameBoundary = ordinary === old?.ordinary;
-  const sameStep = !step || !old?.step || step === old.step;
+  // A status-only observation can leave the current step unnamed. Selecting a
+  // named action from that state must still look up its outstanding receipts.
+  const sameStep = !step || step === old?.step;
   const retain = sameStep && (sameBoundary || !old?.progressed);
   if (!retain) {
     const saved = pending.find((entry) => entry.step === step);
