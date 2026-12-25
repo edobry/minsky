@@ -15,6 +15,7 @@ import { UnconfiguredPersistenceProvider } from "./unconfigured-provider";
 import { getPostgresMigrationsStatus } from "./migration-operations";
 import { logPostgresNotice } from "./postgres-notice-handler";
 import { createPostgresClientWithOptionalTls, type PostgresTlsDeps } from "./postgres-tls";
+import { directPostgresOptions } from "./postgres-socket";
 import { maskConnectionString } from "./connection-string";
 
 /**
@@ -44,7 +45,7 @@ export async function verifyPostgresConnectivity(
         prepare: false,
         onnotice: logPostgresNotice,
         max: 1,
-        connect_timeout: connectTimeoutSeconds,
+        ...directPostgresOptions(connectTimeoutSeconds),
       },
       options.tlsDeps
     );

@@ -108,6 +108,14 @@ has no escalation-context field to key it on — a nontrivial addition, not done
 the never-fork incident and nested-fork write-gate, the undeclared-nested-fork guard, the
 dispatch-model registry, and the reporting register.
 
+## Reusing a saved workspace prompt
+
+Before dispatching a prompt saved before checksums were added, regenerate it with
+`mcp__minsky__session_generate_prompt`. Put any changes in `instructions` and pass the returned
+`prompt` verbatim to the Agent tool. Even an extra space in the body changes the checksum.
+A legacy marker alone no longer passes the dispatch check. Saved transcripts still recognize
+both marker formats and need no rewriting.
+
 ## Scoped rules in generated prompts
 
 Claude Code's own file tools load a path-scoped rule only for a matching file in the folder the chat
