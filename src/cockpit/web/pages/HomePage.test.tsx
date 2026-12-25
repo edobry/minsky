@@ -415,13 +415,14 @@ describe("HomePage (triage radiator)", () => {
     expect(within(band).queryByText("Nothing stands still")).toBeNull();
   });
 
-  test("calm line names link to their card on /services; details links to /services (mt#5482)", async () => {
+  test("calm line links to Reviewer and the other service cards", async () => {
     stubHome();
     renderHome();
     await waitFor(() => expect(screen.getByTestId("substrate-calm-line")).toBeDefined());
     const href = (id: string) => screen.getByTestId(`calm-link-${id}`).getAttribute("href");
     expect(href("mcp-server-status")).toBe("/services#mcp-server-status");
-    expect(href("reviewer-bot-status")).toBe("/services#reviewer-bot-status");
+    // Reviewer now has a dedicated destination even when healthy.
+    expect(href("reviewer-bot-status")).toBe("/reviewer");
     expect(href("embeddings-health")).toBe("/services#embeddings-health");
     expect(href("ops-daemon-status")).toBe("/services#ops-daemon-status");
     expect(href("cockpit-daemon-status")).toBe("/services#cockpit-daemon-status");

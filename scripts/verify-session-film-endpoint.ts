@@ -163,6 +163,12 @@ async function verifyConversation(base: string, row: SessionRow): Promise<Verify
         reason: `event[${i}] missing expected SemanticEvent fields: ${JSON.stringify(event)}`,
       };
     }
+    if (typeof event.actor?.kind !== "string") {
+      return { kind: "fail", reason: `event[${i}].actor.kind must be a string` };
+    }
+    if (typeof event.adapterVersion !== "string") {
+      return { kind: "fail", reason: `event[${i}].adapterVersion must be a string` };
+    }
     if (
       !event.target ||
       typeof event.target.realm !== "string" ||

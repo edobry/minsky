@@ -20,26 +20,35 @@
  */
 export interface InFlightGate {
   /**
-   * Start `start()` under `key` UNLESS a previous call under the same key
-   * hasn't settled yet — in which case this call is a no-op (the tick is
-   * simply skipped, not queued; the next tick gets another chance).
+   * Skip a busy key and return undefined. Otherwise start immediately and return a promise
+   * that rejects with the original error if the fetch throws or rejects.
+   * Polling callers may safely ignore the promise.
    */
-  run(key: string, start: () => Promise<void>): void;
+  run(key: string, start: () => Promise<void>): Promise<void> | undefined;
   /** True while a `run()` call under `key` is outstanding. Test/inspection seam. */
   isInFlight(key: string): boolean;
 }
 
 export function createInFlightGate(): InFlightGate {
   const inFlight = new Set<string>();
+
+  async function runAndRelease(key: string, start: () => Promise<void>): Promise<void> {
+    inFlight.add(key);
+    try {
+      await start();
+    } finally {
+      inFlight.delete(key);
+    }
+  }
+
   return {
     run(key, start) {
       if (inFlight.has(key)) return;
-      inFlight.add(key);
-      start()
-        .catch(() => {})
-        .finally(() => {
-          inFlight.delete(key);
-        });
+      const result = runAndRelease(key, start);
+      // App.tsx ignores the result. Catch on a separate branch so an awaiting caller
+      // still receives the original rejection.
+      void result.catch(() => undefined);
+      return result;
     },
     isInFlight(key) {
       return inFlight.has(key);

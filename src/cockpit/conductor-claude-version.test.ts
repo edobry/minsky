@@ -1,8 +1,12 @@
 import { expect, test } from "bun:test";
 import { createCachedVersionReader } from "./conductor-claude-version";
 
+const CLAUDE_PATH = "/bin/claude";
+const ORIGINAL_VERSION = "2.1.353";
+const REPLACEMENT_VERSION = "2.2.0";
+
 function setup(initial: { path: string | null; stamp: string | null }) {
-  const state = { ...initial, reads: 0, version: "2.1.353" as string | null };
+  const state = { ...initial, reads: 0, version: ORIGINAL_VERSION as string | null };
   const read = createCachedVersionReader({
     locate: () => state.path,
     identify: () => state.stamp,
@@ -15,24 +19,24 @@ function setup(initial: { path: string | null; stamp: string | null }) {
 }
 
 test("runs the version command once while the executable is unchanged", async () => {
-  const { state, read } = setup({ path: "/bin/claude", stamp: "1:100" });
-  expect(await read()).toBe("2.1.353");
-  expect(await read()).toBe("2.1.353");
-  expect(await read()).toBe("2.1.353");
+  const { state, read } = setup({ path: CLAUDE_PATH, stamp: "1:100" });
+  expect(await read()).toBe(ORIGINAL_VERSION);
+  expect(await read()).toBe(ORIGINAL_VERSION);
+  expect(await read()).toBe(ORIGINAL_VERSION);
   expect(state.reads).toBe(1);
 });
 
 test("re-reads the version when the executable's identity changes", async () => {
-  const { state, read } = setup({ path: "/bin/claude", stamp: "1:100" });
+  const { state, read } = setup({ path: CLAUDE_PATH, stamp: "1:100" });
   await read();
   state.stamp = "2:100";
-  state.version = "2.2.0";
-  expect(await read()).toBe("2.2.0");
+  state.version = REPLACEMENT_VERSION;
+  expect(await read()).toBe(REPLACEMENT_VERSION);
   expect(state.reads).toBe(2);
 });
 
 test("re-reads when the executable moves to another path", async () => {
-  const { state, read } = setup({ path: "/bin/claude", stamp: "1:100" });
+  const { state, read } = setup({ path: CLAUDE_PATH, stamp: "1:100" });
   await read();
   state.path = "/opt/claude";
   await read();
@@ -40,8 +44,8 @@ test("re-reads when the executable moves to another path", async () => {
 });
 
 test("fails closed without identity evidence and never serves a remembered version", async () => {
-  const { state, read } = setup({ path: "/bin/claude", stamp: "1:100" });
-  expect(await read()).toBe("2.1.353");
+  const { state, read } = setup({ path: CLAUDE_PATH, stamp: "1:100" });
+  expect(await read()).toBe(ORIGINAL_VERSION);
   state.stamp = null;
   expect(await read()).toBeNull();
   state.path = null;
@@ -50,10 +54,44 @@ test("fails closed without identity evidence and never serves a remembered versi
 });
 
 test("does not remember a failed version read", async () => {
-  const { state, read } = setup({ path: "/bin/claude", stamp: "1:100" });
+  const { state, read } = setup({ path: CLAUDE_PATH, stamp: "1:100" });
   state.version = null;
   expect(await read()).toBeNull();
-  state.version = "2.1.353";
-  expect(await read()).toBe("2.1.353");
+  state.version = ORIGINAL_VERSION;
+  expect(await read()).toBe(ORIGINAL_VERSION);
   expect(state.reads).toBe(2);
+});
+
+test("a late version from a replaced executable cannot answer or evict the new version", async () => {
+  let stamp = "first";
+  let probes = 0;
+  const old = Promise.withResolvers<string>();
+  const read = createCachedVersionReader({
+    locate: () => CLAUDE_PATH,
+    identify: () => stamp,
+    readVersion: async () => (++probes === 1 ? old.promise : REPLACEMENT_VERSION),
+  });
+
+  const first = read();
+  stamp = "replacement";
+  expect(await read()).toBe(REPLACEMENT_VERSION);
+  old.resolve(ORIGINAL_VERSION);
+
+  await expect(first).rejects.toThrow("version-interrupted");
+  expect(await read()).toBe(REPLACEMENT_VERSION);
+  expect(probes).toBe(2);
+});
+
+test("rejects a version if the executable changed during the probe without a second caller", async () => {
+  let stamp = "first";
+  const read = createCachedVersionReader({
+    locate: () => CLAUDE_PATH,
+    identify: () => stamp,
+    readVersion: async () => ORIGINAL_VERSION,
+  });
+
+  const pending = read();
+  stamp = "replacement";
+
+  await expect(pending).rejects.toThrow("version-interrupted");
 });
