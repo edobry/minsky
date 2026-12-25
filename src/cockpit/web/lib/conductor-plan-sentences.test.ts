@@ -4,10 +4,13 @@
  */
 import { describe, expect, test } from "bun:test";
 import type { PaceRead } from "./conductor-plan";
+import { fixtureParts } from "./conductor-plan.fixtures";
+import { fixtures } from "./conductor-plan.states.fixtures";
 import { planView, type PlanView } from "./conductor-plan-words";
 import { rangeFixtures } from "./conductor-plan.ranges.fixtures";
 
 const UTC = "UTC";
+const NO_RESET_CONDITION = "if no reset is used";
 const viewOf = (read: PaceRead, now: number): PlanView =>
   planView({ state: "read", read }, { now, timeZone: UTC });
 
@@ -33,5 +36,118 @@ describe("the plan's time inside the forecast range", () => {
         : level
     );
     expect(viewOf({ ...read, levels }, now).sub).toStartWith(PLANNED);
+  });
+});
+
+describe("who works when the plan is unread", () => {
+  const { now, read } = fixtures.noplan;
+  const working = (reading: PaceRead) =>
+    viewOf(reading, now).rows.find(({ label }) => label === "Working")?.line.text;
+
+  test.each(["not-in-plan", "no-plan", "none-recorded"])(
+    "reports the unread plan with roster reason %s",
+    (reason) => {
+      const roster = { state: "none" as const, reason };
+      expect(working({ ...read, roster, plan: { state: "unread" } })).toBe(
+        "Unknown: this page does not know this part of the read."
+      );
+      expect(working({ ...read, roster })).toBe("No plan says who works.");
+    }
+  );
+
+  test("with an unread plan, does not present a stated roster as planned", () => {
+    const { roster } = fixtures.tonight.read;
+    expect(working({ ...read, roster, plan: { state: "unread" } })).toBe(
+      "Unknown: this page does not know this part of the read."
+    );
+  });
+});
+
+describe("unknown verdicts and levels", () => {
+  const { now, read } = fixtures.stale;
+
+  test("uses complete sentences for an old reading", () => {
+    expect(viewOf(read, now)).toMatchObject({
+      verdict: "Can't tell since 10:05 AM.",
+      sub: "No reading for 3 h 20 min: the last reading is too old. Everything below is from 10:05 AM.",
+    });
+  });
+
+  test("uses complete sentences when usage could not be read", () => {
+    const view = viewOf(
+      {
+        ...read,
+        levels: [],
+        verdict: { value: "unknown", code: "no-reading", reason: "readings-unknown" },
+      },
+      now
+    );
+    expect(view).toMatchObject({
+      verdict: "Can't tell.",
+      sub: "Usage could not be read: the stored readings can't be read.",
+    });
+  });
+
+  test("uses complete sentences when the plan has no expected level", () => {
+    const view = viewOf(
+      {
+        ...read,
+        verdict: { value: "unknown", code: "no-expected-level", reason: "plan-states-no-course" },
+      },
+      now
+    );
+    expect(view).toMatchObject({
+      verdict: "Can't tell.",
+      sub: "Usage can't be judged: the plan states no course. It was last read 10:05 AM.",
+    });
+  });
+
+  test("an unknown level has a reason and no renewal time", () => {
+    expect(viewOf(read, now).levels[2]?.text).toBe("unknown: the last reading is too old");
+  });
+});
+
+describe("the run-out condition while a reset is left", () => {
+  const { now, read } = fixtures.tonight;
+  const onShared = { ...read, endsFirst: fixtureParts.K("shared-week" as const) };
+  const fallback = {
+    ...onShared,
+    forecast: {
+      ...read.forecast,
+      measured: {
+        ...read.forecast.measured,
+        withReset: {
+          ...read.forecast.measured.withReset,
+          empty: { state: "unknown" as const, reason: "readings-too-old" },
+        },
+      },
+    },
+  };
+
+  test("qualifies the level lines and a verdict taken from Fable's own run-out", () => {
+    const view = viewOf(read, now);
+    expect(view.verdict).toContain(NO_RESET_CONDITION);
+    expect(view.levels[0]?.text).toContain(NO_RESET_CONDITION);
+    expect(view.levels[1]?.text).toContain(NO_RESET_CONDITION);
+    expect(view.levels[2]?.text).not.toContain(NO_RESET_CONDITION);
+  });
+
+  test("qualifies the shared fallback but leaves the with-reset verdict as written", () => {
+    expect(viewOf(fallback, now).verdict).toContain(NO_RESET_CONDITION);
+    expect(viewOf(onShared, now).verdict).not.toContain(NO_RESET_CONDITION);
+  });
+
+  test("omits the condition without a reset or without the forecast field", () => {
+    const withoutReset = viewOf(
+      { ...fallback, reset: { state: "none", reason: "no-reset-left" } },
+      now
+    );
+    expect(withoutReset.verdict).not.toContain(NO_RESET_CONDITION);
+    expect(withoutReset.levels[0]?.text).not.toContain(NO_RESET_CONDITION);
+
+    const levels = fallback.levels.map((level) => ({ ...level, emptyAtForecast: undefined }));
+    const olderRead = viewOf({ ...fallback, levels }, now);
+    expect(olderRead.verdict).not.toContain(NO_RESET_CONDITION);
+    expect(olderRead.levels[0]?.text).not.toContain(NO_RESET_CONDITION);
   });
 });

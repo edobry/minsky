@@ -9,11 +9,12 @@ import { checkPaceRead, type PaceRead } from "./conductor-plan";
 import { planView, type PlanView } from "./conductor-plan-words";
 import { edgeFixtures } from "./conductor-plan.edge.fixtures";
 import { rangeFixtures } from "./conductor-plan.ranges.fixtures";
+import { sentenceFixtures } from "./conductor-plan.sentences.fixtures";
 import { fixtures, unknownFieldsFixture } from "./conductor-plan.states.fixtures";
 
 const UTC = "UTC";
-const LOST = "is lost";
-const SHARED_UNUSED = "of the shared week not yet used";
+const USED_NOW = "Used now";
+const PLAN_PACE_UNKNOWN = "The plan's pace can't be given";
 const PLAN_PACE = "The plan's pace is";
 const USE_RESET = "Use the reset now.";
 const LINK_LABEL = "Where to do it";
@@ -29,10 +30,10 @@ const ASK = "00000000-0000-4000-8000-000000000103";
 const K = <T>(value: T) => ({ known: true as const, value });
 const U = (reason: string) => ({ known: false as const, reason });
 /** The one thing to do in that fixture, with the link given and the ask as the plan names it. */
-const pressReset = (askLink: unknown, ask = ASK) => ({
+const pressReset = (askLink: unknown, ask: unknown = K(ASK)) => ({
   state: "item",
   item: "press-reset",
-  ask: K(ask),
+  ask,
   askLink,
 });
 
@@ -64,9 +65,28 @@ describe("the plan's pace per hour", () => {
     expect(paceText(K(0.4))).toEndWith(`${PLAN_PACE} 0.4% of the week an hour.`);
   });
 
-  test("is left out when the read gives none", () => {
-    expect(paceText(U("plan-not-begun"))).not.toContain(PLAN_PACE);
-    expect(paceText(undefined)).not.toContain(PLAN_PACE);
+  test.each([
+    ["plan-not-begun", "the plan has not begun"],
+    ["plan-states-no-start-level", "the plan states no level to start from"],
+  ])("explains why pace is unknown for %s", (reason, words) => {
+    expect(paceText(U(reason))).toEndWith(`${PLAN_PACE_UNKNOWN}: ${words}.`);
+  });
+
+  test("explains missing plan pace when the measured levels are unreadable", () => {
+    const withoutLevels = { ...read, levels: [] };
+    const planWithGap = { ...plan, pacePerHourNow: U("plan-not-begun") };
+
+    const view = viewOf({ ...withoutLevels, plan: planWithGap }, now);
+
+    expect(row(view, PACE_ROW).text).toEndWith(`${PLAN_PACE_UNKNOWN}: the plan has not begun.`);
+    expect(row(viewOf(withoutLevels, now), PACE_ROW).text).not.toContain(PLAN_PACE);
+  });
+
+  test("omits the plan's pace when absent or inapplicable", () => {
+    for (const field of [undefined, U("not-in-plan")]) {
+      expect(paceText(field)).not.toContain(PLAN_PACE);
+      expect(paceText(field)).not.toContain(PLAN_PACE_UNKNOWN);
+    }
   });
 });
 
@@ -92,7 +112,7 @@ describe("the link of the one thing to do", () => {
   const ADDRESS = "https://cockpit.example.test/ask/00000000-0000-4000-8000-000000000199";
   /** The ask's page in this cockpit: a path, with no host in it. */
   const OWN = { href: `/ask/${ASK}`, label: LINK_LABEL };
-  const youOf = (askLink: unknown, ask?: string) =>
+  const youOf = (askLink: unknown, ask?: unknown) =>
     viewOf({ ...read, needsPrincipal: pressReset(askLink, ask) as PaceRead["needsPrincipal"] }, now)
       .you;
 
@@ -116,13 +136,26 @@ describe("the link of the one thing to do", () => {
     expect(youOf(undefined).link).toEqual(OWN);
   });
 
-  test("a short id is only a label: the page makes no address from it", () => {
-    expect(youOf(U("needs-the-ask-uuid"), SHORT_ID).link).toBeNull();
-    expect(youOf(undefined, SHORT_ID).link).toBeNull();
+  const OPEN_QUESTIONS = { href: "/asks", label: "Open questions" };
+
+  test("shows the short id and links to the open questions", () => {
+    expect(youOf(U("needs-the-ask-uuid"), K(SHORT_ID))).toMatchObject({
+      detail: SHORT_ID,
+      link: OPEN_QUESTIONS,
+    });
+    expect(youOf(undefined, K(SHORT_ID)).link).toEqual(OPEN_QUESTIONS);
   });
 
-  test("a value that is not an address is not made into a link", () => {
-    expect(youOf(K("javascript:void 0")).link).toBeNull();
+  test("uses the local ask link when the given address is invalid", () => {
+    expect(youOf(K("javascript:void 0")).link).toEqual(OWN);
+    expect(youOf(K("//")).link).toEqual(OWN);
+  });
+
+  test("says when the plan does not name a question and links the list", () => {
+    expect(youOf(undefined, U("no-ask"))).toMatchObject({
+      detail: "It is not named in the plan.",
+      link: OPEN_QUESTIONS,
+    });
   });
 });
 
@@ -130,55 +163,112 @@ describe("what using the reset now gives up", () => {
   const { now, read } = fixtures.tonight;
   const { reset } = read;
   if (reset.state === "none") throw new Error("the fixture has no reset");
-  /** The fixture's reset clears Fable's week. */
-  const detailOf = (lostIfUsedNow: unknown, clears: unknown = reset.clears) =>
-    row(
-      viewOf({ ...read, reset: { ...reset, clears, lostIfUsedNow } as PaceRead["reset"] }, now),
-      RESET_ROW
-    ).detail ?? "";
-  const WHOLE_WEEK = K("whole-week");
+  const FABLE_ONLY = K("fable" as const);
+  const WHOLE_WEEK = K("whole-week" as const);
+  const NONE = K(0);
+  const FABLE_LOSS = K(30);
+  const SHARED_LOSS = K(12);
+  const UNKNOWN = U(SHARE_UNKNOWN);
+  const INAPPLICABLE = U("no-reset-left");
+  const LOSS_UNKNOWN = "What a reset used now would lose is unknown";
+  const detailOf = (
+    lostIfUsedNow: typeof reset.lostIfUsedNow,
+    clears: typeof reset.clears = FABLE_ONLY,
+    state: typeof reset.state = reset.state
+  ) =>
+    row(viewOf({ ...read, reset: { ...reset, state, clears, lostIfUsedNow } }, now), RESET_ROW)
+      .detail ?? "";
 
-  test("is the read's own numbers, not the page's arithmetic from the levels", () => {
-    // From the fixture's levels the page used to work out 8 and 4.
-    const detail = detailOf({ fablePoints: K(30), sharedPoints: K(12) });
+  test("a Fable reset gives one loss and its equivalent, using the read's numbers", () => {
+    const detail = detailOf({ fablePoints: FABLE_LOSS, sharedPoints: SHARED_LOSS });
     expect(detail).toEndWith(
-      `Used now, the 30% of Fable's week not yet used ${LOST} (12% of the shared week).`
+      "Used now, the reset would lose 30% of Fable's week (equivalent to 12% of the shared week)."
     );
   });
 
-  test("with the shared points unknown only Fable's part is said", () => {
-    const detail = detailOf({ fablePoints: K(30), sharedPoints: U(SHARE_UNKNOWN) });
-    expect(detail).toEndWith(`Used now, the 30% of Fable's week not yet used ${LOST}.`);
+  test("a whole-week reset gives both losses, including when it is due now", () => {
+    const detail = detailOf(
+      { fablePoints: FABLE_LOSS, sharedPoints: SHARED_LOSS },
+      WHOLE_WEEK,
+      "now"
+    );
+    expect(detail).toEndWith(
+      "Used now, 12% of the shared week and 30% of Fable's week not yet used are lost."
+    );
   });
 
-  test("with nothing given up, or nothing known, the sentence is left out", () => {
-    const none = U("no-reset-left");
-    expect(detailOf({ fablePoints: K(0), sharedPoints: K(0) })).not.toContain(LOST);
-    expect(detailOf({ fablePoints: none, sharedPoints: none })).not.toContain(LOST);
-    expect(detailOf(undefined)).not.toContain(LOST);
+  test.each([FABLE_ONLY, WHOLE_WEEK])("omits zero and inapplicable losses for %j", (clears) => {
+    for (const points of [NONE, INAPPLICABLE]) {
+      const detail = detailOf({ fablePoints: points, sharedPoints: points }, clears);
+      expect(detail).not.toContain(USED_NOW);
+      expect(detail).not.toContain(LOSS_UNKNOWN);
+    }
+    expect(detailOf(undefined, clears)).not.toContain(USED_NOW);
   });
 
-  test("a whole-week reset: the shared week's own points, not set equal to Fable's", () => {
-    // Fable's 78 points are 39 of the shared week at the share, not the 68 the shared week loses.
-    const detail = detailOf({ fablePoints: K(78), sharedPoints: K(68) }, WHOLE_WEEK);
-    expect(detail).toEndWith(`Used now, the 68% ${SHARED_UNUSED} ${LOST}.`);
-    expect(detail).not.toContain("Fable's week");
+  test.each([FABLE_ONLY, WHOLE_WEEK])("explains a gap in both amounts for %j", (clears) => {
+    expect(detailOf({ fablePoints: UNKNOWN, sharedPoints: UNKNOWN }, clears)).toEndWith(
+      `${LOSS_UNKNOWN}: the levels or their share of the week are unknown.`
+    );
   });
 
-  test("a whole-week reset with Fable's week full still says what the shared week gives up", () => {
-    const detail = detailOf({ fablePoints: K(0), sharedPoints: K(60) }, WHOLE_WEEK);
-    expect(detail).toEndWith(`Used now, the 60% ${SHARED_UNUSED} ${LOST}.`);
+  test.each([FABLE_ONLY, WHOLE_WEEK])(
+    "reports the known Fable part and the shared gap for %j",
+    (clears) => {
+      const detail = detailOf({ fablePoints: FABLE_LOSS, sharedPoints: UNKNOWN }, clears);
+      expect(detail).toContain("30% of Fable's week");
+      expect(detail).toEndWith(
+        "The loss in shared-week points is unknown: the levels or their share of the week are unknown."
+      );
+    }
+  );
+
+  test.each([FABLE_ONLY, WHOLE_WEEK])(
+    "reports the known shared part and the Fable gap for %j",
+    (clears) => {
+      const detail = detailOf({ fablePoints: UNKNOWN, sharedPoints: SHARED_LOSS }, clears);
+      expect(detail).toContain("12% of the shared week");
+      expect(detail).toEndWith(
+        "The loss in Fable points is unknown: the levels or their share of the week are unknown."
+      );
+    }
+  );
+
+  test("names only the shared week when Fable's week is full", () => {
+    expect(detailOf({ fablePoints: NONE, sharedPoints: SHARED_LOSS }, WHOLE_WEEK)).toEndWith(
+      "Used now, 12% of the shared week not yet used is lost."
+    );
   });
 
-  test("a whole-week reset with nothing known or given up, and a reset of unknown kind: nothing is said", () => {
-    const fable = K(78);
+  test("names only Fable when the shared-week loss is zero", () => {
+    expect(detailOf({ fablePoints: FABLE_LOSS, sharedPoints: NONE }, WHOLE_WEEK)).toEndWith(
+      "Used now, 30% of Fable's week not yet used is lost."
+    );
+  });
+
+  test("names only Fable when the shared equivalent is zero", () => {
+    expect(detailOf({ fablePoints: FABLE_LOSS, sharedPoints: NONE })).toEndWith(
+      "Used now, the reset would lose 30% of Fable's week."
+    );
+  });
+
+  test("does not omit known amounts when the read gives no reset kind", () => {
+    const detail = detailOf(
+      { fablePoints: FABLE_LOSS, sharedPoints: SHARED_LOSS },
+      U("kind-unknown")
+    );
+    expect(detail).toEndWith(
+      "Used now, the loss is 30% of Fable's week and 12% in shared-week points."
+    );
+  });
+
+  test("omits loss when there is no available reset", () => {
     expect(
-      detailOf({ fablePoints: fable, sharedPoints: U(SHARE_UNKNOWN) }, WHOLE_WEEK)
-    ).not.toContain(LOST);
-    expect(detailOf({ fablePoints: fable, sharedPoints: K(0) }, WHOLE_WEEK)).not.toContain(LOST);
-    expect(detailOf({ fablePoints: fable, sharedPoints: K(39) }, U("kind-unknown"))).not.toContain(
-      LOST
-    );
+      detailOf({ fablePoints: FABLE_LOSS, sharedPoints: SHARED_LOSS }, FABLE_ONLY, "missed")
+    ).not.toContain(USED_NOW);
+    if (reset.state !== "not-yet") throw new Error("fixture");
+    const view = viewOf({ ...read, reset: { ...reset, left: K(0) } }, now);
+    expect(row(view, RESET_ROW).detail).not.toContain(USED_NOW);
   });
 });
 
@@ -259,6 +349,7 @@ describe("the invented readings carry every field the read sends", () => {
     ...Object.entries(fixtures),
     ...Object.entries(edgeFixtures),
     ...Object.entries(rangeFixtures),
+    ...Object.entries(sentenceFixtures),
     ["unknown-fields", unknownFieldsFixture] as const,
   ];
 

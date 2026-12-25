@@ -4,6 +4,7 @@
  * the point the picture labels, and the limit for today is the plan's course value for today.
  */
 import {
+  resetPending,
   scenarioOf,
   type LevelBlock,
   type LevelId,
@@ -23,6 +24,15 @@ export function readLevel(read: PaceRead, id: LevelId): ReadLevel | null {
   const level = levelOf(read, id);
   return level?.state === "read" ? level : null;
 }
+
+/** The reset is still due and the read says one is available. */
+export function resetIsLeft(read: PaceRead): boolean {
+  const { reset } = read;
+  return reset.state !== "none" && reset.left.known && reset.left.value > 0 && resetPending(read);
+}
+
+export const assumesNoReset = (read: PaceRead, level: ReadLevel) =>
+  level.level !== "five-hour" && level.emptyAtForecast === "without-reset" && resetIsLeft(read);
 
 /** When usage was last read, over all levels. */
 export function lastReadAt(read: PaceRead): number | null {
@@ -90,6 +100,7 @@ export type VerdictPoint =
       level: LevelId;
       at: number;
       range: WhenAt;
+      assumesNoReset?: true;
       /** The range has no real latest time; `at` is then its earliest. */
       open: boolean;
     }
@@ -97,7 +108,7 @@ export type VerdictPoint =
   | { kind: "paused-until"; at: number }
   | { kind: "last-reading"; at: number; percent: number };
 
-const runsOut = (level: LevelId, range: WhenAt): VerdictPoint => ({
+const runsOut = (level: LevelId, range: WhenAt): Extract<VerdictPoint, { kind: "runs-out" }> => ({
   kind: "runs-out",
   level,
   at: range.open ? range.earliest : midOf(range),
@@ -105,14 +116,23 @@ const runsOut = (level: LevelId, range: WhenAt): VerdictPoint => ({
   open: range.open,
 });
 
+function levelRunOut(read: PaceRead, level: ReadLevel, range: WhenAt): VerdictPoint {
+  const point = runsOut(level.level, range);
+  return assumesNoReset(read, level) ? { ...point, assumesNoReset: true } : point;
+}
+
 function firstRunOut(read: PaceRead): VerdictPoint | null {
   const first = read.endsFirst.known ? read.endsFirst.value : null;
-  const own = first ? readLevel(read, first)?.emptyAt : undefined;
-  if (first && first !== "shared-week" && own?.state === "at") return runsOut(first, own);
-  // The shared week, also once the level that ends first is already empty.
+  const firstLevel = first ? readLevel(read, first) : null;
+  if (firstLevel && firstLevel.level !== "shared-week" && firstLevel.emptyAt.state === "at") {
+    return levelRunOut(read, firstLevel, firstLevel.emptyAt);
+  }
+  // The measured scenario is with the reset while one is due. Keep its source distinct
+  // from the level's forecast, even when both ranges name the same times.
   const forecast = scenarioOf(read).empty;
-  const weekEnds = forecast.state === "at" ? forecast : readLevel(read, "shared-week")?.emptyAt;
-  return weekEnds?.state === "at" ? runsOut("shared-week", weekEnds) : null;
+  if (forecast.state === "at") return runsOut("shared-week", forecast);
+  const shared = readLevel(read, "shared-week");
+  return shared?.emptyAt.state === "at" ? levelRunOut(read, shared, shared.emptyAt) : null;
 }
 
 export function verdictPoint(read: PaceRead): VerdictPoint | null {
