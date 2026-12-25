@@ -155,6 +155,8 @@ export enum FileConflictStatus {
   MODIFIED_BOTH = "modified_both",
   DELETED_BY_US = "deleted_by_us",
   DELETED_BY_THEM = "deleted_by_them",
+  ADDED_BOTH = "added_both",
+  DELETED_BOTH = "deleted_both",
   ADDED_BY_US = "added_by_us",
   ADDED_BY_THEM = "added_by_them",
   RENAMED = "renamed",

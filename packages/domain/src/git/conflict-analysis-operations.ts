@@ -5,6 +5,7 @@
  * Extracted from ConflictDetectionService to improve modularity.
  */
 import { execAsync, safeShellQuote } from "@minsky/shared/exec";
+import { readUnmergedFiles } from "./unmerged-files";
 import { execGitWithTimeout } from "../utils/git-exec";
 import { readFile } from "fs/promises";
 import { join } from "path";
@@ -23,62 +24,19 @@ import {
  */
 export async function analyzeConflictFiles(repoPath: string): Promise<ConflictFile[]> {
   try {
-    const { stdout: statusOutput } = await execGitWithTimeout(
-      "analyze-conflict-files",
-      // -z prints names as they are. Without it git quotes and escapes unusual ones.
-      "status --porcelain -z",
-      { workdir: repoPath }
-    );
-
-    const conflictFiles: ConflictFile[] = [];
-    const entries = statusOutput.toString().split("\0");
-
-    for (let index = 0; index < entries.length; index++) {
-      const line = entries[index];
-      if (!line) continue;
-      const status = line.substring(0, 2);
-      const filePath = line.substring(3);
-      // The entry of a rename or copy is followed by the name it came from.
-      if (/[RC]/.test(status)) index++;
-
-      let fileStatus: FileConflictStatus;
-      let deletionInfo: DeletionInfo | undefined;
-
-      switch (status) {
-        case "UU":
-          fileStatus = FileConflictStatus.MODIFIED_BOTH;
-          break;
-        case "DU":
-          fileStatus = FileConflictStatus.DELETED_BY_US;
-          deletionInfo = await analyzeDeletion(repoPath, filePath, "us");
-          break;
-        case "UD":
-          fileStatus = FileConflictStatus.DELETED_BY_THEM;
-          deletionInfo = await analyzeDeletion(repoPath, filePath, "them");
-          break;
-        case "AU":
-          fileStatus = FileConflictStatus.ADDED_BY_US;
-          break;
-        case "UA":
-          fileStatus = FileConflictStatus.ADDED_BY_THEM;
-          break;
-        default:
-          continue; // Skip non-conflict files
+    const conflictFiles = await readUnmergedFiles(execAsync, { cwd: repoPath, timeout: 30_000 });
+    for (const file of conflictFiles) {
+      if (file.status === FileConflictStatus.DELETED_BY_US) {
+        file.deletionInfo = await analyzeDeletion(repoPath, file.path, "us");
+      } else if (file.status === FileConflictStatus.DELETED_BY_THEM) {
+        file.deletionInfo = await analyzeDeletion(repoPath, file.path, "them");
+      } else if (
+        file.status === FileConflictStatus.MODIFIED_BOTH ||
+        file.status === FileConflictStatus.ADDED_BOTH
+      ) {
+        file.conflictRegions = await analyzeConflictRegions(repoPath, file.path);
       }
-
-      const conflictRegions =
-        fileStatus === FileConflictStatus.MODIFIED_BOTH
-          ? await analyzeConflictRegions(repoPath, filePath)
-          : undefined;
-
-      conflictFiles.push({
-        path: filePath,
-        status: fileStatus,
-        conflictRegions,
-        deletionInfo,
-      });
     }
-
     return conflictFiles;
   } catch (error) {
     log.error("Error analyzing conflict files", { error, repoPath });
@@ -255,7 +213,10 @@ export function analyzeConflictSeverity(conflictFiles: ConflictFile[]): {
   }
 
   const hasContentConflicts = conflictFiles.some(
-    (f) => f.status === FileConflictStatus.MODIFIED_BOTH
+    (f) =>
+      f.status === FileConflictStatus.MODIFIED_BOTH ||
+      f.status === FileConflictStatus.ADDED_BOTH ||
+      f.status === FileConflictStatus.DELETED_BOTH
   );
   const hasDeleteConflicts = conflictFiles.some(
     (f) =>

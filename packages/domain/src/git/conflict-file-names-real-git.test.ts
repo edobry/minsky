@@ -6,6 +6,8 @@ import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { getSessionsDir } from "@minsky/shared/paths";
+import { ConflictDetectionService } from "./conflict-detection";
+import { execGitWithTimeout } from "../utils/git-exec";
 import { GitService } from "../git";
 import {
   createMergeConflictErrorMessage,
@@ -41,6 +43,66 @@ afterEach(() => {
   else process.env.XDG_STATE_HOME = originalXdgStateHome;
   delete process.env.MT6348_MARK;
   rmSync(root, { recursive: true, force: true });
+});
+
+describe("unmerged paths from the index", () => {
+  const changed = ["two words", "naïve", 'a"quote', "old -> new"];
+  const removed = "gone";
+  const added = "both added";
+  const sharedDeletion = "both removed";
+  const side = "other";
+  const expected = [...changed, added, removed].sort();
+
+  function divergentBranches(paths: string[]) {
+    const { repo } = makeRepoWithOrigin(root);
+    for (const path of [...paths, sharedDeletion]) commitFile(repo, path, "base\n", "base");
+    git(repo, "checkout", "-b", side);
+    git(repo, "rm", "--", sharedDeletion, ...paths.filter((path) => path === removed));
+    commitFile(repo, added, "theirs\n", "their addition and deletions");
+    for (const path of paths) {
+      if (path !== removed) commitFile(repo, path, "theirs\n", "their change");
+    }
+    git(repo, "checkout", "main");
+    git(repo, "rm", "--", sharedDeletion);
+    commitFile(repo, added, "ours\n", "our addition and deletion");
+    for (const path of paths) commitFile(repo, path, "ours\n", "our change");
+    return repo;
+  }
+
+  it("returns the literal names left unmerged after a refused merge", async () => {
+    const repo = divergentBranches([...changed, removed]);
+
+    const result = await ConflictDetectionService.mergeWithConflictPrevention(repo, side, "main", {
+      skipConflictCheck: true,
+    });
+
+    expect(result.conflictedFiles?.sort()).toEqual(expected);
+  });
+
+  it("names each conflict in the merge error including the modified file left in the tree", async () => {
+    const repo = divergentBranches([...changed, removed]);
+
+    const message = await execGitWithTimeout("merge", "merge other", { workdir: repo }).then(
+      () => "",
+      (error: unknown) => String(error)
+    );
+
+    for (const path of expected) expect(message).toContain(`${path} (`);
+    expect(message).toContain("gone (delete/modify conflict)");
+    expect(message).not.toContain("tree. (");
+    expect(message).not.toContain(sharedDeletion);
+  });
+
+  it("predicts the add/add conflict alone when both branches also removed a file", async () => {
+    const repo = divergentBranches([]);
+
+    const prediction = await ConflictDetectionService.predictConflicts(repo, side, "main");
+
+    expect(prediction.hasConflicts).toBe(true);
+    expect(prediction.affectedFiles.map((file) => file.path)).toEqual([added]);
+    expect(Bun.spawnSync(["git", "merge", side], { cwd: repo }).exitCode).toBe(1);
+    expect(git(repo, "status", "--porcelain", "-z")).toBe(`AA ${added}\0`);
+  });
 });
 
 /** A repository stopped in a merge: each file deleted on `other` and changed on `main`. */
