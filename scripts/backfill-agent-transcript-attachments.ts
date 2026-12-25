@@ -11,8 +11,10 @@
  * end-to-end and inserting any missing attachment rows. PK collisions
  * (`ON CONFLICT DO NOTHING`) make re-runs idempotent.
  *
- * Run:
+ * Preview missing rows (read only):
  *   bun scripts/backfill-agent-transcript-attachments.ts
+ * Insert them after checking the preview:
+ *   bun scripts/backfill-agent-transcript-attachments.ts --execute
  *
  * Env-gated: requires the standard Minsky Postgres config to be available
  * (the script loads the canonical DB connection). Exits with a clear SKIP
@@ -30,10 +32,14 @@
 // script was broken outright (mt#3178; same class as mt#3019 / mt#3176).
 import "reflect-metadata";
 
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
 import { ClaudeCodeTranscriptSource } from "@minsky/domain/transcripts/claude-code-transcript-source";
-import type { AgentSessionId } from "@minsky/domain/transcripts/transcript-source";
+import type {
+  AgentSessionId,
+  TranscriptSource,
+} from "@minsky/domain/transcripts/transcript-source";
 import { isSidecarLineType } from "@minsky/domain/transcripts/transcript-source";
 import {
   type AttachmentRow,
@@ -45,37 +51,49 @@ import { log } from "../src/utils/logger";
 import { getLoggableErrorSummary } from "@minsky/domain/errors";
 import { bootstrapDb } from "./lib/backfill-common";
 
-async function backfillSession(
-  db: import("drizzle-orm/postgres-js").PostgresJsDatabase,
-  source: ClaudeCodeTranscriptSource,
-  agentSessionId: AgentSessionId
-): Promise<{ inserted: number; scanned: number }> {
-  // Verify the parent agent_transcripts row exists — FK requirement.
-  const parent = await db
-    .select({ agentSessionId: agentTranscriptsTable.agentSessionId })
+const EXECUTE = "--execute";
+// Match the transcript turn backfill's page size and bound each JSONB insert.
+const BATCH_SIZE = 100;
+
+type Source = Pick<TranscriptSource, "discoverSessions" | "readSession" | "getJsonlTimestamp">;
+
+async function loadExistingKeys(db: PostgresJsDatabase, ids: AgentSessionId[]) {
+  // A parent without attachments produces a null index. A missing parent produces
+  // no entry at all, so we can skip its files without risking a foreign-key error.
+  const keys = await db
+    .select({
+      agentSessionId: agentTranscriptsTable.agentSessionId,
+      lineIndex: agentTranscriptAttachmentsTable.lineIndex,
+    })
     .from(agentTranscriptsTable)
-    .where(eq(agentTranscriptsTable.agentSessionId, agentSessionId))
-    .limit(1);
+    .leftJoin(
+      agentTranscriptAttachmentsTable,
+      eq(agentTranscriptsTable.agentSessionId, agentTranscriptAttachmentsTable.agentSessionId)
+    )
+    .where(inArray(agentTranscriptsTable.agentSessionId, ids));
 
-  if (parent.length === 0) {
-    // No parent — skip; the standard ingest pipeline will create it on its
-    // next run and write attachments inline. No need to insert orphans here.
-    return { inserted: 0, scanned: 0 };
+  const existing = new Map<string, Set<number>>();
+  for (const { agentSessionId, lineIndex } of keys) {
+    const indices = existing.get(agentSessionId) ?? new Set<number>();
+    if (lineIndex !== null) indices.add(lineIndex);
+    existing.set(agentSessionId, indices);
   }
+  return existing;
+}
 
+async function scanFile(
+  source: Source,
+  agentSessionId: AgentSessionId,
+  jsonlPath: string,
+  existing: Set<number>
+) {
   const rows: AttachmentRow[] = [];
-  let lineIndex = -1;
   let scanned = 0;
-
-  for await (const line of source.readSession(agentSessionId)) {
-    // mt#3836: skip sidecar lines BEFORE the increment. This counter is half of
-    // the attachments primary key, and `ingestSession` — the other writer of
-    // that key — applies the identical rule, so the two must never disagree
-    // about which lines are countable for the same file.
+  for await (const line of source.readSession(agentSessionId, jsonlPath)) {
+    // Match ingestSession's line indices, including non-attachment content.
     if (isSidecarLineType(line)) continue;
-
-    lineIndex++;
-    scanned++;
+    const lineIndex = scanned++;
+    if (existing.has(lineIndex)) continue;
 
     const tsStr = source.getJsonlTimestamp(line);
     const tsDate = tsStr ? new Date(tsStr) : null;
@@ -84,67 +102,130 @@ async function backfillSession(
     const row = buildAttachmentRow(agentSessionId, lineIndex, line, timestamp);
     if (row !== null) rows.push(row);
   }
+  return { rows, scanned };
+}
 
-  if (rows.length === 0) return { inserted: 0, scanned };
+async function insertRows(db: PostgresJsDatabase, rows: AttachmentRow[]) {
+  // Another writer can fill a gap after the preview query. Count only our writes.
+  const inserted = await db
+    .insert(agentTranscriptAttachmentsTable)
+    .values(rows)
+    .onConflictDoNothing()
+    .returning({ lineIndex: agentTranscriptAttachmentsTable.lineIndex });
+  return inserted.length;
+}
 
-  try {
-    await db.insert(agentTranscriptAttachmentsTable).values(rows).onConflictDoNothing();
-    return { inserted: rows.length, scanned };
-  } catch (err) {
-    log.warn(`Backfill insert failed for session ${agentSessionId}`, {
-      error: getLoggableErrorSummary(err),
-    });
-    return { inserted: 0, scanned };
+interface ScanCounts {
+  sessionsScanned: number;
+  sessionsErrored: number;
+  linesScanned: number;
+}
+
+async function* missingRows(db: PostgresJsDatabase, source: Source, counts: ScanCounts) {
+  // Keep all files for the same id on the same page so duplicate discoveries
+  // share a set of occupied keys, even when their file paths differ.
+  const files = await Array.fromAsync(source.discoverSessions());
+  const groups = [...Map.groupBy(files, (file) => file.agentSessionId)];
+
+  for (let start = 0; start < groups.length; start += BATCH_SIZE) {
+    const page = groups.slice(start, start + BATCH_SIZE);
+    const existing = await loadExistingKeys(
+      db,
+      page.map(([id]) => id)
+    );
+    for (const [id, matches] of page) {
+      const indices = existing.get(id);
+      if (!indices) continue;
+      for (const file of matches) {
+        let result;
+        try {
+          result = await scanFile(source, id, file.jsonlPath, indices);
+        } catch (err) {
+          counts.sessionsErrored++;
+          log.warn(`Backfill failed for conversation ${id}`, {
+            error: getLoggableErrorSummary(err),
+          });
+          continue;
+        }
+
+        counts.sessionsScanned++;
+        counts.linesScanned += result.scanned;
+        for (const row of result.rows) {
+          indices.add(row.lineIndex);
+          yield row;
+        }
+      }
+    }
   }
 }
 
-async function main() {
-  // Lazy-load the DB connection so the script doesn't crash at module-load
-  // time when the Postgres config isn't available locally.
-  let db: import("drizzle-orm/postgres-js").PostgresJsDatabase;
+interface BackfillDeps {
+  connect: () => Promise<PostgresJsDatabase>;
+  source: Source;
+}
+
+export async function runAttachmentBackfill(
+  argv: readonly string[],
+  { connect, source }: BackfillDeps
+) {
+  const execute = argv.length === 1 && argv[0] === EXECUTE;
+  let db: PostgresJsDatabase;
   try {
-    // Reuse the shared DB bootstrap (scripts/lib/backfill-common.ts).
-    db = await bootstrapDb("Backfill");
+    db = await connect();
   } catch (err) {
+    return { mode: "skip", exitCode: 0, error: getLoggableErrorSummary(err) } as const;
+  }
+
+  const counts = { sessionsScanned: 0, sessionsErrored: 0, linesScanned: 0 };
+  const pending: AttachmentRow[] = [];
+  let rows = 0;
+  for await (const row of missingRows(db, source, counts)) {
+    if (!execute) {
+      rows++;
+      continue;
+    }
+    pending.push(row);
+    if (pending.length === BATCH_SIZE) rows += await insertRows(db, pending.splice(0));
+  }
+  if (pending.length) rows += await insertRows(db, pending);
+
+  return {
+    mode: execute ? "execute" : "preview",
+    ...counts,
+    rows,
+    exitCode: counts.sessionsErrored > 0 ? 1 : 0,
+  } as const;
+}
+
+export async function main(argv: readonly string[], deps: BackfillDeps) {
+  const result = await runAttachmentBackfill(argv, deps);
+  if (result.mode === "skip") {
     console.error(
       "SKIP: failed to initialize DB connection — Postgres not available in this environment."
     );
-    console.error(getLoggableErrorSummary(err));
-    process.exit(0);
+    console.error(result.error);
+    return result.exitCode;
   }
 
-  const source = new ClaudeCodeTranscriptSource();
-
-  let sessionsProcessed = 0;
-  let totalInserted = 0;
-  let totalScanned = 0;
-  let sessionsErrored = 0;
-
-  for await (const discovered of source.discoverSessions()) {
-    sessionsProcessed++;
-    try {
-      const result = await backfillSession(db, source, discovered.agentSessionId);
-      totalInserted += result.inserted;
-      totalScanned += result.scanned;
-    } catch (err) {
-      sessionsErrored++;
-      log.warn(`Backfill failed for session ${discovered.agentSessionId}`, {
-        error: getLoggableErrorSummary(err),
-      });
-    }
-  }
-
-  console.log("Backfill complete:");
-  console.log(`  sessions processed: ${sessionsProcessed}`);
-  console.log(`  sessions errored:   ${sessionsErrored}`);
-  console.log(`  lines scanned:      ${totalScanned}`);
-  console.log(`  rows inserted:      ${totalInserted}`);
-  process.exit(sessionsErrored > 0 ? 1 : 0);
+  const preview = result.mode === "preview";
+  console.log(preview ? "Backfill preview:" : "Backfill complete:");
+  console.log(`  sessions scanned: ${result.sessionsScanned}`);
+  console.log(`  sessions errored: ${result.sessionsErrored}`);
+  console.log(`  lines scanned: ${result.linesScanned}`);
+  console.log(`  rows ${preview ? "that would be inserted" : "inserted"}: ${result.rows}`);
+  if (preview && result.exitCode === 0)
+    console.log(`To insert, run: bun scripts/backfill-agent-transcript-attachments.ts ${EXECUTE}`);
+  return result.exitCode;
 }
 
 if (import.meta.main) {
-  main().catch((err) => {
-    console.error("Backfill crashed:", getLoggableErrorSummary(err));
-    process.exit(1);
-  });
+  main(process.argv.slice(2), {
+    connect: bootstrapDb,
+    source: new ClaudeCodeTranscriptSource(),
+  })
+    .then((code) => process.exit(code))
+    .catch((err) => {
+      console.error("Backfill crashed:", getLoggableErrorSummary(err));
+      process.exit(1);
+    });
 }
