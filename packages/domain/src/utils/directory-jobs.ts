@@ -30,17 +30,19 @@ export interface RemoveDirectoryFs {
   removeTree: (path: string) => Promise<void>;
 }
 
-/**
- * Its own process, not `fs.rm`: the server restarts whenever its code changes, and gives running
- * calls 30 seconds. On a busy machine a workspace takes longer. This process outlives the server
- * and finishes; `fs.rm` would stop half way and leave gigabytes behind.
- */
+export function deletionCommand(path: string) {
+  return {
+    cmd: ["rm", "-rf", "--", path],
+    // The tray stops the server's whole process group. Let rm finish in its own group.
+    detached: true,
+    stdin: "ignore" as const,
+    stdout: "ignore" as const,
+    stderr: "pipe" as const,
+  };
+}
+
 async function removeTree(path: string): Promise<void> {
-  const child = Bun.spawn(["rm", "-rf", "--", path], {
-    stdin: "ignore",
-    stdout: "ignore",
-    stderr: "pipe",
-  });
+  const child = Bun.spawn(deletionCommand(path));
   const [stderr, exitCode] = await Promise.all([new Response(child.stderr).text(), child.exited]);
   if (exitCode !== 0) throw new Error(`rm failed (exit code ${exitCode}): ${stderr.trim()}`);
 }
