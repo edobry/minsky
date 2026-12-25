@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test";
+import { clock } from "@minsky/shared/test-support/fake-clock";
+import { TimeoutError } from "../src/with-timeout";
 import { executeFileTool } from "../src/providers";
 import type { ReadFileResult, ReviewerToolContext } from "../src/tools";
 import { measureAttempt, offlineExample } from "./measure-file-reads";
 
 const file = "sample.ts";
+const toolName = "read_file";
 const complete = { kind: "text", content: "one\ntwo\nthree", truncated: false } as const;
 
 test("keeps the real tool envelope and classifies by successful path, independent of offset", async () => {
@@ -18,7 +21,7 @@ test("keeps the real tool envelope and classifies by successful path, independen
   const attempt = measureAttempt(original.readFile);
   const measured = { ...original, readFile: attempt.readFile };
   const run = (tools: ReviewerToolContext, path: string, offset: number) =>
-    executeFileTool(tools, "read_file", { path, offset }, 10000);
+    executeFileTool(tools, toolName, { path, offset }, 10000);
   for (const [path, offset] of [
     [file, 2],
     ["./sample.ts", 1],
@@ -112,6 +115,80 @@ test("isolates concurrent reads and counts overlapping repeat time only once", a
     repeat: { count: 2, ms: 15 },
     repeatUnionMs: 10,
   });
+});
+
+test("the first complete result establishes a baseline even when the older request fails", async () => {
+  let rejectFirst: (reason: Error) => void = () => {
+    throw new Error("No first request");
+  };
+  let calls = 0;
+  const attempt = measureAttempt(async () => {
+    if (calls++ === 0)
+      return new Promise<never>((_, reject) => {
+        rejectFirst = reject;
+      });
+    return complete;
+  });
+  const first = attempt.readFile(file);
+  await attempt.readFile(file);
+  const failure = new Error("read failed");
+  rejectFirst(failure);
+  await expect(first).rejects.toBe(failure);
+  await attempt.readFile(file);
+  expect(attempt.report()).toMatchObject({
+    overlappingStarts: 1,
+    failed: { count: 1 },
+    first: { count: 1 },
+    repeat: { count: 1 },
+  });
+});
+
+function invokeTool(readFile: ReviewerToolContext["readFile"]) {
+  return executeFileTool({ readFile, listDirectory: async () => [] }, toolName, { path: file }, 20);
+}
+
+test("the tool returns identical missing, binary and partial envelopes and propagates failures", async () => {
+  const results: Array<ReadFileResult | null> = [
+    null,
+    { kind: "binary", size: 3, truncated: false },
+    { ...complete, truncated: true },
+  ];
+  for (const result of results) {
+    const read = async () => result;
+    expect(await invokeTool(measureAttempt(read).readFile)).toBe(await invokeTool(read));
+  }
+  const failure = new Error("reader failed");
+  const fail = async () => {
+    throw failure;
+  };
+  await expect(invokeTool(fail)).rejects.toBe(failure);
+  await expect(invokeTool(measureAttempt(fail).readFile)).rejects.toBe(failure);
+});
+
+test("the real tool timeout aborts the reader with or without measurement", async () => {
+  clock.useFakeTimers();
+  try {
+    const signals: AbortSignal[] = [];
+    const wait: ReviewerToolContext["readFile"] = async (_, signal) => {
+      if (!signal) throw new Error("Missing signal");
+      signals.push(signal);
+      await new Promise<void>((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+      return complete;
+    };
+    const measured = measureAttempt(wait);
+    for (const reader of [wait, measured.readFile]) {
+      const result = invokeTool(reader);
+      clock.advanceTimersByTime(20);
+      await expect(result).rejects.toBeInstanceOf(TimeoutError);
+    }
+    expect(signals.map((s) => s.aborted)).toEqual([true, true]);
+    expect(measured.report().cancelled.count).toBe(1);
+    expect(measured.report().pending).toBe(0);
+  } finally {
+    clock.useRealTimers();
+  }
 });
 
 test("reports the known offline fixture duration without estimating live savings", async () => {

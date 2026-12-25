@@ -34,10 +34,12 @@ export function measureAttempt(fetchFile: Read, now = () => performance.now()) {
   };
   let calls = 0;
   let pending = 0;
+  let overlappingStarts = 0;
   const readFile: Read = async (path, signal) => {
     const key = normalizeContentPath(path);
     const inFlight = active.get(key) ?? 0;
     const prior = seen.has(key);
+    if (inFlight) overlappingStarts++;
     active.set(key, inFlight + 1);
     pending++;
     calls++;
@@ -50,7 +52,10 @@ export function measureAttempt(fetchFile: Read, now = () => performance.now()) {
       else if (result.kind === "binary") outcome = "binary";
       else if (result.truncated) outcome = "partial";
       else {
-        outcome = inFlight ? "concurrent" : prior ? "repeat" : "first";
+        // The first success can come from a later call. Only a success already available
+        // at admission can make a non-overlapping fetch a repeat.
+        if (!seen.has(key)) outcome = "first";
+        else outcome = prior && !inFlight ? "repeat" : "concurrent";
         seen.add(key);
       }
       return result;
@@ -76,6 +81,7 @@ export function measureAttempt(fetchFile: Read, now = () => performance.now()) {
     report: () => ({
       calls,
       pending,
+      overlappingStarts,
       ...structuredClone(counts),
       repeatUnionMs: intervalUnion(repeats),
     }),
