@@ -547,9 +547,8 @@ export class AgentTranscriptIngestService {
     }
 
     // ── 2. Stream new lines ──────────────────────────────────────────────────
-    // Source yields all retained types (user/assistant/attachment/system per
-    // `RETAINED_TYPES` in claude-code-transcript-source). The ingest routes
-    // them to two destinations:
+    // The source decides which lines to retain. Sidecars and queue operations
+    // can pass that filter without going to either of these destinations:
     //   - user/assistant turn content, and the messages the principal typed while the
     //     chat worked (mt#5947, `belongsInTranscript`) → `agent_transcripts.transcript` jsonb
     //     (backwards-compat for existing turn-extractor / FTS / summary etc.)

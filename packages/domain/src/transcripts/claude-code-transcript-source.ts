@@ -5,20 +5,14 @@
  * files. Top-level files map to root agent sessions; files under
  * `<session>/subagents/` map to subagent transcripts.
  *
- * **Retention (mt#2022 update).** Filters to four JSONL line types:
- * `user`, `assistant`, `attachment`, and `system`. Routing between
- * `agent_transcripts.transcript` jsonb (turns) and the sibling
- * `agent_transcript_attachments` table (non-turn side material) happens at
- * the ingest layer (`AgentTranscriptIngestService`). The legacy
- * `AgentTranscriptService.ingestTranscript` path at
- * `src/domain/provenance/transcript-service.ts:26` still retains only
- * user/assistant for authorship-tier judging — consolidation is filed
- * separately as mt#2042 (bring-it-forward sibling of mt#2022).
+ * Discovery and single-file reads share the Claude retention predicate.
+ * AgentTranscriptIngestService routes retained lines. The provenance writer
+ * uses only the message subset for authorship.
  *
  * @see mt#1313 §Harness agnosticism, §Subagent transcript discovery
  * @see mt#1350 — this file
- * @see mt#2022 — RETAINED_TYPES widening + routing-at-ingest
- * @see mt#2042 — legacy filter consolidation
+ * @see mt#2022 — attachment and system routing
+ * @see mt#2042 — retention-filter consolidation
  */
 
 import { promises as fs, type Dirent } from "fs";
@@ -28,6 +22,7 @@ import { basename, dirname, join } from "path";
 
 import { glob } from "glob";
 
+import { isRetainedClaudeLine } from "./transcript-source";
 import type {
   AgentSessionId,
   DiscoveredSession,
@@ -37,52 +32,6 @@ import type {
 } from "./transcript-source";
 import { readJsonlObjects, readLastJsonlObjects, type FilePosition } from "./jsonl-lines";
 import { parseJsonlLine } from "./transcript-line-fields";
-
-/**
- * JSONL line types preserved from Claude Code transcripts.
- *
- * `user`/`assistant`: turn content → flows into `agent_transcripts.transcript`
- * jsonb (the canonical turn substrate).
- *
- * `attachment`/`system` (mt#2022): non-turn side material — hook injections,
- * MCP-server instructions, skill listings, deferred-tools deltas, task
- * reminders, stop-hook summaries, turn-duration metadata. These flow into the
- * sibling `agent_transcript_attachments` table via the ingest pipeline; they
- * do NOT enter the turn jsonb (preserving backwards-compat for existing
- * consumers that iterate over `transcript`). See mt#2022 "Backwards-compat
- * reasoning" section in the task spec.
- *
- * The two sub-classes (turn vs attachment) are discriminated inline in the
- * ingest pipeline via direct string equality on `line.type` — no shared
- * exported Set, per `custom/no-domain-singleton`. The grouping is documented
- * here for readers; the routing logic lives in `agent-transcript-ingest-service.ts`.
- */
-/**
- * `queue-operation` (mt#3260) records the operator queueing/dequeueing a message
- * while a turn is in flight. Verified shape (2026-07-26, 170 of 1003 local
- * transcripts): `{type, operation, timestamp, sessionId}` — **no `message`, no
- * `uuid`**, unlike every other retained type.
- *
- * Retaining it is safe for turn extraction: `turn-extractor.ts` branches
- * explicitly on `line.type === "user"` / `"assistant"` and ignores every other
- * type, so a `queue-operation` line cannot open, close, or pollute a turn. It is
- * retained so queued-message state is recoverable downstream at all — before
- * this it was dropped at ingest and unrecoverable.
- */
-// mt#3836: `last-prompt` is retained but NEVER stored — it is a SIDECAR type
-// (`isSidecarLineType`, transcript-source.ts). It carries the only
-// writer-identity trace the format offers, which the divergence detector reads
-// at ingest; it has no timestamp and no content, so every storage path drops it
-// anyway. Consumers must not count it toward `lineIndex` — see the predicate's
-// docblock for why that matters to the attachments primary key.
-const RETAINED_TYPES = new Set([
-  "user",
-  "assistant",
-  "attachment",
-  "system",
-  "queue-operation",
-  "last-prompt",
-]);
 
 const HARNESS = "claude_code";
 
@@ -191,7 +140,7 @@ export class ClaudeCodeTranscriptSource implements TranscriptSource {
    * (mt#4573).
    *
    * This is the unfiltered sibling of {@link readSession}, and it exists
-   * because `RETAINED_TYPES` below is not a neutral cleanup: measured
+   * because the retention filter discards whole classes of lines. Measured
    * 2026-08-25, the types it drops (`bridge-session`, `mode`, `custom-title`,
    * `permission-mode`, `ai-title`, `agent-name`, `file-history-snapshot`) are
    * ~24% of lines by count, and they are exactly the un-timestamped ones — so
@@ -229,7 +178,7 @@ export class ClaudeCodeTranscriptSource implements TranscriptSource {
    * without knowing which types this source retains (mt#4573).
    */
   isRetainedLine(line: RawTurnLine): boolean {
-    return typeof line.type === "string" && RETAINED_TYPES.has(line.type);
+    return isRetainedClaudeLine(line);
   }
 
   async *readSession(
