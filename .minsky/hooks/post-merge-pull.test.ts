@@ -588,6 +588,11 @@ function recordUpdate() {
     after: (cmd, answer) =>
       void issued.push({ cmd, result: answer, hidEdit: !checkout.editInTree() }),
   });
+  // A failed command can leave a rollback in the recording. Fail the case that
+  // encountered it before recordedUpdate caches those steps for unrelated cases.
+  expect(result).toEqual(QUIET_SUCCESS);
+  expect(progress(checkout)).toEqual(updatedWithEdit(untouched.stashes));
+  expect(issued.map(({ cmd }) => cmd[1])).toEqual(COMMANDS);
   return { checkout, untouched, states, issued, result };
 }
 
