@@ -218,9 +218,10 @@ throw new Error("Git authentication failed. Check your credentials or SSH key.")
 
 // PREFER
 throw new MinskyError(
-  "Git authentication failed. For HTTPS, sign in again through your credential manager. " +
-    "For SSH, check that your SSH agent has the key for this repository. " +
-    "Then retry the operation."
+  `Git authentication failed.
+For HTTPS, sign in again through your credential manager.
+For SSH, check that your SSH agent has the key for this repository.
+Then retry the operation.`
 );
 ```
 
