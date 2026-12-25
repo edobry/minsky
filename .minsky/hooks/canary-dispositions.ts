@@ -241,6 +241,18 @@ export const CANARY_DISPOSITIONS: ReadonlyMap<string, CanaryDispositionRecord> =
         "no extraction is needed."
     ),
   ],
+  [
+    "retrospective-trigger-confirm",
+    infeasible(
+      "Confirmation health is an outcome of the scanner’s provider call. It has no independent hook to invoke with a canary payload."
+    ),
+  ],
+  [
+    "retrospective-trigger-nomination",
+    infeasible(
+      "Nomination health is an outcome of the scanner’s provider call. It has no independent hook to invoke with a canary payload."
+    ),
+  ],
   ["session-start", pending()],
   [
     "ensure-compiled",

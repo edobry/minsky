@@ -21,13 +21,10 @@
  * @see mt#3131 — `looksLikeConversationId` + `withBoundedTimeout` (D3/D5),
  *   originally UUID-only
  * @see mt#3109 — inline agent-spawns ingest that widened the real id space
- *   `looksLikeConversationId` must accept (see the doc comment above
- *   {@link UUID_RE} for the full premise-change trail)
+ *   `looksLikeConversationId` must accept (see the validation history below)
  * @see mt#3225 — reconciled `looksLikeConversationId` with the post-mt#3109
- *   id space (this predicate's second shape, `AGENT_PREFIXED_RE`)
+ *   agent-prefixed id space
  */
-
-import { UUID_RE as SHARED_UUID_RE } from "@minsky/shared/constants";
 
 /**
  * Classification of a snapshot "miss" (no `agent_transcripts` row for the
@@ -90,30 +87,7 @@ export type SnapshotMissClass = "wrong_id_space" | "not_found";
  * `958f3805` (8 hex chars, no hyphens, too short for either shape) both
  * still fail this check.
  */
-const UUID_RE = SHARED_UUID_RE;
-
-/**
- * Subagent-transcript id shape (mt#3109 / mt#3225): `agent-` followed by a
- * FIXED literal `a` tag, then exactly 16 hex characters — the shape Claude
- * Code's own subagent-transcript JSONL file naming produces
- * (`agent-${tag}${hex}.jsonl`, where `tag` is always the literal `"a"` and
- * `hex` is 16 hex characters from an 8-byte random value hex-encoded; see
- * the doc comment above {@link UUID_RE} for the verification trail —
- * confirmed against 748 real on-disk subagent transcripts, ALL of which
- * begin with that literal `a`, not just a hex digit that happens to be
- * `a`-`f`). The leading `a` is therefore part of the verified shape, not an
- * incidental hex character — a regex that only counted 17 hex characters
- * without anchoring that first one would over-admit ids the real generator
- * never emits (e.g. an id starting `f`, `0`, `9`, etc., none of which were
- * ever observed). The remaining character class is case-insensitive for the
- * same defensive reason {@link UUID_RE} is, even though the real generator
- * only ever emits lowercase.
- */
-const AGENT_PREFIXED_RE = /^agent-a[0-9a-fA-F]{16}$/;
-
-export function looksLikeConversationId(id: string): boolean {
-  return UUID_RE.test(id) || AGENT_PREFIXED_RE.test(id);
-}
+export { looksLikeConversationId } from "@minsky/shared/constants";
 
 /**
  * Race `promise` against a timeout so a hanging downstream dependency (a

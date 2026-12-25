@@ -26,11 +26,21 @@
  * @see mt#3184 — this task
  */
 import type express from "express";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNotNull } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import type { TranscriptMessage } from "@minsky/domain/provenance/transcript-service";
+import {
+  adaptTranscriptToEvents,
+  extractLeadingUserTexts,
+  type AdapterContext,
+} from "@minsky/domain/transcripts/event-adapter";
 import { log } from "@minsky/shared/logger";
 import type { SemanticEvent } from "@minsky/domain/transcripts/event-schema";
 import type { SessionContextSnapshotBlock } from "@minsky/domain/context/types";
+import { getLoggableErrorSummary } from "@minsky/domain/schemas/error";
+import { agentSpawnsTable } from "@minsky/domain/storage/schemas/agent-spawns-schema";
+import { agentTranscriptsTable } from "@minsky/domain/storage/schemas/agent-transcripts-schema";
 import { looksLikeConversationId, withBoundedTimeout } from "../conversation-id-space";
 import { getContextInspectorDb } from "../db-providers";
 
@@ -76,6 +86,8 @@ function stableSortByTStart(events: SemanticEvent[]): SemanticEvent[] {
 
 /** Bound for the events-assembly call (mirrors context-inspector.ts's SNAPSHOT_ASSEMBLY_TIMEOUT_MS). */
 const EVENTS_ASSEMBLY_TIMEOUT_MS = 15_000;
+/** Reserve most of the assembly deadline for the required reads. */
+const SPAWN_LOOKUP_TIMEOUT_MS = EVENTS_ASSEMBLY_TIMEOUT_MS / 3;
 
 // ── Public result/row shapes ──────────────────────────────────────────────
 
@@ -165,7 +177,6 @@ async function resolveUserTurnActor(
   db: PostgresJsDatabase,
   conversationId: string
 ): Promise<import("@minsky/domain/transcripts/event-schema").EventActor> {
-  const { agentSpawnsTable } = await import("@minsky/domain/storage/schemas/agent-spawns-schema");
   const rows = await db
     .select({ parentAgentSessionId: agentSpawnsTable.parentAgentSessionId })
     .from(agentSpawnsTable)
@@ -175,17 +186,96 @@ async function resolveUserTurnActor(
   return parent ? { kind: "agent", agentSessionId: parent } : { kind: "principal" };
 }
 
-async function defaultFetchEvents(conversationId: string): Promise<SessionFilmEventsResult | null> {
-  const db = await getContextInspectorDb();
-  if (!db) return null;
+/** Read link rows when the child and parent share a known project. */
+export function filmSpawnLinkQuery(
+  db: PostgresJsDatabase,
+  parentId: string
+): PromiseLike<{ toolUseId: string | null; childId: string }[]> & {
+  toSQL(): { sql: string; params: unknown[] };
+} {
+  const parentTranscript = alias(agentTranscriptsTable, "film_spawn_parent");
+  return db
+    .select({
+      toolUseId: agentSpawnsTable.parentToolUseId,
+      childId: agentTranscriptsTable.agentSessionId,
+    })
+    .from(agentSpawnsTable)
+    .innerJoin(
+      agentTranscriptsTable,
+      eq(agentSpawnsTable.childAgentSessionId, agentTranscriptsTable.agentSessionId)
+    )
+    .innerJoin(
+      parentTranscript,
+      eq(agentSpawnsTable.parentAgentSessionId, parentTranscript.agentSessionId)
+    )
+    .where(
+      and(
+        eq(agentSpawnsTable.parentAgentSessionId, parentId),
+        isNotNull(agentSpawnsTable.parentToolUseId),
+        eq(agentTranscriptsTable.projectId, parentTranscript.projectId)
+      )
+    );
+}
 
+async function fetchFilmSpawnChildren(
+  db: PostgresJsDatabase,
+  parentId: string
+): Promise<ReadonlyMap<string, string>> {
+  const rows = await filmSpawnLinkQuery(db, parentId);
+
+  const children = new Map<string, string>();
+  for (const { toolUseId, childId } of rows) {
+    if (toolUseId && childId !== parentId && looksLikeConversationId(childId)) {
+      children.set(toolUseId, childId);
+    }
+  }
+  return children;
+}
+
+interface FilmEventInputs {
+  transcript: readonly TranscriptMessage[];
+  context: AdapterContext;
+  ingestedAt: string | null;
+}
+
+async function loadOptionalSpawnChildren(
+  load: () => Promise<ReadonlyMap<string, string>>,
+  budgetMs: number
+): Promise<ReadonlyMap<string, string> | undefined> {
+  if (budgetMs <= 0) return undefined;
+  try {
+    return await withBoundedTimeout(load(), budgetMs);
+  } catch (err) {
+    log.warn("[session-film] spawn link lookup failed", {
+      error: getLoggableErrorSummary(err),
+    });
+    return undefined;
+  }
+}
+
+/** Assemble events with any spawn links available before the enrichment deadline. */
+export async function assembleFilmEvents(
+  filmInputs: Promise<FilmEventInputs | null>,
+  readSpawnChildren: () => Promise<ReadonlyMap<string, string>>,
+  spawnLookupBudgetMs: number
+): Promise<SessionFilmEventsResult | null> {
+  const lookup = loadOptionalSpawnChildren(readSpawnChildren, spawnLookupBudgetMs);
+  const inputs = await filmInputs;
+  if (!inputs) return null;
+  return {
+    events: adaptTranscriptToEvents(inputs.transcript, {
+      ...inputs.context,
+      spawnChildren: await lookup,
+    }),
+    ingestedAt: inputs.ingestedAt,
+  };
+}
+
+async function fetchFilmEventInputs(
+  db: PostgresJsDatabase,
+  conversationId: string
+): Promise<FilmEventInputs | null> {
   const { AgentTranscriptService } = await import("@minsky/domain/provenance/transcript-service");
-  const { agentTranscriptsTable } = await import(
-    "@minsky/domain/storage/schemas/agent-transcripts-schema"
-  );
-  const { adaptTranscriptToEvents, extractLeadingUserTexts } = await import(
-    "@minsky/domain/transcripts/event-adapter"
-  );
   const { computeConversationLabel, pickSubstantiveUserText } = await import(
     "@minsky/domain/transcripts/conversation-label"
   );
@@ -214,17 +304,29 @@ async function defaultFetchEvents(conversationId: string): Promise<SessionFilmEv
     subagentDescriptor: null,
   });
 
-  const userTurnActor = await resolveUserTurnActor(db, conversationId);
-  const events = adaptTranscriptToEvents(transcript, {
-    agentSessionId: conversationId,
-    userTurnActor,
-    agentDisplayLabel,
-  });
-
   return {
-    events,
+    transcript,
+    context: {
+      agentSessionId: conversationId,
+      userTurnActor: await resolveUserTurnActor(db, conversationId),
+      agentDisplayLabel,
+    },
     ingestedAt: row?.ingestedAt ? new Date(row.ingestedAt).toISOString() : null,
   };
+}
+
+async function defaultFetchEvents(conversationId: string): Promise<SessionFilmEventsResult | null> {
+  // Start the optional read in parallel with the film's inputs. Its deadline
+  // starts before DB initialization, so it cannot consume the outer deadline.
+  const spawnDeadline = performance.now() + SPAWN_LOOKUP_TIMEOUT_MS;
+  const db = await getContextInspectorDb();
+  if (!db) return null;
+
+  return assembleFilmEvents(
+    fetchFilmEventInputs(db, conversationId),
+    () => fetchFilmSpawnChildren(db, conversationId),
+    spawnDeadline - performance.now()
+  );
 }
 
 /**
@@ -247,9 +349,6 @@ export async function fetchConversationBlocks(
   if (!db) return null;
 
   const { AgentTranscriptService } = await import("@minsky/domain/provenance/transcript-service");
-  const { agentTranscriptsTable } = await import(
-    "@minsky/domain/storage/schemas/agent-transcripts-schema"
-  );
   const { turnLineToBlock } = await import("@minsky/domain/transcripts/session-context-snapshot");
 
   const service = new AgentTranscriptService(db);
@@ -294,10 +393,6 @@ async function defaultListSessions(projectId?: string): Promise<SessionFilmPicke
   const db = await getContextInspectorDb();
   if (!db) return [];
 
-  const { agentTranscriptsTable } = await import(
-    "@minsky/domain/storage/schemas/agent-transcripts-schema"
-  );
-  const { isNotNull } = await import("drizzle-orm");
   const { deriveFallbackLabel } = await import("@minsky/domain/transcripts/conversation-label");
 
   const conditions = [isNotNull(agentTranscriptsTable.agentSessionId)];
