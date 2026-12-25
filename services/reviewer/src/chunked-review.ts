@@ -301,6 +301,7 @@ export function buildChunkDiff(
     );
     if (diffFile) {
       if (diffFile.hunks.length === 0 && file.status === "renamed") {
+        if (file.additions > 0 || file.deletions > 0) observed?.markTruncated();
         sections.push(`${header}\n(Rename only — no content changes.)`);
       } else {
         const reconstructed = reconstructFileDiff(diffFile);

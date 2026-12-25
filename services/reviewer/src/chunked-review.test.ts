@@ -614,6 +614,31 @@ describe("runChunkedReview — output.text aggregation (mt#2739)", () => {
     };
   }
 
+  test("a reconstructed rename with no hunks is complete only without edits", async () => {
+    for (const additions of [0, 1]) {
+      const observed = new PassEvidence(0, "primary", null);
+      observed.plan("initial", "full", true, false);
+      const file = {
+        filename: "after.ts",
+        previousFilename: "before.ts",
+        status: "renamed",
+        additions,
+        deletions: 0,
+      };
+      await runChunkedReview({
+        ...inputWith(fakeReviewerReturningTexts(["review"]), [file]),
+        diff: reconstructDiff([file]).diff,
+        observed,
+      });
+      expect(observed.snapshot()).toMatchObject({
+        supplied: 1,
+        total: 1,
+        coverage: additions ? "partial" : "complete",
+        truncated: additions > 0,
+      });
+    }
+  });
+
   test("a short patch remains partial after every chunk returns", async () => {
     const patch = "@@ -1 +1,2 @@\n unchanged\n+one";
     const diff = `diff --git a/file.ts b/file.ts\n--- a/file.ts\n+++ b/file.ts\n${patch}`;
@@ -917,6 +942,7 @@ describe("runChunkedReview — plan billing (mt#5904)", () => {
 const PARTS_MODEL = "claude-opus-5-6";
 
 import { PassEvidence } from "./review-evidence";
+import { reconstructDiff } from "./diff-reconstruction";
 
 test("overlapping fallback and retries cannot fill an unreturned chunk", async () => {
   const config = { provider: "anthropic", providerModel: "planned" } as ReviewerConfig;

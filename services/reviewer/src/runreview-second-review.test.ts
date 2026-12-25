@@ -280,6 +280,27 @@ describe("review evidence", () => {
     ]);
   });
 
+  test("a redelivery that fetched a different head cannot overwrite the old head", async () => {
+    const rows: ReviewEvidence[] = [];
+    const heads = [EARLIER_COMMIT, HEAD];
+    const { run } = scenario({
+      model: [OBJECTING, OBJECTING],
+      extra: {
+        prContextFetcher: async () => ({
+          ...prContext(PLAIN_DIFF),
+          headSha: heads.shift() ?? HEAD,
+        }),
+        evidenceRecorder: async (row) => {
+          rows.push(row);
+        },
+      },
+    });
+    await run();
+    await run();
+    expect(rows.map((row) => row.headSha)).toEqual([EARLIER_COMMIT, HEAD]);
+    expect(rows[0]?.runId).not.toEqual(rows[1]?.runId);
+  });
+
   test("repeated delivery uses one identity and only reports observed pass fields", async () => {
     const rows: ReviewEvidence[] = [];
     const { run } = scenario({
@@ -386,7 +407,11 @@ describe("review evidence", () => {
     using memory = new Database(":memory:");
     const replace = memory.query(`select 1 as ok from (select ? as passes) as reviewer_pass_evidence
       cross join (select ? as passes) as excluded where ${predicate.sql}`);
-    const interrupted = JSON.stringify([{ calls: 1, outcome: "interrupted" }]);
+    const interrupted = JSON.stringify([{ calls: 1, supplied: 0, outcome: "interrupted" }]);
+    const partial = JSON.stringify([{ calls: 3, supplied: 2, outcome: "interrupted" }]);
+    expect(replace.get(interrupted, partial)).toEqual({ ok: 1 });
+    expect(replace.get(partial, interrupted)).toBeNull();
+    expect(replace.get(partial, partial)).toBeNull();
     const returned = JSON.stringify([{ calls: 1, outcome: "returned" }]);
     const skipped = JSON.stringify([{ calls: 0, outcome: "skipped" }]);
     expect(replace.get(interrupted, returned)).toEqual({ ok: 1 });

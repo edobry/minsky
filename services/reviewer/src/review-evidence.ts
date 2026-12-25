@@ -102,6 +102,20 @@ export interface ReviewEvidence {
   passes: ReturnType<PassEvidence["snapshot"]>[];
 }
 
+// Compare whole attempts on the same head. A completed final pass wins,
+// then a returned earlier pass, then distinct units in the final and
+// primary passes. Prefer attempted work over a skip even without a return.
+// Never add counts across passes or replays. Equal evidence is a no-op.
+function progress(passes: ReturnType<typeof sql>) {
+  return sql`(
+    case when (${passes}-> -1 ->> 'outcome') = 'returned' then 1 else 0 end,
+    case when (${passes}-> -2 ->> 'outcome') = 'returned' then 1 else 0 end,
+    coalesce(cast(${passes}-> -1 ->> 'supplied' as integer), 0),
+    coalesce(cast(${passes}->0->>'supplied' as integer), 0),
+    case when cast(${passes}->0->>'calls' as integer) > 0 then 1 else 0 end
+  )`;
+}
+
 export class ReviewRunEvidence {
   readonly passes: [PassEvidence, ...PassEvidence[]] = [new PassEvidence(0, "primary", null)];
   headSha: string | null = null;
@@ -130,7 +144,7 @@ export class ReviewRunEvidence {
     try {
       const delivery = !deliveryId || deliveryId === "unknown" ? crypto.randomUUID() : deliveryId;
       const runId = new Bun.CryptoHasher("sha256")
-        .update(JSON.stringify([prOwner, prRepo, prNumber, delivery]))
+        .update(JSON.stringify([prOwner, prRepo, prNumber, this.headSha, delivery]))
         .digest("hex");
       const row = {
         runId,
@@ -156,13 +170,7 @@ export class ReviewRunEvidence {
             headSha: row.headSha,
             iterationIndex: row.iterationIndex,
           },
-          setWhere: sql`(
-            cast(${reviewEvidenceTable.passes}->0->>'calls' as integer) = 0
-            and cast(excluded.passes->0->>'calls' as integer) > 0
-          ) or (
-            (${reviewEvidenceTable.passes}-> -1 ->> 'outcome') = 'interrupted'
-            and (excluded.passes-> -1 ->> 'outcome') = 'returned'
-          )`,
+          setWhere: sql`${progress(sql`excluded.passes`)} > ${progress(sql`${reviewEvidenceTable.passes}`)}`,
         });
     } catch {
       // Database errors can contain the query and its parameters.
