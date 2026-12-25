@@ -1,3 +1,4 @@
+import { ConductorAllowance, type GroupLoader } from "./ConductorAllowance";
 import { ConductorBrief, NumberField } from "./ConductorBrief";
 import { ConductorWindows } from "./ConductorWindows";
 import { ConductorPlan } from "./ConductorPlan";
@@ -542,12 +543,14 @@ export function ConductorPage({
   now = Date.now,
   loadClaude = (signal) => fetchClaudeReading(fetch, signal),
   loadCodex = (signal) => fetchCodexReading(fetch, signal),
+  loadAntigravity,
   loadPlan = (signal) => fetchPaceRead(fetch, signal),
   refreshMs = REREAD_MS,
 }: {
   now?: () => number;
   loadClaude?: Loader;
   loadCodex?: Loader;
+  loadAntigravity?: GroupLoader;
   loadPlan?: PlanLoader;
   refreshMs?: number;
 }) {
@@ -574,7 +577,7 @@ export function ConductorPage({
   const [tick, setTick] = useState(now);
   const time = Math.max(tick, claude.at, codex.at, plan.at);
   useEffect(() => {
-    if (!snapshots.length) return;
+    // The manual Antigravity reading also ages when both automatic readings are absent.
     const next = Math.min(
       time + 1000,
       ...snapshots.flatMap((data) =>
@@ -593,6 +596,7 @@ export function ConductorPage({
   const chooser = useRef<HTMLInputElement>(null);
   const [error, setError] = useState(false);
   const reason = imported.some((item) => item.source === claudeSource) ? null : claude.reason;
+  const visibleStamp = claude.checksStopped || claude.notice ? claude.snapshot : null;
   const codexReason = imported.some((item) => item.source === codexSource) ? null : codex.reason;
   async function load(files: Blob[]) {
     const request = ++importId.current;
@@ -626,11 +630,37 @@ export function ConductorPage({
   }
   return (
     <div className="mx-auto max-w-5xl p-4 pb-12 sm:p-6 lg:px-10">
-      {loadPlan && <ConductorPlan reading={plan.reading} loading={plan.loading} nowMs={time} />}
+      <ConductorAllowance
+        snapshots={snapshots}
+        nowMs={time}
+        load={loadAntigravity}
+        claudeLoading={claude.loading}
+        codexLoading={codex.loading}
+      />
+      {visibleStamp && (
+        <ReadingStamp
+          hostOnly={!snapshots.includes(visibleStamp)}
+          item={visibleStamp}
+          nowMs={time}
+          automatic
+          checksStopped={claude.checksStopped}
+          notice={claude.notice}
+        />
+      )}
+      {loadPlan && (
+        <details className="border-b pb-3">
+          <summary className="cursor-pointer text-sm font-medium hover:text-primary">
+            Forecast and pace
+          </summary>
+          <div className="mt-4">
+            <ConductorPlan reading={plan.reading} loading={plan.loading} nowMs={time} />
+          </div>
+        </details>
+      )}
       <header
         className={cn(
           "flex min-h-9 flex-wrap items-center justify-between gap-2",
-          loadPlan && "mt-10 border-t pt-5"
+          loadPlan && "mt-4"
         )}
       >
         <h2 className="text-lg font-semibold">
@@ -728,16 +758,6 @@ export function ConductorPage({
         <p className={cn(small, "mt-4")}>{claudeReasonCopy[reason]}</p>
       )}
       {codexReason && <p className={cn(small, "mt-4")}>{codexReasonCopy[codexReason]}</p>}
-      {snapshots.map((item) => (
-        <ReadingStamp
-          key={item.source}
-          item={item}
-          nowMs={time}
-          automatic={"revision" in item && item.revision === 0}
-          checksStopped={item === claude.snapshot && claude.checksStopped}
-          notice={item === claude.snapshot ? claude.notice : null}
-        />
-      ))}
       {loading && !snapshots.length && (
         <LoadingState
           className="mt-4"
@@ -745,7 +765,23 @@ export function ConductorPage({
         />
       )}
       <div hidden={loading && !snapshots.length}>
-        <ConductorBrief snapshots={snapshots} nowMs={time} />
+        <details className="py-3">
+          <summary className="cursor-pointer text-sm font-medium hover:text-primary">
+            Capacity details and scenarios
+          </summary>
+          {snapshots
+            .filter((item) => item !== visibleStamp)
+            .map((item) => (
+              <ReadingStamp
+                key={item.source}
+                item={item}
+                nowMs={time}
+                automatic={"revision" in item && item.revision === 0}
+                checksStopped={item === claude.snapshot && claude.checksStopped}
+              />
+            ))}
+          <ConductorBrief snapshots={snapshots} nowMs={time} />
+        </details>
         <details className="border-y py-3">
           <summary className="cursor-pointer text-sm font-medium hover:text-primary">
             Which limits renew in the next few hours?
@@ -822,18 +858,29 @@ function BoostLine({ notice, nowMs }: { notice: BoostNotice; nowMs: number }) {
 // When each reading was taken and how long ago. Once any row has aged
 // the balances stay usable as last known values, without alarm. The status of
 // automatic collection is independent of age.
+function StoppedChecks() {
+  return (
+    <span className="block" role="status">
+      <strong className="font-medium text-warn-amber">Automatic Claude checks have stopped.</strong>{" "}
+      Reloading this page only reads saved limits.
+    </span>
+  );
+}
+
 function ReadingStamp({
   item,
   nowMs,
   automatic,
   checksStopped,
+  hostOnly,
   notice,
 }: {
   item: Snapshot;
   nowMs: number;
   automatic: boolean;
   checksStopped: boolean;
-  notice: BoostNotice | null;
+  hostOnly?: boolean;
+  notice?: BoostNotice | null;
 }) {
   const times = item.rows.flatMap((row) => (row.observedAt == null ? [] : [row.observedAt]));
   const observed = times.length ? Math.max(...times) : (item.assessedAt ?? null);
@@ -844,21 +891,15 @@ function ReadingStamp({
   const explainIncomplete = aged && automatic && item.source !== codexSource && incomplete;
   return (
     <p className={cn(small, "mt-2")}>
-      {item.source}:{" "}
+      {hostOnly ? "Claude on this Mac" : item.source}:{" "}
       {observed == null
         ? "time not reported"
         : `last observed ${stamp(observed)} · ${ageOf(nowMs - observed)}`}
       {!automatic && " · Imported"}
       {overdue && ". No newer reading has arrived in over an hour."}
       {explainIncomplete && `${overdue ? " " : ". "}Some limits can’t be compared yet.`}
-      {checksStopped && (
-        <span className="block" role="status">
-          <strong className="font-medium text-warn-amber">
-            Automatic Claude checks have stopped.
-          </strong>{" "}
-          Reloading this page only reads saved limits.
-        </span>
-      )}
+      {checksStopped && <StoppedChecks />}
+      {notice && <BoostLine notice={notice} nowMs={nowMs} />}
       {aged && !checksStopped && (
         <>
           {overdue || explainIncomplete ? " " : ". "}
@@ -869,7 +910,6 @@ function ReadingStamp({
               : "Imported readings don’t update on their own. Clear the import to return to automatic readings."}
         </>
       )}
-      {notice && <BoostLine notice={notice} nowMs={nowMs} />}
     </p>
   );
 }

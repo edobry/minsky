@@ -12,6 +12,7 @@ import { createCockpitServer } from "./server";
 import { CONDUCTOR_CLAUDE_READING_PATH } from "./conductor-claude-reading";
 import { startIdentityListeners } from "./tailscale-identity-listeners.test-helpers";
 
+const OTHER_LOGIN = "other@example.com";
 const TOKEN = "mt5628-test-token";
 const NODE = "node.example.ts.net";
 const ORIGIN = `https://${NODE}:9443`;
@@ -186,7 +187,7 @@ describe("Conductor Claude reading through the assembled server", () => {
   test("a non-owner is denied on the identity listener, with or without a valid token", async () => {
     const s = await start();
     for (const overrides of [
-      { [LOGIN]: "other@example.com" },
+      { [LOGIN]: OTHER_LOGIN },
       { [LOGIN]: undefined },
       { "Tailscale-Funnel-Request": "?1" },
     ]) {
@@ -297,12 +298,81 @@ describe("Conductor Codex reading through the assembled server", () => {
       [s.port, path, localHeaders(s.port)],
       [s.port, path, localHeaders(s.port, { ...auth, Origin: "http://localhost:9" })],
       [s.port, path, serveHeaders(auth)],
-      [s.identityPort, path, serveHeaders({ ...auth, [LOGIN]: "other@example.com" })],
+      [s.identityPort, path, serveHeaders({ ...auth, [LOGIN]: OTHER_LOGIN })],
       [s.identityPort, `${path}?account=another`, serveHeaders(auth)],
       [s.port, `${path}/`, localHeaders(s.port, auth)],
       [pub.port, path, localHeaders(pub.port, auth)],
     ] as const)
       expect((await send(port, "POST", url, headers)).status).toBeGreaterThanOrEqual(400);
     expect(calls).toBe(0);
+  });
+});
+
+describe("Antigravity quota on the private Conductor page", () => {
+  const path = "/api/conductor/antigravity-reading";
+  const auth = { Authorization: `Bearer ${TOKEN}` };
+  test("denies public, unsigned, wrong owner, cross-origin and parameterized reads before collecting", async () => {
+    let calls = 0;
+    const overrideConductorUsage = async () => {
+      calls++;
+      return null;
+    };
+    const s = await start({ overrideConductorUsage });
+    const pub = await start({ overrideConductorUsage, isPublicDeployment: true });
+    for (const [port, url, headers] of [
+      [s.port, path, localHeaders(s.port)],
+      [s.port, path, localHeaders(s.port, { ...auth, Origin: "http://localhost:9" })],
+      [s.identityPort, path, serveHeaders({ [LOGIN]: OTHER_LOGIN })],
+      [s.identityPort, `${path}?account=other`, serveHeaders()],
+      [s.port, `${path}/`, localHeaders(s.port, auth)],
+      [pub.port, path, localHeaders(pub.port, auth)],
+    ] as const)
+      expect((await send(port, "POST", url, headers)).status).toBeGreaterThanOrEqual(400);
+    expect(calls).toBe(0);
+  });
+  test("returns only sanitized groups and read time to both owner paths", async () => {
+    const buckets = [
+      { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.35 },
+      {
+        id: "gemini-5h",
+        window: "5h",
+        remaining_fraction: 0.2,
+        reset_time: "2000-01-01T00:00:00Z",
+      },
+    ];
+    const s = await start({
+      overrideConductorUsage: async () =>
+        JSON.stringify({
+          status: "SUCCESS",
+          account: "private",
+          command: { name: "usage", data: { groups: [{ buckets }] } },
+        }),
+    });
+    for (const [port, headers] of [
+      [s.port, localHeaders(s.port, auth)],
+      [s.identityPort, serveHeaders()],
+    ] as const) {
+      const result = await send(port, "POST", path, headers);
+      expect(result.status).toBe(200);
+      expect(JSON.parse(result.body)).toEqual({
+        observedAt: expect.any(Number),
+        groups: [
+          {
+            models: "Gemini",
+            expired: ["fiveHour"],
+            weekly: { remainingFraction: 0.35, resetsAt: null },
+            fiveHour: null,
+            availability: "unknown",
+          },
+          {
+            models: "Claude and GPT",
+            expired: [],
+            weekly: null,
+            fiveHour: null,
+            availability: "unknown",
+          },
+        ],
+      });
+    }
   });
 });

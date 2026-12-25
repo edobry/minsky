@@ -112,10 +112,12 @@ export const CONDUCTOR_CLAUDE_READING_PATH = "/api/conductor/claude-reading";
 
 export const CONDUCTOR_CODEX_READING_PATH = "/api/conductor/codex-reading";
 /** The pace plan and forecast (mt#6285); `conductor-pace.ts` serves it under this same rule. */
+export const ANTIGRAVITY_READING_PATH = "/api/conductor/antigravity-reading";
 export const CONDUCTOR_PACE_PATH = "/api/conductor/pace";
 type ReadingPath =
   | typeof CONDUCTOR_CLAUDE_READING_PATH
   | typeof CONDUCTOR_CODEX_READING_PATH
+  | typeof ANTIGRAVITY_READING_PATH
   | typeof CONDUCTOR_PACE_PATH;
 
 const KNOWN_GAPS: ReadonlySet<string> = new Set([

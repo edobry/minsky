@@ -275,7 +275,7 @@ function labelOf({ scope, durationMinutes }: ObservationSummary["allowance"]) {
   return name + (durationMinutes === 300 ? " · 5h" : ` · ${durationMinutes}m`);
 }
 
-const provisionalHorizon = 90_000;
+export const provisionalHorizon = 90_000;
 
 // Only keep known, displayable fields from the locally selected capacity.assess
 // result. Never render the supplied explanation, filename, IDs or unknown keys.

@@ -58,6 +58,11 @@ async function readUsage(run: VersionCommandRunner): Promise<string | null> {
   }
 }
 
+// Only the fixed usage command. The private Cockpit route checks owner access first.
+export function readAntigravityUsage(): Promise<string | null> {
+  return readUsage(runUsage);
+}
+
 const liveDeps = (): PlansCommandDeps => ({
   env: () => process.env,
   transports: () => processMcpTransports.transports(),
