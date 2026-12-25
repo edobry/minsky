@@ -570,17 +570,19 @@ export async function mergeSessionPr(
     pullRequest: prNumberToMerge ?? 0,
     target,
     source: { url: repoUrl, clone: workingDirectory },
-    merge: async (headSha) => {
-      // Not before the turn: a refused merge must leave the reviews as they are, or the next attempt
-      // finds nothing to bypass. mt#2215: its signature goes into the merge commit.
-      // Read inside the turn so a completion while waiting for it cannot be attributed
-      // to this merge. The webhook may set DONE and delete the workspace before we return.
+    beforeFinalChecks: async () => {
+      // The webhook can set DONE and remove the workspace. Sample after waiting our turn,
+      // but before the final target, cancellation and lock checks. Repeat if the base moves.
       if (boundTaskId && deps.readGoalsWithoutSteps) {
         statusBeforeMerge = await readBeforeGoalDeadline(
           () => taskService.getTaskStatus(boundTaskId),
           deps.goalClock
         );
       }
+    },
+    merge: async (headSha) => {
+      // Not before the turn: a refused merge must leave the reviews as they are, or the next attempt
+      // finds nothing to bypass. mt#2215: its signature goes into the merge commit.
       const bypassAuditMessage = await applyForceBypass?.();
       return pr.merge(prIdentifier, sessionIdToUse, {
         ...mergeOptions,

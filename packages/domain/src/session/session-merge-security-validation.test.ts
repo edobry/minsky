@@ -19,7 +19,9 @@ import { ValidationError } from "../errors/index";
 import type { SessionRecord } from "./types";
 import { SESSION_TEST_PATTERNS } from "../../../../src/utils/test-utils/test-constants";
 import { mergeTurnForTest } from "./merge-turn/testing";
-import { ManualClock } from "./merge-turn/test-support.ts";
+import { FakeLockServer, ManualClock, settle } from "./merge-turn/test-support.ts";
+import { MergeTurn } from "./merge-turn/merge-turn.ts";
+import { LocalQueue } from "./merge-turn/local-queue.ts";
 import { GOAL_READ_MS } from "./session-merge-sync-report";
 
 // Mock dependencies
@@ -318,6 +320,48 @@ describe("Session Merge Security Validation", () => {
       });
       return { result, newMerge };
     }
+
+    it.each(["cancellation", "lock loss"])(
+      "does not merge after %s during a stalled prior status read",
+      async (interruption) => {
+        const clock = new ManualClock();
+        const server = new FakeLockServer(clock);
+        const caller = new AbortController();
+        const started = Promise.withResolvers<void>();
+        const status = Promise.withResolvers<string>();
+        const { result, newMerge } = approvedMerge("IN-REVIEW", {
+          signal: caller.signal,
+          goalClock: clock,
+          mergeTurn: new MergeTurn({
+            clock,
+            queue: new LocalQueue(clock),
+            database: async () => server,
+            check: async () => ({ outcome: "not-needed", why: "no-command" }),
+            write: () => {},
+            restartIsDue: () => false,
+            now: () => new Date(0),
+          }),
+          taskService: {
+            ...mockTaskService,
+            getTaskStatus: () => {
+              started.resolve();
+              return status.promise;
+            },
+          },
+        });
+        const outcome = result.catch((error: unknown) => error);
+        await started.promise;
+        if (interruption === "cancellation") caller.abort();
+        else server.killHolder();
+        await settle();
+        status.resolve("IN-REVIEW");
+        await settle();
+        expect(newMerge).not.toHaveBeenCalled();
+        expect(await outcome).toMatchObject({
+          kind: interruption === "cancellation" ? "waited" : "no-lock",
+        });
+      }
+    );
 
     it("returns the notice when this merge's webhook removed the workspace", async () => {
       const { result } = approvedMerge("IN-REVIEW", {}, true);
