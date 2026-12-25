@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach } from "bun:test";
 import { OpenAIEmbeddingService } from "./embedding-service-openai";
+import { InternalUsageMeter, type InternalUsageEvent } from "@minsky/domain/ai/internal-usage";
 import { isRetryableAIError, isRequestTimeoutError } from "./request-resilience";
 import { RateLimitError } from "./enhanced-error-types";
 import { IntelligentRetryService } from "./intelligent-retry-service";
@@ -66,6 +67,112 @@ function mockFetchAlways(
 afterEach(() => {
   globalThis.fetch = originalFetch;
   setEmbeddingTokenizerForTest(null);
+});
+
+describe("OpenAI embedding usage", () => {
+  const prompt = "private-prompt-sentinel";
+  const operation = "transcript-turns";
+
+  it("counts one request and the reported usage once for a two-item batch", async () => {
+    const events: InternalUsageEvent[] = [];
+    let calls = 0;
+    const service = new OpenAIEmbeddingService(
+      TEST_API_KEY,
+      TEST_BASE_URL,
+      TEST_MODEL,
+      undefined,
+      undefined,
+      {
+        meter: new InternalUsageMeter(
+          (event) => events.push(event),
+          () => 123
+        ),
+        send: async () => {
+          calls++;
+          return Response.json({
+            data: [{ embedding: [0.3] }, { embedding: [0.7] }],
+            usage: { prompt_tokens: 8, total_tokens: 8, input: prompt },
+          });
+        },
+      }
+    );
+
+    expect(await service.generateEmbeddings([prompt, "second"], operation)).toEqual([[0.3], [0.7]]);
+    expect(calls).toBe(1);
+    expect(events).toMatchObject([
+      {
+        operation,
+        route: "configured-api",
+        inputs: 2,
+        inputTokens: 8,
+        totalTokens: 8,
+        successful: true,
+        retry: false,
+      },
+    ]);
+    for (const secret of [TEST_API_KEY, prompt, TEST_BASE_URL]) {
+      expect(JSON.stringify(events)).not.toContain(secret);
+    }
+    expect(events[0]).not.toHaveProperty("data");
+  });
+
+  it("records a rejected attempt, then a successful request with missing usage", async () => {
+    const events: InternalUsageEvent[] = [];
+    let calls = 0;
+    const retry = new IntelligentRetryService({
+      maxRetries: 1,
+      baseDelay: 1,
+      maxDelay: 1,
+      jitterMaxMs: 0,
+    });
+    const service = new OpenAIEmbeddingService(
+      TEST_API_KEY,
+      TEST_BASE_URL,
+      TEST_MODEL,
+      retry,
+      undefined,
+      {
+        meter: new InternalUsageMeter(
+          (event) => events.push(event),
+          () => 123
+        ),
+        send: async () => {
+          if (++calls === 1) return Response.json({ error: { message: prompt } }, { status: 503 });
+          return Response.json({ data: [{ embedding: [0.5] }] });
+        },
+      }
+    );
+
+    expect(await service.generateEmbedding(prompt, operation)).toEqual([0.5]);
+    expect(events).toMatchObject([
+      { successful: false, retry: false, inputs: 1, inputTokens: null },
+      { successful: true, retry: true, inputs: 1, inputTokens: null },
+    ]);
+    expect(JSON.stringify(events)).not.toContain(prompt);
+  });
+
+  it("keeps usage for an invalid response and preserves the existing error", async () => {
+    const events: InternalUsageEvent[] = [];
+    const service = new OpenAIEmbeddingService(
+      TEST_API_KEY,
+      TEST_BASE_URL,
+      TEST_MODEL,
+      undefined,
+      undefined,
+      {
+        meter: new InternalUsageMeter(
+          (event) => events.push(event),
+          () => 123
+        ),
+        send: async () => Response.json({ data: [], usage: { prompt_tokens: 0 } }),
+      }
+    );
+
+    await expect(service.generateEmbedding(prompt, operation)).rejects.toThrow(
+      "Invalid embedding response"
+    );
+    expect(events).toMatchObject([{ successful: false, retry: false, inputTokens: 0 }]);
+  });
 });
 
 describe("OpenAIEmbeddingService error formatting", () => {
