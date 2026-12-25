@@ -10,6 +10,7 @@
  * @see mt#1313 — Transcript search: harness-agnostic ingestion
  */
 
+import { queuedAsUserLine } from "./queued-message";
 import type { RawTurnLine } from "./transcript-source";
 
 // ── Patterns ──────────────────────────────────────────────────────────────────
@@ -96,7 +97,8 @@ export function extractMetadata(transcript: TranscriptLine[] | RawTurnLine[]): E
   // Collect all text content from the transcript.
   const textParts: string[] = [];
 
-  for (const turn of transcript as Array<Record<string, unknown>>) {
+  for (const line of transcript as Array<Record<string, unknown>>) {
+    const turn = queuedAsUserLine(line) ?? line;
     const userText = turn["userText"];
     if (typeof userText === "string" && userText.length > 0) {
       textParts.push(userText);
