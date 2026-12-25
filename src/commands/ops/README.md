@@ -127,11 +127,12 @@ It judges two things:
 - **Late.** The Cockpit measures every five seconds how long the oldest line of a chat file
   has waited for the database (`transcriptSaving` on its `/api/health`) and keeps the totals
   in `transcript-save-delay.json` in the state folder. The job compares them with those of
-  its last run (`ops-transcript-check.json`). More than five minutes with a line over 30
-  seconds late is a finding.
+  its last run. More than five minutes with a line over 30 seconds late is a finding.
 - **Missing.** It reads up to twelve chat files that changed in the last day (four that are
   written now, three large, five quiet) and compares them with the database: lines missing
   in `transcript_lines`, lines left out of the readable chat, and turns that differ.
+  A file that disappears after sampling is skipped. Other open errors fail the check
+  and identify the affected chat.
 
 In dry-run a finding is the warning `transcript_check.findings` in the log. Live, it also
 becomes a task with the tag `transcript-check`, unless one is open. When nothing is wrong it
@@ -148,11 +149,14 @@ event `transcript_check.tick_finished` names those chats with the number of line
 `ingestFailed`; they are no finding). A meter that ran only for a part of the day is not
 judged either: the same event gives the share as `measuredShare`.
 
-Every run writes its time to `ops-transcript-check.json`, in dry-run too. If the job stops
-(Ops down, the job switched off, no database), the Cockpit shows it: `transcriptSaving` on
-its `/api/health` gives `dailyCheckLastRanAt`, and its `status` is `daily-check-overdue`
-when the last run is more than two days old or there was none. Nothing pushes that to
-anybody; it is seen where the Cockpit's health is looked at.
+The supervised daemon records its run time and totals in `ops-transcript-check.json`,
+even in dry-run. A daemon started with `--state-file /state/loops.json` reads and writes
+`/state/loops.json.transcript-check.json` instead. Its runs leave the supervised daemon's
+totals and the Cockpit's last-run time unchanged.
+
+The Cockpit reports the supervised run time as `transcriptSaving.dailyCheckLastRanAt`
+on `/api/health`. Its status is `daily-check-overdue` if the last run was more than two
+days ago or there was none. This status appears only in the health response.
 
 # Ops schedule handoff
 
