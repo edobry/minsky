@@ -101,7 +101,11 @@ function startLoad(): Load {
 }
 
 async function main() {
-  const args = suiteCommand(Bun.argv[2]);
+  const args = [
+    "nice", "-n", "10", process.execPath, "test", "--preload", "./tests/setup.ts",
+    "--timeout=15000", `--seed=${Bun.argv[3]}`, "-t", "keeps refreshing for as long as it runs",
+    "./src/cockpit/principal-channel-poller.test.ts",
+  ];
   const cores = availableParallelism();
   const control = new AbortController();
   const cancel = () => control.abort();
@@ -111,7 +115,7 @@ async function main() {
   try {
     return await runLoaded(cores, control.signal, startLoad, () => {
       console.log(`Loaded ${Bun.argv[2]}: ${cores} CPU processes ready`);
-      const proc = Bun.spawn([process.execPath, ...args], { stdout: "inherit", stderr: "inherit" });
+      const proc = Bun.spawn(args, { stdout: "inherit", stderr: "inherit" });
       return {
         exited: proc.exited,
         stop() {
