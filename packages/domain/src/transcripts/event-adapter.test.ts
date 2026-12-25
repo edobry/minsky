@@ -60,16 +60,35 @@ describe("Minsky edit tool mapping", () => {
     expect(event).toMatchObject({ verb: "write", target: taskTarget });
   });
 
-  test("registered file and spec editors have explicit write targets", () => {
-    // tool-effect-coverage.test.ts checks this independent inventory against MCP
-    // registrations. A fallback mapping cannot extract a file or task target.
-    const missing = Object.entries(MCP_COMMAND_EFFECTS).flatMap(([id, effect]) => {
+  const nonContentSessionMutations = new Set([
+    // Workspace lifecycle, metadata, and branch operations.
+    "session.apply_post_merge_state_sync",
+    "session.cleanup",
+    "session.commit",
+    "session.delete",
+    "session.migrate",
+    "session.migrate-backend",
+    "session.repair",
+    "session.start",
+    "session.update",
+    // Filesystem structure operations.
+    "session.create_directory",
+    "session.delete_file",
+    "session.move_file",
+    "session.rename_file",
+  ]);
+
+  function missingEditMappings(inventory: typeof MCP_COMMAND_EFFECTS): string[] {
+    return Object.entries(inventory).flatMap(([id, effect]) => {
       if (effect !== "mutates") return [];
       const editsSpec = id.startsWith("tasks.spec.");
-      const editsFile = /^session\.(?:search_replace|(?!delete_|move_|rename_)\w+[-_]file)$/.test(
-        id
-      );
-      if (!editsSpec && !editsFile) return [];
+      // session.pr.* writes changesets. Other session mutations need a file
+      // write target or a documented reason to be excluded.
+      const needsFileTarget =
+        id.startsWith("session.") &&
+        !id.startsWith("session.pr.") &&
+        !nonContentSessionMutations.has(id);
+      if (!editsSpec && !needsFileTarget) return [];
 
       const name = `mcp__minsky__${id.replaceAll(".", "_")}`;
       const event = adaptToolCall(name, editsSpec ? { taskId } : { path });
@@ -80,8 +99,19 @@ describe("Minsky edit tool mapping", () => {
         ? []
         : [id];
     });
+  }
 
-    expect(missing).toEqual([]);
+  test("registered file and spec editors have explicit write targets", () => {
+    // tool-effect-coverage.test.ts checks this independent inventory against MCP
+    // registrations. A fallback mapping cannot extract a file or task target.
+    expect(missingEditMappings(MCP_COMMAND_EFFECTS)).toEqual([]);
+  });
+
+  test("reports a new workspace editor without a file suffix", () => {
+    const id = "session.synthetic_patch_edit";
+    const inventory = { ...MCP_COMMAND_EFFECTS, [id]: "mutates" } as const;
+
+    expect(missingEditMappings(inventory)).toEqual([id]);
   });
 
   test("native Edit still targets the edited file", () => {
