@@ -462,13 +462,13 @@ export function loadPackageExportsMaps(
   const map = new Map<string, PackageExportsInfo>();
   for (const dir of discoverWorkspacePackageDirs(repoRoot, fs, strict)) {
     const pkgJsonPath = join(repoRoot, dir, "package.json");
-    if (strict) {
-      // The services glob also matches deployment descriptors with no package.
-      // Read every other manifest directly. An existence probe cannot distinguish
-      // an inaccessible file from an absent one.
+    if (strict && (dir === "services/minsky-ops" || dir === "services/minsky-mcp")) {
+      // These two tracked deployment descriptors match services/* without being
+      // packages. Local files are immaterial. If either gains a manifest, read it.
       const entries = fs.readdirSync(join(repoRoot, dir));
-      if (entries.length === 1 && entries[0] === "deploy.config.ts") continue;
-    } else if (!fs.existsSync(pkgJsonPath)) continue;
+      if (entries.includes("deploy.config.ts") && !entries.includes("package.json")) continue;
+    }
+    if (!strict && !fs.existsSync(pkgJsonPath)) continue;
     try {
       const pkg = JSON.parse(readTextFile(fs, pkgJsonPath)) as {
         name?: string;

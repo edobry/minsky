@@ -210,16 +210,38 @@ describe("additional tests across workspace imports", () => {
     expect(plan.base).toBeNull();
   });
 
-  test("deployment-only folders under a workspace glob do not force a full run", () => {
-    const fs = filesystem({ ...sources, "packages/ops/deploy.config.ts": "export default {};" });
-    const { plan, folderTests } = selectGateTests(
-      { base: "HEAD", reason: "scoped" },
-      [changed],
-      [direct, indirect, other],
-      { root, fs }
-    );
-    expect(plan.base).toBe("HEAD");
-    expect(folderTests).toEqual([direct, indirect]);
+  test.each(["services/minsky-ops", "services/minsky-mcp"])(
+    "local files in %s do not force a full run",
+    (dir) => {
+      const fs = filesystem({
+        ...sources,
+        "package.json": '{"workspaces":["packages/*","services/*"]}',
+        [`${dir}/deploy.config.ts`]: "export default {};",
+        [`${dir}/.DS_Store`]: "",
+      });
+      const { plan, folderTests } = selectGateTests(
+        { base: "HEAD", reason: "scoped" },
+        [changed],
+        [direct, indirect, other],
+        { root, fs }
+      );
+      expect(plan.base).toBe("HEAD");
+      expect(folderTests).toEqual([direct, indirect]);
+    }
+  );
+
+  test("a real manifest in a deployment directory must still be readable", () => {
+    const fs = filesystem({
+      ...sources,
+      "package.json": '{"workspaces":["packages/*","services/*"]}',
+      "services/minsky-ops/deploy.config.ts": "export default {};",
+      "services/minsky-ops/package.json": "{",
+    });
+    const { plan } = selectGateTests({ base: "HEAD", reason: "scoped" }, [changed], [direct], {
+      root,
+      fs,
+    });
+    expect(plan.base).toBeNull();
   });
 
   test("retains consumers of a removed source behind a relative re-export", () => {
