@@ -108,6 +108,16 @@ than 50,000 updates a day and more than ten updates per new row. Tables that are
 purpose have their own limit and a reason in
 `packages/domain/src/storage/table-writes.ts`.
 
+Each completed run logs `table_writes.tick_finished` with `execute` and `outcome`.
+For `nothing-found`, `found`, `already-open` and `filed`, `hours` is the time between
+readings and `tables` counts all tables in the later reading. The `highest` list shows
+up to three tables in descending order of updates per day, even if none exceeded its limit.
+Each entry gives the table name (`table`), `updatesPerDay`, `insertsPerDay` and the
+table's limit (`maxUpdatesPerDay`).
+
+When the job skips the comparison, `too-early` includes only `hours` alongside the mode
+and outcome. `first-reading` and `restarted` carry no comparison figures.
+
 In dry-run a finding is the warning `table_writes.rewritten_tables` in the log. Live, it also
 becomes a task with the tag `table-writes`, unless one is open. When nothing is wrong it files
 nothing.
