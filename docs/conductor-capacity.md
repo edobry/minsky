@@ -28,18 +28,23 @@ arguments.
   (`300` is the session window, `10080` the weekly one). `null` says the demand is unknown; an
   allowance left out counts as missing demand.
 
-The command takes no account, path, credential or time argument. It identifies the account from
-the local client itself: for Codex, the session in `CODEX_THREAD_ID` or `CODEX_SESSION_ID` (if
-both are set and differ, the answer is `identity-conflict`); for
-Claude Code, the version reported by `claude --version` and the signed-in account in its local
-config.
+The command takes no account, path, credential or time argument. For Claude Code it uses
+the version reported by `claude --version` and the signed-in account in its local config.
+
+For Codex, both assessment and recommendation ask the local `codex app-server` for the
+signed-in account's current limits. This can contact the provider. It starts no conversation
+or model turn. A local caller outside Codex can read the same windows. When `CODEX_THREAD_ID`
+or `CODEX_SESSION_ID` is set, the conversation must belong to that account. Conflicting IDs
+stop the read. The live reply stays in memory. When the client cannot provide valid evidence,
+the result is unknown. Assessment reports the available reset count in `availableResetCredits`
+(`null` when unknown). No reset is used.
 
 Codex records a resumed conversation in a new file named
 `rollout-<timestamp>-<conversation>_<continuation>.jsonl`, next to the original
 `rollout-<timestamp>-<conversation>.jsonl`. The first UUID is the conversation and is confirmed
-against the file's `session_meta`; the second is never used as an identity. Both the live read and
+against the file's `session_meta`; the second is never used as an identity. Both the conversation identity check and
 the sampler use the newest segment of the conversation, and neither falls back to an older one when
-the newest is a symlink or ambiguous (same timestamp). The live read also refuses a malformed
+the newest is a symlink or ambiguous (same timestamp). The identity check also refuses a malformed
 newest segment or one whose metadata names another account (the collector's checks). The sampler
 scans the dated directories once, newest day first, and uses a conversation's newest segment from
 the newest day it appears in. A conversation whose newest segment is tied, a symlink or outside the

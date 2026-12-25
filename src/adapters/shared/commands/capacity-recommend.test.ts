@@ -7,9 +7,18 @@
 import { waitLook } from "@minsky/domain/capacity/capacity-wait";
 import { describe, expect, test } from "bun:test";
 import { classifyTool } from "@minsky/shared/tool-effect";
-import { CLAUDE_USAGE_SOURCE } from "@minsky/domain/capacity/claude-source";
+import {
+  setup,
+  NOW,
+  HOUR,
+  NATIVE,
+  READINGS,
+  claudeSnapshot,
+  row,
+  transports,
+} from "./capacity-recommend-fixtures";
 import { CODEX_SESSION_LOG_SOURCE } from "@minsky/domain/capacity/codex-source";
-import type { CapacityCollectRequest, CapacitySnapshot } from "@minsky/domain/capacity/collector";
+import type { CapacityCollectRequest } from "@minsky/domain/capacity/collector";
 import { answerOf } from "@minsky/domain/capacity/snapshot-cache";
 import type { CachedReading } from "@minsky/domain/capacity/snapshot-cache";
 import {
@@ -24,7 +33,6 @@ import type { CaptureDeps, CaptureOutcome } from "@minsky/domain/capacity/decisi
 import { SqliteTelemetryStore } from "@minsky/domain/capacity/decision-telemetry-store";
 import { Database } from "bun:sqlite";
 import { CommandCategory, createSharedCommandRegistry } from "../command-registry";
-import type { McpServerTransport } from "../../../mcp/transport-locality";
 import {
   accountBindingFor,
   promotionChangeSchema,
@@ -39,82 +47,10 @@ import {
   type RecommendCommandDeps,
 } from "./capacity-recommend";
 
-const NOW = Date.UTC(2026, 11, 21, 12, 0, 0);
 const UNVERIFIED = "identity-unverified" as const;
 const CATALOG_UNAVAILABLE = "catalog-unavailable";
-const HOUR = 3_600_000;
 const ABOVE_SUSTAINABLE = "recent-pace-above-sustainable";
-const NATIVE = "aabbccdd-0000-4444-8333-000000000001";
 const SESSION = "0193a3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b";
-
-const transports =
-  (...t: McpServerTransport[]) =>
-  () =>
-    new Set<McpServerTransport>(t);
-
-const row = (
-  scope: string,
-  durationMinutes: number,
-  usedPercent: number,
-  observedAt = NOW - 10_000,
-  resetAt = NOW + 48 * HOUR
-): CachedReading => ({
-  provider: "anthropic",
-  accountRef: NATIVE,
-  limitId: "claude",
-  scope,
-  durationMinutes,
-  source: CLAUDE_USAGE_SOURCE,
-  usedPercent,
-  observedAt,
-  resetAt,
-  receivedAt: observedAt,
-  share: null,
-  epoch: 0,
-});
-
-function claudeSnapshot(readings: readonly CachedReading[]): CapacitySnapshot {
-  return {
-    kind: "collected",
-    provider: "anthropic",
-    accountRef: NATIVE,
-    readings,
-    accountState: { latestAnswer: answerOf(readings), boundaries: {} },
-  };
-}
-
-const READINGS = [row("all", 300, 20, NOW - 10_000, NOW + 2 * HOUR), row("all", 10_080, 30)];
-
-function setup(overrides: Partial<RecommendCommandDeps> = {}) {
-  const requests: CapacityCollectRequest[] = [];
-  const deps: RecommendCommandDeps = {
-    env: () => ({}),
-    transports: transports(),
-    claudeVersion: async () => "2.1.353",
-    collect: async (request) => {
-      requests.push(request);
-      return request.provider === "anthropic"
-        ? claudeSnapshot(READINGS)
-        : { kind: "unknown", provider: request.provider, reason: "no-reading" };
-    },
-    verify: async (request, ref) => {
-      if (request.provider !== "anthropic") return null;
-      const proof = verifyNativeClaudeAccount({
-        accountUuid: NATIVE,
-        usageCache: { accountUuid: NATIVE },
-      });
-      return proof.matches(ref) ? proof : null;
-    },
-    codexModels: async () => ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"],
-    now: () => NOW,
-    ...overrides,
-  };
-  const registry = createSharedCommandRegistry();
-  registerCapacityRecommendCommand(registry, () => deps);
-  const command = registry.getCommand(CAPACITY_RECOMMEND_COMMAND_ID);
-  if (command === undefined) throw new Error("capacity.recommend not registered");
-  return { command, requests, deps };
-}
 
 const DEMAND = { "all/300": { low: 2, high: 5 }, "all/10080": 3 };
 
@@ -1627,4 +1563,38 @@ describe("capacity.recommend and capacity wait never send a chat round in a circ
     expect(large).not.toHaveProperty("waitCommand");
     expect(firstLook(10_000, 60, 20)).toBe("not-short");
   });
+});
+
+test("a pinned Codex decision without a conversation changes with live weekly quota", async () => {
+  async function decide(usedPercent: number) {
+    const { command } = setup({
+      env: () => ({}),
+      codexClient: {
+        read: async () => ({
+          accountId: NATIVE,
+          ordinaryUsageAllowed: true,
+          rateLimits: {
+            limitId: "codex",
+            primary: { usedPercent, windowDurationMins: 10080, resetsAt: (NOW + HOUR) / 1000 },
+            secondary: null,
+          },
+        }),
+        readMeta: async () => {
+          throw new Error("no conversation");
+        },
+        deadlineMs: 3000,
+      },
+    });
+    const result = (await command.execute(
+      {
+        demand: { "none/10080": 3 },
+        detail: true,
+        pin: { account: "codex", model: "gpt-6.2-sol" },
+      },
+      { interface: "cli" }
+    )) as { decision: { kind: string; account?: string } };
+    return result.decision;
+  }
+  expect(await decide(10)).toMatchObject({ kind: "assign", account: "codex" });
+  expect((await decide(100)).kind).toBe("wait");
 });
