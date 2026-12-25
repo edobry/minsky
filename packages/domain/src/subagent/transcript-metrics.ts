@@ -4,7 +4,7 @@
  * Reads a JSONL transcript file produced by the Claude Code harness and extracts
  * three metrics:
  *   - toolUseCount — number of tool_use blocks in the subagent's turn range
- *   - totalTokens  — sum of usage.input_tokens + usage.output_tokens across those turns
+ *   - totalTokens  — input, output, cache writes and cache reads per distinct message
  *   - durationMs   — wall-clock duration from first to last message timestamp
  *
  * All metrics are nullable; they return null when:
@@ -21,6 +21,11 @@
 
 import { readFileSync, existsSync } from "fs";
 import { SYNTHETIC_MODEL_SENTINEL } from "../ai/dispatch-models";
+import {
+  createFileAccumulator,
+  dedupeMessages,
+  type FileUsage,
+} from "../capacity/transcript-usage";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -29,7 +34,7 @@ import { SYNTHETIC_MODEL_SENTINEL } from "../ai/dispatch-models";
 export interface TranscriptMetrics {
   /** Number of tool_use blocks across the subagent's turn range. Null when unavailable. */
   toolUseCount: number | null;
-  /** Total token count (input + output) across the subagent's turn range. Null when unavailable. */
+  /** Input, output, cache writes and cache reads counted once per assistant message, or null. */
   totalTokens: number | null;
   /**
    * Wall-clock duration from first to last message timestamp in milliseconds.
@@ -46,11 +51,6 @@ interface TranscriptMessageContent {
   type?: string;
 }
 
-interface TranscriptUsage {
-  input_tokens?: number;
-  output_tokens?: number;
-}
-
 /**
  * The message envelope the Claude Code harness actually emits.
  *
@@ -62,12 +62,14 @@ interface TranscriptUsage {
  * inside `message`.
  */
 interface TranscriptMessageEnvelope {
+  /** Shared by all content blocks and streaming snapshots of one assistant message. */
+  id?: string;
   /** Message role. */
   role?: string;
   /** Message content (array of content blocks or string). */
   content?: TranscriptMessageContent[] | string;
   /** Token usage, typically on assistant messages. */
-  usage?: TranscriptUsage;
+  usage?: unknown;
   /** The model that produced this message. Read by {@link extractActualModel}. */
   model?: string;
 }
@@ -95,7 +97,7 @@ interface TranscriptLine {
    */
   role?: string;
   content?: TranscriptMessageContent[] | string;
-  usage?: TranscriptUsage;
+  usage?: unknown;
 }
 
 // ---------------------------------------------------------------------------
@@ -180,6 +182,25 @@ export function readTranscriptLines(transcriptPath: string): string[] | null {
   }
 }
 
+/** One worker file. The capacity reader merges streamed counts by taking each class's maximum. */
+function totalTokensFor(file: FileUsage): number {
+  const messages = dedupeMessages([
+    {
+      ...file,
+      kind: "worker",
+      id: "invocation",
+      order: 0,
+      agentType: null,
+      metaModel: null,
+      metaFinished: false,
+    },
+  ]);
+  return messages.reduce(
+    (sum, message) => sum + message.input + message.output + message.cacheWrite + message.cacheRead,
+    0
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Core reader
 // ---------------------------------------------------------------------------
@@ -219,7 +240,8 @@ export async function readTranscriptMetrics(
     }
 
     let toolUseCount = 0;
-    let totalTokens = 0;
+    const tokenUsage = createFileAccumulator();
+    let unidentified = 0;
     let firstTimestampMs: number | null = null;
     let lastTimestampMs: number | null = null;
     let hasAnyRelevantLine = false;
@@ -265,8 +287,9 @@ export async function readTranscriptMetrics(
       //
       // Only assistant lines count. Claude Code writes each message it sends to the
       // API a second time, as an `api-request-blob` line with the same agent id.
+      if (parsed.type !== "assistant") continue;
       const content = parsed.message?.content ?? parsed.content;
-      if (parsed.type === "assistant" && Array.isArray(content)) {
+      if (Array.isArray(content)) {
         for (const block of content) {
           if (block?.type === "tool_use") {
             toolUseCount++;
@@ -274,12 +297,21 @@ export async function readTranscriptMetrics(
         }
       }
 
-      // Sum token usage (same nesting fix as above, mt#4122).
       const usage = parsed.message?.usage ?? parsed.usage;
       if (usage) {
-        const inputToks = usage.input_tokens ?? 0;
-        const outputToks = usage.output_tokens ?? 0;
-        totalTokens += inputToks + outputToks;
+        // Older producers can omit ids and timestamps. Keep each unidentified line
+        // distinct from real ids. The accumulator needs a date even for an unbounded
+        // total, so use a fixed one only in this projection. Duration uses the real
+        // timestamps above. Keep message content out of this second parse.
+        const id = parsed.message?.id;
+        const key = typeof id === "string" && id ? `msg:${id}` : `line:${unidentified++}`;
+        tokenUsage.push(
+          JSON.stringify({
+            type: parsed.type,
+            timestamp: "1970-01-01T00:00:00Z",
+            message: { id: key, usage },
+          })
+        );
       }
     }
 
@@ -287,6 +319,7 @@ export async function readTranscriptMetrics(
       return nullResult;
     }
 
+    const totalTokens = totalTokensFor(tokenUsage.finish());
     const durationMs =
       firstTimestampMs !== null && lastTimestampMs !== null && lastTimestampMs > firstTimestampMs
         ? lastTimestampMs - firstTimestampMs

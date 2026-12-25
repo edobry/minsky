@@ -98,6 +98,7 @@ import {
   isCapacityWaitInvocation,
   isBehaviorsInvocation,
   isCompileInvocation,
+  needsSharedCommands,
   isCockpitInvocation,
   isLongLivedServerInvocation,
 } from "./cli-discriminators";
@@ -248,21 +249,22 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
     log.debug("Container initialized (lazy, on first command)");
   });
 
-  // Register shared commands (session, tasks, git, rules, config, etc.)
-  profileCheckpoint("before_shared_commands_load");
-  const { registerAllSharedCommands } = await import("./adapters/shared/commands/index");
-  profileCheckpoint("shared_commands_module_loaded");
-  await registerAllSharedCommands(container);
-  profileCheckpoint("shared_commands_registered");
-
-  // Register all commands via CLI command factory (which applies customizations)
-  cliFactory.registerAllCommands(cli);
-  profileCheckpoint("cli_factory_registered");
+  // Compile is registered directly below. The shared compile command is hidden from the
+  // CLI, so loading the registry for each compile subprocess only adds startup work.
+  const requestedCommand = process.argv[2];
+  if (needsSharedCommands(requestedCommand)) {
+    profileCheckpoint("before_shared_commands_load");
+    const { registerAllSharedCommands } = await import("./adapters/shared/commands/index");
+    profileCheckpoint("shared_commands_module_loaded");
+    await registerAllSharedCommands(container);
+    profileCheckpoint("shared_commands_registered");
+    cliFactory.registerAllCommands(cli);
+    profileCheckpoint("cli_factory_registered");
+  }
 
   // Non-shared commands (context, mcp, github, lint, init, setup) pull in expensive
   // dependencies (~700ms total: AI tokenizer, MCP SDK, etc.). Only load when actually
   // invoked or when full help is requested.
-  const requestedCommand = process.argv[2];
   // `needsAll` means "the full command list must be registered before Commander parses".
   // That is true for help (it RENDERS the command list) and for a bare invocation (which
   // prints help). It is NOT true for --version (mt#3090): printing the version string needs
