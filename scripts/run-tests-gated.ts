@@ -21,6 +21,10 @@
 import { enableSynchronousStdout } from "@minsky/shared/stdout-sync";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import {
+  DEFAULT_PUSH_CONFIRM_TIMEOUT_MS,
+  DEFAULT_REMOTE_VERIFY_TIMEOUT_MS,
+} from "@minsky/domain/git/push-operations";
 import { basename, join, resolve } from "node:path";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { runsAlways } from "./merge-combination/selection";
@@ -37,6 +41,7 @@ import {
   resolveWatchdogBudgetMs,
   formatWatchdogTimeout,
   WATCHDOG_BUDGETS_MS,
+  WATCHDOG_CLEANUP_MS,
   FULL_SUITE_PER_TEST_TIMEOUT_MS,
 } from "./spawn-with-watchdog";
 import { stripAnsi } from "./lib/strip-csi-ansi";
@@ -234,6 +239,7 @@ export function evaluateReportedRun({
 
 /** One finished step of the gate, as {@link evaluateReportedRun} needs it. */
 export interface StepRun {
+  timedOut?: boolean;
   output: string;
   exitCode: number;
   report: BunRunReport | undefined;
@@ -247,15 +253,14 @@ export interface StepRun {
 async function runStep(
   name: string,
   args: string[],
-  stepBudgetMs: number,
-  env: Record<string, string>
+  budgetMs: number,
+  env: Record<string, string | undefined>
 ): Promise<StepRun> {
   // mt#3156: async spawn under a wall-clock watchdog. `Bun.spawnSync` blocks the
   // JS thread, so no timer could fire to escalate SIGTERM -> SIGKILL — and its
   // own `timeout` option does not enforce (a SIGTERM-ignoring child runs to
   // completion and is reported `exitCode: 0, success: true`). See
   // scripts/spawn-with-watchdog.ts for the measurements.
-  const budgetMs = resolveWatchdogBudgetMs(stepBudgetMs);
   const { result, report } = await runWithBunReport((reportArgs) =>
     spawnWithWatchdog(["bun", ...args, ...reportArgs], {
       budgetMs,
@@ -271,7 +276,12 @@ async function runStep(
   if (result.timedOut) {
     console.error(`\n::error::${formatWatchdogTimeout(name, budgetMs, result)}`);
   }
-  return { exitCode: result.exitCode, output: `${result.stdout}\n${result.stderr}`, report };
+  return {
+    timedOut: result.timedOut,
+    exitCode: result.exitCode,
+    output: `${result.stdout}\n${result.stderr}`,
+    report,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -498,14 +508,45 @@ export function selectGateTests(
   }
 }
 
+// The hook runs the same command as local validation. Both normal runs must fit the
+// default push, including when selection falls back to full. Leave one remote operation
+// (DEFAULT_REMOTE_VERIFY_TIMEOUT_MS) for Git. Transfer time itself is not bounded here.
+export function startGateBudget(
+  env: Record<string, string | undefined>,
+  now = () => performance.now()
+) {
+  if (env.CI === "true" || env.MINSKY_PREPUSH_FULL_SUITE === "1") return undefined;
+  const deadline =
+    now() +
+    DEFAULT_PUSH_CONFIRM_TIMEOUT_MS -
+    DEFAULT_REMOTE_VERIFY_TIMEOUT_MS -
+    WATCHDOG_CLEANUP_MS;
+  return {
+    remaining: () => Math.floor(deadline - now()),
+    main: resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.GATED_STEP, env),
+    additional: resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.MAIN, env),
+  };
+}
+
+// The gate has already applied the caller override. Passing it (or the main
+// cap) as the general override would change the budgets of tests inside Bun.
+export function gateChildEnv(env: Record<string, string>, innerLimit?: number) {
+  return {
+    ...env,
+    MINSKY_TEST_WATCHDOG_MS: undefined,
+    GATED_MAIN_WATCHDOG_CAP_MS: innerLimit === undefined ? undefined : String(innerLimit),
+  };
+}
+
 export interface GateRun {
   plan: RunPlan;
   /** The main list, which a full run must have run whole. */
   allTests: readonly string[];
   /** See {@link folderTestsFor}. A full run has them in its list already. */
   folderTests: readonly string[];
-  runMain: () => Promise<StepRun>;
-  runFiles: (files: string[]) => Promise<StepRun>;
+  budget?: ReturnType<typeof startGateBudget>;
+  runMain: (limit: number, innerLimit?: number) => Promise<StepRun>;
+  runFiles: (files: string[], limit: number) => Promise<StepRun>;
   say: (line: string) => void;
 }
 
@@ -514,11 +555,25 @@ export async function runGate({
   plan,
   allTests,
   folderTests,
+  budget,
   runMain,
   runFiles,
   say,
 }: GateRun): Promise<string | undefined> {
-  const main = await runMain();
+  const mainCut = "main suite exceeded the test budget";
+  const additionalCut = "additional tests exceeded the test budget";
+  const remaining = budget?.remaining() ?? Infinity;
+  const mainMs = budget
+    ? Math.min(budget.main, remaining)
+    : resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.GATED_STEP);
+  if (mainMs <= 0) return mainCut;
+  // Reserve cleanup inside the shared deadline, without subtracting it a second
+  // time from a shorter caller override. Zero would restore the full default.
+  const innerMs = budget
+    ? Math.max(1, Math.min(mainMs, remaining - WATCHDOG_CLEANUP_MS))
+    : undefined;
+  const main = await runMain(mainMs, innerMs);
+  if (main.timedOut) return mainCut;
   const scoped = plan.base !== null;
   const ran = new Set(main.report?.files);
   const files = scoped ? folderTests.filter((file) => !ran.has(file)) : [];
@@ -540,13 +595,20 @@ export async function runGate({
       return `main suite FAILED (fail-closed): ${verdict.reason}`;
     }
   }
-  if (files.length === 0) return undefined;
+  if (files.length === 0) return budget && budget.remaining() <= 0 ? mainCut : undefined;
   say(`→ ${files.length} additional workspace, folder and path test file(s)...`);
-  const verdict = evaluateReportedRun({ ...(await runFiles(files)), files });
+  const additionalMs = budget
+    ? Math.min(budget.additional, budget.remaining())
+    : resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.MAIN);
+  if (additionalMs <= 0) return additionalCut;
+  const additional = await runFiles(files, additionalMs);
+  if (additional.timedOut || (budget && budget.remaining() <= 0)) return additionalCut;
+  const verdict = evaluateReportedRun({ ...additional, files });
   return verdict.ok ? undefined : `additional tests FAILED (fail-closed): ${verdict.reason}`;
 }
 
 if (import.meta.main) {
+  const budget = startGateBudget(process.env);
   enableSynchronousStdout();
   // mt#3562: scope the selection to the branch's diff. Set
   // MINSKY_PREPUSH_FULL_SUITE=1 to force the pre-change behavior.
@@ -571,14 +633,15 @@ if (import.meta.main) {
     plan,
     allTests,
     folderTests,
-    runMain: () =>
+    budget,
+    runMain: (limit, innerLimit) =>
       runStep(
         mainRunner,
         [mainRunner, ...scopeArgs],
-        WATCHDOG_BUDGETS_MS.GATED_STEP,
-        leftovers.env
+        limit,
+        budget ? gateChildEnv(leftovers.env, innerLimit) : leftovers.env
       ),
-    runFiles: (files) =>
+    runFiles: (files, limit) =>
       runStep(
         "the additional tests",
         [
@@ -588,8 +651,8 @@ if (import.meta.main) {
           `--timeout=${FULL_SUITE_PER_TEST_TIMEOUT_MS}`,
           ...toBunTestArgs(files),
         ],
-        WATCHDOG_BUDGETS_MS.MAIN,
-        leftovers.env
+        limit,
+        budget ? gateChildEnv(leftovers.env) : leftovers.env
       ),
     say: (line) => console.log(line),
   });
