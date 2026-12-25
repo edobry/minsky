@@ -137,6 +137,11 @@ The seam split is implemented as follows:
   the kept lines give. When they differ, when nothing is kept yet, or when the launch of a worker
   becomes known, it goes over the whole chat (`writeStoredTurns`). Every process without a watcher
   always does.
+  - **Implementation note (2026-12-25).** After a restart the watcher and its sweep still scan
+    the file for forks. They can now rebuild the ending from the last 20 captured lines when
+    those match the file and contain a clear turn boundary. An uncertain ending still requires
+    the full pass. The sweep captures changes before draining transcript appends for chats
+    without cached endings. The next sweep first drains any appends left by an interrupted one.
 - **The stored transcript follows later (added 2026-12-22).** Postgres writes the whole JSONB value
   again for each append. A new line is therefore stored in `transcript_lines` and in its turn at once,
   and appended to `agent_transcripts.transcript` after a minute without another line, or after five

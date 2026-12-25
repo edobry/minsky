@@ -309,7 +309,7 @@ function userBlocksOf(line: RawTurnLine): ContentBlock[] {
  * The queued message of his that a later `user` line may repeat, after one more line:
  * his last queued message, until another message of his follows it.
  */
-function awaitedAfter(line: RawTurnLine, awaited: string | null): string | null {
+export function awaitedAfter(line: RawTurnLine, awaited: string | null): string | null {
   if (line.type === ATTACHMENT_LINE) return queuedPrincipalText(line) ?? awaited;
   if (awaited === null || line.type !== "user") return awaited;
   const blocks = userBlocksOf(line);
