@@ -15,8 +15,8 @@
  *                                                     together that no test has found
  *   bun scripts/planted-faults.ts --write             put the new table into the document
  *
- * It works in the temp folder, or in `--work <folder>`, and pushes, posts and records nothing. With
- * `--work`, `--resume` takes over what an earlier run found there.
+ * Scratch copies live in a fresh temp folder. With `--work <folder>`, results.json survives
+ * cleanup. Pass `--resume` to continue an earlier run from that file.
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -323,8 +323,7 @@ export class ScratchTree implements Scratch {
     programs: Programs,
     processes: number
   ): Promise<ScratchTree> {
-    rmSync(root, { recursive: true, force: true });
-    mkdirSync(root, { recursive: true });
+    mkdirSync(root);
     const entries = readdirSync(source).filter((name) => name !== ".git");
     // Shares the blocks of the originals where the file system can, so that it is quick and small.
     const copy = process.platform === "darwin" ? ["cp", "-cR"] : ["cp", "-R", "--reflink=auto"];
@@ -547,6 +546,15 @@ export function rateOf(results: readonly Result[]): string[] {
 // The command
 // ---------------------------------------------------------------------------
 
+export function checkRun(
+  options: { resume: boolean; write: boolean },
+  saved: boolean,
+  partial: boolean
+): void {
+  if (saved && !options.resume) throw new Error("Use --resume or a new results folder.");
+  if (partial && options.write) throw new Error("Cannot replace the table with --only.");
+}
+
 async function main(): Promise<number> {
   const { values } = parseArgs({
     options: {
@@ -567,7 +575,12 @@ async function main(): Promise<number> {
   }
   const faults = FAULTS.filter(({ id }) => ids?.includes(id) ?? true);
   const source = process.cwd();
-  const work = resolve(values.work ?? mkdtempSync(join(tmpdir(), "planted-faults-")));
+  const folder = values.work === undefined ? undefined : resolve(values.work);
+  const saved = folder !== undefined && existsSync(join(folder, "results.json"));
+  checkRun(values, saved, ids !== undefined);
+  if (folder !== undefined) mkdirSync(folder, { recursive: true });
+  // Only results.json belongs in the caller's folder. Cleanup owns this fresh directory.
+  const work = mkdtempSync(join(tmpdir(), "planted-faults-"));
   const temp = join(work, "tmp");
   const home = join(work, "home");
   for (const folder of [temp, home]) mkdirSync(folder, { recursive: true });
@@ -578,7 +591,7 @@ async function main(): Promise<number> {
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: join(work, "transpiled"),
   };
   const processes = Math.max(1, Number(values.processes) || 1);
-  const file = join(work, "results.json");
+  const file = join(folder ?? work, "results.json");
   const results: Result[] =
     values.resume && existsSync(file) ? JSON.parse(readTextFileSync(file)) : [];
   const note = (result: Result): void => {
@@ -624,11 +637,7 @@ async function main(): Promise<number> {
       for (const result of await judgeWithEveryTest(open, results, tree, clean)) note(result);
     }
   } finally {
-    for (let at = 1; at <= copies; at += 1) {
-      rmSync(join(work, `tree-${at}`), { recursive: true, force: true });
-    }
-    rmSync(temp, { recursive: true, force: true });
-    if (values.work === undefined) rmSync(work, { recursive: true, force: true });
+    rmSync(work, { recursive: true, force: true });
   }
 
   const shown = results.filter(({ id }) => faults.some((fault) => fault.id === id));

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { PlantedFault } from "./planted-faults.list";
 import {
+  checkRun,
   compareWith,
   judge,
   judgeWithEveryTest,
@@ -247,5 +248,17 @@ describe("the table", () => {
       "quick: caught 1 of 2 that some test finds; 1 of 2 without those in suites it never runs",
       "gate: caught 1 of 2 that some test finds; 1 of 1 without those in suites it never runs",
     ]);
+  });
+});
+
+describe("run safeguards", () => {
+  test("refuses to overwrite an earlier measurement without resuming it", () => {
+    expect(() => checkRun({ resume: false, write: false }, true, false)).toThrow("--resume");
+    expect(() => checkRun({ resume: true, write: false }, true, false)).not.toThrow();
+  });
+
+  test("a partial measurement cannot replace the full table", () => {
+    expect(() => checkRun({ resume: false, write: true }, false, true)).toThrow("--only");
+    expect(() => checkRun({ resume: false, write: true }, false, false)).not.toThrow();
   });
 });
