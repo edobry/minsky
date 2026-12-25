@@ -23,6 +23,7 @@ import {
   ValidationError,
   ResourceNotFoundError,
   getLoggableErrorSummary,
+  truncateForLog,
 } from "../../errors/index";
 import { log } from "@minsky/shared/logger";
 import { isSqlCapable } from "../../persistence/types";
@@ -315,6 +316,39 @@ export async function getTaskStatusFromParams(
   }
 }
 
+const SPEC_HEADING = "## ";
+const MAX_LISTED_HEADINGS = 10;
+const MAX_HEADING_CHARS = 100;
+
+function specSectionName(section: string): string {
+  const heading = section.trim();
+  if (/^#{3,}(?:\s|$)/.test(heading)) {
+    throw new ValidationError(
+      'For a ### subheading, request its parent section, e.g. "## Summary".'
+    );
+  }
+  const name = heading.replace(/^##(?:\s+|$)/, "");
+  if (!name) {
+    throw new ValidationError('Provide a section name such as "Summary" or "## Summary".');
+  }
+  return name;
+}
+
+function describeSpecHeadings(lines: string[]): string {
+  const headings: string[] = [];
+  for (const line of lines) {
+    if (!line.startsWith(SPEC_HEADING)) continue;
+    if (headings.length === MAX_LISTED_HEADINGS) {
+      headings.push("… and more");
+      break;
+    }
+    headings.push(truncateForLog(line.trimEnd(), MAX_HEADING_CHARS));
+  }
+  return headings.length
+    ? `The spec contains ${headings.join(", ")}.`
+    : "The spec has no ## headings.";
+}
+
 /**
  * Get task specification content using the provided parameters
  */
@@ -363,24 +397,24 @@ export async function getTaskSpecContentFromParams(
     // as it did: the envelope echoed `section` back while quietly returning
     // everything.
     let sectionContent = result.content;
-    if (validParams.section) {
-      const section = validParams.section;
+    if (validParams.section !== undefined) {
+      const section = specSectionName(validParams.section);
+      const prefix = `${SPEC_HEADING}${section.toLowerCase()}`;
       const lines = (result.content ?? "").toString().split("\n");
-      const sectionStart = lines.findIndex((line) =>
-        line.toLowerCase().startsWith(`## ${section.toLowerCase()}`)
-      );
+      const sectionStart = lines.findIndex((line) => line.toLowerCase().startsWith(prefix));
 
       if (sectionStart === -1) {
+        const requested = truncateForLog(section, MAX_HEADING_CHARS);
         throw new ResourceNotFoundError(
-          `Section "${section}" not found in spec for task ${taskId}`,
+          `Section "${requested}" not found in spec for task ${taskId}. ${describeSpecHeadings(lines)}`,
           "task-spec-section",
-          `${taskId}#${section}`
+          `${taskId}#${requested}`
         );
       }
 
       let sectionEnd = lines.length;
       for (let i = sectionStart + 1; i < lines.length; i++) {
-        if (lines[i]?.startsWith("## ")) {
+        if (lines[i]?.startsWith(SPEC_HEADING)) {
           sectionEnd = i;
           break;
         }

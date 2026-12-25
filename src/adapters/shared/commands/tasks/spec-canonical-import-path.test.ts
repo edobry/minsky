@@ -26,7 +26,7 @@
  */
 import { describe, test, expect, mock } from "bun:test";
 import { getTaskSpecContentFromParams } from "@minsky/domain/tasks";
-import { ResourceNotFoundError } from "@minsky/domain/errors";
+import { ResourceNotFoundError, ValidationError } from "@minsky/domain/errors";
 import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
 import type { Task } from "@minsky/domain/tasks/types";
 
@@ -71,6 +71,79 @@ function makeStubTaskService(
     getTaskSpecContent: getTaskSpecContentMock,
   } as unknown as TaskServiceInterface;
 }
+
+// mt#4994: callers copy a heading from the spec, including its Markdown marker.
+function readSection(section: string, content = SPEC_CONTENT) {
+  const taskService = makeStubTaskService(async () => ({ task: STUB_TASK, specPath: "", content }));
+  return getTaskSpecContentFromParams({ taskId: STUB_TASK.id, section }, { taskService });
+}
+
+describe("spec section arguments", () => {
+  test.each(["## Summary", "  Summary\t", "\t##   Summary  "])(
+    "%j extracts the same content as the bare heading",
+    async (section) => {
+      const bare = await readSection("Summary");
+      const marked = await readSection(section);
+
+      expect(marked.content).toBe(bare.content);
+    }
+  );
+
+  test("keeps the first case-insensitive prefix match and its subheadings", async () => {
+    const first = "## Implementation findings\nDetails\n### Caveats\nExample";
+    const spec = `## Earlier implementation\nContext\n${first}\n## Implementation\nOther details`;
+
+    const result = await readSection("implementation", spec);
+
+    expect(result.content).toBe(first);
+  });
+
+  test("a miss names the missing section and lists only the spec's level-two headings", async () => {
+    const spec = "## Summary\nPrivate body\n### Detail\n## Scope";
+    const failure = await readSection("Missing", spec).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ResourceNotFoundError);
+    const { message } = failure as ResourceNotFoundError;
+    expect(message).toContain('Section "Missing" not found');
+    expect(message).toContain("## Summary");
+    expect(message).toContain("## Scope");
+    expect(message).not.toContain("Private body");
+    expect(message).not.toContain("### Detail");
+  });
+
+  test("a miss reports when the spec has no level-two headings", async () => {
+    await expect(readSection("Missing", "# Title\n### Detail")).rejects.toThrow(/no ## headings/i);
+  });
+
+  test("a miss bounds both long headings and long lists and signals omitted entries", async () => {
+    const longName = "x".repeat(5000);
+    const headings = Array.from({ length: 100 }, (_, index) => `## Item ${index}`);
+    const spec = [`## Long ${longName}`, ...headings].join("\n");
+    const failure = await readSection(longName, spec).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ResourceNotFoundError);
+    const { message } = failure as ResourceNotFoundError;
+    expect(message).toContain("## Long");
+    expect(message).toContain("## Item 0");
+    expect(message).not.toContain("## Item 99");
+    expect(message).toContain("more");
+    expect(message.length).toBeLessThan(2000);
+  });
+
+  test("rejects a subheading and explains how to request the parent section", async () => {
+    const request = readSection("  ### Detail  ");
+
+    await expect(request).rejects.toBeInstanceOf(ValidationError);
+    await expect(request).rejects.toThrow(/###.*## Summary/);
+  });
+
+  test.each(["", "   ", "##  "])("rejects the empty heading %j", async (section) => {
+    const request = readSection(section);
+
+    await expect(request).rejects.toBeInstanceOf(ValidationError);
+    await expect(request).rejects.toThrow(/section.*## Summary/i);
+  });
+});
 
 describe("getTaskSpecContentFromParams via @minsky/domain/tasks (mt#3194 — the live CLI/MCP import path)", () => {
   test("a requested section returns ONLY that section's content, not the whole spec", async () => {

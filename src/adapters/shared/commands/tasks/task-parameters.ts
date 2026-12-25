@@ -131,10 +131,14 @@ export const taskFilterParams = {
 /**
  * Task specification parameters
  */
+const SECTION_DESCRIPTION =
+  'First section whose heading starts with the given text, ignoring case. Use "Summary" or ' +
+  '"## Summary". Surrounding whitespace is ignored. For a ### subheading, request its parent.';
+
 export const taskSpecParams = {
   section: {
-    schema: z.string(),
-    description: "Specific section of the specification to retrieve",
+    schema: z.string().describe(SECTION_DESCRIPTION),
+    description: SECTION_DESCRIPTION,
     required: false,
   },
 };
