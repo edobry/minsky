@@ -4175,6 +4175,74 @@
       "sourceFile": "retrospective-completeness-detector"
     },
     {
+      "guardName": "retrospective-trigger-confirm",
+      "description": "Tracks provider health during assistant-turn confirmation of retrospective triggers (Rung 3).",
+      "failureClasses": ["blind-enforcement"],
+      "provenance": [".minsky/hooks/retrospective-trigger-scanner.ts"],
+      "stratum": "standalone",
+      "subject": "system",
+      "note": "UserPromptSubmit scans the prior assistant turn and Stop scans the completed turn. The separate current-prompt correction check emits neither label. Failed dependencies send skips to guard-health. Clean runs write a RetrospectiveTriggerScan fire-log row that clears the stage’s failure streak.",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Confirmation health is an outcome of the scanner’s provider call. It has no independent hook to invoke with a canary payload.",
+        "source": "entity"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "UserPromptSubmit",
+      "pointSource": "authored",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "record",
+          "audience": "framework"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "infrastructure",
+      "coordinateGaps": [],
+      "families": [],
+      "familyState": "out-of-model",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "retrospective-trigger-scanner"
+    },
+    {
+      "guardName": "retrospective-trigger-nomination",
+      "description": "Tracks provider health during assistant-turn nomination of retrospective triggers (Rung 2).",
+      "failureClasses": ["blind-enforcement"],
+      "provenance": [".minsky/hooks/retrospective-trigger-scanner.ts"],
+      "stratum": "standalone",
+      "subject": "system",
+      "note": "UserPromptSubmit scans the prior assistant turn and Stop scans the completed turn. The separate current-prompt correction check emits neither label. Failed dependencies send skips to guard-health. Clean runs write a RetrospectiveTriggerScan fire-log row that clears the stage’s failure streak.",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Nomination health is an outcome of the scanner’s provider call. It has no independent hook to invoke with a canary payload.",
+        "source": "entity"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "UserPromptSubmit",
+      "pointSource": "authored",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "record",
+          "audience": "framework"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "infrastructure",
+      "coordinateGaps": [],
+      "families": [],
+      "familyState": "out-of-model",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "retrospective-trigger-scanner"
+    },
+    {
       "guardName": "retrospective-trigger-scanner",
       "description": "Scans the just-completed turn for user-correction and self-recognized-failure phrases and injects a reminder to run `/retrospective`, recording every evaluation.",
       "failureClasses": ["unrecorded-learning"],
@@ -4731,6 +4799,43 @@
       "familyState": "classified",
       "deliberatelyUnauthored": false,
       "sourceFile": "parallel-work-guard-standalone"
+    },
+    {
+      "guardName": "stop-at-decision-scan",
+      "description": "Retired Stop detector that recorded evidence added to another open task without a follow-up action or a recognized recommendation in the closing message.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [
+        ".minsky/hooks/known-guard-names.ts",
+        ".minsky/hooks/registry-turn-end-guards.ts"
+      ],
+      "stratum": "retired",
+      "subject": "trajectory",
+      "note": "No source module exists. Commit fbf4c3e95 retired this record-only detector on 2026-09-04 because the phrase check repeatedly missed recommendations.",
+      "provenanceStatus": "declaration-only",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Retired entities kept in the catalog so historical fire-log and canary rows still resolve to a name. There is no live mechanism to exercise. `policy-coverage` was retired by mt#4197 and its `guard_canary_runs` rows predate that; `unit-tests` and `migration-guard-and-duplicate-content-check` were superseded by successor steps.",
+        "source": "stratum"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "Stop",
+      "pointSource": "authored",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "lexical",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": null
     },
     {
       "guardName": "substrate-bypass-detector",
