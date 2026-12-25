@@ -21,7 +21,11 @@ import {
 import { totalRestoreCounts } from "@minsky/domain/transcripts/transcript-restore-plan";
 import type { ConversationId } from "@minsky/domain/ids";
 import type { RawTurnLine } from "@minsky/domain/transcripts/transcript-source";
-import { DEFAULT_EXTRACT_ALL_BATCH_SIZE } from "@minsky/domain/transcripts/turn-writer";
+import { prepareTranscriptRestore } from "@minsky/domain/transcripts/transcript-restore";
+import {
+  writeStoredTurns,
+  DEFAULT_EXTRACT_ALL_BATCH_SIZE,
+} from "@minsky/domain/transcripts/turn-writer";
 import { agentSpawnsTable } from "@minsky/domain/storage/schemas/agent-spawns-schema";
 import { agentTranscriptsTable } from "@minsky/domain/storage/schemas/agent-transcripts-schema";
 import { transcriptLinesTable } from "@minsky/domain/storage/schemas/transcript-lines-schema";
@@ -77,6 +81,198 @@ const mode = () => ({ type: "permission-mode", permissionMode: "default" });
 const text = (lines: object[]): string => lines.map((line) => `${JSON.stringify(line)}\n`).join("");
 
 describe.skipIf(!GATED)("chats stored late or with lines missing", () => {
+  describe("atomic transcript restore", () => {
+    const url = DATABASE_URL ?? "";
+    const reader = postgres(url, { max: 1, ...previewClientOptions });
+    const source = drizzle(reader);
+    const prepare = (id: string) =>
+      prepareTranscriptRestore(source, id as ConversationId, (s) => s.length);
+    const rejected = "Transcript restore refused";
+    beforeAll(async () => {
+      const [row] = await reader`SELECT current_setting('cluster_name') AS name`;
+      if (row?.["name"] !== "minsky-throwaway") throw new Error("not a throwaway database");
+    });
+    afterAll(async () => {
+      await reader.end();
+    });
+
+    async function state(id: string) {
+      const row = (
+        await client`SELECT transcript,
+        (SELECT jsonb_agg(to_jsonb(t)-'agent_session_id' ORDER BY turn_index) FROM agent_transcript_turns t WHERE agent_session_id=${id}) AS turns,
+        (SELECT jsonb_agg(to_jsonb(p)-'agent_session_id' ORDER BY turn_index, ordinal) FROM agent_tool_call_projection p WHERE agent_session_id=${id}) AS links,
+        (SELECT jsonb_agg(to_jsonb(s)-'parent_agent_session_id' ORDER BY parent_tool_use_id) FROM agent_spawns s WHERE parent_agent_session_id=${id}) AS spawns
+        FROM agent_transcripts WHERE agent_session_id=${id}`
+      )[0];
+      if (!row) throw new Error("Missing synthetic conversation");
+      return row;
+    }
+    async function damaged() {
+      const callId = nextId("call");
+      const child = nextId("child");
+      const reply = answer("launch", 3);
+      const late = [
+        user("later", 3),
+        {
+          ...reply,
+          message: {
+            ...reply.message,
+            content: [
+              ...reply.message.content,
+              { type: "tool_use", id: callId, name: "Agent", input: { subagent_type: "worker" } },
+            ],
+          },
+        },
+      ];
+      const complete = [user("early", 5), answer("first", 5), ...late];
+      const chat = await newChat(complete);
+      const { id } = chat;
+      await ingest(chat.path, id);
+      await client`INSERT INTO agent_spawns(parent_agent_session_id,parent_turn_index,parent_tool_use_id,child_agent_session_id,spawn_type,agent_kind,spawned_at)
+      VALUES(${id},1,${callId},${child},'foreground','worker',${at(3)})
+      ON CONFLICT(parent_agent_session_id,parent_tool_use_id) DO UPDATE SET child_agent_session_id=excluded.child_agent_session_id`;
+      const clean = await state(id);
+      await db
+        .update(agentTranscriptsTable)
+        .set({ transcript: late })
+        .where(eq(agentTranscriptsTable.agentSessionId, id as ConversationId));
+      await writeStoredTurns(db, id);
+      await client`UPDATE agent_spawns SET parent_turn_index=0 WHERE parent_agent_session_id=${id}`;
+      await client`UPDATE agent_transcript_turns SET embedding=array_fill(1::real,ARRAY[1536])::vector WHERE agent_session_id=${id}`;
+      return { ...chat, clean, complete };
+    }
+
+    test("rebuilds shifted turns, embeddings, calls and resolved spawns, then writes nothing", async () => {
+      const { id, clean } = await damaged();
+      const approval = await prepare(id);
+      expect(approval.counts.missingLines).toBe(2);
+      expect(JSON.parse(JSON.stringify(approval))).toEqual({ counts: approval.counts });
+      expect(await approval.execute()).toEqual(approval.counts);
+      expect(await state(id)).toEqual(clean);
+      const versions =
+        () => client`SELECT xmin::text FROM agent_transcripts WHERE agent_session_id=${id}
+        UNION ALL SELECT xmin::text FROM agent_transcript_turns WHERE agent_session_id=${id}
+        UNION ALL SELECT xmin::text FROM agent_tool_call_projection WHERE agent_session_id=${id}
+        UNION ALL SELECT xmin::text FROM agent_spawns WHERE parent_agent_session_id=${id} ORDER BY 1`;
+      const before = await versions();
+      expect(await (await prepare(id)).execute()).toEqual(totalRestoreCounts([]));
+      expect(await versions()).toEqual(before);
+    });
+
+    test("a real append during the lock survives exactly once and matches clean ingest", async () => {
+      const { id, path, complete, clean } = await damaged();
+      const incoming = [user("another", 9), answer("done", 10)];
+      await appendFile(path, text(incoming));
+      const waiting = Promise.withResolvers<void>();
+      const appender = drizzle(client, {
+        logger: {
+          logQuery(query) {
+            if (query.includes("pg_advisory_xact_lock")) waiting.resolve();
+          },
+        },
+      });
+      const file = new SingleFileTranscriptSource(path);
+      const discovered = await file.discovered();
+      let append: Promise<void> | undefined;
+      const plan = await prepareTranscriptRestore(
+        source,
+        id as ConversationId,
+        (s) => s.length,
+        async () => {
+          const [held] =
+            await client`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND granted AND objid=hashtext(${id})::oid) AS locked`;
+          expect(held?.locked).toBe(true);
+          append = new AgentTranscriptIngestService(appender, file)
+            .ingestSession(discovered)
+            .then(async (result) => {
+              expect(result.error).toBeUndefined();
+              await appendWaitingLines(appender, id);
+            });
+          expect(
+            await Promise.race([waiting.promise.then(() => true), append.then(() => false)])
+          ).toBe(true);
+        }
+      );
+      await plan.execute();
+      expect(append).toBeDefined();
+      await append;
+      const reference = await newChat([...complete, ...incoming]);
+      await ingest(reference.path, reference.id);
+      expect(await state(id)).toEqual({ ...(await state(reference.id)), spawns: clean.spawns });
+      expect((await prepare(id)).counts).toEqual(totalRestoreCounts([]));
+    });
+
+    test("rejects a stale approval even when totals match, pending appends and malformed captures", async () => {
+      const { id } = await damaged();
+      const approval = await prepare(id);
+      await client`UPDATE transcript_lines SET line=jsonb_set(line,'{message,content}','"other"'::jsonb) WHERE agent_session_id=${id} AND line_ordinal=0`;
+      expect((await prepare(id)).counts).toEqual(approval.counts);
+      const before = await state(id);
+      await expect(approval.execute()).rejects.toThrow(rejected);
+      await client`UPDATE agent_transcripts SET ingested_at='epoch' WHERE agent_session_id=${id}`;
+      await expect(prepare(id)).rejects.toThrow(rejected);
+      await client`UPDATE agent_transcripts SET ingested_at=last_ingested_jsonl_timestamp WHERE agent_session_id=${id}`;
+      await client`UPDATE transcript_lines SET line='null'::jsonb WHERE agent_session_id=${id} AND line_ordinal=0`;
+      await expect(prepare(id)).rejects.toThrow(rejected);
+      expect(await state(id)).toEqual(before);
+    });
+
+    test("does not overwrite independently redacted turn data or conflicting capture types", async () => {
+      const { id } = await damaged();
+      await client`UPDATE transcript_lines SET line_type='assistant' WHERE agent_session_id=${id} AND line_ordinal=0`;
+      await expect(prepare(id)).rejects.toThrow(rejected);
+      await client`UPDATE transcript_lines SET line_type='user' WHERE agent_session_id=${id} AND line_ordinal=0`;
+      await client`UPDATE agent_transcript_turns SET user_text='[REDACTED]' WHERE agent_session_id=${id}`;
+      const before = await state(id);
+      await expect(prepare(id)).rejects.toThrow(rejected);
+      expect(await state(id)).toEqual(before);
+    });
+
+    test("keeps a stored redaction and a queued prompt while adding later lines", async () => {
+      const queued = {
+        type: "attachment",
+        uuid: nextId("queued"),
+        timestamp: at(4),
+        attachment: { type: "queued_command", prompt: "queued", origin: { kind: "human" } },
+      };
+      const first = user("original", 1);
+      const hidden = { ...first, message: { role: "user", content: "[REDACTED]" } };
+      const head = [answer("one", 2), queued, answer("two", 4)];
+      const tail = [user("restore", 2), answer("three", 2)];
+      const { id, path } = await newChat([first, ...head, ...tail]);
+      await ingest(path, id);
+      await db
+        .update(agentTranscriptsTable)
+        .set({ transcript: [hidden, ...head] })
+        .where(eq(agentTranscriptsTable.agentSessionId, id as ConversationId));
+      await writeStoredTurns(db, id);
+      const plan = await prepare(id);
+      await plan.execute();
+      expect((await state(id)).transcript).toEqual([hidden, ...head, ...tail]);
+    });
+
+    test("refuses an unplaceable spawn without touching the chat", async () => {
+      const { id } = await damaged();
+      await client`UPDATE agent_spawns SET parent_tool_use_id=NULL WHERE parent_agent_session_id=${id}`;
+      const before = await state(id);
+      await expect(prepare(id)).rejects.toThrow(rejected);
+      expect(await state(id)).toEqual(before);
+    });
+
+    test("rolls back earlier changes when the spawn update fails", async () => {
+      const { id } = await damaged();
+      const approval = await prepare(id);
+      const before = await state(id);
+      await client`ALTER TABLE agent_spawns ADD CONSTRAINT refuse_restore CHECK(parent_turn_index=0) NOT VALID`;
+      try {
+        await expect(approval.execute()).rejects.toThrow(rejected);
+        expect(await state(id)).toEqual(before);
+      } finally {
+        await client`ALTER TABLE agent_spawns DROP CONSTRAINT refuse_restore`;
+      }
+    });
+  });
+
   describe("offline transcript restore preview", () => {
     const newChat = () => nextId("chat") as ConversationId;
     const url = DATABASE_URL ?? "";
