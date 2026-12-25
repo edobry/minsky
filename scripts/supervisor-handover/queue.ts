@@ -4,6 +4,10 @@
  * independently of the snapshot. Use a new ID for each such boundary.
  *
  * OWNERS_FILE="$register" bun --no-env-file scripts/supervisor-handover/queue.ts --boundary b1 < "$input"
+ * Add --compare after b1 and supply {snapshot,review} to check a second list.
+ * Review repeats area, holder, app, since and boundary and includes eligible
+ * (a nonempty list of {id,fresh:true,evidence}). Only snapshot IDs are printed.
+ * A valid comparison adds compared:true and missing (number absent from expected).
  *
  * Synthetic register:
  * {"demo":{"holder":"h1","app":"codex","phase":"active","since":"t1","log":[]}}
@@ -42,15 +46,25 @@ const reference = token.refine(
     )
 );
 const label = z.string().min(1);
-const snapshot = z.strictObject({
+const identity = {
   area: label,
   holder: label,
   app: z.literal("codex"),
   since: label,
   boundary: token,
+};
+const snapshot = z.strictObject({
+  ...identity,
   expected: z.array(token).min(1),
   dispositions: z.array(z.unknown()),
 });
+const independent = z.strictObject({
+  ...identity,
+  eligible: z
+    .array(z.strictObject({ id: token, fresh: z.literal(true), evidence: reference }))
+    .min(1),
+});
+const comparison = z.strictObject({ snapshot, review: independent });
 const common = { id: token, boundary: token, fresh: z.literal(true), evidence: reference };
 const disposition = z.discriminatedUnion("state", [
   z.strictObject({ ...common, state: z.literal("done") }),
@@ -106,7 +120,24 @@ async function owns(register: string, input: Snapshot) {
   );
 }
 
-function assess(input: Snapshot) {
+function independentIds(input: Snapshot, review: z.infer<typeof independent>) {
+  if (
+    review.area !== input.area ||
+    review.app !== input.app ||
+    review.holder !== input.holder ||
+    review.since !== input.since ||
+    review.boundary !== input.boundary
+  )
+    return;
+  const ids = new Set(review.eligible.map((entry) => entry.id));
+  const evidence = new Set(review.eligible.map((entry) => entry.evidence));
+  if (ids.size !== review.eligible.length || evidence.size !== ids.size) return;
+  const reserved = new Set([...input.expected, ...ids, input.boundary]);
+  for (const value of evidence) if (reserved.has(value)) return;
+  return ids;
+}
+
+function assess(input: Snapshot, checks?: ReadonlySet<string>) {
   const declared = new Set<string>();
   const disputed = new Set<string>();
   const seen = new Set<string>();
@@ -140,6 +171,12 @@ function assess(input: Snapshot) {
     evidence.set(row.evidence, id);
     rows.set(id, row);
   }
+  let missing = 0;
+  for (const id of checks ?? []) {
+    const state = rows.get(id)?.state;
+    if (!declared.has(id)) missing++;
+    else if (state !== ELIGIBLE && state !== RUNNING) disputed.add(id);
+  }
   const eligible: string[] = [];
   const running: string[] = [];
   const review: string[] = [];
@@ -150,7 +187,7 @@ function assess(input: Snapshot) {
     else if (row.state === RUNNING) running.push(id);
   }
   const decision =
-    undeclared || review.length
+    undeclared || review.length || missing
       ? REVIEW
       : eligible.length
         ? "continue"
@@ -159,17 +196,22 @@ function assess(input: Snapshot) {
           : "stop";
   return {
     code: decision === REVIEW ? 2 : decision === "stop" ? 0 : 1,
-    report: { decision, eligible, running, review },
+    report: { decision, eligible, running, review, ...(checks ? { compared: true, missing } : {}) },
   };
 }
 
 export async function runQueue(args: string[], register: string, stdin: string) {
   try {
     const [flag, boundary] = args;
-    if (args.length !== 2 || flag !== "--boundary") return uncertain();
-    const input = snapshot.parse(parseUnique(stdin));
+    const compare = args.length === 3 && args[2] === "--compare";
+    if ((!compare && args.length !== 2) || flag !== "--boundary") return uncertain();
+    const raw = parseUnique(stdin);
+    const pair = compare ? comparison.parse(raw) : undefined;
+    const input = pair?.snapshot ?? snapshot.parse(raw);
     if (input.boundary !== boundary || !(await owns(register, input))) return uncertain();
-    return assess(input);
+    if (!pair) return assess(input);
+    const ids = independentIds(input, pair.review);
+    return ids ? assess(input, ids) : uncertain();
   } catch {
     // Validation errors may contain input or private register details.
     return uncertain();

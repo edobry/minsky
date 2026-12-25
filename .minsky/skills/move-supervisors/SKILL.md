@@ -166,7 +166,37 @@ idle and duplicate work is ruled out, make at most one authorized follow-up in
 an ordinary turn. Verify the action there. On another miss, diagnose the route,
 trigger and turn handling before any further contact.
 
+### Check a Codex queue independently
+
+Before reading the holder's dispositions, use the brief, current instructions
+and task records to list specific steps that can proceed. Check the scope of
+each hold. A restriction on historical writes can leave a synthetic test open.
+Respect limits on the entire assignment. Do not invent work to fill the list.
+
+For a nonempty list use the current register and a private input file. Keep
+the holder's original queue as `snapshot`. Supply a separate `review` with the
+same verified area, holder, app, since and boundary, plus `eligible`, an array
+of objects like `{"id":"a1","fresh":true,"evidence":"check1"}`. Use one opaque
+ID per action and a distinct fresh evidence reference for each. Include steps
+even if an executor may have started them. Match IDs to actions before comparing.
+
+```sh
+bun --no-env-file scripts/supervisor-handover/queue.ts --boundary "$boundary" --compare < "$input"
+```
+
+Require `compared: true`. Exit 2 requires reconciliation. Check the missing
+count against your private list and inspect disputed rows before acting.
+Exit 1 means continue eligible work or follow existing executors. Never
+dispatch twice. Without an independent list use the original snapshot without
+`--compare`. A stop there covers only the supplied inventory. Neither check
+can find work that both readers missed.
+
 ## Contact and receipts
+
+When a peer's next step depends on your answer, return it directly to the
+requesting chat. Verify reception and subsequent action separately. A final
+answer in your own chat proves neither. Check the other end before relaying
+an answer and respect the existing contact limits.
 
 Prefer the app's native peer channel with verified sender and recipient IDs. In Codex
 Desktop use native chat delegation for authorized messages. A prompt queued as user
