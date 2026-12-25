@@ -171,17 +171,19 @@ describe("loadPackageExportsMaps (mt#2932, mock filesystem)", () => {
 describe("resolveRelativeSpecifier + findRelatedTestFiles (mt#2932, mock filesystem)", () => {
   const repoRoot = "/repo";
 
+  const mainWatch = "scripts/ci/main-watch-workflows.test.ts";
   const boot = "tests/architecture/bundle-reflect-polyfill.test.ts";
   const folded = "tests/architecture/folded-ci-checks.test.ts";
   test.each([
-    ["new.yml", [boot, folded]],
-    ["other.yaml", [boot]],
+    ["new.yml", [mainWatch, boot, folded]],
+    ["other.yaml", [mainWatch, boot]],
     ["nested/example.yml", []],
     ["README.md", []],
   ] as const)("selects only the workflow censuses that enumerate %s", (name, expected) => {
     const file = `.github/workflows/${name}`;
     const fs = createMockFilesystem({
       [`${repoRoot}/${file}`]: "name: checks",
+      [`${repoRoot}/${mainWatch}`]: "",
       [`${repoRoot}/${boot}`]: "",
       [`${repoRoot}/${folded}`]: "",
     }) as unknown as FsLike;

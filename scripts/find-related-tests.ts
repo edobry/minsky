@@ -840,7 +840,10 @@ export const DIRECTORY_CENSUS_TESTS: ReadonlyArray<{
   {
     dir: ".github/workflows",
     includes: (name) => name.endsWith(".yml") || name.endsWith(".yaml"),
-    tests: ["tests/architecture/bundle-reflect-polyfill.test.ts"],
+    tests: [
+      "scripts/ci/main-watch-workflows.test.ts",
+      "tests/architecture/bundle-reflect-polyfill.test.ts",
+    ],
   },
   {
     dir: ".github/workflows",

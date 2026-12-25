@@ -507,11 +507,14 @@ The pre-push gate keeps Bun's `--changed` selection. For any change it also runs
 whole folders and tests in the main list that quote a changed filename. It skips files already
 in Bun's report. An unreadable diff or missing merge base still selects the full list.
 
-The staged check also selects the two tests that enumerate workflow files. For a direct
-child of `.github/workflows`, `bundle-reflect-polyfill.test.ts` checks both `.yaml` and
-`.yml`. Only `.yml` enters `folded-ci-checks.test.ts`. Nested files enter neither census.
-On a sample of 50 commits the two workflow changes already selected both tests by name.
-A new workflow can now select those tests even when nothing imports or names it.
+The staged check also selects the tests that enumerate workflow files. For a direct
+child of `.github/workflows`, `bundle-reflect-polyfill.test.ts` and
+`main-watch-workflows.test.ts` check both `.yaml` and `.yml`. Only `.yml` enters
+`folded-ci-checks.test.ts`. None of these scans includes nested files.
+In a sample of 50 commits the two workflow changes already selected the bundle and
+folded checks. Adding the main watcher check twice cost an estimated 0.05 seconds
+based on its measured test time. A new workflow can now select the checks even when
+nothing imports or names it.
 The hook suite remains separate. Its nine whole-folder tests took 31.57 seconds in one
 local run, while the 81 whole-folder tests on the main list alone exhausted the 60-second
 staged partition in another.
