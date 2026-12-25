@@ -1565,10 +1565,11 @@ describe("capacity.recommend and capacity wait never send a chat round in a circ
   });
 });
 
-test("a pinned Codex decision without a conversation changes with live weekly quota", async () => {
-  async function decide(usedPercent: number) {
+describe("live Codex without a conversation", () => {
+  async function decide(usedPercent: number, promotions?: RecommendCommandDeps["promotions"]) {
     const { command } = setup({
       env: () => ({}),
+      ...(promotions ? { promotions } : {}),
       codexClient: {
         read: async () => ({
           accountId: NATIVE,
@@ -1593,8 +1594,25 @@ test("a pinned Codex decision without a conversation changes with live weekly qu
       },
       { interface: "cli" }
     )) as { decision: { kind: string; account?: string } };
-    return result.decision;
+    return result;
   }
-  expect(await decide(10)).toMatchObject({ kind: "assign", account: "codex" });
-  expect((await decide(100)).kind).toBe("wait");
+  test("a pinned decision changes with weekly quota", async () => {
+    expect((await decide(10)).decision).toMatchObject({ kind: "assign", account: "codex" });
+    expect((await decide(100)).decision.kind).toBe("wait");
+  });
+
+  for (const status of ["read", "unavailable"]) {
+    test(`keeps the Codex promotion lookup private when history is ${status}`, async () => {
+      const keys: string[] = [];
+      const result = await decide(10, async (binding) => {
+        keys.push(binding);
+        return status === "read" ? [] : null;
+      });
+      const token = accountBindingFor("openai", NATIVE);
+      expect(keys).toContain(token);
+      expect(result).toMatchObject({ promotions: { codex: { status } } });
+      expect(result).not.toHaveProperty("promotions.codex.accountBinding");
+      expect(JSON.stringify(result)).not.toContain(token);
+    });
+  }
 });

@@ -297,15 +297,16 @@ MCP: `capacity_assess` with `resetEvidence` and `resetDemand`, stdio only. The `
 - `forReset` — the provider-reported reset time, only for an exhausted allowance whose reset is
   still ahead.
 - `forRefresh` — `scheduled-check` when the opt-in Claude refresh could run a check,
-  `passive-only` for Codex (a newer reading appears only when the client next records usage),
-  `none` when no check can be scheduled.
+  `passive-only` for log-based readings and `none` when no check is scheduled. The on-demand
+  Codex read returns `none`. Ask again to fetch another live reading.
 
 `freshness.nextCheck` explains Claude's next eligible check from the refresh ledger
 (`claude-refresh.json`), read-only, once per assessment:
 
 | `kind`        | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `passive`     | Codex: no check exists.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `on-demand`   | Codex asks the signed-in client for limits each time you run the command.                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `passive`     | Log-based evidence refreshes only when the client records usage.                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `eligible`    | The idle heartbeat is eligible now. Reporting it runs nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `waiting`     | `earliestIfActiveAt`: no check before this, even with client activity. `heartbeatAt`: eligible without activity. `gate` is `wait`, or `cap` when the daily limit of 150 binds.                                                                                                                                                                                                                                                                                                                                                             |
 | `unavailable` | `not-enrolled`, `disabled`, `halted` (with the ledger's own `halt` code), `account-mismatch` (the ledger belongs to another account, for example after an account switch), `state-unreadable` (the ledger is present but unsafe to read or fails the refresh job's own strict validation), `unverified-cache` (only saved readings answered, the live fetch time was missing, or the assessment did not read the refresh worker's config file, so the worker's own input was not verified) or `clock`. A missing ledger is `not-enrolled`. |
@@ -372,7 +373,7 @@ at 1h.
   a live, verified collection; saved fallback readings report `unverified-cache`. Cadence uses the
   live frame's own fetch time (the worker's input), never retained or model-filtered rows, and only
   when the config path read is the worker's (`CLAUDE_CONFIG_DIR` can differ); no extra read is made.
-- Each on-demand collection performs one bounded read and caches readings privately under
+- On-demand Codex readings stay in memory. Claude caches readings privately under
   `~/.local/state/minsky/conductor`. It starts no background jobs. On macOS, the optional
   [background sampler](conductor-history.md#automatic-local-sampling-on-macos) and
   [hourly calibration replay](conductor-calibration.md#run-privately-on-macos) run separately
@@ -536,7 +537,8 @@ schedule.
   the renewal failed. Denied access, a signed-out account or a missing usage
   record removes the automatic reading; nothing private is retained. A reading
   imported by hand always takes priority over the automatic one.
-- **Codex** updates when activity on the host produces a new local sample.
+- **Codex on the Cockpit page** updates when activity on the host produces a new local sample.
+  The separate assessment and recommendation commands read live limits on demand.
   Idle time alone never makes an automatic Codex reading overdue. The private
   route checks the host's owner-only, file-backed ChatGPT sign-in before and
   after looking up that account in local Postgres. Only windows recorded

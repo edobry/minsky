@@ -439,7 +439,8 @@ function zoneOf(deps: RecommendCommandDeps): string | undefined {
 }
 
 interface AccountPromotions {
-  readonly accountBinding: string;
+  /** Only Claude exposes the local binding needed to submit reset evidence. */
+  readonly accountBinding?: string;
   /** Null when the history could not be read. */
   readonly view: PromotionsView | null;
 }
@@ -482,15 +483,15 @@ async function readPromotionViews(
             now: assessedAt,
             nextRenewalAt: renewal?.resetAt ?? null,
           });
-    out[handle] = { accountBinding, view };
+    out[handle] = provider === "anthropic" ? { accountBinding, view } : { view };
   }
   return out;
 }
 
-const promotionBlock = ({ accountBinding, view }: AccountPromotions): object =>
+const promotionBlock = ({ view, ...publicFields }: AccountPromotions): object =>
   view === null
-    ? { accountBinding, status: "unavailable" }
-    : { accountBinding, status: "read", ...view };
+    ? { ...publicFields, status: "unavailable" }
+    : { ...publicFields, status: "read", ...view };
 
 /**
  * The pace plan in force for the Claude account (mt#6285), read from the same record the pace
