@@ -86,6 +86,42 @@ function makeDeps(
 }
 
 describe("sessionPrDrivePostMerge", () => {
+  test("signals each detected service only when its own wait begins", async () => {
+    const deps = makeDeps([{ filename: "infra/index.ts", status: "modified" }]);
+    const order: string[] = [];
+    deps.listAvailableServices = () => ["site", "reviewer", "cockpit", "ops"];
+    deps.onProgress = (message) => order.push(message);
+    deps.waitForDeployment = async (service) => {
+      order.push(service);
+      return mkDeployment();
+    };
+
+    await sessionPrDrivePostMerge({ sessionId: SESSION_ID }, deps);
+
+    expect(order).toEqual(
+      ["cockpit", "ops", "reviewer", "site"].flatMap((service) => [
+        `Waiting for deployment of ${service}`,
+        service,
+      ])
+    );
+  });
+
+  test("a failed wait never signals the next service", async () => {
+    const deps = makeDeps([]);
+    const signals: string[] = [];
+    deps.onProgress = (message) => signals.push(message);
+    deps.waitForDeployment = async () => {
+      throw new Error("offline");
+    };
+
+    await sessionPrDrivePostMerge({ services: [] }, deps);
+    expect(signals).toEqual([]);
+    await expect(sessionPrDrivePostMerge({ services: ["site", "ops"] }, deps)).rejects.toThrow(
+      "offline"
+    );
+    expect(signals).toEqual(["Waiting for deployment of ops"]);
+  });
+
   test("explicit services override skips changed-file detection", async () => {
     const deps = makeDeps([]);
     const result = await sessionPrDrivePostMerge(
