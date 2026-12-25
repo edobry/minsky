@@ -86,7 +86,7 @@ const DB_NEXT = String.raw`(?:postgresql|postgres|mysql|mariadb|mongodb|mongodb\
  * Another address with a password of its own. It is redacted by itself, so whatever stands
  * before it can end here without leaving a password behind, however the two are separated.
  */
-const DB_NEXT_WITH_PASSWORD = String.raw`${DB_NEXT}[^:\s\/@]*:[^@\s]{0,500}@`;
+const withPassword = (scheme: string) => String.raw`${scheme}[^:\s\/@]*:[^@\s]{0,500}@`;
 /** Behind a line break or tab that is written as two characters, as in JSON inside JSON. */
 const AFTER_ESCAPED_BREAK = String.raw`(?<=\\[nrt])`;
 const JSON_BOUNDARY = String.raw`["'][,}\]:]`;
@@ -115,7 +115,7 @@ const BARE_JSON_URL = String.raw`(?:[^@\s"\\]|\\[^@\s])*?(?=["\\])${JSON_OPEN}${
  */
 const DB_USERNAME =
   String.raw`(?!${BARE_JSON_URL})` +
-  String.raw`(?:(?!"[,}\]:]|${DB_NEXT_WITH_PASSWORD})` +
+  String.raw`(?:(?!"[,}\]:]|${withPassword(DB_NEXT)})` +
   String.raw`(?!(?:(?<![\w\/.~%+-])|${AFTER_ESCAPED_BREAK})${DB_NEXT})[^:\s\/@])*:`;
 /**
  * A port before another address is not a password.
@@ -125,12 +125,17 @@ const DB_USERNAME =
 // second has only a username. A raw password with that exact prefix is ambiguous:
 // encode the separator. A hyphen, slash or dot alone is never a list separator.
 const AFTER_PORT = String.raw`(?:[,;|&"']|<br>|\)\(|\\r\\n|\\[rnt])`;
-// A fragment may begin at the scheme, without its opening quote. Preserve a following URL.
-const DB_PASSWORD =
+const portGuards = (next: string) =>
   // A path, query or fragment can stand between the port and a list separator.
-  // Require credentials in the next URL so a scheme inside a password stays covered.
-  String.raw`(?!\d+[\/?#][^@\s]*${AFTER_PORT}${DB_NEXT_WITH_PASSWORD})` +
-  String.raw`(?!\d+(?:${AFTER_PORT}|["'],["'][^@\s]*)${DB_NEXT})[^@\s]*@`;
+  String.raw`(?!\d+[\/?#][^@\s]*${AFTER_PORT}${withPassword(next)})` +
+  String.raw`(?!\d+(?:${AFTER_PORT}|["'],["'][^@\s]*)${next})`;
+
+// A Postgres password can contain what looks exactly like a port, path, comma
+// and a second URL. Keep the old Postgres-only boundary in that ambiguous case:
+// recognizing a new scheme must never expose the beginning of an old password.
+const POSTGRES = String.raw`postgres(?:ql)?:\/\/`;
+const AFTER_PG_USER = String.raw`(?<=${POSTGRES}[^:\s\/@]*:)`;
+const DB_PASSWORD = String.raw`(?:${AFTER_PG_USER}${portGuards(POSTGRES)}|${portGuards(DB_NEXT)})[^@\s]*@`;
 /**
  * More of a password that holds a literal `@`. It stops at a slash, at a space, and at `",`
  * `"}` `"]` `":` (and the single-quoted forms), where a JSON value ends and a later `@`

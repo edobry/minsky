@@ -626,17 +626,43 @@ describe("database URL credentials", () => {
       }
     });
 
-    test(`${scheme} with a port and path stays readable before another database`, () => {
+    test(`${scheme} port and path preserve only unambiguous list prefixes`, () => {
       for (const suffix of ["/db", "/db/path?x=1", "?retry=1", "#fragment"]) {
         for (const separator of [",", ";", "|", "&", "<br>", "\\n"]) {
           const prefix = `${scheme}://db.example.invalid:5432${suffix}${separator}`;
           for (const next of DB_SCHEMES) {
             const url = dbUrl(next, NEIGHBOUR);
-            const expected = prefix + scrubText(url).text;
+            // The original Postgres scrubber masked the outer password when the
+            // embedded scheme was outside its vocabulary. Keep that protection.
+            const ambiguous = scheme.startsWith("postgres") && !next.startsWith("postgres");
+            const expected = ambiguous
+              ? scrubText(dbUrl(scheme, NEIGHBOUR)).text
+              : prefix + scrubText(url).text;
             expect(scrubText(prefix + url).text === expected).toBe(true);
+
+            const separated = `${prefix} ${url}`;
+            expect(scrubText(separated).text === `${prefix} ${scrubText(url).text}`).toBe(true);
 
             const embedded = dbUrl(scheme, `123${suffix}${separator}${next}://fakeEmbedded`);
             expect(scrubText(embedded).text.includes("fakeEmbedded")).toBe(false);
+          }
+        }
+      }
+    });
+
+    test(`${scheme} embedded credentials and ambiguous Postgres lists use the old masking boundary`, () => {
+      for (const outer of ["postgres", "postgresql"]) {
+        for (const suffix of ["", "/fakePart", "?fakePart", "#fakePart"]) {
+          for (const separator of [",", ";", "|", "&", "<br>", "\\n"]) {
+            const prefix = `${outer}://fakeuser:123${suffix}${separator}`;
+            const list = prefix + dbUrl(scheme, NEIGHBOUR);
+            const password = `123${suffix}${separator}${scheme}://fakeuser:${NEIGHBOUR}`;
+            const credential = dbUrl(outer, password);
+            expect(list === credential).toBe(true);
+            const expected = scheme.startsWith("postgres")
+              ? prefix + scrubText(dbUrl(scheme, NEIGHBOUR)).text
+              : scrubText(dbUrl(outer, NEIGHBOUR)).text;
+            expect(scrubText(credential).text === expected).toBe(true);
           }
         }
       }
