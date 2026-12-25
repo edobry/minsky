@@ -47,6 +47,22 @@ The exit code is 0 only if every marked goal was read. It is 1 if a look failed 
 it that could not be read. The goal is named. A replay counts such goals and uses the same
 codes.
 
+## When the last step merges
+
+The chat that calls `session_pr_merge` can learn about a missing next task before
+the hourly check. If the merge finishes the last open task below a marked goal
+and the goal itself stays open, the reply names it in `goalsWithoutSteps`.
+A blocked task still counts as open, even under a closed parent.
+
+The check compares the task just before the merge with its state afterward.
+This excludes tasks already done and catches a webhook that finishes the task
+before the merge command updates it. A manual completion during that same
+interval can look like a webhook completion.
+
+If the read fails or times out, `goalCheckError` means the check could not tell
+whether work remains. Neither message changes the merge result, moves the mark
+or starts another task. The hourly check continues as usual.
+
 ## What the check says
 
 ```

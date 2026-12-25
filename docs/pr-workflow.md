@@ -181,6 +181,17 @@ This command:
 
 Note: Persistence and any commits are handled by the task backend (e.g., Markdown or GitHub Issues). The session workflow does not perform git commits for task updates.
 
+### When a merge finishes the last step of a goal
+
+On a successful `session_pr_merge`, check the result for two optional fields.
+`goalsWithoutSteps` lists the ID and message for each marked goal that this merge
+left open without another open task below it. The CLI prints each message.
+If the check fails or times out, `goalCheckError` says the result is unknown.
+An unavailable check cannot tell you whether the goal has more steps.
+
+Neither field changes merge success or the outcome of task and workspace updates.
+See [Standing goals](standing-goals.md) for what counts as an open step.
+
 ## Error Codes
 
 The PR workflow commands use specific exit codes to indicate common failure conditions:

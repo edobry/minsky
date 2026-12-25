@@ -53,6 +53,8 @@ export interface MergeTurnRequest<T> {
     read: () => Promise<MergeTarget>;
   };
   source: CombinedTreeSource;
+  /** Sample task state inside the turn, before the last safety checks of each round. */
+  beforeFinalChecks?: () => Promise<void>;
   /** Merges. With a head commit, exactly that one or nothing. */
   merge: (headSha?: string) => Promise<T>;
   /** Fires when the caller cancels. */
@@ -188,15 +190,22 @@ export class MergeTurn {
   }
 
   private async checkAndMerge<T>(
-    { pullRequest, target: request, source, merge, signal, onProgress }: MergeTurnRequest<T>,
+    input: MergeTurnRequest<T>,
     lock: HeldLock,
     turn: MergeTurnRecord,
     afterwards: (() => Promise<void>)[]
   ): Promise<T> {
     const { clock, check } = this.deps;
-    if (!request) {
+    const { pullRequest, target: request, source, merge, signal, onProgress } = input;
+    const confirmAndMerge = async (headSha?: string): Promise<T> => {
+      if (signal?.aborted) throw waitedInVain(undefined, signal);
       await lock.confirm();
-      return merge();
+      if (signal?.aborted) throw waitedInVain(undefined, signal);
+      return merge(headSha);
+    };
+    if (!request) {
+      await input.beforeFinalChecks?.();
+      return confirmAndMerge();
     }
     const { gated, read } = request;
     /** @throws when it is no longer the pull request that passed the gates. */
@@ -230,15 +239,12 @@ export class MergeTurn {
       const refusal = describeRefusal(verdict, pullRequest, target);
       if (refusal) throw refusal;
 
+      await input.beforeFinalChecks?.();
       const current = await readTarget();
       const isSame = current.baseSha === target.baseSha;
       // With the check off there is nothing that a move could make out of date.
       const isUnchecked = verdict.outcome === "not-needed" && verdict.why !== "contains-base";
-      if (isSame || isUnchecked) {
-        if (signal?.aborted) throw waitedInVain(undefined, signal);
-        await lock.confirm();
-        return merge(gated.headSha);
-      }
+      if (isSame || isUnchecked) return confirmAndMerge(gated.headSha);
       log.info("merge turn: the base moved during the check", { pullRequest, target, current });
       target = current;
     }

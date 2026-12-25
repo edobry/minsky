@@ -13,11 +13,16 @@ import {
   mergeSessionPr,
   validateSessionApprovedForMerge,
   type SessionMergeParams,
+  type SessionMergeDependencies,
 } from "./session-merge-operations";
 import { ValidationError } from "../errors/index";
 import type { SessionRecord } from "./types";
 import { SESSION_TEST_PATTERNS } from "../../../../src/utils/test-utils/test-constants";
 import { mergeTurnForTest } from "./merge-turn/testing";
+import { FakeLockServer, ManualClock, settle } from "./merge-turn/test-support.ts";
+import { MergeTurn } from "./merge-turn/merge-turn.ts";
+import { LocalQueue } from "./merge-turn/local-queue.ts";
+import { GOAL_READ_MS } from "./session-merge-sync-report";
 
 // Mock dependencies
 const mockSessionProvider = {
@@ -252,8 +257,18 @@ describe("Session Merge Security Validation", () => {
       expect(mockMerge).not.toHaveBeenCalled();
     });
 
-    it("should ALLOW merge operation only for properly approved sessions", async () => {
-      // SECURITY TEST: Only properly approved sessions should proceed to merge
+    const expectedNotice = [
+      { id: "mt#241", message: "mt#241 is still open. No task holds the next step." },
+    ];
+    const commitHash = "abc123def456";
+    const unavailable = "Could not check for goals without an open step.";
+
+    function approvedMerge(
+      before: string | undefined,
+      overrides: Partial<SessionMergeDependencies> = {},
+      webhook = false
+    ) {
+      let merged = false;
       const approvedSession: SessionRecord = {
         sessionId: SESSION_TEST_PATTERNS.APPROVED_SESSION,
         repoName: "test/repo",
@@ -265,39 +280,154 @@ describe("Session Merge Security Validation", () => {
         prApproved: true, // PROPERLY APPROVED
       };
 
-      mockSessionProvider.getSession = mock(() => Promise.resolve(approvedSession));
-      const newMerge = mock(() =>
-        Promise.resolve({
-          commitHash: "abc123def456",
+      mockSessionProvider.getSession = mock(async () =>
+        merged && webhook ? undefined : approvedSession
+      );
+      const newMerge = mock(async () => {
+        merged = true;
+        return {
+          commitHash,
           mergeDate: new Date().toISOString(),
           mergedBy: "test-user",
           mergeSha: "abc123",
           mergedAt: new Date().toISOString(),
-        })
-      );
+        };
+      });
       (mockRepositoryBackend.pr as any).merge = newMerge;
 
       const params: SessionMergeParams = {
         session: SESSION_TEST_PATTERNS.APPROVED_SESSION,
         json: false,
+        cleanupSession: false,
       };
 
-      // This should succeed and call the repository backend
-      const result = await mergeSessionPr(params, {
+      // The explicit merge result must carry the advisory even in text mode.
+      const readGoalsWithoutSteps = mock(async (id: string) =>
+        id === approvedSession.taskId ? ["mt#241"] : []
+      );
+      const result = mergeSessionPr(params, {
+        readGoalsWithoutSteps,
         sessionDB: mockSessionProvider,
         persistenceProvider: { capabilities: { sql: false, vector: false } } as any,
         createRepositoryBackend: (_config: any) => Promise.resolve(mockRepositoryBackend as any),
         mergeTurn: mergeTurnForTest(),
         taskService: {
           setTaskStatus: async () => ({ recordsAffected: 1 }),
-          getTaskStatus: async () => "IN-REVIEW",
+          getTaskStatus: async () => (merged && webhook ? "DONE" : before),
           getTask: async () => null,
         } as any,
+        ...overrides,
       });
+      return { result, newMerge };
+    }
+
+    it.each(["cancellation", "lock loss"])(
+      "does not merge after %s during a stalled prior status read",
+      async (interruption) => {
+        const clock = new ManualClock();
+        const server = new FakeLockServer(clock);
+        const caller = new AbortController();
+        const started = Promise.withResolvers<void>();
+        const status = Promise.withResolvers<string>();
+        const { result, newMerge } = approvedMerge("IN-REVIEW", {
+          signal: caller.signal,
+          goalClock: clock,
+          mergeTurn: new MergeTurn({
+            clock,
+            queue: new LocalQueue(clock),
+            database: async () => server,
+            check: async () => ({ outcome: "not-needed", why: "no-command" }),
+            write: () => {},
+            restartIsDue: () => false,
+            now: () => new Date(0),
+          }),
+          taskService: {
+            ...mockTaskService,
+            getTaskStatus: () => {
+              started.resolve();
+              return status.promise;
+            },
+          },
+        });
+        const outcome = result.catch((error: unknown) => error);
+        await started.promise;
+        if (interruption === "cancellation") caller.abort();
+        else server.killHolder();
+        await settle();
+        status.resolve("IN-REVIEW");
+        await settle();
+        expect(newMerge).not.toHaveBeenCalled();
+        expect(await outcome).toMatchObject({
+          kind: interruption === "cancellation" ? "waited" : "no-lock",
+        });
+      }
+    );
+
+    it("returns the notice when this merge's webhook removed the workspace", async () => {
+      const { result } = approvedMerge("IN-REVIEW", {}, true);
+      expect(await result).toMatchObject({
+        mergeInfo: { commitHash },
+        taskStatusUpdated: false,
+        goalsWithoutSteps: expectedNotice,
+      });
+    });
+
+    it.each(["DONE", "CLOSED"])("omits the notice when already %s before merge", async (before) => {
+      const { result } = approvedMerge(before);
+      const response = await result;
+      expect(response.mergeInfo.commitHash).toBe(commitHash);
+      expect(response.goalsWithoutSteps).toBeUndefined();
+      expect(response.goalCheckError).toBeUndefined();
+    });
+
+    it("reports an unavailable prior status separately", async () => {
+      const { result } = approvedMerge(undefined, {}, true);
+      expect((await result).goalCheckError).toBe(unavailable);
+    });
+
+    it("returns successful merge and sync fields on a rejected goal read", async () => {
+      const { result } = approvedMerge("IN-REVIEW", {
+        readGoalsWithoutSteps: async () => {
+          throw new Error("unavailable");
+        },
+      });
+      expect(await result).toMatchObject({
+        mergeInfo: { commitHash },
+        taskStatusUpdated: true,
+        partialFailure: false,
+        goalCheckError: unavailable,
+      });
+    });
+
+    it("returns the merge even when the advisory reader never settles", async () => {
+      const goalClock = new ManualClock();
+      const started = Promise.withResolvers<AbortSignal>();
+      const { result } = approvedMerge("IN-REVIEW", {
+        goalClock,
+        readGoalsWithoutSteps: (_taskId, signal) => {
+          started.resolve(signal);
+          return new Promise<string[]>(() => {});
+        },
+      });
+      const signal = await started.promise;
+      await goalClock.advance(GOAL_READ_MS);
+      const response = await result;
+      expect(signal.aborted).toBe(true);
+      expect(goalClock.pending).toBe(0);
+      expect(response.mergeInfo.commitHash).toBe(commitHash);
+      expect(response.taskStatusUpdated).toBe(true);
+      expect(response.goalCheckError).toBe(unavailable);
+      expect(response.goalsWithoutSteps).toBeUndefined();
+    });
+
+    it("should ALLOW merge operation only for properly approved sessions", async () => {
+      const { result: pending, newMerge } = approvedMerge("IN-REVIEW");
+      const result = await pending;
 
       expect(result).toBeDefined();
       expect(result.session).toBe(SESSION_TEST_PATTERNS.APPROVED_SESSION);
       expect(result.taskId).toBe("task-999");
+      expect(result.goalsWithoutSteps).toEqual(expectedNotice);
 
       // Repository backend should be called for approved sessions.
       // Third argument (MergePROptions) varies by runtime context (service-account
