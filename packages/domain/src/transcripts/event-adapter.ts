@@ -56,6 +56,17 @@
  * event. `computeAdapterCoverage` reports the fraction of tool-call events
  * that avoided the total fallback (mt#3157 SC 2's coverage metric).
  *
+ * ## Film verbs and state effects
+ *
+ * The film describes the action and gives deletion its own verb. ToolEffect
+ * records whether the caller's requested state may change. Bash, for example,
+ * is an execution event with an unclassified state effect because its command
+ * determines that effect. This adapter's fallback verbs are for replay.
+ *
+ * The consistency contract in `event-adapter.test.ts` checks every explicit
+ * film mapping against ToolEffect and records a reason for each exception.
+ *
+ * @see ../../../shared/src/tool-effect.ts — the conversation view's state-effect classifier
  * @see event-schema.ts — the SemanticEvent shape this module produces
  * @see gource-exporter.ts — the Phase-0 consumer
  * @see turn-extractor.ts — sibling module; shares the synthetic-interrupt-marker convention
@@ -534,6 +545,11 @@ const EXPLICIT_TOOL_REGISTRY: Record<string, ToolMapping> = {
   ExitWorktree: { verb: "write", realm: "repo" },
   ExitPlanMode: { verb: "write", realm: "agents" },
 };
+
+/** Names and declared verbs for explicit film mappings, before lookup or fallback. */
+export function listExplicitFilmToolVerbs(): { name: string; verb: EventVerb }[] {
+  return Object.entries(EXPLICIT_TOOL_REGISTRY).map(([name, { verb }]) => ({ name, verb }));
+}
 
 /** Realm inference from MCP server name / bare-name prefix (generic fallback tier). */
 function inferRealmFromServer(server: string | null, bareName: string): EventRealm | null {

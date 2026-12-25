@@ -12,6 +12,15 @@ import type { FilePosition } from "./jsonl-lines";
 /** ISO-8601 timestamp string (e.g., "2026-04-22T17:59:56.633Z"). */
 export type TimestampISO = string;
 
+/** Explicitly supplied rollout projections use a separate writer and turn boundaries. */
+export const CODEX_HARNESS = "codex";
+
+export class ConversationHarnessConflict extends Error {
+  constructor() {
+    super("Conversation belongs to another harness");
+  }
+}
+
 /**
  * Identifier of an agent session as known to its source harness.
  * Aliased to ConversationId (branded) so it is compile-time distinct from
