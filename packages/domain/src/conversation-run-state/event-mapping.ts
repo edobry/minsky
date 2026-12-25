@@ -88,6 +88,16 @@ const NEEDS_INPUT_CLEARED: RunStatePatch = {
   needsInputAt: null,
 };
 
+// A worker can keep the conversation busy or need operator input. Its own prompt,
+// context and termination say nothing about the parent's lifecycle. Keep this
+// policy in sync with the standalone record-conversation-run-state hook.
+const SHARED_WORKER_EVENTS: ReadonlySet<string> = new Set([
+  "PreToolUse",
+  "PostToolUse",
+  "Notification",
+  "PermissionRequest",
+]);
+
 /**
  * Map one observed harness event to its column patch.
  *
@@ -102,6 +112,9 @@ export function mapHookEventToRunState(
   payload: HookPayload,
   observedAt: Date
 ): RunStatePatch | null {
+  // Also handle marked events forwarded by older hooks.
+  if (str(payload, "agent_id") && !SHARED_WORKER_EVENTS.has(eventName)) return null;
+
   switch (eventName) {
     case "UserPromptSubmit":
       return {

@@ -252,6 +252,15 @@ export function boundPayload(
   return Object.fromEntries(entries);
 }
 
+// Mirror event-mapping.ts here because this hook also runs outside the repo.
+// Workers contribute tool activity and requests for input to the parent.
+const SHARED_WORKER_EVENTS: ReadonlySet<string> = new Set([
+  "PreToolUse",
+  "PostToolUse",
+  "Notification",
+  "PermissionRequest",
+]);
+
 /**
  * Build the ingest body from a harness payload.
  *
@@ -264,13 +273,22 @@ export function boundPayload(
  * it never requires recompiling and redistributing hooks across the fleet, and
  * the bound is by size rather than by key so that property survives.
  *
- * Returns null when the payload lacks the two fields that make it addressable.
+ * Returns null for unaddressable events and worker-only lifecycle changes.
  */
 export function buildIngestBody(
   input: ClaudeHookInput,
   observedAt: Date
 ): Record<string, unknown> | null {
   if (!input?.session_id || !input?.hook_event_name) return null;
+
+  // Check before bounding can remove agent_id. A parent can have agent_type too.
+  if (
+    typeof input.agent_id === "string" &&
+    input.agent_id.length > 0 &&
+    !SHARED_WORKER_EVENTS.has(input.hook_event_name)
+  ) {
+    return null;
+  }
 
   const envelope = {
     conversationId: input.session_id,
