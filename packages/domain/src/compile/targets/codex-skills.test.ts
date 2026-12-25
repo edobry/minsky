@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import { createMockFs } from "../../interfaces/mock-fs";
 import { COMPILE_GENERATED_BANNER } from "../../rules/compile/banner-constants";
+import { runMinskyCompile } from "../compile";
 import { createMinskyCompileService } from "../compile-service";
 import type { MinskyCompileFsDeps } from "../types";
 import { makeClaudeSkillsTarget, makeSkillsTarget } from "./claude-skills";
@@ -94,6 +95,134 @@ describe("codex-skills target", () => {
 
   it("is registered, so it can be asked for by name", () => {
     expect(createMinskyCompileService().getAvailableTargets()).toContain("codex-skills");
+  });
+});
+
+describe("retired Codex skills in a populated checkout", () => {
+  const sources = `${WORKSPACE}/.minsky/skills`;
+  const outputs = `${WORKSPACE}/.agents/skills`;
+  const original = `${outputs}/plan-work/SKILL.md`;
+  const originalSource = `${sources}/plan-work/SKILL.md`;
+  const recovery = `${WORKSPACE}/.agents/.minsky-skills/plan-work.md`;
+  const edited = `${outputs}/edited/SKILL.md`;
+  const neighbor = `${outputs}/plan-work/references/private.md`;
+  const installed = `${outputs}/third-party/SKILL.md`;
+
+  async function populated() {
+    const fakeFs = workspace();
+    await fakeFs.writeFile(
+      `${WORKSPACE}/.minsky/config.yaml`,
+      "compile:\n  targets: [codex-skills]\n"
+    );
+    await fakeFs.writeFile(`${sources}/edited/SKILL.md`, SOURCE.replace("plan-work", "edited"));
+    const compile = (check = false) =>
+      runMinskyCompile({
+        workspacePath: WORKSPACE,
+        fsDeps: { ...fakeFs, lstat: fakeFs.stat } as unknown as MinskyCompileFsDeps,
+        check,
+      });
+    await compile();
+    const before = await fakeFs.readFile(original, "utf-8");
+    const changed = `${await fakeFs.readFile(edited, "utf-8")}Personal edits.`;
+    await fakeFs.writeFile(edited, changed);
+    await fakeFs.writeFile(neighbor, "Private.");
+    await fakeFs.writeFile(installed, "Installed.");
+    return { fakeFs, compile, before, changed };
+  }
+
+  it("flags retired skills without writing, then retires only unchanged generated files", async () => {
+    const { fakeFs, compile, before, changed } = await populated();
+    await fakeFs.unlink(originalSource);
+    await fakeFs.unlink(`${sources}/edited/SKILL.md`);
+
+    expect(await compile(true)).toMatchObject({ stale: true, staleFile: original });
+    expect(fakeFs.files.get(original)).toBe(before);
+    await compile();
+
+    expect(fakeFs.files.has(original)).toBe(false);
+    expect(fakeFs.files.get(recovery)?.split("\n").slice(1).join("\n")).toBe(before);
+    expect(fakeFs.files.get(edited)).toBe(changed);
+    expect(fakeFs.files.get(neighbor)).toBe("Private.");
+    expect(fakeFs.files.get(installed)).toBe("Installed.");
+    expect((await compile(true)).stale).toBe(false);
+  });
+
+  it("refreshes the recovery copy when the source changes", async () => {
+    const { fakeFs, compile } = await populated();
+    await fakeFs.writeFile(originalSource, SOURCE.replace("Body text.", "Updated."));
+    await compile();
+    const updated = await fakeFs.readFile(original, "utf-8");
+    await fakeFs.unlink(originalSource);
+
+    await compile();
+
+    expect(updated).toContain("Updated.");
+    expect(fakeFs.files.has(original)).toBe(false);
+    expect(fakeFs.files.get(recovery)?.endsWith(updated)).toBe(true);
+  });
+
+  it("does not retire a skill when discovery missed its differently named source", async () => {
+    const { fakeFs, compile, before } = await populated();
+    const alias = `${sources}/alias/SKILL.md`;
+    await fakeFs.unlink(originalSource);
+    await fakeFs.writeFile(alias, SOURCE);
+    const fakeAccess = fakeFs.access;
+    fakeFs.access = async (path) => {
+      if (path === alias) throw new Error("source inaccessible");
+      return fakeAccess(path);
+    };
+
+    await compile();
+
+    expect(fakeFs.files.get(original)).toBe(before);
+  });
+
+  it("leaves a foreign recovery file and the unverified output alone", async () => {
+    const { fakeFs, compile, before } = await populated();
+    await fakeFs.writeFile(recovery, "Handwritten.");
+    await compile();
+    await fakeFs.unlink(originalSource);
+
+    await compile();
+
+    expect(fakeFs.files.get(recovery)).toBe("Handwritten.");
+    expect(fakeFs.files.get(original)).toBe(before);
+    expect((await compile(true)).stale).toBe(false);
+  });
+
+  it("never retires through a linked skill directory", async () => {
+    const { fakeFs, compile, before } = await populated();
+    await fakeFs.unlink(originalSource);
+    const fakeStat = fakeFs.stat;
+    fakeFs.stat = async (path) =>
+      path === `${outputs}/plan-work`
+        ? { isFile: () => false, isDirectory: () => false }
+        : fakeStat(path);
+
+    await compile();
+
+    expect(fakeFs.files.get(original)).toBe(before);
+  });
+
+  it("cannot infer retirement from a failed source listing", async () => {
+    const { fakeFs, compile, before } = await populated();
+    const fakeReadDir = fakeFs.readdir;
+    fakeFs.readdir = async (path) => {
+      if (path === sources) throw new Error("source listing failed");
+      return fakeReadDir(path);
+    };
+
+    await expect(compile()).rejects.toThrow("source listing failed");
+    expect(fakeFs.files.get(original)).toBe(before);
+  });
+
+  it("preserves the previous output when a source is ambiguous", async () => {
+    const { fakeFs, compile, before } = await populated();
+    await fakeFs.writeFile(`${sources}/plan-work/skill.ts`, "ambiguous");
+
+    await compile();
+
+    expect(fakeFs.files.get(original)).toBe(before);
   });
 });
 

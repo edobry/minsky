@@ -88,6 +88,13 @@ export interface SkillsTargetHarness {
    * The budget measured is Claude Code's, so only that target reports it.
    */
   readonly reportsListingBudget: boolean;
+  /** Called only on a write with no skipped sources, with the intended SKILL.md contents. */
+  readonly reconcile?: (
+    workspace: string,
+    fs: MinskyCompileFsDeps,
+    skills: ReadonlyMap<string, string>
+  ) => Promise<void>;
+  readonly listLeftoverFiles?: MinskyCompileTarget["listLeftoverFiles"];
 }
 
 export const CLAUDE_SKILLS_HARNESS: SkillsTargetHarness = {
@@ -399,6 +406,7 @@ export function makeSkillsTarget(
     // / mt#2555); this compile-check guard is the sole authority for compiled-skill
     // staleness.
     sharedOutputDirectory: true,
+    listLeftoverFiles: harness.listLeftoverFiles,
 
     defaultOutputPath(workspacePath: string): string {
       return skillOutputDir(workspacePath, harness);
@@ -504,6 +512,7 @@ export function makeSkillsTarget(
         } else {
           await fs.mkdir(dirname(outputPath), { recursive: true });
           await fs.writeFile(outputPath, content, "utf-8");
+          if (harness.reconcile) contentsByPath.set(outputPath, content);
         }
 
         filesWritten.push(outputPath);
@@ -521,6 +530,10 @@ export function makeSkillsTarget(
           }
           filesWritten.push(reference.outputPath);
         }
+      }
+
+      if (!options.dryRun && definitionsSkipped.length === 0) {
+        await harness.reconcile?.(workspacePath, fs, contentsByPath);
       }
 
       // Skill-listing description budget (mt#3476). Reads the emitted output

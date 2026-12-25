@@ -184,6 +184,8 @@ export function guardForeignWrites(
   };
   // Optional on the interface; only present when the inner fs provides it, so a
   // target's `fs.unlink?.(…)` probe keeps meaning what it did.
+  const lstat = inner.lstat;
+  if (lstat) fs.lstat = (path) => lstat.call(inner, path);
   const innerUnlink = inner.unlink;
   if (innerUnlink) {
     fs.unlink = (path) => innerUnlink.call(inner, path);

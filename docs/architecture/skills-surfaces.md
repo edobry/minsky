@@ -76,13 +76,27 @@ pipeline and the third-party skill installer. See ADR-015 for the carve-out.
 
 [Codex discovers skills](https://developers.openai.com/codex/skills/) in
 `.agents/skills/` from its working directory up to the repository root.
-The copies here are ignored by Git. Run `minsky compile` in a fresh checkout
+Git ignores these copies. A fresh clone contributes no skills from this
+directory until you compile. Codex still scans other applicable project
+directories, `$HOME/.agents/skills`, `/etc/codex/skills` and its bundled
+system skills. It does not automatically substitute `.claude/skills/`.
+You can open a tracked `.claude/skills/<name>/SKILL.md` directly.
+
+Run `minsky compile` in a fresh checkout
 to populate them and again after changing a source. The repository declares
 `codex-skills` in its compile target list. The target shares the renderer for
 `.claude/skills/`, so both outputs for a Minsky skill have the same contents.
 
 Keep unrelated skills in place. If the compiler reports a file it cannot
 replace, check who owns it. Do not delete the directory to clear a conflict.
+
+In a project that declares this target, the compiler keeps a recovery copy
+of each generated entry under `.agents/.minsky-skills/<name>.md`, outside
+skill discovery. When a source disappears, `minsky compile --check` flags
+the old entry and `minsky compile` removes its `SKILL.md` only if it still
+matches the verified copy. The copy retains the original text below its
+checksum line. Edited entries, older entries without a copy, references
+and other files in the retired folder stay in place.
 
 ### Earlier installer
 
