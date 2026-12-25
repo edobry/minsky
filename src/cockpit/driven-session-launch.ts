@@ -33,6 +33,7 @@
  *   direct-construction consumer of SessionService.start this mirrors
  */
 
+import { emitSessionStartedEvent } from "../adapters/shared/commands/session/workspace-events.ts";
 import { randomUUID } from "crypto";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { log } from "@minsky/shared/logger";
@@ -74,6 +75,54 @@ import {
   describeServerPersistenceUnavailability,
 } from "./db-providers";
 
+async function startPrincipalWorkspace(
+  taskId: string,
+  sessionProvider: NonNullable<Awaited<ReturnType<typeof getServerSessionProvider>>>
+): Promise<{ sessionId: string; taskId?: string }> {
+  const taskService = await getServerTaskService();
+  if (!taskService) {
+    throw new Error(
+      `Task service unavailable — ${await describeServerPersistenceUnavailability()}`
+    );
+  }
+
+  // Mirror tasks_dispatch's direct SessionService construction (the
+  // established non-command consumer of session_start machinery) — dynamic
+  // imports keep these heavyweight modules off the daemon's boot path.
+  const { SessionService } = await import("@minsky/domain/session/session-service");
+  const { createGitService } = await import("@minsky/domain/git");
+  const { createWorkspaceUtils } = await import("@minsky/domain/workspace");
+  const { getRepositoryBackendFromConfig } = await import(
+    "@minsky/domain/session/repository-backend-detection"
+  );
+  const { getCurrentSession } = await import("@minsky/domain/workspace");
+  const { execAsync } = await import("@minsky/shared/exec");
+
+  const service = new SessionService({
+    sessionProvider,
+    gitService: createGitService(),
+    taskService,
+    workspaceUtils: createWorkspaceUtils(sessionProvider),
+    getCurrentSession: async (repoPath: string) =>
+      (await getCurrentSession(repoPath, execAsync, sessionProvider)) ?? null,
+    getRepositoryBackend: getRepositoryBackendFromConfig,
+  });
+
+  return service.start({
+    task: taskId,
+    quiet: true,
+    skipInstall: false,
+    noStatusUpdate: false,
+    launchIntent: "principal-driven",
+  });
+}
+
+const principalWorkspaceDeps = {
+  getSessionProvider: getServerSessionProvider,
+  getDatabaseConnection: createCachedSqlDbGetter({ cacheNegative: false }),
+  startWorkspace: startPrincipalWorkspace,
+};
+
 /** Resolution result: the workspace a task-bound driven session will run in. */
 export interface ResolvedTaskWorkspace {
   minskySessionId: string;
@@ -114,8 +163,15 @@ export interface ResolvedTaskWorkspace {
  * route surfaces them as an HTTP error body rather than spawning against a
  * guessed directory.
  */
-export async function resolveTaskWorkspace(taskId: string): Promise<ResolvedTaskWorkspace> {
-  const sessionProvider = await getServerSessionProvider();
+export async function resolveTaskWorkspace(
+  taskId: string,
+  deps: {
+    getSessionProvider: typeof getServerSessionProvider;
+    getDatabaseConnection: () => Promise<unknown>;
+    startWorkspace: typeof startPrincipalWorkspace;
+  } = principalWorkspaceDeps
+): Promise<ResolvedTaskWorkspace> {
+  const sessionProvider = await deps.getSessionProvider();
   if (!sessionProvider) {
     throw new Error(
       `Session service unavailable — ${await describeServerPersistenceUnavailability()}`
@@ -139,49 +195,19 @@ export async function resolveTaskWorkspace(taskId: string): Promise<ResolvedTask
     };
   }
 
-  const taskService = await getServerTaskService();
-  if (!taskService) {
-    throw new Error(
-      `Task service unavailable — ${await describeServerPersistenceUnavailability()}`
-    );
-  }
-
-  // Mirror tasks_dispatch's direct SessionService construction (the
-  // established non-command consumer of session_start machinery) — dynamic
-  // imports keep these heavyweight modules off the daemon's boot path.
-  const { SessionService } = await import("@minsky/domain/session/session-service");
-  const { createGitService } = await import("@minsky/domain/git");
-  const { createWorkspaceUtils } = await import("@minsky/domain/workspace");
-  const { getRepositoryBackendFromConfig } = await import(
-    "@minsky/domain/session/repository-backend-detection"
-  );
-  const { getCurrentSession } = await import("@minsky/domain/workspace");
-  const { execAsync } = await import("@minsky/shared/exec");
-  const { resolveSessionDirectory } = await import(
-    "@minsky/domain/session/resolve-session-directory"
-  );
-
-  const service = new SessionService({
-    sessionProvider,
-    gitService: createGitService(),
-    taskService,
-    workspaceUtils: createWorkspaceUtils(sessionProvider),
-    getCurrentSession: async (repoPath: string) =>
-      (await getCurrentSession(repoPath, execAsync, sessionProvider)) ?? null,
-    getRepositoryBackend: getRepositoryBackendFromConfig,
-  });
-
-  const session = await service.start({
-    task: taskId,
-    quiet: true,
-    skipInstall: false,
-    noStatusUpdate: false,
-    launchIntent: "principal-driven",
-  });
+  const session = await deps.startWorkspace(taskId, sessionProvider);
   if (!session?.sessionId) {
     throw new Error(`session_start returned no sessionId for ${taskId}`);
   }
 
+  await emitSessionStartedEvent(
+    () => deps,
+    { sessionId: session.sessionId, taskId: session.taskId },
+    null
+  );
+  const { resolveSessionDirectory } = await import(
+    "@minsky/domain/session/resolve-session-directory"
+  );
   const sessionDir = await resolveSessionDirectory(session.sessionId, sessionProvider);
   log.info(`[driven-session] created workspace ${session.sessionId} for ${taskId} (${sessionDir})`);
   // mt#4732: `service.start()`'s `Session` return shape doesn't carry
