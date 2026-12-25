@@ -11,6 +11,7 @@ import { log } from "@minsky/shared/logger";
 import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import { getLoggableErrorSummary } from "../../errors/index";
 import type { CheckFailure, Verdict } from "./combination-check";
+import { parseGitHubOwnerRepo } from "../../uri-utils";
 import type { RefusalKind } from "./patience";
 
 export interface MergeTurnRecord {
@@ -79,13 +80,17 @@ export function phaseRecorder(
   evidence: MergeEvidence | undefined,
   turn: MergeTurnRecord,
   target: { headSha: string; baseRef: string } | undefined,
-  now: () => Date
+  now: () => Date,
+  sourceUrl: string
 ): (phase: MergePhaseRecord["phase"]) => void {
-  const { repository, pullRequest } = turn;
+  const { pullRequest } = turn;
+  const parsed = parseGitHubOwnerRepo(sourceUrl);
+  const repository = (parsed ? `${parsed.owner}/${parsed.repo}` : turn.repository).toLowerCase();
   if (
     !evidence ||
     !target ||
     !/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(repository) ||
+    repository.split("/").some((part) => part === "undefined" || part === "null") ||
     !pullRequest ||
     !target.headSha ||
     !target.baseRef

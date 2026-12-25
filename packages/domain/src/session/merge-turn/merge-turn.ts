@@ -114,7 +114,13 @@ export class MergeTurn {
       heldMs: 0,
       outcome: "error",
     };
-    const phase = phaseRecorder(this.deps.evidence, turn, request.target?.gated, now);
+    const phase = phaseRecorder(
+      this.deps.evidence,
+      turn,
+      request.target?.gated,
+      now,
+      request.source.url
+    );
     phase("queued");
     let started = false;
     let hasTurnSince: number | undefined;

@@ -128,12 +128,16 @@ state. If the head or destination changed, start the review and checks for the n
 
 For a merge with a known head and base, the machine running Minsky also records the stages of
 each attempt. Replace the repository and pull request number below with yours. Look for every
-attempt, including overlapping calls.
+attempt, including overlapping calls. Run this on the same machine, under the same user
+and with the same state directory settings as the process that ran the merge. For MCP,
+check the daemon's settings. A different shell can point to another log. An explicit
+`MINSKY_STATE_DIR` takes precedence over `XDG_STATE_HOME/minsky` and the default.
 
 ```bash
+state="${MINSKY_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/minsky}"
 jq -c --arg repo edobry/minsky --argjson pr 123 \
-  'select(.repository == $repo and .pullRequest == $pr) |
-   {at,attemptId,headSha,base,baseSha,phase}' ~/.local/state/minsky/merge-phases.jsonl
+  'select((.repository | ascii_downcase) == ($repo | ascii_downcase) and .pullRequest == $pr) |
+   {at,attemptId,headSha,base,baseSha,phase}' "$state/merge-phases.jsonl"
 ```
 
 Match the time and target, then follow a single `attemptId`. The base commit can change between

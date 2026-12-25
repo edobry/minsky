@@ -267,6 +267,26 @@ describe("a merge whose caller stops waiting", () => {
     expect(phases.at(-1)).toMatchObject({ attemptId: "attempt-1", phase: "merged" });
   });
 
+  test("a missing configured owner uses the actual GitHub repository from the clone", async () => {
+    await startProcess().run(
+      pullRequest(7, {
+        repository: "undefined/undefined",
+        source: { url: "https://github.com/Mixed/Case.git" },
+      })
+    );
+    expect(phases.map((row) => row.repository)).toEqual([
+      "mixed/case",
+      "mixed/case",
+      "mixed/case",
+      "mixed/case",
+    ]);
+  });
+
+  test("an unresolved owner cannot create a fictitious phase history", async () => {
+    await startProcess().run(pullRequest(7, { repository: "undefined/repo" }));
+    expect(phases).toEqual([]);
+  });
+
   test("a repository URL stays out of evidence even with a target", async () => {
     await startProcess().run(pullRequest(5, { repository: "https://example.org/raw" }));
     expect(phases).toEqual([]);
