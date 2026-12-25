@@ -48,15 +48,45 @@ async function rehearse(home: string) {
     return { code, stdout, stderr };
   };
 
-  const prepare = ["prepare", AREA, BY, OLD, "--to", NEXT, "--app", "codex"];
+  const contents = () => readFileSync(file, "utf8");
+  const commandsFor = (id: string, app = "codex") => {
+    const args = [AREA, BY, OLD, "--to", id, "--app", app];
+    return {
+      prepare: ["prepare", ...args],
+      release: ["release", ...args, "--note", note],
+      cancel: ["cancel", ...args],
+    };
+  };
+  const first = commandsFor("first");
+  const next = commandsFor(NEXT);
   const claim = ["claim", AREA, BY, NEXT, EXECUTE];
   const check = ["check", AREA, BY];
-  assert.equal((await run(...prepare)).code, 0);
-  assert.equal(readFileSync(file, "utf8"), initial);
-  assert.equal((await run(...prepare, EXECUTE)).code, 0);
+  assert.equal((await run(...first.prepare)).code, 0);
+  assert.equal(contents(), initial);
+  assert.equal((await run(...first.prepare, EXECUTE)).code, 0);
+  const prepared = contents();
+  for (const args of [first.release, first.cancel]) {
+    assert.equal((await run(...args)).code, 0);
+    assert.equal(contents(), prepared);
+  }
+
+  // Replace the nomination after preview. Neither stale command may change the row or log.
+  assert.equal((await run(...first.cancel, EXECUTE)).code, 0);
+  assert.equal((await run(...next.prepare, EXECUTE)).code, 0);
+  const replacement = contents();
+  const wrongApp = commandsFor(NEXT, "claude");
+  for (const args of [first.release, first.cancel, wrongApp.release, wrongApp.cancel]) {
+    const stale = await run(...args, EXECUTE);
+    assert.equal(stale.code, 1);
+    assert.match(stale.stderr, /Prepared successor differs/);
+    assert.equal(contents(), replacement);
+  }
+
   assert.equal((await run(...claim)).code, 1);
   assert.equal((await run(...check, OLD)).code, 0);
-  assert.equal((await run("release", AREA, BY, OLD, "--note", note, EXECUTE)).code, 0);
+  assert.equal((await run(...next.release)).code, 0);
+  assert.equal(contents(), replacement);
+  assert.equal((await run(...next.release, EXECUTE)).code, 0);
   const retired = await run(...check, OLD);
   assert.equal(retired.code, 1);
   assert.equal((await run("claim", AREA, BY, "other", EXECUTE)).code, 1);
@@ -82,10 +112,12 @@ async function rehearse(home: string) {
   for (const result of refused) assert.match(result.stderr, /not released/);
   assert.equal((await run(...check, OLD)).code, 1);
   assert.equal((await run(...check, NEXT)).code, 0);
-  const state = JSON.parse(readFileSync(file, "utf8"))[AREA];
+  const state = JSON.parse(contents())[AREA];
   assert.equal(state.phase, "active");
   assert.equal(state.holder, NEXT);
-  assert.equal(state.log.length, 3);
+  assert.equal(state.app, "codex");
+  // Prepare, cancel, prepare the replacement, release, and claim each append one entry.
+  assert.equal(state.log.length, 5);
   return {
     lockRefused: blocked.code,
     winners,
