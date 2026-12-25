@@ -17,6 +17,7 @@ import { forgetLoadedDefinitions } from "./loaded-definitions";
 import { checkStaleness } from "./staleness";
 import {
   guardForeignWrites,
+  unsafeCodexDestination,
   foreignFileSkipReason,
   classifyOutputOwnership,
 } from "./foreign-file-guard";
@@ -116,7 +117,10 @@ export class MinskyCompileService {
     // is never reported as written. The monolithic targets are unaffected:
     // their foreign outputs are gated out before this runs, and a banner-
     // carrying `CLAUDE.md` passes the same predicate they already apply.
-    const guarded = guardForeignWrites(fs, { overwrite });
+    const guarded = guardForeignWrites(fs, {
+      overwrite,
+      codexRoot: target.id === codexSkillsTarget.id ? workspacePath : undefined,
+    });
     const result = await target.compile(targetOptions, workspacePath, guarded.fs);
     if (guarded.skipped.length === 0 && guarded.overwritten.length === 0) {
       return result;
@@ -138,7 +142,8 @@ export class MinskyCompileService {
     fs: MinskyCompileFsDeps
   ): Promise<MinskyCompileServiceResult> {
     // Dry-run to get expected file paths and content
-    const dryResult = await target.compile({ ...targetOptions, dryRun: true }, workspacePath, fs);
+    const checkOptions = { ...targetOptions, renderedBySource: new Map<string, string>() };
+    const dryResult = await target.compile({ ...checkOptions, dryRun: true }, workspacePath, fs);
 
     // mt#5065: a per-file output that exists without a banner is the user's,
     // and `compile` will not write it — so `--check` must not call it stale
@@ -152,6 +157,13 @@ export class MinskyCompileService {
     const expectedContents = buildExpectedContents(dryResult);
     const foreignSkips: { path: string; reason: string }[] = [];
     for (const [path, content] of expectedContents) {
+      if (target.id === codexSkillsTarget.id) {
+        const reason = await unsafeCodexDestination(fs, workspacePath, path);
+        if (reason) {
+          foreignSkips.push({ path, reason });
+          continue;
+        }
+      }
       const ownership = await classifyOutputOwnership(path, content, fs);
       if (ownership === "foreign" || ownership === "unreadable") {
         foreignSkips.push({ path, reason: foreignFileSkipReason(path, ownership) });
@@ -164,7 +176,7 @@ export class MinskyCompileService {
     // content (e.g. claude-skills' .claude/skills/).
     const { stale, staleFile } = await checkStaleness(
       target,
-      targetOptions,
+      checkOptions,
       workspacePath,
       expectedContents,
       fs,

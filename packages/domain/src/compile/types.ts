@@ -10,6 +10,9 @@ import type { SizeBudget } from "./size-budget";
 import type { SkippedSource } from "./run-checkout-compile";
 
 export interface MinskyTargetOptions {
+  /** Per-check map from successfully rendered source paths to the output paths used.
+   * The service supplies a fresh map to the dry run and its staleness comparison. */
+  renderedBySource?: Map<string, string>;
   /** Override output directory (default: target-specific) */
   outputPath?: string;
   /**

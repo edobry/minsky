@@ -89,6 +89,8 @@ to populate them and again after changing a source. The repository declares
 
 Keep unrelated skills in place. If the compiler reports a file it cannot
 replace, check who owns it. Do not delete the directory to clear a conflict.
+The Codex target skips symbolic links in an output path, even with
+`--overwrite`, so a linked installation keeps its own files.
 
 In a project that declares this target, the compiler keeps a recovery copy
 of each generated entry under `.agents/.minsky-skills/<name>.md`, outside

@@ -43,6 +43,7 @@
 
 import type { MinskyCompileFsDeps } from "./types";
 import { BANNER_SCAN_LINES, hasGenerationBanner } from "./monolithic-ownership";
+import { join, relative, sep } from "path";
 import { GENERATION_BANNER_PATTERNS } from "../rules/compile/banner-constants";
 
 /**
@@ -142,6 +143,34 @@ export function foreignFileSkipReason(path: string, ownership: "foreign" | "unre
   );
 }
 
+// A linked installation can lead to a generated file in a different checkout.
+// Inspect ancestors first, before even reading a banner or creating a directory.
+export async function unsafeCodexDestination(
+  fs: MinskyCompileFsDeps,
+  root: string,
+  path: string,
+  directory = false
+): Promise<string | undefined> {
+  const parts = relative(root, path).split(sep);
+  if (parts[0] !== ".agents") return "Codex output is outside .agents";
+  if (!fs.lstat) return undefined; // In-memory filesystems without links.
+  let current = root;
+  for (const [index, part] of parts.entries()) {
+    current = join(current, part);
+    try {
+      const stat = await fs.lstat(current);
+      const isLeaf = !directory && index === parts.length - 1;
+      if (!(isLeaf ? stat.isFile() : stat.isDirectory())) {
+        return `Skipped Codex output through a link or unexpected file type at ${current}`;
+      }
+    } catch (error) {
+      if ((error as { code?: string }).code === "ENOENT") return undefined;
+      throw error;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Wrap a compile filesystem so `writeFile` never silently replaces a file that
  * is not Minsky's own.
@@ -151,7 +180,7 @@ export function foreignFileSkipReason(path: string, ownership: "foreign" | "unre
  */
 export function guardForeignWrites(
   inner: MinskyCompileFsDeps,
-  options: { overwrite?: boolean } = {}
+  options: { overwrite?: boolean; codexRoot?: string } = {}
 ): GuardedCompileFs {
   const skipped: ForeignFileSkip[] = [];
   const overwritten: string[] = [];
@@ -162,11 +191,25 @@ export function guardForeignWrites(
   // the interface names explicitly so the wrapper is complete either way.
   const fs: MinskyCompileFsDeps = {
     readFile: (path, encoding) => inner.readFile(path, encoding),
-    mkdir: (path, opts) => inner.mkdir(path, opts),
+    async mkdir(path, opts) {
+      if (
+        options.codexRoot !== undefined &&
+        (await unsafeCodexDestination(inner, options.codexRoot, path, true))
+      )
+        return undefined;
+      return inner.mkdir(path, opts);
+    },
     readdir: (path) => inner.readdir(path),
     access: (path) => inner.access(path),
     chmod: (path, mode) => inner.chmod(path, mode),
     async writeFile(path, data, encoding) {
+      if (options.codexRoot !== undefined) {
+        const reason = await unsafeCodexDestination(inner, options.codexRoot, path);
+        if (reason) {
+          skipped.push({ path, reason });
+          return;
+        }
+      }
       const ownership = await classifyOutputOwnership(path, data, inner);
       if (ownership === "unreadable") {
         skipped.push({ path, reason: foreignFileSkipReason(path, "unreadable") });

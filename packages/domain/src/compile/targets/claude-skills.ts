@@ -92,7 +92,8 @@ export interface SkillsTargetHarness {
   readonly reconcile?: (
     workspace: string,
     fs: MinskyCompileFsDeps,
-    skills: ReadonlyMap<string, string>
+    skills: ReadonlyMap<string, string>,
+    renderedBySource: ReadonlyMap<string, string>
   ) => Promise<void>;
   readonly listLeftoverFiles?: MinskyCompileTarget["listLeftoverFiles"];
 }
@@ -413,7 +414,7 @@ export function makeSkillsTarget(
     },
 
     async listOutputFiles(
-      _options: MinskyTargetOptions,
+      options: MinskyTargetOptions,
       workspacePath: string,
       fsDeps?: MinskyCompileFsDeps
     ): Promise<string[]> {
@@ -426,7 +427,10 @@ export function makeSkillsTarget(
       const outputs: string[] = [];
       for (const source of sources) {
         if (source.kind === "both") continue;
-        outputs.push(skillOutputPath(workspacePath, source.dirName, harness));
+        outputs.push(
+          options.renderedBySource?.get(source.path) ??
+            skillOutputPath(workspacePath, source.dirName, harness)
+        );
         const references = await listReferenceFiles(workspacePath, source.dirName, fs, harness);
         outputs.push(...references.map((r) => r.outputPath));
       }
@@ -449,6 +453,8 @@ export function makeSkillsTarget(
       const recorder = createSkipRecorder(onSkip, "skill");
       const { record: recordSkip, reasons: skipReasons, sources: skippedSources } = recorder;
       const contentsByPath = new Map<string, string>();
+      const renderedBySource =
+        (options.dryRun && options.renderedBySource) || new Map<string, string>();
       const dryRunParts: string[] = [];
 
       for (const source of sources) {
@@ -515,6 +521,7 @@ export function makeSkillsTarget(
           if (harness.reconcile) contentsByPath.set(outputPath, content);
         }
 
+        if (harness.reconcile) renderedBySource.set(source.path, outputPath);
         filesWritten.push(outputPath);
         definitionsIncluded.push(skill.name);
 
@@ -533,7 +540,7 @@ export function makeSkillsTarget(
       }
 
       if (!options.dryRun && definitionsSkipped.length === 0) {
-        await harness.reconcile?.(workspacePath, fs, contentsByPath);
+        await harness.reconcile?.(workspacePath, fs, contentsByPath, renderedBySource);
       }
 
       // Skill-listing description budget (mt#3476). Reads the emitted output

@@ -161,6 +161,22 @@ describe("retired Codex skills in a populated checkout", () => {
     expect(fakeFs.files.get(recovery)?.endsWith(updated)).toBe(true);
   });
 
+  it("checks the rendered name of an alias and retires an unrelated skill", async () => {
+    const { fakeFs, compile, before } = await populated();
+    const renamed = `${outputs}/new-name/SKILL.md`;
+    await fakeFs.writeFile(`${sources}/alias/SKILL.md`, SOURCE.replace("plan-work", "new-name"));
+    await compile();
+    await fakeFs.unlink(originalSource);
+
+    expect(await compile(true)).toMatchObject({ stale: true, staleFile: original });
+    expect(fakeFs.files.get(original)).toBe(before);
+    await compile();
+
+    expect(fakeFs.files.has(original)).toBe(false);
+    expect(fakeFs.files.get(renamed)).toContain("name: new-name");
+    expect((await compile(true)).stale).toBe(false);
+  });
+
   it("does not retire a skill when discovery missed its differently named source", async () => {
     const { fakeFs, compile, before } = await populated();
     const alias = `${sources}/alias/SKILL.md`;

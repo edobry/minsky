@@ -151,6 +151,39 @@ describe("mt#5065 — classifyOutputOwnership", () => {
 // ─── guardForeignWrites ──────────────────────────────────────────────────────
 
 describe("mt#5065 — guardForeignWrites", () => {
+  const root = "/workspace";
+  const folder = `${root}/.agents/skills/linked`;
+  const entry = `${folder}/SKILL.md`;
+  const reference = `${folder}/references/doc.md`;
+
+  for (const [link, path] of [
+    [`${root}/.agents`, entry],
+    [folder, reference],
+    [entry, entry],
+    [reference, reference],
+  ] as const) {
+    it(`leaves a Codex output behind a link at ${link} untouched`, async () => {
+      const inner = makeFakeFs({ [entry]: COMPILE_GENERATED_BANNER });
+      const created: string[] = [];
+      inner.mkdir = async (dir) => {
+        created.push(dir);
+        return undefined;
+      };
+      inner.lstat = async (part) => ({
+        isDirectory: () => part !== link && part !== path,
+        isFile: () => part !== link && part === path,
+      });
+      const guard = guardForeignWrites(inner, { codexRoot: root, overwrite: true });
+      const parent = path.slice(0, path.lastIndexOf("/"));
+      await guard.fs.mkdir(parent, { recursive: true });
+      await guard.fs.writeFile(path, COMPILE_GENERATED_BANNER, "utf-8");
+
+      expect(inner.written).toEqual({});
+      expect(created).toEqual(link === path ? [parent] : []);
+      expect(guard.skipped.map((item) => item.path)).toEqual([path]);
+    });
+  }
+
   it("writes an absent path and records nothing", async () => {
     const inner = makeFakeFs({});
     const guard = guardForeignWrites(inner);

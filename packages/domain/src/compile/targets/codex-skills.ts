@@ -82,8 +82,7 @@ async function saveSnapshot(
 async function accountedForSources(
   root: string,
   fs: MinskyCompileFsDeps,
-  output: string,
-  expected: ReadonlySet<string>
+  renderedBySource: ReadonlyMap<string, string>
 ): Promise<boolean> {
   const sources = join(root, ".minsky", SKILLS);
   for (const name of await fs.readdir(sources)) {
@@ -95,7 +94,8 @@ async function accountedForSources(
     const md = entries.includes(SKILL_MD_SOURCE);
     const ts = entries.includes(SKILL_TS_SOURCE);
     if (md && ts) return false;
-    if ((md || ts) && !expected.has(join(output, name, SKILL_MD_SOURCE))) return false;
+    if (md && !renderedBySource.has(join(dir, SKILL_MD_SOURCE))) return false;
+    if (ts && !renderedBySource.has(join(dir, SKILL_TS_SOURCE))) return false;
   }
   return true;
 }
@@ -104,6 +104,7 @@ async function reconcileSkills(
   root: string,
   fs: MinskyCompileFsDeps,
   expected: ReadonlySet<string>,
+  renderedBySource: ReadonlyMap<string, string>,
   writing?: ReadonlyMap<string, string>
 ): Promise<string[]> {
   if (
@@ -131,7 +132,7 @@ async function reconcileSkills(
       !expected.has(join(output, basename(file, ".md"), SKILL_MD_SOURCE))
   );
   if (candidates.length === 0) return [];
-  if (!(await accountedForSources(root, fs, output, expected))) return [];
+  if (!(await accountedForSources(root, fs, renderedBySource))) return [];
 
   const leftovers: string[] = [];
   for (const file of candidates) {
@@ -164,11 +165,12 @@ export const CODEX_SKILLS_HARNESS: SkillsTargetHarness = {
   displayName: "Codex Skills",
   outputDirSegments: [AGENTS, SKILLS],
   reportsListingBudget: false,
-  async reconcile(root, fs, skills) {
-    await reconcileSkills(root, fs, new Set(skills.keys()), skills);
+  async reconcile(root, fs, skills, renderedBySource) {
+    await reconcileSkills(root, fs, new Set(skills.keys()), renderedBySource, skills);
   },
-  listLeftoverFiles(expected, _options, root, fs) {
-    return reconcileSkills(root, fs, new Set(expected));
+  listLeftoverFiles(expected, options, root, fs) {
+    const rendered = options.renderedBySource ?? new Map<string, string>();
+    return reconcileSkills(root, fs, new Set([...expected, ...rendered.values()]), rendered);
   },
 };
 
