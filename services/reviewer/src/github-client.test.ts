@@ -22,6 +22,9 @@ import type { ReviewerConfig } from "./config";
 import { CHINESE_WALL_MARKER, MINSKY_REVIEWER_BOT_LOGIN } from "./prior-review-summary";
 import { parseProvenance, serializeProvenance } from "./review-provenance";
 import { secondReviewHeader, secondReviewOutcomeAt, withSecondReviewHeader } from "./second-review";
+import { composeReviewBody } from "./compose-review";
+import { annotateReviewBody } from "./review-log-builders";
+import type { ReviewToolCall } from "./output-tools";
 import { captureConsoleLogs, findLogEvent } from "./test-helpers/log-capture";
 import {
   createOctokit,
@@ -760,15 +763,60 @@ describe("submitReview body size", () => {
       first,
       "  Example:",
       "```ts",
-      "x".repeat(limit),
+      `- [BLOCKING] example.ts:1 — ${"x".repeat(limit)}`,
       "```",
       last,
     ];
     const result = await posted(body.join("\n"));
+    expect(result).not.toContain("example.ts");
     expect(result.includes("```")).toBe(false);
     expect(result).toContain(first);
     expect(result).toContain(last);
     expect(result).toContain("shortened");
+  });
+
+  test.each(["", "  "])(
+    "keeps a structured summary with continuation indent %j",
+    async (indent) => {
+      const calls: ReviewToolCall[] = [
+        {
+          name: "submit_finding",
+          args: {
+            severity: "BLOCKING",
+            file: "state.ts",
+            line: 8,
+            summary: `Reject the invalid state\n${indent}before saving the record.`,
+            details: "x".repeat(limit),
+          },
+        },
+        { name: "conclude_review", args: { event, summary: "Invalid state." } },
+      ];
+      const review = composeReviewBody(calls);
+      const result = await posted(
+        annotateReviewBody(review.body, { provider: "openai", model: "example" }, 2, false, calls)
+      );
+      expect(result).toContain(
+        "[BLOCKING] state.ts:8 — Reject the invalid state before saving the record."
+      );
+      expect(parseProvenance(result)?.findings.blocking).toBe(1);
+    }
+  );
+
+  test("preserves the fallback reviewer disclosure and tier verbatim", async () => {
+    const note = "Fallback reviewer: plan exhausted. Same model family as the author (openai).";
+    const text = [first, "x".repeat(limit)].join("\n");
+    const annotated = annotateReviewBody(
+      text,
+      { provider: "openai", model: "example" },
+      2,
+      false,
+      undefined,
+      note
+    );
+    const result = await posted(annotated);
+    expect(result.startsWith(annotated.split(text)[0] ?? "")).toBe(true);
+    expect(result).toContain(note);
+    expect(result).toContain(first);
   });
 
   test("keeps legacy blockers with or without a path and any supported bullet", async () => {

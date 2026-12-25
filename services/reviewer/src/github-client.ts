@@ -435,6 +435,67 @@ function shortenReviewText(text: string, limit: number): string {
   return `${safeTruncate(text, limit - 1, "head")}…`;
 }
 
+// Fenced examples can contain literal finding headers. The closing fence must
+// use the same character and be at least as long as the opening delimiter.
+function reviewProse(lines: string[]): string[] {
+  let fence: string | undefined;
+  return lines.filter((line) => {
+    const delimiter = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence !== undefined) {
+      if (delimiter?.startsWith(fence) && line.trim() === delimiter) fence = undefined;
+      return false;
+    }
+    fence = delimiter;
+    return delimiter === undefined;
+  });
+}
+
+function compactBlockers(source: string[]) {
+  const blockers: { summary: string; extra: string }[] = [];
+  const prose = reviewProse(source);
+  let inFindings = false;
+  for (const [i, line] of prose.entries()) {
+    if (line.startsWith("## ")) inFindings = line === "## Findings";
+    // Use the reviewer's own definition for legacy headers, including those without paths.
+    if (!countBlockingFindings(line)) continue;
+
+    let summary = line;
+    let extra = "";
+    if (inFindings && line.startsWith("- [BLOCKING] ")) {
+      // composeReviewBody adds two spaces to the first line of details. The
+      // summary itself can contain that same indent. Reserve everything up to
+      // the first possible boundary, then include ambiguous lines when they fit.
+      const continuation: string[] = [];
+      let first = -1;
+      let last = -1;
+      for (let j = i + 1; j < prose.length; j++) {
+        const next = prose[j] ?? "";
+        if (
+          next.startsWith("## ") ||
+          next.startsWith("<!--") ||
+          /^- \[(?:NON-BLOCKING|PRE-EXISTING)\]/.test(next) ||
+          countBlockingFindings(next)
+        )
+          break;
+        if (next.startsWith("  ")) {
+          if (first === -1) first = continuation.length;
+          last = continuation.length;
+        }
+        continuation.push(next);
+      }
+      const flatten = (parts: string[]) =>
+        parts
+          .map((part) => part.trim())
+          .filter(Boolean)
+          .join(" ");
+      if (first > 0) summary = flatten([line, ...continuation.slice(0, first)]);
+      if (last > first) extra = flatten(continuation.slice(first, last));
+    }
+    blockers.push({ summary, extra });
+  }
+  return blockers;
+}
+
 function fitReviewBody(body: string, event: string, degraded: ReviewInlineComment[]): string {
   function formatDegraded(comment: ReviewInlineComment, summaryOnly: boolean): string {
     const where =
@@ -472,16 +533,25 @@ function fitReviewBody(body: string, event: string, degraded: ReviewInlineCommen
   preserveNext("> **Second review.**");
   if (source[lines.length] === "") lines.push("");
   preserveNext(`**${CHINESE_WALL_MARKER}`);
+  // annotateReviewBody writes reviewer, tier, routing disclosure and any
+  // self-review warning before this separator. Preserve that header verbatim.
+  if (
+    source[lines.length]?.startsWith("Reviewer: ") &&
+    source[lines.length + 1]?.startsWith("Tier: ")
+  ) {
+    const separator = source.indexOf("---", lines.length + 2);
+    if (separator >= 0) lines.push(...source.slice(lines.length, separator + 1));
+  }
   lines.push(
     "",
     `**${event}** — Review shortened to fit GitHub. Omitted details are not published in full. There is no guaranteed full public copy.`,
     ""
   );
 
-  // Use the same line-start rule as the reviewer. Legacy findings can omit a
-  // file location, while a severity mention in mid-sentence is only prose.
-  const blockers = source.filter((line) => countBlockingFindings(line) > 0);
-  if (blockers.length) lines.push("## Findings", "", ...blockers);
+  const blockers = compactBlockers(source);
+  if (blockers.length) lines.push("## Findings", "");
+  const firstBlocker = lines.length;
+  for (const blocker of blockers) lines.push(blocker.summary);
   const heading = "## Unanchored findings";
   const start = source.lastIndexOf(heading);
   const unanchored =
@@ -530,6 +600,13 @@ function fitReviewBody(body: string, event: string, degraded: ReviewInlineCommen
     throw new Error(
       "Review cannot fit GitHub's body limit without losing required findings or metadata"
     );
+  }
+  let spare = remaining();
+  for (const [i, { summary, extra }] of blockers.entries()) {
+    if (extra && extra.length + 1 <= spare) {
+      lines[firstBlocker + i] = `${summary} ${extra}`;
+      spare -= extra.length + 1;
+    }
   }
   return lines.join("\n");
 }
