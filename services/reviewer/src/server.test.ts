@@ -1033,8 +1033,8 @@ describe("webhook storage and held requests", () => {
     test(`keeps the comment receipt for ${name}`, async () => {
       const app = requestApp(() => false);
       try {
-        const payload = { action: "created", issue, comment, repository, ...overrides };
-        const body = JSON.stringify(payload);
+        const base = { action: "created", issue, comment, repository };
+        const body = JSON.stringify({ ...base, ...overrides });
         const res = await sendWebhook(app.base, body, COMMENT_EVENT);
         expect(res.status).toBe(200);
         expect(app.stored).toEqual(["delivery-001"]);
