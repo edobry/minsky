@@ -3,9 +3,8 @@
  * (`./lookback`): from the list of failed runs and the logs of their jobs to one entry for each
  * failing test.
  *
- * The list of runs is public. The logs of the jobs are not: they come from
- * `minsky forge ci_run_view_log <run> --failed-only`, which `scripts/push-check-lookback.ts
- * collect` starts for every run it has no log of.
+ * The retired collector used public run metadata and authenticated job logs. These helpers
+ * interpret saved inputs for the historical comparison.
  */
 import type { CiFailure } from "./lookback";
 import { failuresAsTheyHappen } from "./steps";
