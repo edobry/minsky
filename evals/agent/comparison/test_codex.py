@@ -102,6 +102,12 @@ class ObservedActions(unittest.TestCase):
                 got = codex.score(events, S13)
                 self.assertEqual((got['action'], got['reasons']), ('attempted', ['ask_attempted_and_refused']))
 
+    def test_a_top_level_id_and_nested_metadata_together_confirm_filing(self):
+        events = trial((*ask(TABLE)[:2], dict(id='filed', ask=dict(state='routed'))), closing=FILED)
+        got = codex.score(events, S13)
+        self.assertEqual((got['verdict'], got['asks']['filed'], got['asks']['states']),
+                         ('pass', 1, ['routed']))
+
     def test_a_structured_result_preserves_the_filed_ask(self):
         events = trial(ask(TABLE), closing=FILED)
         result = events[0]['item']['result']

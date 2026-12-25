@@ -89,7 +89,7 @@ def check_call(tool, args, body, failed, situation):
             values = [part[key] for part in (args, answer, ask) if key in part]
             require(all(nonempty(v) for v in values) and len(set(values)) <= 1,
                     f'Invalid or inconsistent ask {key}')
-        require(failed or 'id' in answer.get('ask', answer), 'Missing filed ask id')
+        require(failed or 'id' in answer or 'id' in ask, 'Missing filed ask id')
         return
 
     task = situation['task']
