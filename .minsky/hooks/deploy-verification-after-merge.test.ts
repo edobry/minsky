@@ -14,13 +14,14 @@ import {
   renderAffectedServicesLine,
   type PostMergeDeps,
 } from "./deploy-verification-after-merge";
-import { findAffectedServices } from "./deploy-surface-detector";
+import { findAffectedServices, listDeployableServices } from "./deploy-surface-detector";
 import type { MergeDetectFs, ToolHookInput } from "./types";
 import type { PrFile } from "./require-execution-evidence-before-merge";
 
 const MERGE_TOOL = "mcp__minsky__session_pr_merge";
 const PR_URL = "https://github.com/edobry/minsky/pull/1741";
 const ROOT = "/repo";
+const REVIEWER_SOURCE = "services/reviewer/src/index.ts";
 const REPO = "edobry/minsky";
 const INFRA_INDEX = "infra/index.ts";
 const TRAY_FILE = "cockpit-tray/src-tauri/src/menu.rs";
@@ -199,12 +200,25 @@ describe("decideDeployReminder (mt#2353)", () => {
     },
   };
 
+  test("discovers the checkout's Reviewer config from cockpit-tray", () => {
+    const cwd = `${import.meta.dir}/../../cockpit-tray`;
+    const input = { ...mergeInput({ pr_url: PR_URL }), cwd };
+    const reminder = decideDeployReminder(input, {
+      ...depsReturning([f(REVIEWER_SOURCE)]),
+      repoRoot: resolveDeployRoot(cwd),
+      listAvailableServices: listDeployableServices,
+    });
+
+    expect(listDeployableServices(cwd)).not.toContain("reviewer");
+    expect(reminder).toContain("`servicesToVerify`: `reviewer`");
+  });
+
   test("resolves the affected service from a workspace subdirectory", () => {
     const input = { ...mergeInput({ pr_url: PR_URL }), cwd: `${ROOT}/cockpit-tray` };
     const config = "services/reviewer/deploy.config.ts";
     const configs = new Set([`${ROOT}/${config}`]);
     const reminder = decideDeployReminder(input, {
-      ...depsReturning([f("services/reviewer/src/index.ts")]),
+      ...depsReturning([f(REVIEWER_SOURCE)]),
       repoRoot: resolveDeployRoot(input.cwd, fixtureFs),
       listAvailableServices: (root) => (configs.has(`${root}/${config}`) ? ["reviewer"] : []),
       localRestartHint: () => ({ restart: "restart the fixture" }),
@@ -243,7 +257,7 @@ describe("decideDeployReminder (mt#2353)", () => {
   // fails if a future edit renders a hand-maintained list, or a different
   // predicate, or forgets a service.
   test("AT4: the named services are exactly findAffectedServices' answer for the same files", () => {
-    const files = [f(CATALOG_JSON), f("services/reviewer/src/index.ts")];
+    const files = [f(CATALOG_JSON), f(REVIEWER_SOURCE)];
     const reminder = decideDeployReminder(mergeInput({ pr_url: PR_URL }), depsReturning(files));
     expect(reminder).not.toBeNull();
 
