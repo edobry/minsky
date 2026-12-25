@@ -175,8 +175,10 @@ function fableFirstWithShare(): Fixture {
 /** The readings are fresh, yet the read cannot judge them. */
 function unknownNotOld(): Fixture {
   const { now, read } = fixtures.tonight;
-  const verdict = { value: "unknown", code: "no-reading", reason: "history-unavailable" } as const;
-  return { now, read: { ...read, verdict } };
+  // The shared week was read, but the plan has no course to compare it with.
+  const reason = "plan-states-no-course";
+  const verdict = { value: "unknown", code: "no-expected-level", reason } as const;
+  return { now, read: { ...read, verdict, course: { state: "none", reason } } };
 }
 
 /** Paused, and the slow pace does not reach today's limit before the week renews. */

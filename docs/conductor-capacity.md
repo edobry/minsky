@@ -572,13 +572,15 @@ heading "Work out another plan" ("Work out a plan" when no plan is set).
   forecast, the reset, who works, what needs you, the plans so far, the
   readings and the events). A part with a value this version of the page has
   never seen reads "unknown: this page does not know this part of the read" in
-  its own row or line, and the other parts show as they came. When that part
-  is the verdict, the verdict is "Can't tell". Only an answer that is not a
+  its own row or line. When the plan is unread, Working also says that the
+  plan is unknown. When the verdict is unread, it says "Can't tell". Only an answer that is not a
   pace read at all, or one in which no part is known, is "Can't tell" as a
   whole.
 - **Unknown values** are shown as "unknown" with the read's reason, never as
   0 or as a calm line. Just after a reset, for example, the pace and every
-  forecast time are unknown until enough new readings exist.
+  forecast time are unknown until enough new readings exist. When the read
+  gives a reason why it cannot say the plan’s pace, the Pace row explains it.
+  An unknown level gives its reason.
 - **An old reading.** The view says when usage was last read and gives every
   value with that time. The read decides when a reading is too old; the page
   compares no ages itself.
@@ -587,7 +589,19 @@ heading "Work out another plan" ("Work out a plan" when no plan is set).
   which week level runs out first only when its range ends before the other's
   begins. When the plan aims to have the level the verdict names used up by a
   time, and that level's whole range lies before or after it, the verdict says
-  how much earlier or later, also when the two weeks' ranges overlap.
+  how much earlier or later, also when the two weeks' ranges overlap. When
+  the target lies inside a closed range, the verdict says when the plan sets
+  it. With a reset left, a week level's forecast and a verdict that quotes
+  that forecast say "if no reset is used" where that is what the read assumes.
+  When overlapping run-out ranges come from different reset scenarios, the
+  verdict gives the times separately.
+- **Reset loss.** While a reset is left, the Reset row says what using it now
+  would give up. A whole-week reset names the unused part of each week. A
+  Fable reset gives one loss and its equivalent in shared-week points. The
+  row leaves out zero amounts and explains gaps in what it can report.
+- **Open questions.** The You row links the named question when it has an
+  address or UUID. With a short ID it shows the ID and links to Open questions.
+  With no question named it says so and links to the same list.
 
 ## Promotions and reset grants
 
