@@ -58,6 +58,7 @@ export type NextCheckUnavailable =
   | "clock";
 
 export type NextCheck =
+  | { readonly kind: "on-demand" }
   /** The source is read passively; no check is scheduled for it. */
   | { readonly kind: "passive" }
   | {
