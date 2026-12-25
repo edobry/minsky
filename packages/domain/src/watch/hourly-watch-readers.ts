@@ -49,7 +49,7 @@ function failed(what: string, error: unknown): { ok: false; reason: string } {
 }
 
 /** Rejects when `work` takes longer: a query on a dead connection may never come back. */
-async function within<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
+export async function within<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error(`${what} took longer than ${ms / 1000} s`)), ms);
