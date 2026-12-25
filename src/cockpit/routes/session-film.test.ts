@@ -458,6 +458,71 @@ describe("GET /api/cockpit/session-film/content (mt#3262 SC 5 / AT 5)", () => {
   });
 });
 
+describe("Film verifier selection", () => {
+  const requested = "agent-a1111111111111111";
+  const other = "agent-a2222222222222222";
+
+  // The command owns the exit status. Run it against only the in-process fixture
+  // so an empty-list skip cannot be mistaken for successful explicit verification.
+  async function verify(listed: string[], target?: string) {
+    let lists = 0;
+    const events: string[] = [];
+    const { url } = await makeHarness({
+      overrideListSessions: async () => {
+        lists++;
+        return listed.map((agentSessionId) => ({
+          agentSessionId,
+          label: "Invented recording",
+          startedAt: null,
+          cwd: null,
+          ingestedAt: null,
+        }));
+      },
+      overrideFetchEvents: async (key) => {
+        events.push(key);
+        return { events: [fakeEvent()], ingestedAt: null };
+      },
+    });
+    const script = `${import.meta.dir}/../../../scripts/verify-session-film-endpoint.ts`;
+    const args = [process.execPath, script, "--base-url", url];
+    if (target) args.push(target);
+    const child = Bun.spawn(args, {
+      env: { NODE_ENV: "test" },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 15_000,
+    });
+    const [exitCode, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    const disclosedId = stdout.includes(requested) || stderr.includes(requested);
+    return { exitCode, lists, events, disclosedId };
+  }
+
+  test("fails an explicit request when the filtered picker is empty", async () => {
+    const result = await verify([], requested);
+    expect(result).toEqual({ exitCode: 1, lists: 1, events: [], disclosedId: false });
+  });
+
+  test("skips an empty automatic selection without fetching events", async () => {
+    const result = await verify([]);
+    expect(result).toEqual({ exitCode: 0, lists: 1, events: [], disclosedId: false });
+  });
+
+  test("never substitutes an unrelated recording for a missing target", async () => {
+    const result = await verify([other], requested);
+    expect(result).toEqual({ exitCode: 1, lists: 1, events: [], disclosedId: false });
+  });
+
+  test("checks exactly the requested recording when it is listed", async () => {
+    const result = await verify([other, requested], requested);
+    expect(result.exitCode).toBe(0);
+    expect(result.events).toEqual([requested]);
+  });
+});
+
 describe("GET /api/cockpit/session-film/sessions", () => {
   test("returns the picker rows verbatim from the injected lister", async () => {
     const { url } = await makeHarness({
