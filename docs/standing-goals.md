@@ -29,6 +29,18 @@ new one takes the mark off the earlier task, and the answer names that task. The
 written first. If the old one then cannot be taken off, the error says that both tasks carry it,
 and the same command again repairs it. A task that is DONE or CLOSED cannot be marked.
 
+After a successful `set`, including a repeat, the reply can suggest a narrower
+goal. It counts groups of open work connected by recorded parent or dependency
+links below the marked task. Sharing the marked task alone does not join two
+groups. For example, two branches count as one group if a task in one depends
+on a task in the other. A blocked task still counts as open.
+
+The suggestion describes the links on file. A missing link can make related
+work look separate. The mark stays where you put it, even if the check times
+out or cannot read the whole graph. In the structured reply, `advisory` gives
+the number of groups, a candidate task and the message. If the check could
+not finish, `advisoryUnavailable: true` means the grouping is unknown.
+
 The steps of a goal are the tasks below it that could be started themselves. An umbrella, a
 work package and a task with an open child task are never started themselves: their open child
 tasks are the steps, at every depth. Work on such a task in between counts for the goal. Work

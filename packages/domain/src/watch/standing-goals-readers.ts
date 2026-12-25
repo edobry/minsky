@@ -15,7 +15,13 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { listLiveConversations } from "../conversation-run-state/claude-code-session-roster";
 import { getLoggableErrorSummary } from "../errors/index";
 import { TERMINAL_TASK_STATUS_VALUES } from "../tasks/workflows";
-import { DEFAULT_CHATS_SOURCES, listOf, MAX_ROWS, withDatabase } from "./hourly-watch-readers";
+import {
+  DEFAULT_CHATS_SOURCES,
+  listOf,
+  MAX_ROWS,
+  withDatabase,
+  within,
+} from "./hourly-watch-readers";
 import {
   MAIN_GOAL_TAG_PREFIX,
   mainGoalChat,
@@ -484,6 +490,128 @@ async function rowsOf(db: Queryable, query: SQL): Promise<Row[]> {
   if (found.length >= MAX_ROWS)
     throw new Error(`more than ${MAX_ROWS} rows, so the answer would be incomplete`);
   return found;
+}
+
+/** A single statement gets the same budget as a statement in queryGoalRows. */
+const GOAL_LINK_TIMEOUT_MS = 30_000;
+
+export type ReadGoalLinks = (goal: string) => Promise<readonly Row[]>;
+
+/** Parent edges below this mark and only dependencies internal to that set. UNION ends cycles.
+ * A missing task must stay visible as a null status, hence the left join. */
+export async function queryGoalLinks(db: PostgresJsDatabase, goal: string): Promise<Row[]> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`set transaction read only`);
+    await tx.execute(sql`set local statement_timeout = '30s'`);
+    return rowsOf(
+      tx,
+      sql`
+      with recursive below(step, link) as (
+        select from_task_id, to_task_id from task_relationships
+        where type = 'parent' and to_task_id = ${goal}
+        union
+        select r.from_task_id, r.to_task_id from task_relationships r
+          join below b on r.to_task_id = b.step where r.type = 'parent'
+      ), links as (
+        select step, link, 'parent' as kind from below
+        union all
+        select from_task_id, to_task_id, 'depends' from task_relationships
+        where type = 'depends' and from_task_id in (select step from below)
+          and to_task_id in (select step from below)
+      )
+      select l.step, l.link, l.kind, t.status::text as status
+      from links l left join tasks t on t.id = l.step limit ${MAX_ROWS}::int`
+    );
+  });
+}
+
+/** Walk down first to exclude unrelated work. Then count undirected components containing
+ * open tasks, allowing closed intermediates but never the mark itself to connect them. */
+function groupOpenWork(goal: string, rows: readonly Row[]) {
+  const children = new Map<string, string[]>();
+  const adjacent = new Map<string, string[]>();
+  const statuses = new Map<string, string>();
+  function connect(map: Map<string, string[]>, from: string, to: string) {
+    const links = map.get(from);
+    if (links) links.push(to);
+    else map.set(from, [to]);
+  }
+  for (const { step, link, kind, status } of rows) {
+    if (
+      typeof step !== "string" ||
+      !step ||
+      typeof link !== "string" ||
+      !link ||
+      typeof status !== "string" ||
+      !status ||
+      (kind !== "parent" && kind !== "depends")
+    ) {
+      throw new Error("Incomplete main goal link");
+    }
+    if (step === goal) continue;
+    if (kind === "parent") {
+      statuses.set(step, status);
+      connect(children, link, step);
+    }
+    if (link !== goal) {
+      connect(adjacent, step, link);
+      connect(adjacent, link, step);
+    }
+  }
+
+  // Breadth first so the suggestion is as close to the mark as possible, then by id.
+  const below = new Set<string>();
+  for (const child of (children.get(goal) ?? []).sort()) below.add(child);
+  for (const step of below) {
+    if (below.size > TASKS_PER_LOOK) throw new Error("Too many steps for one look");
+    for (const child of (children.get(step) ?? []).sort()) below.add(child);
+  }
+  // The query returns only internal dependencies. A missing endpoint means we cannot
+  // account for all the parent links, so even a plausible group count is unsafe.
+  for (const step of below) {
+    if (adjacent.get(step)?.some((id) => !below.has(id))) {
+      throw new Error("Incomplete main goal branch");
+    }
+  }
+  const seen = new Set<string>();
+  let groups = 0;
+  let candidate: string | undefined;
+  for (const step of below) {
+    const status = statuses.get(step);
+    if (!status || TERMINAL_TASK_STATUS_VALUES.includes(status) || seen.has(step)) continue;
+    candidate ??= step;
+    groups++;
+    const stack = [step];
+    while (stack.length) {
+      const id = stack.pop();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      for (const next of adjacent.get(id) ?? []) {
+        if (below.has(next)) stack.push(next);
+      }
+    }
+  }
+  if (groups < 2 || !candidate) return {};
+  const message =
+    `The recorded links show ${groups} groups of open work below ${goal}. ` +
+    `Missing links could connect them. Consider ${candidate} as a narrower main goal.`;
+  return { advisory: { groups, candidate, message } };
+}
+
+/** Advice is optional even if the connection stalls after a successful move. */
+export async function mainGoalAdvice(
+  goal: string,
+  read: ReadGoalLinks
+): Promise<{
+  advisory?: { groups: number; candidate: string; message: string };
+  advisoryUnavailable?: true;
+}> {
+  try {
+    return groupOpenWork(goal, await within(read(goal), GOAL_LINK_TIMEOUT_MS, "Goal links"));
+  } catch {
+    // intentional-swallow: keep database errors out of the successful write response.
+    return { advisoryUnavailable: true };
+  }
 }
 
 export interface MarkedTask {
