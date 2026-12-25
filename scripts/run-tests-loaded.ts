@@ -64,10 +64,22 @@ export async function runLoaded(
   return code;
 }
 
+function pinned(cpu: string, role: string, command: string[]) {
+  const check = String.raw`allowed=
+while read -r key value; do
+  if [[ "$key" == Cpus_allowed_list: ]]; then allowed="$value"; break; fi
+done < /proc/self/status
+[[ "$allowed" == "$1" ]] || { printf 'Wrong affinity: %s\n' "$allowed" >&2; exit 2; }
+printf 'Verified CPU %s for %s\n' "$allowed" "$2" >&2
+shift 2
+exec "$@"`;
+  return ["/usr/bin/taskset", "-c", cpu, "/bin/bash", "-euc", check, "verify", cpu, role, ...command];
+}
+
 // No shared process name, file or global cleanup. Each child has its own
 // deadline and checks that this specific owner still exists if the owner dies
 // without running finally. The worker has no descendants.
-function startLoad(): Load {
+function startLoad(cpu: string): Load {
   const body = `
     const end = performance.now() + ${WATCHDOG_BUDGETS_MS.MAIN};
     const parent = ${process.pid};
@@ -78,7 +90,7 @@ function startLoad(): Load {
       while (performance.now() < until) {}
     }
   `;
-  const proc = Bun.spawn([process.execPath, "-e", body], {
+  const proc = Bun.spawn(pinned(cpu, "load", [process.execPath, "-e", body]), {
     stdin: "ignore",
     stdout: "pipe",
     stderr: "inherit",
@@ -101,8 +113,11 @@ function startLoad(): Load {
 }
 
 async function main() {
+  const allowed = await Bun.file("/proc/self/status").text();
+  const cpu = /^Cpus_allowed_list:[ \t]*(\d+)/m.exec(allowed)?.[1];
+  if (!cpu) throw Error("Cannot determine the first allowed CPU");
   const args = [
-    "nice", "-n", "19", process.execPath, "test", "--preload", "./tests/setup.ts",
+    "nice", "-n", "10", process.execPath, "test", "--preload", "./tests/setup.ts",
     "--timeout=15000", `--seed=${Bun.argv[3]}`, "-t", "keeps refreshing for as long as it runs",
     "./src/cockpit/principal-channel-poller.test.ts",
   ];
@@ -113,9 +128,9 @@ async function main() {
   process.on("SIGINT", cancel);
   const timer = setTimeout(cancel, WATCHDOG_BUDGETS_MS.MAIN);
   try {
-    return await runLoaded(cores, control.signal, startLoad, () => {
+    return await runLoaded(cores, control.signal, () => startLoad(cpu), () => {
       console.log(`Loaded ${Bun.argv[2]}: ${cores} CPU processes ready`);
-      const proc = Bun.spawn(args, { stdout: "inherit", stderr: "inherit" });
+      const proc = Bun.spawn(pinned(cpu, "test", args), { stdout: "inherit", stderr: "inherit" });
       return {
         exited: proc.exited,
         stop() {
