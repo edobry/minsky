@@ -22,6 +22,10 @@ export const TEST_FILE = /\.test\.(ts|tsx|js)$/;
 // Consume the entire quoted string before deciding whether it is a bare filename.
 // Otherwise a title with spaces can leave its closing quote paired with the next opener.
 const QUOTED = /(["'`])((?:\\.|(?!\1)[^\\\r\n])*)\1/g;
+// Keep comments as separate spans. Their quoted names still count, but an apostrophe in
+// a comment cannot consume a script's opening quote beyond the end of the comment.
+const COMMENT = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\//;
+const SOURCE = new RegExp(`${QUOTED.source}|${COMMENT.source}`, "g");
 
 /** Where a path is put together from parts. */
 const JOINS = /\b(?:join|resolve)\(/g;
@@ -164,14 +168,18 @@ export interface ReadOptions {
   foldersInQuotes?: boolean;
 }
 
-function bareNames(text: string): string[] {
+function bareNames(text: string, pattern = SOURCE): string[] {
   const names: string[] = [];
-  for (const [, , value] of text.matchAll(QUOTED)) {
+  for (const [span, , value] of text.matchAll(pattern)) {
+    if (value === undefined) {
+      names.push(...bareNames(span, QUOTED));
+      continue;
+    }
     if (!value) continue;
     if (!/[\s/]/.test(value)) names.push(value);
     // Tests also embed source snippets in strings. Scan only within this pair so a stray
     // apostrophe in a title cannot consume the opening quote of a later argument.
-    if (/["'`]/.test(value)) names.push(...bareNames(value));
+    if (/["'`]/.test(value)) names.push(...bareNames(value, QUOTED));
   }
   return names;
 }

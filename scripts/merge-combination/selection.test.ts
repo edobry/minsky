@@ -134,6 +134,19 @@ describe("bare script arguments in a merge check", () => {
     expect(readFacts(consumer, text).names).toEqual(["sh", filename]);
   });
 
+  test("a quote in an inline comment cannot hide a real dependency", () => {
+    const text = `test("shell exit", () => /* don't use the default */ spawn(['fixture.sh']))`;
+    expect(readFacts(consumer, text).names).toEqual([filename]);
+    expect(selected(text, script)).toEqual([consumer]);
+    expect(selected(text, unrelated)).toEqual([]);
+  });
+
+  test("keeps quoted filenames from comments separate from nearby code", () => {
+    const text = '/* see `fixture.sh` */ spawn(["sh","other.sh"])';
+    expect(selected(text, script)).toEqual([consumer]);
+    expect(readFacts(consumer, text).names).toEqual([filename, "sh", "other.sh"]);
+  });
+
   test("keeps a script name in a quoted code sample", () => {
     const text = 'const sample = `join(import.meta.dir, "fixture.sh")`;';
     expect(selected(text, script)).toEqual([consumer]);
