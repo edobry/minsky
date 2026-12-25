@@ -96,6 +96,7 @@ export const REVIEWER_EXPECTED_TABLES = [
   "review_timing",
   "reviewer_submission_failures",
   "reviewer_findings",
+  "reviewer_pass_evidence",
 ] as const;
 
 /**

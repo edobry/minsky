@@ -128,12 +128,38 @@ bun service.ts --service reviewer --image IMAGE           # then: the Deployment
   what is pending, but not whether it needs a yes. So get the yes before the swap. A tool that
   applies files from Git puts nothing back by itself.
 
+### Reviewer evidence permissions after migration 0013
+
+An earlier run of [logins.sql](logins.sql) skips `public.reviewer_pass_evidence` if the table
+does not yet exist. Migration 0013 removes excess writes without granting access. Reviewer
+startup checks that the table exists. The writer also needs the right permissions.
+
+After the approved migration and before releasing the writer, check the effective rights on
+the target database.
+
+```sql
+SELECT role_name,
+       has_table_privilege(role_name, 'public.reviewer_pass_evidence', 'SELECT') AS can_read,
+       has_table_privilege(role_name, 'public.reviewer_pass_evidence', 'INSERT') AS can_insert,
+       has_table_privilege(role_name, 'public.reviewer_pass_evidence', 'UPDATE') AS can_update,
+       has_table_privilege(role_name, 'public.reviewer_pass_evidence', 'DELETE') AS can_delete
+FROM (VALUES ('minsky_reviewer'), ('minsky_native_reviewer'), ('minsky_cli'),
+             ('minsky_mcp'), ('minsky_cockpit'), ('minsky_native_ops')) AS roles(role_name);
+```
+
+All six roles must be able to read. Only `minsky_reviewer` and `minsky_native_reviewer`
+may insert and update. None may delete. If any role is missing, the query fails or a right
+differs, hold the writer release. Reconcile the roles with the updated [login procedure](#ops-and-its-jobs)
+and repeat the check. If verification still fails, keep or restore the previous Reviewer
+build. It works with the new table in place, so recovery does not require dropping the table.
+
 ## Ops and its jobs
 
 The Ops pod runs `package-lifecycle` in dry-run and `table-writes` live. `deploy.ts` brings in the
 settings of `chart.ts` with the image, but not database rights. When [logins.sql](logins.sql) has
-changed, run it first. It is one transaction and can run again on the live database. It sets no
-password:
+changed, run it first. For migration 0013, also check [Reviewer evidence permissions](#reviewer-evidence-permissions-after-migration-0013)
+after the table exists. The script is one transaction and can run again on the live database.
+It sets no password:
 
 ```bash
 "${K[@]}" --namespace local-minsky exec -i postgres-0 -c postgres -- \
