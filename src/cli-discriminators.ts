@@ -283,6 +283,14 @@ export function isCapacityRecommendInvocation(cmd: Command): boolean {
 }
 
 /**
+ * Only the direct compile handler is needed for an explicit top-level compile. Keep the
+ * full registry when listing commands or when a leading option makes the command uncertain.
+ */
+export function needsSharedCommands(firstArgument: string | undefined): boolean {
+  return firstArgument !== "compile";
+}
+
+/**
  * `minsky compile` works on the workspace's files alone: `createCompileCommand` takes no
  * container, and the config it reads is loaded before any command runs (mt#5934).
  */
