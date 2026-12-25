@@ -69,7 +69,7 @@ import { setLoadedWidgetCount } from "./widgets/basic-health";
 import type { WidgetModule } from "./types";
 import { SseBroker } from "./sse-broker";
 import type { ProviderAssessment } from "@minsky/domain/capacity/provider-assessment";
-import { antigravityPlan } from "@minsky/domain/capacity/antigravity";
+import { createAntigravityReader } from "./conductor-antigravity-reading";
 import { readAntigravityUsage } from "../adapters/shared/commands/capacity-plans";
 import { liveCodexReading } from "./conductor-codex-reading";
 import {
@@ -646,11 +646,9 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // tier. The Rung 2A WS channel (mt#2750) will REQUIRE the token. See
     // ./auth.ts.
     //
-    // Optional Tailscale Serve identity (mt#5618, default OFF): admits ONLY
-    // four exact POSTs from the configured owner login on the configured HTTPS
-    // Serve origin: `/api/asks/<id>/resolve`, and three that only read:
-    // `/api/conductor/claude-reading` and `/api/conductor/codex-reading` (mt#5628) for host
-    // quota percentages, and `/api/conductor/pace` (mt#6285) for the pace plan and forecast.
+    // Optional Tailscale Serve identity (mt#5618, default OFF) admits the configured
+    // owner on the configured HTTPS origin for ask resolution and the exact
+    // read-only Conductor paths listed below.
     // See ./tailscale-identity-approval.ts.
     const identityPolicy = resolveTailscaleIdentityApproval(
       trustedHttpsOrigins,
@@ -660,8 +658,6 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     app.locals[TAILSCALE_IDENTITY_LOCALS_KEY] = identityPolicy;
     const identityAuth = identityPolicy
       ? (req: express.Request): boolean => {
-          // The two Conductor readings and the pace read are the only other exact
-          // routes the verified owner may POST. Each handler re-verifies the owner itself.
           const decision = evaluateTailscaleIdentityApproval(req, identityPolicy);
           if (decision.allowed) {
             admittedByOwnerSignIn.add(req);
@@ -670,7 +666,7 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
             });
             return true;
           }
-          // The pace read (mt#6285) is read-only like the quota readings and re-verifies likewise.
+          // Every Conductor handler verifies the owner again before reading.
           return [
             CONDUCTOR_CLAUDE_READING_PATH,
             ANTIGRAVITY_READING_PATH,
@@ -684,36 +680,21 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // Read-only provider limits for the Conductor page (mt#5628). Mounted only
     // behind the mutation auth above, never on a public deployment.
     if (!opts.isPublicDeployment) {
-      const usage = opts.overrideConductorUsage ?? readAntigravityUsage;
+      const readAntigravity = createAntigravityReader(
+        opts.overrideConductorUsage ?? readAntigravityUsage
+      );
       app.post(ANTIGRAVITY_READING_PATH, async (req, res) => {
         res.setHeader("Cache-Control", "no-store");
         if (!evaluateConductorAccess(req, { identityPolicy }, ANTIGRAVITY_READING_PATH).allowed) {
           res.status(403).json({ status: "denied" });
           return;
         }
-        const stdout = await usage();
-        const observedAt = Date.now();
-        // No sign-in, recorded plan name or free text crosses this boundary.
-        const { groups } = antigravityPlan(stdout, false, observedAt);
-        if (!groups.length) {
+        const reading = await readAntigravity();
+        if (!reading) {
           res.status(503).json({ status: "unavailable" });
           return;
         }
-        // The current plan drops passed renewals. Ask the same parser which windows
-        // were valid before expiry, retaining only their names, never the old balances.
-        const history = antigravityPlan(stdout, false, 0).groups;
-        const windows = ["weekly", "fiveHour"] as const;
-        res.json({
-          observedAt,
-          groups: groups.map((group) => {
-            const prior = history.find((entry) => entry.models === group.models);
-            const expired = windows.filter((key) => {
-              const reset = prior?.[key]?.resetsAt;
-              return !group[key] && reset && Date.parse(reset) <= observedAt;
-            });
-            return { ...group, expired };
-          }),
-        });
+        res.json(reading);
       });
       const readCodex = opts.overrideConductorCodex ?? liveCodexReading;
       app.post(CONDUCTOR_CODEX_READING_PATH, async (req, res) => {
