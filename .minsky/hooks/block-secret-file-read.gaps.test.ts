@@ -671,6 +671,16 @@ describe("repository search pathspecs", () => {
     expect(search(path)).toEqual([]);
   });
 
+  test("ignores a protected-looking attribute value when checking the search path", () => {
+    expect(search(":(attr:label=key.pem)src/main.ts")).toEqual([]);
+  });
+
+  test.each([":(top)", ":/"])("resolves %s from the repository root", (prefix) => {
+    const cwd = "/repo/.config/minsky";
+    expect(search(`${prefix}src/main.ts`, cwd)).toEqual([]);
+    expect(search(`${prefix}.config/minsky/notes.md`, cwd)).toHaveLength(1);
+  });
+
   test("resolves the unprefixed path in a protected folder", () => {
     const path = ":(literal)../minsky/notes.md";
     expect(search(path, "/repo/.config/other")).toEqual([

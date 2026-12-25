@@ -1992,21 +1992,25 @@ function fileReadHits(reader: string, path: string, root: string): SecretReadHit
 }
 
 /** The positive pattern after Git's pathspec magic, or null for an exclusion. */
-function repoSearchPattern(path: string): string | null {
-  if (!path.startsWith(":")) return path;
+function repoSearchPattern(path: string): { pattern: string; top: boolean } | null {
+  if (!path.startsWith(":")) return { pattern: path, top: false };
   if (path.startsWith(":(")) {
     const end = path.indexOf(")");
-    if (end < 0) return path;
+    if (end < 0) return { pattern: path, top: false };
     // An escaped comma in an attribute value does not start another magic word.
     const words: string[] = path.slice(2, end).match(/(?:\\.|[^,\\])+/g) ?? [];
     if (words.some((word) => word === "exclude" || word === "!" || word === "^")) return null;
     const pattern = path.slice(end + 1);
-    return words.includes("icase") ? pattern.toLowerCase() : pattern;
+    return {
+      pattern: words.includes("icase") ? pattern.toLowerCase() : pattern,
+      top: words.includes("top") || words.includes("/"),
+    };
   }
   // The short signature can combine top (/) with exclusion (! or ^).
   // A second colon terminates the signature, even when the signature is empty.
   const prefix = /^:[/!^]*:?/.exec(path)?.[0] ?? ":";
-  return /[!^]/.test(prefix) ? null : path.slice(prefix.length);
+  if (/[!^]/.test(prefix)) return null;
+  return { pattern: path.slice(prefix.length), top: prefix.includes("/") };
 }
 
 /** One entry per tool: the hits for that tool's input. `cwd` is the caller's directory. */
@@ -2035,13 +2039,12 @@ const MINSKY_READERS: Readonly<
   // `git grep -n`: always returns the matching lines. `path` is a pathspec.
   [REPO_SEARCH_TOOL]: (toolInput, cwd) => {
     const path = textOf(toolInput.path);
-    const pattern = repoSearchPattern(path);
-    if (pattern === null) return [];
-    const searchRoot = resolveFrom(cwd, pattern || ".");
-    const refused =
-      isRefusedForRead(pattern) ||
-      isProtectedKeyPath(searchRoot) ||
-      (pattern !== path && (isRefusedForRead(path) || isProtectedKeyPath(resolveFrom(cwd, path))));
+    const parsed = repoSearchPattern(path);
+    if (parsed === null) return [];
+    const { pattern, top } = parsed;
+    // With top, the pattern is already repository-relative. The caller may be in a subfolder.
+    const searchRoot = top ? pattern : resolveFrom(cwd, pattern || ".");
+    const refused = isRefusedForRead(pattern) || isProtectedKeyPath(searchRoot);
     const named = refused ? path || searchRoot : null;
     return named === null
       ? []
