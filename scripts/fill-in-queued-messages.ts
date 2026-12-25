@@ -52,13 +52,15 @@ import {
 import { appendWaitingLinesLocked, lockChat } from "@minsky/domain/transcripts/stored-transcript";
 import type { RawTurnLine } from "@minsky/domain/transcripts/transcript-source";
 import { createPostgresClientWithOptionalTls } from "@minsky/domain/persistence/postgres-tls";
-import { findWorkerLaunch } from "@minsky/domain/transcripts/worker-launch";
 import type { DispatchStamp } from "@minsky/shared/dispatch-stamp";
 import {
   DISPATCH_BRIEF_ORIGIN,
   withWorkerLaunch,
 } from "@minsky/domain/transcripts/user-line-origin";
-import { extractTurns } from "@minsky/domain/transcripts/turn-extractor";
+import {
+  extractTurns,
+  WORKER_CONVERSATION_PREFIX,
+} from "@minsky/domain/transcripts/turn-extractor";
 import { classifyWriteOutcome, writeStoredTurns } from "@minsky/domain/transcripts/turn-writer";
 
 const lines = transcriptLinesTable;
@@ -316,6 +318,52 @@ async function loadChat(
   };
 }
 
+type LaunchRow = {
+  chat: string;
+  spawnParent: string | null;
+  spawnTool: string | null;
+  hookParent: string | null;
+  hookTool: string | null;
+};
+
+/**
+ * Match findWorkerLaunch's precedence, but fetch all workers in one statement.
+ * A preview cannot use the writer's best-effort fallback on query failure.
+ */
+export async function loadWorkerLaunches(
+  chats: string[],
+  query: (statement: ReturnType<typeof sql>) => Promise<LaunchRow[]>
+): Promise<Map<string, DispatchStamp>> {
+  const launches = new Map<string, DispatchStamp>();
+  const workers = chats.filter((chat) => chat.startsWith(WORKER_CONVERSATION_PREFIX));
+  if (!workers.length) return launches;
+  const rows = await query(sql`
+    SELECT w.chat, s.parent_agent_session_id AS "spawnParent", s.parent_tool_use_id AS "spawnTool",
+           h.parent_agent_session_id AS "hookParent", h.parent_tool_use_id AS "hookTool"
+    FROM jsonb_array_elements_text(${JSON.stringify(workers)}::jsonb) AS w(chat)
+    LEFT JOIN LATERAL (
+      SELECT parent_agent_session_id, parent_tool_use_id FROM agent_spawns
+      WHERE child_agent_session_id = w.chat AND parent_tool_use_id IS NOT NULL
+      ORDER BY spawned_at DESC NULLS LAST LIMIT 1
+    ) s ON true
+    LEFT JOIN LATERAL (
+      SELECT parent_agent_session_id, parent_tool_use_id FROM subagent_invocations
+      WHERE agent_session_id IN (w.chat, substr(w.chat, ${WORKER_CONVERSATION_PREFIX.length + 1}::int))
+        AND parent_tool_use_id IS NOT NULL
+        AND (coalesce(s.parent_agent_session_id, '') = '' OR coalesce(s.parent_tool_use_id, '') = '')
+      ORDER BY started_at DESC LIMIT 1
+    ) h ON true
+  `);
+  for (const { chat, spawnParent, spawnTool, hookParent, hookTool } of rows) {
+    if (spawnParent && spawnTool) {
+      launches.set(chat, { parentAgentSessionId: spawnParent, parentToolUseId: spawnTool });
+    } else if (hookParent && hookTool) {
+      launches.set(chat, { parentAgentSessionId: hookParent, parentToolUseId: hookTool });
+    }
+  }
+  return launches;
+}
+
 /** Plans the fill-in for the chats of a database and, with `execute`, carries it out. */
 export async function fillInChats(
   db: PostgresJsDatabase,
@@ -376,10 +424,13 @@ export async function fillInChats(
     chatsFailed: 0,
   };
 
+  const launches = await loadWorkerLaunches([...byChat.keys()], (statement) =>
+    db.execute<LaunchRow>(statement)
+  );
   const planOf = async (database: PostgresJsDatabase, chat: string): Promise<ChatPlan> => {
     const { queued, attached } = ofChat(chat);
     const { stored, places, parents } = await loadChat(database, chat, attached.length > 0);
-    const launch = await findWorkerLaunch(database, chat);
+    const launch = launches.get(chat) ?? null;
     return planChat(stored, places, queued, { queued: attached, parents }, launch);
   };
 

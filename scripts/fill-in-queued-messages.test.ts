@@ -7,9 +7,58 @@ import { describe, expect, test } from "bun:test";
 import type { RawTurnLine } from "@minsky/domain/transcripts/transcript-source";
 
 import { readWorkerLaunch } from "@minsky/domain/transcripts/user-line-origin";
-import { runFillIn, planChat, type AttachedLine } from "./fill-in-queued-messages";
+import {
+  loadWorkerLaunches,
+  runFillIn,
+  planChat,
+  type AttachedLine,
+} from "./fill-in-queued-messages";
 
 const CONFIGURED = "--configured";
+describe("loadWorkerLaunches", () => {
+  test("propagates lookup failure even when the last chat is the only worker", async () => {
+    const failure = new Error("unavailable launch records");
+    await expect(
+      loadWorkerLaunches(["regular", "agent-last"], async () => {
+        throw failure;
+      })
+    ).rejects.toBe(failure);
+  });
+
+  test("uses a complete spawn first and an invocation for a missing spawn", async () => {
+    const launches = await loadWorkerLaunches(
+      ["agent-first", "agent-last", "agent-missing"],
+      async () => [
+        {
+          chat: "agent-first",
+          spawnParent: "first",
+          spawnTool: "one",
+          hookParent: "stale",
+          hookTool: "old",
+        },
+        {
+          chat: "agent-last",
+          spawnParent: null,
+          spawnTool: null,
+          hookParent: "last",
+          hookTool: "two",
+        },
+        {
+          chat: "agent-missing",
+          spawnParent: null,
+          spawnTool: null,
+          hookParent: null,
+          hookTool: null,
+        },
+      ]
+    );
+    expect([...launches]).toEqual([
+      ["agent-first", { parentAgentSessionId: "first", parentToolUseId: "one" }],
+      ["agent-last", { parentAgentSessionId: "last", parentToolUseId: "two" }],
+    ]);
+  });
+});
+
 describe("runFillIn", () => {
   test("reports the destination alone even if opening the connection fails", async () => {
     const output: string[] = [];
