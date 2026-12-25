@@ -127,7 +127,8 @@
     "0124_capacity_native_identity": "adds changes-limit",
     "0125_capacity_plan_evidence": "adds changes-limit",
     "0126_colorful_stature": "adds",
-    "0127_breezy_baron_zemo": "changes-limit"
+    "0127_breezy_baron_zemo": "changes-limit",
+    "0128_round_lady_deathstrike": "adds"
   },
   "reviewer": {
     "0000_certain_sabra": "adds unknown",

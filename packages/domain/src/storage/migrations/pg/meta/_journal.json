@@ -897,6 +897,13 @@
       "when": 1797920904781,
       "tag": "0127_breezy_baron_zemo",
       "breakpoints": true
+    },
+    {
+      "idx": 128,
+      "version": "7",
+      "when": 1798212304394,
+      "tag": "0128_round_lady_deathstrike",
+      "breakpoints": true
     }
   ]
 }

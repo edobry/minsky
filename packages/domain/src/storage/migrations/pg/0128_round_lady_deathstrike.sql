@@ -1,0 +1,1 @@
+CREATE INDEX "idx_subagent_invocations_workspace_started_at" ON "subagent_invocations" USING btree ("subagent_session_id","started_at");

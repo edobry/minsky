@@ -12,6 +12,7 @@
 /* eslint-disable custom/no-real-fs-in-tests -- reading shipped migration SQL IS the point of drift checks */
 
 import { describe, test, expect } from "bun:test";
+import { getTableConfig } from "drizzle-orm/pg-core";
 import { readFileSync, readdirSync } from "fs";
 import { join } from "path";
 import {
@@ -243,6 +244,25 @@ describe("subagentInvocationsTable outcome columns", () => {
 // ---------------------------------------------------------------------------
 
 describe("subagentInvocationsTable workspace state columns", () => {
+  test("indexes worker history by workspace then start time without changing identity", () => {
+    const indexes = getTableConfig(subagentInvocationsTable).indexes.map(({ config }) => ({
+      columns: config.columns.map((column) => ("name" in column ? column.name : undefined)),
+      unique: config.unique,
+      where: config.where,
+    }));
+
+    expect(indexes).toContainEqual({
+      columns: ["subagent_session_id", "started_at"],
+      unique: false,
+      where: undefined,
+    });
+    expect(indexes).toContainEqual({
+      columns: ["parent_agent_session_id", "parent_tool_use_id"],
+      unique: true,
+      where: undefined,
+    });
+  });
+
   test("prUrl column has correct DB name", () => {
     expect(subagentInvocationsTable.prUrl.name).toBe("pr_url");
   });
