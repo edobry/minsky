@@ -15,10 +15,17 @@ import {
   selectGateTests,
   planRun,
   runGate,
+  startGateBudget,
+  gateChildEnv,
   type RunPlan,
   selectedNothing,
   type StepRun,
 } from "../../scripts/run-tests-gated";
+import {
+  mergeChildEnv,
+  resolveWatchdogBudgetMs,
+  WATCHDOG_BUDGETS_MS,
+} from "../../scripts/spawn-with-watchdog";
 import { discoverTestFiles } from "../../scripts/run-tests-main";
 
 // Shared fail-closed reason substring, reused across the "no summary at all"
@@ -343,6 +350,132 @@ describe("runGate (mt#6345)", () => {
     exitCode: 0,
     report: undefined,
   };
+
+  const normal = { plan: SCOPED, allTests: [A, FOLDER], folderTests: [FOLDER], say: () => {} };
+  const totalMs = 875_000;
+
+  test("selection and a long main run share the push budget even with a raised override", async () => {
+    let now = 0;
+    const budget = startGateBudget({ MINSKY_TEST_WATCHDOG_MS: "1800000" }, () => now);
+    now += 1500;
+    const budgets: (number | undefined)[] = [];
+    const failure = await runGate({
+      ...normal,
+      budget,
+      runMain: async (limit, inner) => {
+        budgets.push(limit, inner);
+        now += 800_000;
+        return ran([A]);
+      },
+      runFiles: async (files, limit) => {
+        budgets.push(limit);
+        return ran(files);
+      },
+    });
+    expect(failure).toBeUndefined();
+    expect(budgets).toEqual([873_500, 863_500, 73_500]);
+  });
+
+  test("an exhausted selection budget blocks main even on fallback to full", async () => {
+    let now = 0;
+    const budget = startGateBudget({}, () => now);
+    now = totalMs - 0.1;
+    const failure = await runGate({
+      ...normal,
+      plan: FULL,
+      budget,
+      runMain: async () => {
+        throw new Error("main started");
+      },
+      runFiles: async () => {
+        throw new Error("unexpected second run");
+      },
+    });
+    expect(failure).toContain("main suite");
+    expect(failure).toContain("budget");
+  });
+
+  test("a late main result cannot grant another step a fresh budget", async () => {
+    let now = 0;
+    const failure = await runGate({
+      ...normal,
+      budget: startGateBudget({}, () => now),
+      runMain: async () => {
+        now = totalMs;
+        return ran([A]);
+      },
+      runFiles: async () => {
+        throw new Error("second run started");
+      },
+    });
+    expect(failure).toContain("additional tests");
+    expect(failure).toContain("budget");
+  });
+
+  test("a late final success still fails closed and names the additional tests", async () => {
+    let now = 0;
+    const failure = await runGate({
+      ...normal,
+      budget: startGateBudget({}, () => now),
+      runMain: async () => ran([A]),
+      runFiles: async (files) => {
+        now = totalMs + 1;
+        return ran(files);
+      },
+    });
+    expect(failure).toContain("additional tests");
+    expect(failure).toContain("budget");
+  });
+
+  test("a lower watchdog stays binding with a fixed clock", async () => {
+    const failure = await runGate({
+      ...normal,
+      budget: startGateBudget({ MINSKY_TEST_WATCHDOG_MS: "50000" }, () => 0),
+      runMain: async (limit) => {
+        expect(limit).toBe(50_000);
+        return { ...ran([A]), timedOut: true };
+      },
+      runFiles: async () => {
+        throw new Error("second run started");
+      },
+    });
+    expect(failure).toContain("main suite");
+    expect(failure).toContain("budget");
+  });
+
+  test("the main cap cannot change unrelated test budgets in child processes", () => {
+    const caller = { MINSKY_TEST_WATCHDOG_MS: "1800000", DEBUG_TESTS: "1" };
+    const main = mergeChildEnv(caller, gateChildEnv({}, 863_500));
+    const additional = mergeChildEnv(caller, gateChildEnv({}));
+    expect(resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.MAIN, main)).toBe(863_500);
+    for (const env of [main, additional]) {
+      expect(resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.RELATED_TESTS_PARTITION, env)).toBe(
+        60_000
+      );
+      expect(env.DEBUG_TESTS).toBe("1");
+    }
+  });
+
+  test("a small override never turns the nested watchdog off", async () => {
+    const failure = await runGate({
+      ...normal,
+      budget: startGateBudget({ MINSKY_TEST_WATCHDOG_MS: "5000" }, () => 0),
+      runMain: async (limit, inner) => {
+        expect(limit).toBe(5000);
+        expect(inner).toBe(5000);
+        return ran([A, FOLDER]);
+      },
+      runFiles: async () => {
+        throw new Error("already ran");
+      },
+    });
+    expect(failure).toBeUndefined();
+  });
+
+  test("CI and explicitly full runs keep standalone watchdogs", () => {
+    expect(startGateBudget({ CI: "true" })).toBeUndefined();
+    expect(startGateBudget({ MINSKY_PREPUSH_FULL_SUITE: "1" })).toBeUndefined();
+  });
 
   /** Runs the gate over canned results and says which files the second step was given. */
   async function gate(plan: RunPlan, main: StepRun, folder: (files: string[]) => StepRun = ran) {
