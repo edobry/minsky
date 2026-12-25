@@ -30,8 +30,9 @@ assertions or trading correctness for speed.
 
 ### 1a. Check live targets
 
-For every changed verify, probe, smoke, health-check or e2e script, look for
-assertions about a live API, deployment or database and checks for drift.
+Check any added or modified script that tests a live system or detects drift,
+regardless of its name or location. Verify, probe, smoke, health-check and e2e
+are clues. Read what it actually calls and asserts.
 
 1. Read the script first. Only use this checklist for confirmed read-only checks
    (GET, status, `--phase=verify`). Writes, migrations, deletes, load tests and
@@ -42,7 +43,8 @@ assertions about a live API, deployment or database and checks for drift.
 3. Capture output safely. Under `## Test Plan` or `## Live verification`, show the
    run, assertions and result. Redact keys and bearer tokens. Give lengths only
    for session IDs and cookies. Strip URL credentials, sensitive query parameters,
-   internal hosts/IPs, Authorization, Set-Cookie and trace headers. Report structural
+   internal hosts/IPs and any request or response header with sensitive identifiers,
+   including Authorization, Set-Cookie and trace headers. Report structural
    results (`status=200, mcp-session-id present`), omitting raw bodies, stack traces,
    config and user data. If unsure, give an attributed summary.
 
@@ -68,7 +70,7 @@ to shape the submitted body.
 - The merge hook (`.minsky/hooks/require-execution-evidence-before-merge.ts`)
   requires evidence for new `*.test.ts(x)`, `*.spec.ts(x)` and operational
   `scripts/*.ts` at any depth. Count renames and copies entering either category,
-  excluding ordinary modifications. Update the hook in lockstep if adopting
+  including those whose previous path GitHub omits. Exclude ordinary modifications. Update the hook in lockstep if adopting
   `.mts` or `.cts` tests.
 
 Run each new file against its intended target. For dual-mode scripts exercise
@@ -82,10 +84,12 @@ bun test --preload ./tests/setup.ts --timeout=15000 <path-to-new-test-file>
 RUN_INTEGRATION_TESTS=1 bun test --preload ./tests/setup.ts --timeout=30000 <path-to-new-test-file>
 ```
 
-Capture full output including errors. In Testing or Test Plan under
-`Execution evidence:`, paste actual results (command, filenames, pass/fail counts)
-and script output. A clear summary suffices for success. Show failing output in
-full, redacting sensitive paths and applying §1a. Repair failures before advancing.
+Capture full output including errors. Before pasting any result, even successful
+test or script output, apply §1a redaction and remove sensitive paths. In Testing
+or Test Plan put `Execution evidence:` on its own line outside code fences,
+then paste results below it (command, filenames, pass/fail counts and script
+output). Fence only the transcript. A clear summary suffices for success.
+Show failures in full after redaction. Repair failures before advancing.
 The marker is case-insensitive. Use any Markdown heading level with optional
 trailing colon or a label line with required colon (`Execution evidence: <result>`).
 Labels may be bold (`**Execution evidence:**` or `**Execution evidence**:`)
@@ -210,5 +214,5 @@ If working elsewhere meanwhile, use `pr_watch_create` with `session` or
 `sessionId` explicitly. Without one, `extractSessionId` in
 `src/adapters/shared/commands/pr-watch.ts` leaves `parentSessionId` null.
 Registration logs `pr_watch.no_session_id` server-side and cannot wake you.
-Use `session.pr.get` or `session.pr.list` with the workspace argument for wake
-delivery. No paired poll is needed.
+To receive the wake, pass the same `sessionId` explicitly to `session.pr.get`
+or `session.pr.list`. No paired poll is needed.
