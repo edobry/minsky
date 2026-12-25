@@ -175,10 +175,11 @@ with its names, and the plan lists what goes and what stays.
 then another installation made it anew, and it stays. The oldest records count every listed name
 as their own under the same rule.
 
-Recreating a name by hand or with an older installer adds no new mark. If the original mark
-survives, the original installation still deletes the name on removal. If no mark survives, an
-older record without a mark still deletes the name, but a record with a missing mark leaves it.
-Check the removal plan before relying on a recreated name.
+Recreating a name by hand or with an older installer adds no new mark. Check the removal
+plan for each installation. A record with a mark deletes the name only if its own mark remains.
+An older record without a mark deletes it only if no marks remain. A record that merely lists
+the name as found leaves it alone. For example, if only the second installation's mark survives,
+the first leaves the name and the second can delete it.
 
 **After a removal with an older checkout:** it can leave the file `images-found` in the private
 folder. The next `install` into that folder deletes it and says so.
@@ -191,9 +192,11 @@ names that the other installation uses:
 docker image inspect --format='{{.Id}}' minsky-db:TAG minsky-reviewer:TAG minsky-ops:TAG
 ```
 
-When all the images are already pinned in the node, repeating `install` skips the step that
-assigns names on the Mac. To restore a missing name, verify that Docker still has the image
-whose ID starts with the tag's twelve hexadecimal characters, then run `docker tag IMAGE_ID NAME`.
+On a repeat run, `install` first looks up its configured source images on the Mac. If a missing
+name is itself an input, restore it before retrying or the lookup will fail. If all inputs resolve
+and all images are already pinned in the node, `install` skips the step that assigns names on
+the Mac. To restore a missing name, verify that Docker still has the image whose ID starts with
+the tag's twelve hexadecimal characters, then run `docker tag IMAGE_ID NAME`.
 
 ## Old images in the cluster
 
