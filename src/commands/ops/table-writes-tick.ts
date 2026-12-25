@@ -65,21 +65,24 @@ export async function checkTableWrites(
   const from =
     before && stored !== null ? (JSON.parse(stored) as StoredReading).database : undefined;
   const switched = from !== undefined && from !== reading.database;
+  // Missing outer IDs are not evidence of an index source change. Reject a
+  // baseline if either known table source contradicts its nested database ID.
+  const prior = before?.indexStats;
+  const retained =
+    prior &&
+    (from === undefined || from === prior.database) &&
+    (reading.database === undefined || reading.database === prior.database)
+      ? prior
+      : undefined;
   const supplied = reading.indexStats;
   const mismatch =
     supplied && reading.database !== undefined && supplied.database !== reading.database;
-  const indexes =
-    supplied && !mismatch
-      ? compareIndexStats(switched ? undefined : before?.indexStats, supplied)
-      : undefined;
+  const indexes = supplied && !mismatch ? compareIndexStats(retained, supplied) : undefined;
   const diagnostics = mismatch
     ? { indexes: { compared: 0, noScans: 0, unavailable: true } }
     : indexes
       ? { indexes: indexes.report }
       : {};
-  // A table-only tick can carry a known same-database baseline without reporting it.
-  const retained =
-    !switched && before?.indexStats?.database === reading.database ? before?.indexStats : undefined;
   const indexStats = supplied ? indexes?.snapshot : retained;
   const keep = (base: StoredReading = reading) =>
     deps.save(`${JSON.stringify({ ...base, indexStats })}\n`);

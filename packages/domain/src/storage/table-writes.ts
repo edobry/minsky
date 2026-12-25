@@ -272,11 +272,12 @@ type IndexFigure = Pick<IndexEntry, "name" | "table" | "bytes" | "unique" | "con
  * Zero observed scans say nothing about whether an index is required.
  */
 export function compareIndexStats(previous: IndexSnapshot | undefined, current: IndexSnapshot) {
+  // A delayed snapshot must not move the comparison start back past a known counter.
+  const stale =
+    previous?.database === current.database &&
+    Date.parse(previous.takenAt) > Date.parse(current.takenAt);
   const comparable =
-    previous &&
-    previous.database === current.database &&
-    previous.resetAt === current.resetAt &&
-    Date.parse(previous.takenAt) <= Date.parse(current.takenAt);
+    !stale && previous?.database === current.database && previous.resetAt === current.resetAt;
   const prior = new Map((comparable ? previous.indexes : []).map((row) => [row.oid, row]));
   const invalid: IndexFigure[] = [];
   const idle: IndexFigure[] = [];
@@ -315,8 +316,9 @@ export function compareIndexStats(previous: IndexSnapshot | undefined, current: 
   const largest = (figures: IndexFigure[]) =>
     figures.sort((a, b) => b.bytes - a.bytes).slice(0, HIGHEST_TABLES);
   return {
-    snapshot: { ...current, indexes },
+    snapshot: stale ? previous : { ...current, indexes },
     report: {
+      ...(stale ? { stale: true } : {}),
       total: indexes.length,
       compared,
       invalid: invalid.length,

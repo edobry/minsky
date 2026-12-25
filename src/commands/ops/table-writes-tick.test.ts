@@ -323,4 +323,40 @@ describe("supplied indexes on the daily table report", () => {
     expect(await checkTableWrites(job.deps, true)).toBe("too-early");
     expect(job.events[1]).toMatchObject({ indexes: { noScans: 0 } });
   });
+
+  test.each([true, false])(
+    "keeps the nested identity across a table-only tick with no database (previous outer ID %p)",
+    async (outer) => {
+      const first = withIndex(21);
+      const job = setUp({
+        stored: JSON.stringify({ ...first, database: outer ? database : undefined }),
+      });
+      job.deps.read = async () => reading(22, 0);
+      await checkTableWrites(job.deps, true);
+      job.deps.read = async () => ({ ...withIndex(26), database: undefined });
+      await checkTableWrites(job.deps, true);
+      expect(job.events[1]).toMatchObject({ indexes: { noScans: 1 } });
+    }
+  );
+
+  test("a stale poll cannot hide a later counter drop after persistence", async () => {
+    const newest = withIndex(26);
+    newest.indexStats.indexes = newest.indexStats.indexes.map((row) => ({ ...row, scans: 30 }));
+    const job = setUp({ stored: JSON.stringify(newest) });
+    job.deps.read = async () => ({ ...withIndex(26), indexStats: withIndex(21).indexStats });
+    await checkTableWrites(job.deps, true);
+    expect(job.events[0]).toMatchObject({ indexes: { compared: 0 } });
+    job.deps.read = async () => withIndex(27);
+    await checkTableWrites(job.deps, true);
+    expect(job.events[1]).toMatchObject({ indexes: { noScans: 0, compared: 0 } });
+  });
+
+  test("a table-only tick on a different database cancels the old index window", async () => {
+    const job = setUp({ stored: JSON.stringify(withIndex(21)) });
+    job.deps.read = async () => ({ ...reading(22, 0), database: "different" });
+    await checkTableWrites(job.deps, true);
+    job.deps.read = async () => withIndex(26);
+    await checkTableWrites(job.deps, true);
+    expect(job.events[1]).toMatchObject({ indexes: { noScans: 0, compared: 0 } });
+  });
 });
