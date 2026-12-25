@@ -188,6 +188,115 @@ describe("when the remote cannot be asked for the branch", () => {
   );
 });
 
+describe("merge prediction during an update", () => {
+  const file = "tracked.txt";
+  const predictionFailure = "Cannot isolate merge simulation while GIT_INDEX_FILE is set";
+
+  function advanceMain() {
+    const other = join(root, "other");
+    commitFile(other, file, "upstream\n", "change upstream");
+    git(other, "push", "origin", "main");
+  }
+
+  afterEach(() => {
+    delete process.env.GIT_INDEX_FILE;
+  });
+
+  it("stops on a prediction failure unless explicitly asked to skip it", async () => {
+    advanceMain();
+    const before = localHead();
+    // Select this disposable repo's own index. The real merge can use it,
+    // while a trial worktree must refuse to share it.
+    process.env.GIT_INDEX_FILE = join(repo, ".git", "index");
+
+    await expect(update({ noPush: true })).rejects.toThrow(predictionFailure);
+    expect(localHead()).toBe(before);
+    await expect(update({ dryRun: true, skipConflictCheck: true })).rejects.toThrow(
+      predictionFailure
+    );
+    expect(localHead()).toBe(before);
+
+    await update({ noPush: true, skipConflictCheck: true });
+
+    expect(git(repo, "rev-parse", "HEAD^1")).toBe(before);
+    expect(git(repo, "rev-parse", "HEAD^2")).toBe(git(origin, "rev-parse", "main"));
+  });
+
+  it("still reports Git's own conflict after skipping prediction", async () => {
+    advanceMain();
+    commitFile(repo, file, "local\n", "change locally");
+    process.env.GIT_INDEX_FILE = join(repo, ".git", "index");
+
+    await expect(update({ noPush: true, skipConflictCheck: true })).rejects.toThrow(file);
+
+    expect(git(repo, "status", "--porcelain")).toBe(`UU ${file}`);
+    expect(git(repo, "rev-parse", "MERGE_HEAD")).toBe(git(origin, "rev-parse", "main"));
+  });
+
+  it("previews the local branch used by a forced update", async () => {
+    git(repo, "checkout", "main");
+    commitFile(repo, file, "local main\n", "advance only the local base");
+    git(repo, "checkout", BRANCH);
+    commitFile(repo, file, "workspace\n", "change locally");
+
+    await expect(update({ dryRun: true, force: true, noPush: true })).rejects.toThrow(
+      "Dry run detected conflicts"
+    );
+  });
+
+  for (const remote of ["origin", "mirror"]) {
+    it(`refuses a stale deleted base for both preview and update via ${remote}`, async () => {
+      const branch = "retired";
+      git(origin, "branch", branch, "main");
+      git(repo, "config", "fetch.prune", "false");
+      git(repo, "fetch", "origin");
+      if (remote !== "origin") git(repo, "remote", "add", remote, origin);
+      git(origin, "branch", "-D", branch);
+      const before = localHead();
+      const options = { branch, remote, noPush: true };
+      const refusal = "couldn't find remote ref retired";
+
+      await expect(update({ ...options, dryRun: true })).rejects.toThrow(refusal);
+      await expect(update(options)).rejects.toThrow(refusal);
+
+      expect(localHead()).toBe(before);
+      expect(git(repo, "rev-parse", "origin/retired")).toBe(git(origin, "rev-parse", "main"));
+    });
+  }
+
+  it("checks the fresh origin base used by a smart update even with a separate push remote", async () => {
+    const mirror = join(root, "mirror.git");
+    git(root, "clone", "--bare", origin, mirror);
+    git(repo, "remote", "add", "mirror", mirror);
+    advanceMain();
+    commitFile(repo, file, "local\n", "change locally");
+    const before = localHead();
+    const options = { noPush: true, remote: "mirror" };
+
+    await expect(update({ ...options, dryRun: true })).rejects.toThrow(
+      "Dry run detected conflicts"
+    );
+    expect(localHead()).toBe(before);
+    await expect(update(options)).rejects.toThrow(file);
+    expect(git(repo, "rev-parse", "MERGE_HEAD")).toBe(git(origin, "rev-parse", "main"));
+  });
+
+  it("previews the same merge as the update when only the workspace has a merge driver", async () => {
+    advanceMain();
+    git(repo, "config", "merge.keep-local.driver", "true");
+    commitFile(repo, ".gitattributes", `${file} merge=keep-local\n`, "use a local driver");
+    commitFile(repo, file, "local\n", "change locally");
+    const before = localHead();
+
+    await update({ dryRun: true, noPush: true });
+    expect(localHead()).toBe(before);
+    await update({ noPush: true });
+
+    expect(git(repo, "rev-parse", "HEAD^2")).toBe(git(origin, "rev-parse", "main"));
+    expect(git(repo, "show", `HEAD:${file}`)).toBe("local");
+  });
+});
+
 describe("a dry run of an update", () => {
   it(
     "names a branch that is ahead of its remote, and pushes nothing",
