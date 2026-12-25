@@ -9,9 +9,9 @@
 
 export const RAISED_LIMIT_GUARD_NAME = "raised-limit-check";
 
-/** Zero context, because only lines that changed are compared. */
+/** Zero context, because only lines that changed are compared. `-M` with `MR` keeps renamed files visible. */
 export const RAISED_LIMIT_DIFF_COMMAND =
-  "git diff --cached -U0 --no-color --no-ext-diff --diff-filter=M --src-prefix=a/ --dst-prefix=b/";
+  "git diff --cached -U0 -M --no-color --no-ext-diff --diff-filter=MR --src-prefix=a/ --dst-prefix=b/";
 
 export interface RaisedLimit {
   path: string;
@@ -21,16 +21,18 @@ export interface RaisedLimit {
 }
 
 const CODE_FILE = /\.(?:ts|tsx|js|mjs|cjs|sh|py|rs|ya?ml|json|toml)$/;
+const HASH_COMMENT_FILE = /\.(?:py|sh|ya?ml|toml)$/;
 /** Tests choose limits for their own runs, and the copies follow their source. */
 const IGNORED_FILE =
-  /\.(?:test|spec)\.[jt]sx?$|(?:^|\/)(?:tests|test-utils|__tests__|generated)\/|^\.(?:claude|codex|cursor)\//;
-const COMMENT = /^\s*(?:\/\/|\/?\*|#)/;
+  /\.(?:test|spec)\.[jt]sx?$|(?:^|\/)(?:test_[^/]*|[^/]*_test|conftest)\.py$|(?:^|\/)(?:tests|test-utils|__tests__|generated)\/|^\.(?:claude|codex|cursor)\//;
+const SLASH_COMMENT = /^\s*(?:\/\/|\/?\*)/;
+const HASH_COMMENT = /^\s*#/;
 
 const NAME = "[\\w$-]*(?:time[_-]?out|deadline|time[_-]?limit)[\\w$-]*";
-const VALUE = "[\\w$]+(?:\\s*\\*\\s*[\\w$]+)*";
-/** `name = 5`, `name: 5`, `name: number = 5`, `name ?? 5`, `--name=5` and `name(5)`. */
+const VALUE = "[\\w$]+(?:\\.\\d+)?(?:\\s*\\*\\s*[\\w$]+(?:\\.\\d+)?)*";
+/** `name = 5`, `name: 5`, `name: number = 5`, `name ?? 5`, `--name=5`, `--name 5` and `name(5)`. */
 const ASSIGNMENT = new RegExp(
-  `(${NAME})["']?\\s*(?::\\s*number\\s*=|\\?\\?|[:=(])\\s*(${VALUE})`,
+  `--(${NAME})\\s+(${VALUE})|(${NAME})["']?\\s*(?::\\s*number\\s*=|\\?\\?|[:=(])\\s*(${VALUE})`,
   "gi"
 );
 
@@ -39,12 +41,15 @@ interface Limit {
   value: string;
 }
 
-function limitsIn(line: string): Limit[] {
-  if (COMMENT.test(line)) return [];
-  return [...line.matchAll(ASSIGNMENT)].map(([, name = "", value = ""]) => ({
-    name: name.replace(/^-+/, ""),
-    value,
-  }));
+function limitsIn(line: string, path: string): Limit[] {
+  if (SLASH_COMMENT.test(line)) return [];
+  if (HASH_COMMENT_FILE.test(path) && HASH_COMMENT.test(line)) return [];
+  return [...line.matchAll(ASSIGNMENT)].map(
+    ([, flagName = "", flagValue = "", name = "", value = ""]) => ({
+      name: (flagName || name).replace(/^-+/, ""),
+      value: flagValue || value,
+    })
+  );
 }
 
 /** The number a value stands for. Null when it is a name that `constants` does not know. */
@@ -56,7 +61,7 @@ function resolve(value: string, constants: ReadonlyMap<string, string>): number 
       const inner = resolve(text, new Map());
       if (inner === null) return null;
       product *= inner;
-    } else if (/^\d[\d_]*$/.test(text)) {
+    } else if (/^\d[\d_]*(?:\.\d[\d_]*)?$/.test(text)) {
       product *= Number(text.replaceAll("_", ""));
     } else {
       return null;
@@ -73,15 +78,18 @@ interface Hunk {
 /** The changed limits of a unified diff, by file and hunk. */
 function changedLimits(diff: string): Map<string, Hunk[]> {
   const files = new Map<string, Hunk[]>();
+  let currentPath = "";
   let hunks: Hunk[] | null = null;
   let hunk: Hunk | null = null;
   for (const line of diff.split("\n")) {
     if (line.startsWith("diff --git ")) {
+      currentPath = "";
       hunks = null;
       hunk = null;
     } else if (!hunk && line.startsWith("+++ ")) {
       const path = line.slice(4).trim().replace(/^b\//, "");
       if (CODE_FILE.test(path) && !IGNORED_FILE.test(path)) {
+        currentPath = path;
         hunks = [];
         files.set(path, hunks);
       }
@@ -89,12 +97,66 @@ function changedLimits(diff: string): Map<string, Hunk[]> {
       hunk = { removed: [], added: [] };
       hunks?.push(hunk);
     } else if (hunk && line.startsWith("-")) {
-      hunk.removed.push(...limitsIn(line.slice(1)));
+      hunk.removed.push(...limitsIn(line.slice(1), currentPath));
     } else if (hunk && line.startsWith("+")) {
-      hunk.added.push(...limitsIn(line.slice(1)));
+      hunk.added.push(...limitsIn(line.slice(1), currentPath));
     }
   }
   return files;
+}
+
+/**
+ * Cancel values present on both sides (multiset difference) so new, deleted, or reordered
+ * same-named limits in one hunk are not paired with each other. Leftovers are compared only when
+ * both sides have the same count and every leftover resolves to a number; sorting both sides
+ * guarantees no raise is reported when a non-increasing pairing exists.
+ */
+function findRaisedInGroup(
+  oldLimits: readonly Limit[],
+  addedLimits: readonly Limit[],
+  before: ReadonlyMap<string, string>,
+  after: ReadonlyMap<string, string>
+): Array<{ from: number; to: number }> {
+  const keyOf = (limit: Limit, constants: ReadonlyMap<string, string>): string => {
+    const resolved = resolve(limit.value, constants);
+    return resolved !== null ? `n:${resolved}` : `r:${limit.value}`;
+  };
+
+  const addedCounts = new Map<string, number>();
+  for (const limit of addedLimits) {
+    const key = keyOf(limit, after);
+    addedCounts.set(key, (addedCounts.get(key) ?? 0) + 1);
+  }
+
+  const leftoverOld: Array<number | null> = [];
+  for (const limit of oldLimits) {
+    const key = keyOf(limit, before);
+    const remaining = addedCounts.get(key) ?? 0;
+    if (remaining > 0) {
+      addedCounts.set(key, remaining - 1);
+    } else {
+      leftoverOld.push(resolve(limit.value, before));
+    }
+  }
+
+  const leftoverAdded: Array<number | null> = [];
+  for (const [key, count] of addedCounts) {
+    const parsed = key.startsWith("n:") ? Number(key.slice(2)) : null;
+    for (let i = 0; i < count; i++) leftoverAdded.push(parsed);
+  }
+
+  if (leftoverOld.length === 0 || leftoverOld.length !== leftoverAdded.length) return [];
+  if (leftoverOld.some((v) => v === null) || leftoverAdded.some((v) => v === null)) return [];
+
+  const sortedOld = (leftoverOld as number[]).sort((a, b) => a - b);
+  const sortedAdded = (leftoverAdded as number[]).sort((a, b) => a - b);
+  const raised: Array<{ from: number; to: number }> = [];
+  for (let i = 0; i < sortedOld.length; i++) {
+    const from = sortedOld[i];
+    const to = sortedAdded[i];
+    if (from !== undefined && to !== undefined && to > from) raised.push({ from, to });
+  }
+  return raised;
 }
 
 /** Limits that existed before the change and are higher after it. */
@@ -109,10 +171,8 @@ export function findRaisedLimits(diff: string): RaisedLimit[] {
       for (const name of new Set(removed.map((limit) => limit.name))) {
         const old = removed.filter((limit) => limit.name === name);
         const next = added.filter((limit) => limit.name === name);
-        for (const [i, { value }] of old.entries()) {
-          const from = resolve(value, before);
-          const to = resolve(next[i]?.value ?? "", after);
-          if (from !== null && to !== null && to > from) raised.push({ path, name, from, to });
+        for (const { from, to } of findRaisedInGroup(old, next, before, after)) {
+          raised.push({ path, name, from, to });
         }
       }
     }
@@ -123,7 +183,7 @@ export function findRaisedLimits(diff: string): RaisedLimit[] {
 const REASON_LINE = /^Limit raised:[ \t]*(.*)$/im;
 /** Names no cause. With these a follow-up task has to look for one. */
 const NO_CAUSE =
-  /\b(?:busy|slow\w*|load(?:ed)?|overload\w*|contention|schedul\w+|flak\w+|unknown|unclear|unconfirmed|unexplained)\b/i;
+  /\b(?:busy|slow\w*|load(?:ed)?|overload\w*|contention|schedul\w+|flak\w+|unknown|unclear|unconfirmed|unexplained)\b|\b(?:tim(?:e[ds]?|ing)\s+out|took\s+(?:too\s+)?long(?:er)?|tak(?:e[sn]?|ing)\s+(?:too\s+)?long(?:er)?|(?:needs?|more|out\s+of)\s+time|not\s+enough|too\s+(?:short|low|tight))\b/i;
 const TASK_ID = /\bmt#\d+/gi;
 
 function explains(message: string): boolean {

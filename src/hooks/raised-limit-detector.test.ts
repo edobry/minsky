@@ -32,6 +32,8 @@ const MT_5732 = [
 ].join("\n");
 
 const FOUND_5732 = { path: "src/hooks/pre-commit.ts", name: "timeout", from: 15_000, to: 60_000 };
+const CALL_X_5 = "x({ timeout: 5 })";
+const CALL_Y_10 = "y({ timeout: 10 })";
 
 describe("findRaisedLimits", () => {
   test("finds the change of mt#5732, where the literal became a constant", () => {
@@ -53,10 +55,35 @@ describe("findRaisedLimits", () => {
     ],
     ["a default", "src/a.ts", "timeoutMs: number = 500,", "timeoutMs: number = 900,"],
     ["a call", "src/a.ts", "AbortSignal.timeout(5_000)", "AbortSignal.timeout(9_000)"],
-    ["a shell flag", "scripts/a.sh", "bun test --timeout=15000", "bun test --timeout=30000"],
+    ["a shell flag with =", "scripts/a.sh", "bun test --timeout=15000", "bun test --timeout=30000"],
+    [
+      "a shell flag with space",
+      "scripts/a.sh",
+      "bun test --timeout 15000",
+      "bun test --timeout 30000",
+    ],
+    ["a decimal value", "evals/agent/run.py", "timeout=1.5,", "timeout=1.9,"],
+    ["a JS/TS private field", "src/a.ts", "  #timeoutMs = 5_000;", "  #timeoutMs = 9_000;"],
     ["a CI job", ".github/workflows/ci.yml", "timeout-minutes: 15", "timeout-minutes: 25"],
   ])("finds %s that went up", (_name, path, before, after) => {
     expect(findRaisedLimits(diffOf(path, [before], [after]))).toHaveLength(1);
+  });
+
+  test("finds a raised limit in a renamed file", () => {
+    const diff = [
+      "diff --git a/src/a.ts b/src/b.ts",
+      "similarity index 90%",
+      "rename from src/a.ts",
+      "rename to src/b.ts",
+      "--- a/src/a.ts",
+      "+++ b/src/b.ts",
+      "@@ -10 +10 @@",
+      "-timeout: 15000,",
+      "+timeout: 60000,",
+    ].join("\n");
+    expect(findRaisedLimits(diff)).toEqual([
+      { path: "src/b.ts", name: "timeout", from: 15_000, to: 60_000 },
+    ]);
   });
 
   test.each([
@@ -68,7 +95,32 @@ describe("findRaisedLimits", () => {
       ["run(b, { timeout: 5 })"],
     ],
     ["a new limit", "src/a.ts", [], ["timeout: 5000,"]],
+    [
+      "a new limit inserted before an existing same-named limit in one hunk",
+      "src/a.ts",
+      ["run(b, { timeout: 10 })"],
+      ["run(a, { timeout: 20 })", "run(c, { timeout: 10 })"],
+    ],
+    [
+      "a deleted limit beside an existing same-named limit in one hunk",
+      "src/a.ts",
+      [CALL_X_5, CALL_Y_10],
+      ["z({ timeout: 10 })"],
+    ],
+    [
+      "reordered same-named limits in one rewritten hunk",
+      "src/a.ts",
+      [CALL_X_5, CALL_Y_10],
+      [CALL_Y_10, CALL_X_5],
+    ],
+    [
+      "reordered and lowered same-named limits in one hunk",
+      "src/a.ts",
+      [CALL_X_5, CALL_Y_10],
+      ["y({ timeout: 8 })", "x({ timeout: 3 })"],
+    ],
     ["a comment", "src/a.ts", ["// timeout: 5"], ["// timeout: 9"]],
+    ["a Python hash comment", "evals/agent/run.py", ["# timeout=5"], ["# timeout=9"]],
     ["another number", "src/a.ts", ["retries: 2,"], ["retries: 5,"]],
     [
       "a limit whose new value is not in the diff",
@@ -76,12 +128,33 @@ describe("findRaisedLimits", () => {
       ["timeout: 5,"],
       ["timeout: LIMIT_MS,"],
     ],
-    ["a test file", "src/a.test.ts", ["timeout: 5,"], ["timeout: 9,"]],
+    ["a JS/TS test file", "src/a.test.ts", ["timeout: 5,"], ["timeout: 9,"]],
+    [
+      "a Python test_*.py file",
+      "evals/agent/test_cancellation.py",
+      ["h.wait(timeout=20)"],
+      ["h.wait(timeout=40)"],
+    ],
+    ["a Python *_test.py file", "evals/agent/capacity_test.py", ["timeout=20"], ["timeout=40"]],
+    ["a Python conftest.py file", "evals/agent/conftest.py", ["timeout=20"], ["timeout=40"]],
     ["test support", "tests/setup.ts", ["timeout: 5,"], ["timeout: 9,"]],
     ["a generated copy", ".claude/hooks/a.ts", ["timeout: 5,"], ["timeout: 9,"]],
     ["documentation", "docs/a.md", ["timeout: 5"], ["timeout: 9"]],
   ])("ignores %s", (_name, path, removed, added) => {
     expect(findRaisedLimits(diffOf(path, removed, added))).toEqual([]);
+  });
+
+  test("ignores a limit moved between hunks", () => {
+    const diff = [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -10 +9,0 @@",
+      "-run(a, { timeout: 10 })",
+      "@@ -40,0 +40 @@",
+      "+run(a, { timeout: 10 })",
+    ].join("\n");
+    expect(findRaisedLimits(diff)).toEqual([]);
   });
 
   test("a line that starts with ++ or -- in the file is not taken for a file header", () => {
@@ -100,6 +173,10 @@ describe("evaluateRaisedLimits", () => {
   test.each([
     ["a cause", "the check now covers three projects instead of one"],
     ["a follow-up", "slow when many workers run, cause unknown, mt#5999 finds it"],
+    [
+      "a follow-up alongside a timeout restatement",
+      "the step timed out in CI, mt#5999 investigates",
+    ],
   ])("accepts %s", (_name, reason) => {
     expect(evaluateRaisedLimits(withReason(reason), MT_5732)).toEqual([]);
   });
@@ -107,6 +184,11 @@ describe("evaluateRaisedLimits", () => {
   test.each([
     ["only that the machine was busy", "the Mac is busy"],
     ["only that it was slow", "generation can be slow under load"],
+    ["only that it took longer", "it took longer than 15 s"],
+    ["only that it timed out", "the step timed out"],
+    ["only that it needs more time", "needs more time"],
+    ["only that the old limit was not enough", "15 s was not enough"],
+    ["only that the old limit was too short", "15 s was too short"],
     ["an unknown cause", "the exact cause stays unconfirmed"],
     ["the task of the commit itself as follow-up", "slow scheduling, see mt#5732"],
     ["nothing", ""],

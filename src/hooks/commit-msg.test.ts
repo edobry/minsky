@@ -2,9 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { CommitMsgHook } from "./commit-msg";
 
 const TITLE = "fix(mt#4747): Keep label lines in PR text";
+const COMMIT_MSG_PATH = "/fake/COMMIT_EDITMSG";
 
 function runHook(message: string) {
-  return new CommitMsgHook("/fake/COMMIT_EDITMSG", {
+  return new CommitMsgHook(COMMIT_MSG_PATH, {
     readFileSync: () => message,
     execSync: () => "task/mt-4747",
   }).run();
@@ -37,7 +38,7 @@ describe("a commit that raises a time limit (mt#5969)", () => {
   ].join("\n");
 
   function commit(message: string, git: { merging?: boolean; fails?: boolean } = {}) {
-    return new CommitMsgHook("/fake/COMMIT_EDITMSG", {
+    return new CommitMsgHook(COMMIT_MSG_PATH, {
       readFileSync: () => message,
       execSync: (command) => {
         if (command.includes("MERGE_HEAD")) return git.merging ? "merging\n" : "no\n";
@@ -67,5 +68,25 @@ describe("a commit that raises a time limit (mt#5969)", () => {
 
   test("passes when git cannot say what changed", async () => {
     expect((await commit(TITLE, { fails: true })).errors).toEqual([]);
+  });
+
+  test("reads renamed files with -M --diff-filter=MR and an enlarged maxBuffer", async () => {
+    let diffCmd = "";
+    let diffMaxBuffer: number | undefined;
+    await new CommitMsgHook(COMMIT_MSG_PATH, {
+      readFileSync: () => TITLE,
+      execSync: (command, options) => {
+        if (command.includes("MERGE_HEAD")) return "no\n";
+        if (command.startsWith("git diff --cached -U0")) {
+          diffCmd = command;
+          diffMaxBuffer = options?.maxBuffer;
+          return "";
+        }
+        return "task/mt-4747";
+      },
+    }).run();
+    expect(diffCmd).toContain("-M");
+    expect(diffCmd).toContain("--diff-filter=MR");
+    expect(diffMaxBuffer).toBeGreaterThan(1024 * 1024);
   });
 });
