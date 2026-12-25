@@ -10,6 +10,13 @@
  *   bun scripts/supervisor-handover/continuity.ts < "$d/input" > "$d/result"
  *   jq --slurpfile p "$d/result" '.previous=$p[0]' "$d/input" | bun scripts/supervisor-handover/continuity.ts
  *
+ * To verify turn origins separately, pipe {"coordinator":"<optional UUID>","threads":[
+ * {"holder":"<UUID>","completed":["<newest completed UUID>","<older UUID>"]}]}
+ * to bun scripts/supervisor-handover/continuity.ts --boundaries. Include the coordinator
+ * in threads. Use a contiguous page of completed read_thread IDs through the last ordinary
+ * turn. Results list subsequent scheduled IDs oldest first, or explain uncertainty. This
+ * supplies no evidence of progress, eligibility, or receiver status.
+ *
  * Feed the previous output array unchanged, plus fresh observations each time. If history
  * conflicts, reconcile it from primary evidence before resuming. See schemas
  * below for exact enums. Copy holder, app and since from the active register. For an unlisted
@@ -28,6 +35,7 @@ import { lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { boundaries, rolloutReader } from "./boundaries";
 import { runOwner } from "./owner";
 
 const COORDINATOR = "@coordinator";
@@ -188,7 +196,11 @@ export function checkContinuity(register: Record<string, Owner>, data: unknown) 
   });
 }
 
-export async function runContinuity(contents: string, stdin: string) {
+export async function runContinuity(
+  contents: string,
+  stdin: string,
+  read?: ReturnType<typeof rolloutReader>
+) {
   // Reuse the complete ownership validator without parsing its human-readable status.
   function refuse(): never {
     throw new Error("Read-only register.");
@@ -207,7 +219,9 @@ export async function runContinuity(contents: string, stdin: string) {
   } catch {
     throw new Error(INVALID);
   }
-  return checkContinuity(JSON.parse(contents), data);
+  return read
+    ? boundaries(JSON.parse(contents), data, read)
+    : checkContinuity(JSON.parse(contents), data);
 }
 
 if (import.meta.main) {
@@ -217,7 +231,12 @@ if (import.meta.main) {
   try {
     const stdin = await Bun.stdin.text();
     if (!lstatSync(path).isFile()) throw new Error("Invalid register path.");
-    console.log(JSON.stringify(await runContinuity(readFileSync(path, "utf8"), stdin)));
+    const args = Bun.argv.slice(2);
+    if (args.length > 1 || (args.length && args[0] !== "--boundaries")) throw new Error(INVALID);
+    const reader = args.length
+      ? rolloutReader(process.env.CODEX_HOME ?? join(homedir(), ".codex"))
+      : undefined;
+    console.log(JSON.stringify(await runContinuity(readFileSync(path, "utf8"), stdin, reader)));
   } catch (error) {
     console.error(
       error instanceof Error && error.message === INVALID
