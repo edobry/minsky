@@ -317,7 +317,7 @@ describe("pull_request.closed webhook — merged=true, task/mt-N branch", () => 
 describe("pull_request.closed webhook — merged=false (rejected/closed)", () => {
   test("does NOT look up or sync when PR closed without merge", async () => {
     const rec = recordingDeps([sessionFor("mt#1614", "s-1614")]);
-    const { server } = startApp(rec.deps);
+    const { server, gracefulShutdown } = startApp(rec.deps);
     const baseUrl = `http://localhost:${server.port}`;
 
     try {
@@ -331,7 +331,7 @@ describe("pull_request.closed webhook — merged=false (rejected/closed)", () =>
       const res = await sendWebhook(baseUrl, body);
       expect(res.status).toBe(200);
 
-      await new Promise<void>((r) => setTimeout(r, 100));
+      await gracefulShutdown();
 
       expect(rec.lookups).toHaveLength(0);
       expect(rec.syncCalls).toHaveLength(0);
@@ -350,14 +350,14 @@ describe("pull_request.closed webhook — non-task branch", () => {
   for (const headRef of ["main", "feature/add-something"]) {
     test(`does NOT look up or sync for branch "${headRef}"`, async () => {
       const rec = recordingDeps([]);
-      const { server } = startApp(rec.deps);
+      const { server, gracefulShutdown } = startApp(rec.deps);
       const baseUrl = `http://localhost:${server.port}`;
 
       try {
         const res = await sendWebhook(baseUrl, buildClosedPayload({ merged: true, headRef }));
         expect(res.status).toBe(200);
 
-        await new Promise<void>((r) => setTimeout(r, 100));
+        await gracefulShutdown();
 
         expect(rec.lookups).toHaveLength(0);
         expect(rec.syncCalls).toHaveLength(0);
@@ -377,7 +377,7 @@ describe("pull_request.closed webhook — domain services unavailable", () => {
   test("returns 200 and does not fall back to MCP when no domain services are wired", async () => {
     // No atMergeSyncDeps and no domainServices: the state a failed domain
     // container boot leaves behind.
-    const { server } = startApp(undefined);
+    const { server, gracefulShutdown } = startApp(undefined);
     const baseUrl = `http://localhost:${server.port}`;
 
     try {
@@ -385,7 +385,7 @@ describe("pull_request.closed webhook — domain services unavailable", () => {
       const res = await sendWebhook(baseUrl, body);
       expect(res.status).toBe(200);
 
-      await new Promise<void>((r) => setTimeout(r, 100));
+      await gracefulShutdown();
 
       expect(mcpRequests).toHaveLength(0);
     } finally {

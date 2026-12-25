@@ -207,18 +207,17 @@ describe("runShardsConcurrently (real Bun.spawn fan-out)", () => {
   });
 
   it("runs shards concurrently, not sequentially", async () => {
-    // Each shard says that it runs and ends only once all of them do. Run one after another, the
-    // first would wait for shards that start after it, until it gives up without a summary.
-    const GIVE_UP_MS = 6_000;
+    // No shard can finish until all four have started. A sequential runner deadlocks and
+    // hits the test timeout. Exit if the test process has gone away.
     const shardCount = 4;
     const dir = mkdtempSync(join(tmpdir(), "run-tests-sharded-prototype-"));
     const shard = `
       import { readdirSync, writeFileSync } from "node:fs";
       const [dir, own] = process.argv.slice(-2);
       writeFileSync(dir + "/" + own, "");
-      const givesUpAt = performance.now() + ${GIVE_UP_MS};
+      const parent = ${process.pid};
       while (readdirSync(dir).length < ${shardCount}) {
-        if (performance.now() > givesUpAt) process.exit(1);
+        if (process.ppid !== parent) process.exit(1);
         await Bun.sleep(5);
       }
       console.log("1 pass\\n0 fail\\n1 expect() calls\\nRan 1 tests across 1 file. [1.00ms]");`;

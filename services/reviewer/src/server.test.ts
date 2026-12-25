@@ -389,7 +389,8 @@ describe("webhook handler", () => {
         }),
       ]);
 
-      // The server writes each line before it answers, so both are there now. Collect every webhook_received log entry and inspect their delivery_id.
+      // The server writes each line before it answers, so both are there now.
+      // Collect every webhook_received log entry and inspect its delivery_id.
       const webhookReceivedEntries: string[] = [];
       for (const line of logs) {
         try {

@@ -90,15 +90,8 @@ interface StubOptions {
   transcripts?: string[];
   /** Presence payload per conversation id; absent ids get `UNKNOWN`. */
   presence?: Record<string, string>;
-  /**
-   * Delay the registry response so the page renders optimistically FIRST.
-   *
-   * Without this every stub resolves in the same microtask burst and the
-   * address is settled before the transcript fetch is ever issued — which is
-   * not the live ordering, and is why the first version of the tab-prune
-   * regression test below passed against the bug it was written for.
-   */
-  registryDelayMs?: number;
+  /** Keep the registry pending until the local transcript miss has rendered. */
+  registryReady?: Promise<void>;
 }
 
 function json(body: unknown, status = 200): Response {
@@ -118,11 +111,7 @@ function stubFetches(opts: StubOptions = {}) {
 
     if (pathname === "/api/driven-session") {
       const body = () => json({ sessions: sessionDrivers });
-      return opts.registryDelayMs
-        ? new Promise<Response>((resolve) =>
-            setTimeout(() => resolve(body()), opts.registryDelayMs)
-          )
-        : Promise.resolve(body());
+      return opts.registryReady ? opts.registryReady.then(body) : Promise.resolve(body());
     }
 
     if (pathname === "/api/cockpit/context-inspector/snapshot") {
@@ -266,6 +255,7 @@ describe("AT5 — a conversation reached before its init frame", () => {
   });
 
   test("the first-render 404 under the local id does not kill the tab", async () => {
+    const registry = Promise.withResolvers<void>();
     // Found live, not in this suite: a linked local-id URL spends its first
     // render fetching under the LOCAL id (the optimistic fallback), which 404s.
     // The address then resolves and the real conversation loads — but the stale
@@ -279,15 +269,16 @@ describe("AT5 — a conversation reached before its init frame", () => {
       transcripts: [CONVERSATION_UUID],
       // Forces the live ordering: the page renders under the local id and its
       // transcript fetch 404s BEFORE the address resolves.
-      registryDelayMs: 40,
+      registryReady: registry.promise,
     });
     const { container } = renderWithTabBar(LOCAL_ID);
+    await screen.findByText(/No conversation transcript for this session yet/);
+    registry.resolve();
 
     await waitFor(() =>
       expect(screen.getByText(`Conversation ${CONVERSATION_UUID.slice(0, 8)}`)).toBeDefined()
     );
-    // Let any deferred prune land before asserting its absence.
-    await new Promise((r) => setTimeout(r, 50));
+    // The resolved conversation has rendered and its effects have flushed.
     expect(container.querySelector(`[title="${LOCAL_ID} (not found)"]`)).toBeNull();
     expect(container.querySelector(`[title="${CONVERSATION_UUID} (not found)"]`)).toBeNull();
   });
