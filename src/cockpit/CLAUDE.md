@@ -151,8 +151,12 @@ For backend changes, `watcher_backend.rs` asks the supervisor to restart from so
 The revision check requires a tray rebuilt and installed with mt#3589 (see mt#2962).
 With a healthy Git checkout the watcher checks HEAD every five seconds while idle and
 waits two seconds before reporting eligible committed changes missed by native notifications.
-Allow for Git reads, the supervisor's active-turn grace (up to 60 seconds plus polling),
-and daemon startup. Read failures retry from the last known revision. A missed notification
+For a single isolated fast-forward on an awake host, budget up to 80 seconds before
+stop and startup, plus scheduling and file processing. Polling, two successful Git reads
+and debounce take up to 11 seconds. During normal mid-turn work, the active-turn gate
+(mt#3048) dominates that budget with a 60-second grace, a final five-second polling
+interval and up to two seconds each for the first and last probes. This assumes a healthy
+watcher with no queued work. Read failures retry from the last known revision. A missed notification
 for an uncommitted edit in a Git checkout can still leave the daemon stale. Older trays can
 miss even a fast-forward for more than five minutes. Source installs without Git compare
 file metadata instead. If that check fails or exceeds 8,830 entries, the native watcher

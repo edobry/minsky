@@ -99,6 +99,9 @@ pub(crate) fn checkout_commit(repo_root: &Path) -> Option<String> {
 }
 
 #[cfg(all(test, unix))]
+pub(crate) use tests::starts_for_changes;
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::supervisor::{
@@ -179,6 +182,10 @@ mod tests {
         )
         .await;
         starts
+    }
+
+    pub(crate) async fn starts_for_changes(changes: Vec<SourceChange>) -> Vec<Vec<String>> {
+        starts(changes.into_iter().map(auto).collect(), 0).await
     }
 
     fn auto(change: SourceChange) -> SupervisorEvent {

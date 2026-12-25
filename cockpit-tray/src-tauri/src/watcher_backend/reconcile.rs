@@ -1,0 +1,712 @@
+//! Reconcile native source notifications with the checkout between events.
+use super::{
+    is_backend_excluded_dir, is_relevant_watched_path, SourceChange, RESTART_DEBOUNCE,
+    TURN_ACTIVE_POLL_INTERVAL, WORKSPACE_PACKAGES_DIR,
+};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+// A missed callback left the checkout stale for over five minutes in the
+// fast-forward fixture. Sample at the same cadence as the turn-active check.
+// There is one worker, no queued ticks and no diff on an unchanged checkout.
+const REVISION_INTERVAL: Duration = TURN_ACTIVE_POLL_INTERVAL;
+const GIT_TIMEOUT: Duration = RESTART_DEBOUNCE;
+
+fn git_bytes(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    // Cap memory even when moving between unrelated trees. Never advance from
+    // partial output or ask a partial clone to fetch missing objects.
+    const LIMIT: u64 = 8 * 1024 * 1024;
+    let mut child = Command::new("git")
+        .env("PATH", crate::supervisor::path_env())
+        .env("GIT_NO_LAZY_FETCH", "1")
+        // Never fall back to a parent repository if the checkout disappears.
+        .env("GIT_DIR", ".git")
+        .env("GIT_WORK_TREE", ".")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_COMMON_DIR")
+        .current_dir(repo)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|err| err.to_string())?;
+    let pipe = child.stdout.take().expect("piped stdout");
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        pipe.take(LIMIT + 1).read_to_end(&mut bytes).map(|_| bytes)
+    });
+    let deadline = Instant::now() + GIT_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if !status.success() => {
+                return Err(format!("git {} exited {status}", args[0]))
+            }
+            Ok(Some(_)) if reader.is_finished() => break,
+            Ok(Some(_)) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(1))
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("git {} failed or timed out: {result:?}", args[0]));
+            }
+        }
+    }
+    let bytes = reader
+        .join()
+        .map_err(|_| "git reader stopped")?
+        .map_err(|err| err.to_string())?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("oversized git output".into());
+    }
+    Ok(bytes)
+}
+
+fn head(mut git: impl FnMut(&[&str]) -> Result<Vec<u8>, String>) -> Result<String, String> {
+    let bytes = git(&["rev-parse", "--verify", "HEAD"])?;
+    let hash = std::str::from_utf8(&bytes)
+        .map_err(|err| err.to_string())?
+        .trim();
+    if !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("invalid checkout revision".into());
+    }
+    Ok(hash.to_owned())
+}
+
+pub(super) struct Revisions {
+    baseline: Option<String>,
+    observed: Option<(String, Instant)>,
+}
+
+impl Revisions {
+    fn new(baseline: Option<String>) -> Self {
+        Self {
+            baseline,
+            observed: None,
+        }
+    }
+
+    fn poll(
+        &mut self,
+        revision: &str,
+        now: Instant,
+        diff: impl FnOnce(&str, &str) -> Result<Vec<u8>, String>,
+    ) -> Result<Option<SourceChange>, String> {
+        use std::os::unix::ffi::OsStrExt;
+        let Some(from) = self.baseline.as_deref() else {
+            self.baseline = Some(revision.to_owned());
+            return Ok(None);
+        };
+        if from == revision {
+            self.observed = None;
+            return Ok(None);
+        }
+        if self.observed.as_ref().map(|(hash, _)| hash.as_str()) != Some(revision) {
+            self.observed = Some((revision.to_owned(), now));
+        }
+        let bytes = diff(from, revision)?;
+        let files: std::collections::BTreeSet<_> = bytes
+            .split(|b| *b == 0)
+            .map(|name| Path::new(std::ffi::OsStr::from_bytes(name)))
+            .filter(|path| is_relevant_watched_path(Path::new(""), path))
+            .map(|path| path.display().to_string())
+            .collect();
+        let (hash, changed_by) = self.observed.take().expect("observed revision");
+        self.baseline = Some(hash);
+        Ok((!files.is_empty()).then(|| SourceChange {
+            files,
+            changed_by,
+            commit: Some(revision.chars().take(9).collect()),
+        }))
+    }
+}
+
+type Version = (u64, u64, i64, i64);
+type Snapshot = std::collections::BTreeMap<String, Version>;
+
+fn version(m: &std::fs::Metadata) -> Version {
+    use std::os::unix::fs::MetadataExt;
+    (m.ino(), m.size(), m.ctime(), m.ctime_nsec())
+}
+
+// A source install can have src/cli.ts without a Git directory. Limit this
+// metadata walk to those installs and to twice the measured 4,415 entries.
+// An incomplete walk is a read failure, never evidence of file removal.
+const MAX_ENTRIES: usize = 2 * 4415;
+
+fn snapshot(repo: &Path) -> std::io::Result<Snapshot> {
+    let mut files = Snapshot::new();
+    let mut remaining = MAX_ENTRIES;
+    let mut dirs = vec![PathBuf::from("src"), PathBuf::from(WORKSPACE_PACKAGES_DIR)];
+    while let Some(dir) = dirs.pop() {
+        let path = repo.join(&dir);
+        match path.symlink_metadata() {
+            Ok(meta) if !meta.is_dir() => continue,
+            Err(err)
+                if err.kind() == std::io::ErrorKind::NotFound && dir.components().count() == 1 =>
+            {
+                continue
+            }
+            Err(err) => return Err(err),
+            Ok(_) => {}
+        }
+        for entry in std::fs::read_dir(path)? {
+            remaining = remaining
+                .checked_sub(1)
+                .ok_or_else(|| std::io::Error::other("backend snapshot entry limit"))?;
+            let entry = entry?;
+            let name = entry.file_name();
+            let rel = dir.join(&name);
+            let kind = entry.file_type()?;
+            if kind.is_dir() && !is_backend_excluded_dir(&name) {
+                if dir.starts_with(WORKSPACE_PACKAGES_DIR)
+                    && dir.components().count() == 2
+                    && name != "src"
+                {
+                    continue;
+                }
+                dirs.push(rel);
+            } else if kind.is_file() && is_relevant_watched_path(Path::new(""), &rel) {
+                if let Some(file) = rel.to_str() {
+                    files.insert(file.to_owned(), version(&entry.metadata()?));
+                }
+            }
+        }
+    }
+    Ok(files)
+}
+
+fn compare_snapshot(
+    before: &mut Snapshot,
+    after: Snapshot,
+    changed_by: Instant,
+) -> Option<SourceChange> {
+    let files: std::collections::BTreeSet<_> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|path| before.get(*path) != after.get(*path))
+        .cloned()
+        .collect();
+    *before = after;
+    (!files.is_empty()).then_some(SourceChange {
+        changed_by,
+        files,
+        commit: None,
+    })
+}
+
+pub(super) enum Baseline {
+    Checkout(Revisions),
+    Source(Option<Snapshot>),
+}
+
+fn poll_source(
+    previous: &mut Option<Snapshot>,
+    result: std::io::Result<Snapshot>,
+    now: Instant,
+) -> Result<Option<SourceChange>, String> {
+    let current = result.map_err(|err| err.to_string())?;
+    if let Some(before) = previous {
+        Ok(compare_snapshot(before, current, now))
+    } else {
+        *previous = Some(current);
+        Ok(None)
+    }
+}
+
+impl Baseline {
+    pub(super) fn read(repo: &Path) -> Self {
+        // A worktree may have a .git file. Permission errors must not start
+        // a scan of a checkout whose metadata is temporarily unavailable.
+        Self::select(
+            repo.join(".git").try_exists().unwrap_or(true),
+            || {
+                head(|args| git_bytes(repo, args))
+                    .inspect_err(|err| tray_warn!("Backend checkout baseline unavailable: {err}"))
+            },
+            || snapshot(repo).inspect_err(|err| tray_warn!("Backend snapshot failed: {err}")),
+        )
+    }
+
+    fn select(
+        local_git: bool,
+        read_head: impl FnOnce() -> Result<String, String>,
+        scan: impl FnOnce() -> std::io::Result<Snapshot>,
+    ) -> Self {
+        if local_git {
+            Self::Checkout(Revisions::new(read_head().ok()))
+        } else {
+            Self::Source(scan().ok())
+        }
+    }
+
+    fn poll(&mut self, inputs: &mut impl Inputs) -> Result<Option<SourceChange>, String> {
+        match self {
+            Self::Source(previous) => poll_source(previous, inputs.snapshot(), inputs.now()),
+            Self::Checkout(revisions) => {
+                let revision = head(|args| inputs.git(args))?;
+                revisions.poll(&revision, inputs.now(), |old, new| {
+                    // --no-renames reports both sides, including moves out of scope.
+                    inputs.git(&[
+                        "diff",
+                        "--no-ext-diff",
+                        "--no-renames",
+                        "--name-only",
+                        "-z",
+                        old,
+                        new,
+                        "--",
+                        "src",
+                        WORKSPACE_PACKAGES_DIR,
+                    ])
+                })
+            }
+        }
+    }
+}
+
+// A path can arrive through either channel first. Suppress repeat reports
+// of the same on-disk version. HEAD alone would hide editor saves.
+type Stamp = Option<Version>;
+
+#[derive(Default)]
+struct Deliveries(std::collections::HashMap<String, (Stamp, bool)>);
+
+impl Deliveries {
+    fn accept(&mut self, file: &str, stamp: Stamp, native: bool) -> bool {
+        // Also absorb late batches from this same revision. Absence alone
+        // cannot identify two distinct deletions on a single channel.
+        if self.0.get(file).is_some_and(|(last, via_native)| {
+            *last == stamp && (stamp.is_some() || *via_native != native)
+        }) {
+            return false;
+        }
+        if self.0.len() >= MAX_ENTRIES {
+            self.0.clear();
+        }
+        self.0.insert(file.to_owned(), (stamp, native));
+        true
+    }
+
+    fn filter(&mut self, inputs: &impl Inputs, change: &mut SourceChange, native: bool) {
+        change.files.retain(|file| {
+            let Ok(stamp) = inputs.stamp(file) else {
+                return true;
+            };
+            self.accept(file, stamp, native)
+        });
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Health {
+    degraded: bool,
+}
+impl Health {
+    fn transition(&mut self, healthy: bool) -> Option<bool> {
+        if self.degraded != healthy {
+            return None;
+        }
+        self.degraded = !healthy;
+        Some(healthy)
+    }
+
+    pub(super) fn observe<T, E: std::fmt::Display>(&mut self, label: &str, result: &Result<T, E>) {
+        if let Some(healthy) = self.transition(result.is_ok()) {
+            if healthy {
+                tray_info!("{label} recovered");
+            } else if let Err(err) = result {
+                tray_warn!("{label} failed: {err}");
+            }
+        }
+    }
+}
+
+enum Signal {
+    Stop,
+    Tick,
+    Native(SourceChange),
+}
+
+trait Inputs {
+    fn now(&self) -> Instant;
+    fn wait(&mut self, deadline: Instant) -> Signal;
+    fn git(&mut self, args: &[&str]) -> Result<Vec<u8>, String>;
+    fn snapshot(&self) -> std::io::Result<Snapshot>;
+    fn stamp(&self, file: &str) -> std::io::Result<Stamp>;
+}
+
+struct Checkout {
+    repo: PathBuf,
+    rx: std::sync::mpsc::Receiver<Option<SourceChange>>,
+}
+impl Inputs for Checkout {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+    fn wait(&mut self, deadline: Instant) -> Signal {
+        use std::sync::mpsc::RecvTimeoutError;
+        match self
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(self.now()))
+        {
+            Ok(None) | Err(RecvTimeoutError::Disconnected) => Signal::Stop,
+            Ok(Some(change)) => Signal::Native(change),
+            Err(RecvTimeoutError::Timeout) => Signal::Tick,
+        }
+    }
+    fn git(&mut self, args: &[&str]) -> Result<Vec<u8>, String> {
+        git_bytes(&self.repo, args)
+    }
+    fn snapshot(&self) -> std::io::Result<Snapshot> {
+        snapshot(&self.repo)
+    }
+    fn stamp(&self, file: &str) -> std::io::Result<Stamp> {
+        match self.repo.join(file).symlink_metadata() {
+            Ok(m) => Ok(Some(version(&m))),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+pub(super) fn run(
+    repo: PathBuf,
+    baseline: Baseline,
+    rx: std::sync::mpsc::Receiver<Option<SourceChange>>,
+    on_change: impl Fn(SourceChange),
+) {
+    drive(baseline, &mut Checkout { repo, rx }, on_change);
+}
+
+fn drive(
+    mut baseline: Baseline,
+    inputs: &mut impl Inputs,
+    mut on_change: impl FnMut(SourceChange),
+) {
+    let mut seen = Deliveries::default();
+    let interval = match &baseline {
+        Baseline::Checkout(_) => REVISION_INTERVAL,
+        Baseline::Source(_) => REVISION_INTERVAL - RESTART_DEBOUNCE,
+    };
+    let mut next = inputs.now() + interval;
+    let mut pending: Option<SourceChange> = None;
+    let mut health = Health {
+        degraded: matches!(
+            &baseline,
+            Baseline::Checkout(Revisions { baseline: None, .. }) | Baseline::Source(None)
+        ),
+    };
+    loop {
+        match inputs.wait(next) {
+            Signal::Stop => return,
+            Signal::Native(mut change) => {
+                // A native batch can name only one of the files the next child
+                // will load. Sample the entire revision BEFORE requesting the
+                // restart. The next poll then compares against that revision,
+                // even if the branch rolled back between ticks.
+                if matches!(baseline, Baseline::Checkout(_)) {
+                    let result = baseline.poll(inputs);
+                    health.observe("Backend checkout comparison", &result);
+                    if let Ok(committed) = result {
+                        if let Some(committed) = committed {
+                            change.changed_by = change.changed_by.max(committed.changed_by);
+                            change.files.extend(committed.files);
+                        }
+                        if let Baseline::Checkout(revisions) = &baseline {
+                            change.commit = revisions
+                                .baseline
+                                .as_ref()
+                                .map(|hash| hash.chars().take(9).collect());
+                        }
+                    }
+                }
+                seen.filter(inputs, &mut change, true);
+                if !change.files.is_empty() {
+                    if let Some(earlier) = pending.take() {
+                        change.files.extend(earlier.files);
+                        change.changed_by = change.changed_by.max(earlier.changed_by);
+                    }
+                    on_change(change);
+                }
+            }
+            Signal::Tick => {}
+        }
+        if inputs.now() < next {
+            continue;
+        }
+        if let Some(change) = pending.take() {
+            on_change(change);
+            next = inputs.now() + interval;
+            continue;
+        }
+        let result = baseline.poll(inputs);
+        health.observe("Backend checkout comparison", &result);
+        if let Ok(Some(mut change)) = result {
+            seen.filter(inputs, &mut change, false);
+            if !change.files.is_empty() {
+                pending = Some(change);
+            }
+        }
+        next = inputs.now()
+            + if pending.is_some() {
+                RESTART_DEBOUNCE
+            } else {
+                interval
+            };
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_diff_retries_from_last_good_revision_and_keeps_first_sighting() {
+        let now = Instant::now();
+        let mut revisions = Revisions::new(Some("old".into()));
+        assert!(revisions
+            .poll("new", now, |_, _| Err("read failed".into()))
+            .is_err());
+        let change = revisions
+            .poll("new", now + REVISION_INTERVAL, |from, to| {
+                assert_eq!((from, to), ("old", "new"));
+                Ok(
+                    b"src/deleted.ts\0src/cockpit/web/renamed.ts\0packages/p/src/a\nb.ts\0"
+                        .to_vec(),
+                )
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(change.changed_by, now);
+        assert_eq!(change.commit.as_deref(), Some("new"));
+        assert_eq!(
+            change.files.into_iter().collect::<Vec<_>>(),
+            ["packages/p/src/a\nb.ts", "src/deleted.ts"]
+        );
+        assert!(revisions
+            .poll("new", now, |_, _| panic!("equal HEAD"))
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn first_read_and_web_only_changes_advance_without_a_restart() {
+        let now = Instant::now();
+        let mut revisions = Revisions::new(None);
+        assert!(revisions
+            .poll("old", now, |_, _| panic!("no baseline"))
+            .unwrap()
+            .is_none());
+        assert!(revisions
+            .poll("web", now, |_, _| Ok(b"src/web/a.ts\0".to_vec()))
+            .unwrap()
+            .is_none());
+        assert!(revisions
+            .poll("web", now, |_, _| panic!("equal HEAD"))
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn both_delivery_orders_preserve_later_edits_and_deletions() {
+        for native_first in [true, false] {
+            let mut seen = Deliveries::default();
+            let file = "src/a.ts";
+            let first = Some((1, 2, 3, 4));
+            assert!(seen.accept(file, first, native_first));
+            assert!(!seen.accept(file, first, !native_first));
+            assert!(seen.accept(file, Some((1, 2, 3, 5)), true));
+            assert!(seen.accept(file, None, false));
+            assert!(!seen.accept(file, None, true));
+        }
+    }
+
+    #[test]
+    fn source_snapshot_reports_additions_edits_and_removals_once() {
+        let mut before = Snapshot::from([
+            ("src/removed.ts".to_owned(), (1, 2, 3, 4)),
+            ("src/edit.ts".to_owned(), (2, 2, 3, 4)),
+        ]);
+        let after = Snapshot::from([
+            ("src/new.ts".to_owned(), (3, 2, 3, 4)),
+            ("src/edit.ts".to_owned(), (2, 2, 3, 5)),
+        ]);
+        let now = Instant::now();
+        let change = compare_snapshot(&mut before, after.clone(), now).unwrap();
+        assert_eq!(
+            change.files.into_iter().collect::<Vec<_>>(),
+            ["src/edit.ts", "src/new.ts", "src/removed.ts"]
+        );
+        assert!(compare_snapshot(&mut before, after, now).is_none());
+    }
+
+    #[test]
+    fn nested_source_install_never_uses_the_parent_revision() {
+        let baseline = Baseline::select(false, || panic!("no local .git"), || Ok(Snapshot::new()));
+        assert!(matches!(baseline, Baseline::Source(Some(_))));
+    }
+
+    #[test]
+    fn broken_local_git_read_does_not_walk_the_source_tree() {
+        let baseline = Baseline::select(true, || Err("unavailable".into()), || panic!("no scan"));
+        assert!(matches!(
+            baseline,
+            Baseline::Checkout(Revisions { baseline: None, .. })
+        ));
+    }
+
+    #[test]
+    fn incomplete_snapshot_is_not_a_removal() {
+        let files = Snapshot::from([("src/module.ts".to_owned(), (1, 2, 3, 4))]);
+        let mut previous = Some(files.clone());
+        let failed = Err(std::io::Error::other("incomplete"));
+        assert!(poll_source(&mut previous, failed, Instant::now()).is_err());
+        assert_eq!(previous, Some(files));
+        let removed = poll_source(&mut previous, Ok(Snapshot::new()), Instant::now())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            removed.files.into_iter().collect::<Vec<_>>(),
+            ["src/module.ts"]
+        );
+    }
+
+    use crate::supervisor::source_change::starts_for_changes;
+    use std::collections::VecDeque;
+
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    struct Fixture {
+        clock: Instant,
+        head: &'static str,
+        steps: VecDeque<(&'static str, Option<Vec<&'static str>>)>,
+        diffs: Vec<(String, String)>,
+    }
+
+    impl Inputs for Fixture {
+        fn now(&self) -> Instant {
+            self.clock
+        }
+        fn wait(&mut self, deadline: Instant) -> Signal {
+            let Some((head, files)) = self.steps.pop_front() else {
+                return Signal::Stop;
+            };
+            self.head = head;
+            if let Some(files) = files {
+                self.clock += Duration::from_millis(1);
+                Signal::Native(SourceChange {
+                    changed_by: self.clock - RESTART_DEBOUNCE,
+                    files: files.into_iter().map(String::from).collect(),
+                    commit: None,
+                })
+            } else {
+                self.clock = deadline;
+                Signal::Tick
+            }
+        }
+        fn git(&mut self, args: &[&str]) -> Result<Vec<u8>, String> {
+            match args {
+                ["rev-parse", "--verify", "HEAD"] => Ok(self.head.as_bytes().to_vec()),
+                ["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", from, to, "--", "src", "packages"] =>
+                {
+                    self.diffs.push((from.to_string(), to.to_string()));
+                    Ok(b"src/a.ts\0src/b.ts\0src/web/c.ts\0".to_vec())
+                }
+                _ => panic!("unexpected git operation {args:?}"),
+            }
+        }
+        fn stamp(&self, _file: &str) -> std::io::Result<Stamp> {
+            Ok(Some((1, 2, 3, if self.head == A { 4 } else { 5 })))
+        }
+        fn snapshot(&self) -> std::io::Result<Snapshot> {
+            panic!("checkout must not be scanned")
+        }
+    }
+
+    async fn simulate(
+        steps: Vec<(&'static str, Option<Vec<&'static str>>)>,
+        expected_starts: usize,
+    ) {
+        let mut fixture = Fixture {
+            clock: Instant::now(),
+            head: A,
+            steps: steps.into(),
+            diffs: Vec::new(),
+        };
+        let mut reports = Vec::new();
+        let baseline = Baseline::Checkout(Revisions::new(Some(A.into())));
+        drive(baseline, &mut fixture, |change| reports.push(change));
+        assert!(fixture.steps.is_empty());
+        assert_eq!(reports.len(), expected_starts);
+        let expected = [(A, B), (B, A)]
+            .into_iter()
+            .take(expected_starts)
+            .map(|(a, b)| (String::from(a), String::from(b)))
+            .collect::<Vec<_>>();
+        assert_eq!(fixture.diffs, expected);
+        assert_eq!(
+            starts_for_changes(reports).await,
+            vec![vec!["src/a.ts", "src/b.ts"]; expected_starts]
+        );
+    }
+
+    #[tokio::test]
+    async fn missed_notification_and_late_native_delivery_start_once() {
+        simulate(
+            vec![(B, None), (B, None), (B, Some(vec!["src/b.ts"])), (B, None)],
+            1,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn partial_delivery_then_poll_and_remaining_group_start_once() {
+        simulate(
+            vec![
+                (B, Some(vec!["src/a.ts"])),
+                (B, None),
+                (B, Some(vec!["src/b.ts"])),
+                (B, None),
+            ],
+            1,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn complete_native_delivery_then_poll_starts_once() {
+        simulate(
+            vec![
+                (B, Some(vec!["src/a.ts", "src/b.ts"])),
+                (B, None),
+                (B, None),
+            ],
+            1,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn native_restart_then_missed_rollback_starts_again() {
+        simulate(
+            vec![(B, Some(vec!["src/a.ts"])), (A, None), (A, None), (A, None)],
+            2,
+        )
+        .await;
+    }
+
+    #[test]
+    fn repeated_errors_and_recoveries_emit_one_transition_each() {
+        let mut state = Health::default();
+        assert_eq!(state.transition(false), Some(false));
+        assert_eq!(state.transition(false), None);
+        assert_eq!(state.transition(true), Some(true));
+        assert_eq!(state.transition(true), None);
+    }
+}
