@@ -972,16 +972,13 @@ describe("webhook storage and held requests", () => {
   }
 
   const COMMENT_EVENT = "issue_comment";
-  const issue = { number: 7, state: "open" };
+  const issue = { id: 123, number: 7, state: "open" };
+  const comment = { id: 456, body: "hello", author_association: "OWNER" };
+  const repository = { owner: { login: "edobry" }, name: "minsky" };
   const pr = { ...issue, pull_request: { url: "https://example.org/pulls/7" } };
 
-  function commentBody(target: unknown, body = "hello", action = "created") {
-    return JSON.stringify({
-      action,
-      issue: target,
-      comment: { body, author_association: "OWNER" },
-      repository: { owner: { login: "edobry" }, name: "minsky" },
-    });
+  function commentBody(target: unknown, body = comment.body, action = "created") {
+    return JSON.stringify({ action, issue: target, comment: { ...comment, body }, repository });
   }
 
   for (const action of ["created", "edited", "deleted"]) {
@@ -1017,15 +1014,28 @@ describe("webhook storage and held requests", () => {
     }
   });
 
-  for (const [name, target] of [
-    ["a PR", pr],
-    ["a missing issue number", {}],
-    ["an ambiguous marker", { ...issue, pull_request: null }],
+  for (const [name, overrides] of [
+    ["a PR", { issue: pr }],
+    ["a missing issue number", { issue: { id: issue.id } }],
+    ["a fractional issue number", { issue: { ...issue, number: 1.5 } }],
+    ["an invalid issue id", { issue: { ...issue, id: 0 } }],
+    ["an ambiguous marker", { issue: { ...issue, pull_request: null } }],
+    ["an empty repository", { repository: {} }],
+    ["a missing owner", { repository: { name: repository.name } }],
+    ["a blank login", { repository: { ...repository, owner: { login: " " } } }],
+    ["a non-string login", { repository: { ...repository, owner: { login: 1 } } }],
+    ["a blank name", { repository: { ...repository, name: " " } }],
+    ["a missing comment id", { comment: { body: comment.body } }],
+    ["a string comment id", { comment: { ...comment, id: "456" } }],
+    ["a missing body", { comment: { id: comment.id } }],
+    ["a blank body", { comment: { ...comment, body: " " } }],
   ] as const) {
     test(`keeps the comment receipt for ${name}`, async () => {
       const app = requestApp(() => false);
       try {
-        const res = await sendWebhook(app.base, commentBody(target), COMMENT_EVENT);
+        const payload = { action: "created", issue, comment, repository, ...overrides };
+        const body = JSON.stringify(payload);
+        const res = await sendWebhook(app.base, body, COMMENT_EVENT);
         expect(res.status).toBe(200);
         expect(app.stored).toEqual(["delivery-001"]);
         expect(app.skipped).toEqual([]);

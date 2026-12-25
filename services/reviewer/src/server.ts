@@ -136,20 +136,31 @@ interface PullRequestClosedPayload {
   repository: { owner: { login: string }; name: string };
 }
 
+function isWebhookObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isGitHubId(value: unknown): boolean {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
 /** Keep ambiguous deliveries for investigation, including an explicit null PR marker. */
 function isOrdinaryIssueComment(payload: Record<string, unknown>): boolean {
   const { issue, comment, repository, action } = payload;
   if (action !== "created" && action !== "edited" && action !== "deleted") return false;
-  if (!repository || typeof repository !== "object" || Array.isArray(repository)) return false;
-  if (!comment || typeof comment !== "object" || !("body" in comment)) return false;
-  if (!issue || typeof issue !== "object" || !("number" in issue)) return false;
+  if (!isWebhookObject(issue) || "pull_request" in issue || !isWebhookObject(comment)) return false;
+  if (!isWebhookObject(repository) || !isWebhookObject(repository.owner)) return false;
 
   return (
+    typeof repository.owner.login === "string" &&
+    repository.owner.login.trim().length > 0 &&
+    typeof repository.name === "string" &&
+    repository.name.trim().length > 0 &&
+    isGitHubId(issue.id) &&
+    isGitHubId(issue.number) &&
+    isGitHubId(comment.id) &&
     typeof comment.body === "string" &&
-    typeof issue.number === "number" &&
-    Number.isSafeInteger(issue.number) &&
-    issue.number > 0 &&
-    !("pull_request" in issue)
+    comment.body.trim().length > 0
   );
 }
 
