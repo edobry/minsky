@@ -140,10 +140,14 @@ Commit `.gitignore`, `.minsky/config.yaml` and the project sources under `.minsk
 `.minsky/skills/`, `.minsky/agents/` and `.minsky/hooks/` where present. Keep
 `.minsky/config.local.yaml` local. Edit the sources and leave generated files out of commits.
 
-`minsky init` adds the harness's targets to any existing list and compiles the declared targets.
-On another checkout, `minsky setup` compiles that list, checks the result and reports the file
-count and target names. Without a declared list, setup skips generation and leaves the generated
-block in `.gitignore` alone. Use `minsky init --overwrite` to declare the list.
+On a new project, `minsky init` declares the harness's targets and generates the files.
+Plain init stops early on an initialized project. To reinitialize, use `minsky init --overwrite`.
+It adds the harness's targets to the existing list and can overwrite scaffolded files.
+
+On another checkout, `minsky setup` compiles the declared targets. Unlike init, setup then
+checks for missing or stale outputs as `minsky compile --check` does. On success it reports
+the file count and target names. Without a declared list, setup skips generation and leaves
+the generated block in `.gitignore` alone. Declare `compile.targets` before running setup again.
 
 Both commands maintain the block marked `minsky: files generated from .minsky/` in the root
 `.gitignore`. Keep your own patterns outside it. Minsky lists individual files it wrote or
@@ -157,14 +161,15 @@ committed it earlier. When Minsky finds tracked outputs, it prints an optional
 local copies, review the paths, run the command and commit the change.
 If Git cannot check tracking, Minsky says so.
 
-Run `minsky compile` after pulling or editing sources. It regenerates files without updating
-the block. Run `minsky setup` again after adding a rule or skill to include its new path.
+For edits that leave output paths unchanged, run `minsky compile`. It regenerates files
+without updating the block. If a pull or local change adds, moves or removes outputs,
+run `minsky setup` to refresh the block and review the diff before committing.
 
 If setup cannot read the list, it reports a failure and skips the block update. A failed
 compile, skipped source or stale result can leave files missing or out of date. With known
 targets, even an incomplete run can update the block, retaining previously listed files still
-present in those targets. Fix the reported cause and run `minsky compile`. If the block markers
-are damaged or the write fails, repair `.gitignore` and rerun setup before committing.
+present in those targets. Fix the reported cause, including damaged block markers or write
+errors, then rerun `minsky setup` to regenerate, verify and refresh the block before committing.
 
 In Minsky's own source checkout, init skips this block and setup skips both this generation
 step and the block. Run `bun run src/cli.ts compile` there.
