@@ -389,7 +389,12 @@ export interface PackageExportsInfo {
  * (`"<dir>/*"`, e.g. `"packages/*"`) plus a literal (non-glob) directory --
  * that is the full vocabulary `package.json`'s `workspaces` array uses here.
  */
-function expandWorkspaceGlob(fs: FsLike, repoRoot: string, pattern: string): string[] {
+function expandWorkspaceGlob(
+  fs: FsLike,
+  repoRoot: string,
+  pattern: string,
+  strict: boolean
+): string[] {
   if (!pattern.endsWith("/*")) {
     return [pattern];
   }
@@ -397,7 +402,8 @@ function expandWorkspaceGlob(fs: FsLike, repoRoot: string, pattern: string): str
   let entries: string[];
   try {
     entries = fs.readdirSync(join(repoRoot, baseDir));
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return [];
   }
   const dirs: string[] = [];
@@ -405,7 +411,8 @@ function expandWorkspaceGlob(fs: FsLike, repoRoot: string, pattern: string): str
     const rel = `${baseDir}/${entry}`;
     try {
       if (fs.statSync(join(repoRoot, rel)).isDirectory()) dirs.push(rel);
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       // Race/ENOENT between readdir and stat -- skip, not fatal.
     }
   }
@@ -417,19 +424,24 @@ function expandWorkspaceGlob(fs: FsLike, repoRoot: string, pattern: string): str
  * `package.json`'s `workspaces` array (dynamic -- a new `@minsky/*` package
  * is picked up automatically, no hardcoded directory list to keep in sync).
  */
-export function discoverWorkspacePackageDirs(repoRoot: string, fs: FsLike = realFs): string[] {
+export function discoverWorkspacePackageDirs(
+  repoRoot: string,
+  fs: FsLike = realFs,
+  strict = false
+): string[] {
   const rootPkgPath = join(repoRoot, "package.json");
-  if (!fs.existsSync(rootPkgPath)) return [];
+  if (!strict && !fs.existsSync(rootPkgPath)) return [];
   let workspaces: string[];
   try {
     const rootPkg = JSON.parse(readTextFile(fs, rootPkgPath)) as { workspaces?: string[] };
     workspaces = rootPkg.workspaces ?? [];
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return [];
   }
   const dirs: string[] = [];
   for (const pattern of workspaces) {
-    dirs.push(...expandWorkspaceGlob(fs, repoRoot, pattern));
+    dirs.push(...expandWorkspaceGlob(fs, repoRoot, pattern, strict));
   }
   return dirs;
 }
@@ -444,12 +456,19 @@ export function discoverWorkspacePackageDirs(repoRoot: string, fs: FsLike = real
  */
 export function loadPackageExportsMaps(
   repoRoot: string,
-  fs: FsLike = realFs
+  fs: FsLike = realFs,
+  strict = false
 ): Map<string, PackageExportsInfo> {
   const map = new Map<string, PackageExportsInfo>();
-  for (const dir of discoverWorkspacePackageDirs(repoRoot, fs)) {
+  for (const dir of discoverWorkspacePackageDirs(repoRoot, fs, strict)) {
     const pkgJsonPath = join(repoRoot, dir, "package.json");
-    if (!fs.existsSync(pkgJsonPath)) continue;
+    if (strict && (dir === "services/minsky-ops" || dir === "services/minsky-mcp")) {
+      // These two tracked deployment descriptors match services/* without being
+      // packages. Local files are immaterial. If either gains a manifest, read it.
+      const entries = fs.readdirSync(join(repoRoot, dir));
+      if (entries.includes("deploy.config.ts") && !entries.includes("package.json")) continue;
+    }
+    if (!strict && !fs.existsSync(pkgJsonPath)) continue;
     try {
       const pkg = JSON.parse(readTextFile(fs, pkgJsonPath)) as {
         name?: string;
@@ -458,7 +477,8 @@ export function loadPackageExportsMaps(
       if (pkg.name && pkg.exports) {
         map.set(pkg.name, { name: pkg.name, root: dir, exports: pkg.exports });
       }
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       // Malformed package.json -- skip; this only reduces recall for that
       // package's bare specifiers, it does not affect correctness elsewhere.
     }
@@ -545,7 +565,7 @@ export function resolveSpecifier(
 }
 
 /**
- * Collect every `.ts`/`.tsx` file under the GRAPH scope, excluding
+ * Collect source files (by default `.ts`/`.tsx`) under the GRAPH scope, excluding
  * EXCLUDE_DIR_PREFIXES (mirrors run-tests-main.ts's walk, but for ALL source files,
  * not just *.test.ts).
  *
@@ -554,19 +574,22 @@ export function resolveSpecifier(
  * is the case where the answers differ. `roots` is injectable for the same reason
  * `discoverTestFiles(roots = ROOTS)` is — so a caller (or a measurement harness) can
  * compare scopes without a second process, where cold-vs-warm cache would confound
- * the comparison.
+ * the comparison. The push gate supplies the dependency reader's pattern and
+ * requests strict traversal so an unreadable subtree triggers a full run.
  */
 export function collectAllProjectFiles(
   repoRoot: string,
   fs: FsLike = realFs,
-  roots: readonly string[] = GRAPH_ROOTS
+  roots: readonly string[] = GRAPH_ROOTS,
+  { sourcePattern = TS_EXT_RE, strict = false }: { sourcePattern?: RegExp; strict?: boolean } = {}
 ): string[] {
   const out: string[] = [];
   const walk = (dir: string): void => {
     let entries: string[];
     try {
       entries = fs.readdirSync(join(repoRoot, dir));
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       return;
     }
     for (const entry of entries) {
@@ -576,17 +599,19 @@ export function collectAllProjectFiles(
       let info: { isFile(): boolean; isDirectory(): boolean };
       try {
         info = fs.statSync(full);
-      } catch {
+      } catch (error) {
+        if (strict) throw error;
         continue;
       }
       if (info.isDirectory()) {
         walk(relPath);
-      } else if (TS_EXT_RE.test(entry)) {
+      } else if (sourcePattern.test(entry)) {
         out.push(relPath);
       }
     }
   };
   for (const root of roots) {
+    if (strict && !fs.existsSync(join(repoRoot, root))) continue;
     walk(toPosix(root.replace(/^\.\//, "")));
   }
   return out;

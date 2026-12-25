@@ -2,6 +2,8 @@ import { describe, test, expect } from "bun:test";
 import { join } from "node:path";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { createIsolatedServices } from "../../src/utils/test-utils/isolated-services";
+import { createMockFilesystem } from "../../src/utils/test-utils/filesystem/mock-filesystem";
+import type { FsLike } from "../../scripts/find-related-tests";
 import {
   evaluateReportedRun,
   runWithBunReport,
@@ -10,6 +12,7 @@ import {
   resolveChangedBase,
   changedFilesSince,
   folderTestsFor,
+  selectGateTests,
   planRun,
   runGate,
   type RunPlan,
@@ -118,6 +121,135 @@ describe("planRun — every uncertainty resolves to the full suite (PR #2729 R1)
   test("MINSKY_PREPUSH_FULL_SUITE wins over a resolvable base", () => {
     const plan = planRun({ forceFull: true, base: "abc123def", changedFiles: ["docs/x.md"] });
     expect(plan.base).toBeNull();
+  });
+});
+
+describe("additional tests across workspace imports", () => {
+  const root = "/repo";
+  const changed = "packages/domain/src/value.ts";
+  const manifest = "packages/domain/package.json";
+  const direct = "src/direct.test.ts";
+  const indirect = "src/indirect.test.ts";
+  const other = "src/other.test.ts";
+  const sources: Record<string, string> = {
+    "package.json": '{"workspaces":["packages/*"]}',
+    [manifest]: '{"name":"@minsky/domain","exports":{"./*":"./src/*.ts"}}',
+    [changed]: "export const value = 1;",
+    "packages/domain/src/facade.ts": 'export { value } from "./value";',
+    "src/reader.ts":
+      'import { value } from "@minsky/domain/facade"; export const read = () => value;',
+    [direct]: 'import { value } from "@minsky/domain/value"; value;',
+    [indirect]: 'import { read } from "./reader"; read();',
+    [other]: "export const unaffected = true;",
+  };
+  function filesystem(inputs = sources, deleted?: string) {
+    const files = Object.entries(inputs).filter(([name]) => name !== deleted);
+    return createMockFilesystem(
+      Object.fromEntries(files.map(([name, text]) => [join(root, name), text]))
+    ) as unknown as FsLike;
+  }
+  function select(path: string, removed = false) {
+    const fs = filesystem(sources, removed ? path : undefined);
+    return folderTestsFor([path], [direct, indirect, other], (file) => sources[file] ?? "", {
+      root,
+      fs,
+    });
+  }
+
+  test.each(["js", "mjs"])("follows a .%s package facade to TypeScript", (extension) => {
+    const fs = filesystem(
+      {
+        ...sources,
+        [manifest]: JSON.stringify({
+          name: "@minsky/domain",
+          exports: { "./facade": `./src/facade.${extension}` },
+        }),
+        [`packages/domain/src/facade.${extension}`]: 'export { value } from "./value.ts";',
+      },
+      "packages/domain/src/facade.ts"
+    );
+    expect(
+      folderTestsFor([changed], [indirect], () => sources[indirect] ?? "", { root, fs })
+    ).toEqual([indirect]);
+  });
+
+  test.each(["/reader.ts", "/domain/package.json", "/repo/package.json"])(
+    "runs the full main list if the graph cannot read %s",
+    (missing) => {
+      const memory = filesystem();
+      const broken: FsLike = {
+        ...memory,
+        readFileSync(path) {
+          if (path.endsWith(missing)) throw new Error("source disappeared");
+          return memory.readFileSync(path);
+        },
+      };
+      const result = selectGateTests(
+        { base: "HEAD", reason: "scoped" },
+        [changed],
+        [direct, indirect, other],
+        { root, fs: broken }
+      );
+      expect(result.plan.base).toBeNull();
+      expect(result.folderTests).toEqual([]);
+    }
+  );
+
+  test("includes direct and transitive consumers and leaves unrelated tests out", () => {
+    expect(select(changed)).toEqual([direct, indirect]);
+  });
+
+  test("a missing package manifest forces the full suite even if the existence probe is false", () => {
+    const fs = filesystem(sources, manifest);
+    const { plan } = selectGateTests(
+      { base: "HEAD", reason: "scoped" },
+      [changed],
+      [direct, indirect, other],
+      { root, fs }
+    );
+    expect(plan.base).toBeNull();
+  });
+
+  test.each(["services/minsky-ops", "services/minsky-mcp"])(
+    "local files in %s do not force a full run",
+    (dir) => {
+      const fs = filesystem({
+        ...sources,
+        "package.json": '{"workspaces":["packages/*","services/*"]}',
+        [`${dir}/deploy.config.ts`]: "export default {};",
+        [`${dir}/.DS_Store`]: "",
+      });
+      const { plan, folderTests } = selectGateTests(
+        { base: "HEAD", reason: "scoped" },
+        [changed],
+        [direct, indirect, other],
+        { root, fs }
+      );
+      expect(plan.base).toBe("HEAD");
+      expect(folderTests).toEqual([direct, indirect]);
+    }
+  );
+
+  test("a real manifest in a deployment directory must still be readable", () => {
+    const fs = filesystem({
+      ...sources,
+      "package.json": '{"workspaces":["packages/*","services/*"]}',
+      "services/minsky-ops/deploy.config.ts": "export default {};",
+      "services/minsky-ops/package.json": "{",
+    });
+    const { plan } = selectGateTests({ base: "HEAD", reason: "scoped" }, [changed], [direct], {
+      root,
+      fs,
+    });
+    expect(plan.base).toBeNull();
+  });
+
+  test("retains consumers of a removed source behind a relative re-export", () => {
+    expect(select(changed, true)).toEqual([direct, indirect]);
+  });
+
+  test("does not add consumers for a different workspace source", () => {
+    expect(select("packages/domain/src/elsewhere.ts")).toEqual([]);
   });
 });
 

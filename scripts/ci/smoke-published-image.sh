@@ -41,7 +41,8 @@ case "$service" in
     ;;
   ops)
     port=48767
-    for job in ADOPTION_SWEEPER PACKAGE_LIFECYCLE REMAINDER_EXPIRY TABLE_WRITES TOIL_MINER; do
+    for job in ADOPTION_SWEEPER PACKAGE_LIFECYCLE REMAINDER_EXPIRY TABLE_WRITES TOIL_MINER \
+      TRANSCRIPT_CHECK; do
       settings+=(--env "${job}_ENABLED=false")
     done
     command=(bun run dist/minsky.js ops start --local-daemon --port "$port"
@@ -60,8 +61,19 @@ for _ in $(seq 60); do
   if health=$(docker exec "$name" bun -e \
     "console.log(await (await fetch('http://127.0.0.1:$port/health')).text())" 2> /dev/null); then
     echo "$health"
-    jq --exit-status --arg service "minsky-$service" --arg commit "$commit" \
-      '.service == $service and .commit == $commit' <<< "$health"
+    jq --slurp --exit-status --arg service "minsky-$service" --arg commit "$commit" '
+      def untouched:
+        (.name | type == "string" and length > 0) and
+        .enabled == false and .mode == "off" and
+        .scheduled == false and .isRunning == false and .errorCount == 0 and
+        has("lastStartedAt") and .lastStartedAt == null and
+        has("lastRunAt") and .lastRunAt == null and
+        has("lastErrorAt") and .lastErrorAt == null;
+      length == 1 and (.[0] |
+        .service == $service and .commit == $commit and
+        ($service != "minsky-ops" or
+          (.loops | type == "array" and length > 0 and all(.[]; untouched))))
+    ' <<< "$health"
     exit 0
   fi
   [[ "$(docker inspect --format '{{.State.Running}}' "$name")" == true ]] || break
