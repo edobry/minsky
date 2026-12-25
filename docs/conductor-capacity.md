@@ -584,10 +584,14 @@ possible check is not a scheduled update.
   can retain its dated last reading. Loss of access clears it.
   Run `bun --no-env-file scripts/check-conductor-codex.ts` locally to check
   the binding and display parser without printing balances or identifiers.
-- **Version evidence.** The route needs the installed Claude Code version on
-  every read. It runs `claude --version` once and reuses the result while the
-  executable's resolved path and file stamp are unchanged. If either cannot be
-  read, the version is treated as unknown instead of reusing a remembered one.
+- **Version evidence.** Simultaneous owner reads share one `claude --version`
+  check for the same executable. Each read checks the signed-in account independently.
+  Cockpit reuses a successful result while the resolved path and file stamp match.
+  If the two-second deadline expires, the executable changes during a check, or
+  its identity cannot be read, Cockpit cannot confirm current Claude limits.
+  Keep any earlier reading dated and out of current recommendations. A later
+  read can retry. A private diagnostic distinguishes a version failure from a
+  failure to collect usage. Neither means the account ran out of quota.
 
 ### The plan view
 
