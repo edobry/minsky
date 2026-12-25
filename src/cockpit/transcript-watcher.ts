@@ -70,6 +70,97 @@ import { createEpochKeyedCache } from "./shared-persistence";
 const JSONL_EXT = ".jsonl";
 const DEFAULT_DEBOUNCE_MS = 400;
 
+// mt#6075: first minute after boot. A 24-chat startup took 3.062 s of the
+// 5 s capture budget, leaving 1.938 s for detection, including the stat pass.
+const STARTUP_WINDOW_MS = 60_000;
+const STARTUP_CHECK_MS = 1_500;
+
+/** Find the last complete record before the startup snapshot, even for a large partial line. */
+export async function completeSeedOffset(
+  size: number,
+  read: (start: number, length: number) => Promise<Uint8Array>
+): Promise<number> {
+  const blockBytes = 8_192;
+  for (let end = size; end > 0; ) {
+    const start = Math.max(0, end - blockBytes);
+    const bytes = await read(start, end - start);
+    const newline = bytes.lastIndexOf(10);
+    if (newline >= 0) return start + newline + 1;
+    end = start;
+  }
+  return 0;
+}
+
+async function seedBoundary(path: string, size: number): Promise<number> {
+  const file = await fsp.open(path, "r");
+  try {
+    // Leave a truncation for the tailer's reset path.
+    if ((await file.stat()).size < size) return size;
+    return await completeSeedOffset(size, async (start, length) => {
+      const bytes = new Uint8Array(length);
+      const { bytesRead } = await file.read(bytes, 0, length, start);
+      return bytes.subarray(0, bytesRead);
+    });
+  } finally {
+    await file.close();
+  }
+}
+
+/** A missing watch callback must not strand a first append until the next sweep. */
+export function checkStartupAppends(
+  seeded: Map<string, number>,
+  deps: {
+    now: () => number;
+    startTimer: StartTimer;
+    size: (path: string) => Promise<number | undefined>;
+    offset: (path: string) => number;
+    process: (path: string) => Promise<void>;
+  }
+): () => void {
+  const end = deps.now() + STARTUP_WINDOW_MS;
+  const observed = new Map<string, number>();
+  let stopped = false;
+  let cancel: (() => void) | undefined;
+  const finish = () => {
+    stopped = true;
+    cancel?.();
+    seeded.clear();
+    observed.clear();
+  };
+  const check = async () => {
+    const started = deps.now();
+    if (stopped || started > end + STARTUP_CHECK_MS) return finish();
+    for (const [path, initial] of seeded) {
+      if (stopped) return;
+      if (deps.offset(path) > initial) {
+        seeded.delete(path);
+        continue;
+      }
+      const size = await deps.size(path);
+      if (stopped) return;
+      if (
+        size === undefined ||
+        size <= (observed.get(path) ?? initial) ||
+        deps.offset(path) > initial
+      )
+        continue;
+      // Keep looking if only a partial line arrived. processFile already
+      // serializes with callbacks and limits how many whole chats it reads.
+      observed.set(path, size);
+      void deps
+        .process(path)
+        .catch((err) =>
+          log.warn("Startup transcript check failed", { error: getLoggableErrorSummary(err) })
+        );
+    }
+    if (stopped || !seeded.size || started >= end) return finish();
+    const elapsed = deps.now() - started;
+    cancel = deps.startTimer(check, Math.max(DEFAULT_DEBOUNCE_MS, STARTUP_CHECK_MS - elapsed));
+  };
+  if (seeded.size) cancel = deps.startTimer(check, STARTUP_CHECK_MS);
+  return finish;
+}
+
 /**
  * How many chats are gone through as a whole at once (mt#5909). That happens for the first
  * new line of a chat after a start. It costs time and memory by the size of the chat, and the
@@ -291,6 +382,9 @@ export class TranscriptWatcher {
   private readonly projectsDir: string;
   private readonly tracker: TranscriptWatcherTracker;
   private readonly tailer = new JsonlTailer();
+  private cancelStartupCheck?: () => void;
+  private readonly changedDuringSeed = new Set<string>();
+  private readonly uncheckedSeeds = new Set<string>();
   private readonly getDb: DbGetter;
   private readonly ingestFileImpl: (jsonlPath: string, onlyNewLines: boolean) => Promise<number>;
   private readonly inFlight = new Set<string>();
@@ -371,7 +465,9 @@ export class TranscriptWatcher {
    * surfaces only NEW appends (pre-existing history is owned by the boot sweep,
    * mt#2051). Returns the number of files seeded.
    */
-  async seedExisting(): Promise<number> {
+  async seedExisting(checkFirstAppends = false): Promise<number> {
+    const started = this.now();
+    const seeded = new Map<string, number>();
     // Portable recursive walk (readdir withFileTypes) rather than
     // `readdir({ recursive: true })` — the latter is newer/less portable
     // (reviewer R1). Fail-open: an absent/unreadable dir yields no files.
@@ -381,7 +477,24 @@ export class TranscriptWatcher {
         const stat = await fsp.stat(abs);
         if (!stat.isFile()) continue;
         // Skip history: tail only appends that land after the watcher attaches.
-        this.tailer.setOffset(abs, stat.size);
+        if (this.stopped) return count;
+        if (!this.inFlight.has(abs) && this.tailer.getOffset(abs) === 0) {
+          this.tailer.setOffset(abs, stat.size);
+          this.uncheckedSeeds.add(abs);
+          if (checkFirstAppends) {
+            seeded.set(abs, stat.size);
+            // The sweep may already have visited this file. The EOF we
+            // just seeded can include a write made during discovery.
+            if (stat.mtimeMs >= started) {
+              this.changedDuringSeed.add(abs);
+              void this.processFile(abs).catch((err) =>
+                log.warn("Transcript changed while seeding", {
+                  error: getLoggableErrorSummary(err),
+                })
+              );
+            }
+          }
+        }
       } catch {
         continue;
       }
@@ -394,6 +507,27 @@ export class TranscriptWatcher {
       count++;
     }
     this.tracker.setFilesWatched(this.tracker.trackedSessionCount);
+    if (checkFirstAppends && !this.stopped) {
+      this.cancelStartupCheck?.();
+      this.cancelStartupCheck = checkStartupAppends(seeded, {
+        startTimer: this.startTimer,
+        now: this.now,
+        offset: (path) => this.tailer.getOffset(path),
+        size: async (path) => {
+          try {
+            return (await fsp.stat(path)).size;
+          } catch (err) {
+            if ((err as { code?: string }).code !== "ENOENT") {
+              log.warn("Could not check startup transcript size", {
+                error: getLoggableErrorSummary(err),
+              });
+            }
+            return undefined;
+          }
+        },
+        process: (path) => this.processFile(path),
+      });
+    }
     return count;
   }
 
@@ -434,6 +568,8 @@ export class TranscriptWatcher {
   private async processOnce(jsonlPath: string, sessionId: string): Promise<void> {
     if (!(await fileExists(jsonlPath))) {
       this.tracker.removeSession(sessionId);
+      this.uncheckedSeeds.delete(jsonlPath);
+      this.changedDuringSeed.delete(jsonlPath);
       this.tailer.forget(jsonlPath);
       this.tracker.setFilesWatched(this.tracker.trackedSessionCount);
       return;
@@ -470,8 +606,18 @@ export class TranscriptWatcher {
 
       // Everything written until here is covered by the read below.
       this.changedAgain.delete(jsonlPath);
+      // EOF may split a JSON line. Resolve the actual boundary only for
+      // files we process, avoiding a read of every historical chat at boot.
+      if (this.uncheckedSeeds.has(jsonlPath)) {
+        const boundary = await seedBoundary(jsonlPath, this.tailer.getOffset(jsonlPath));
+        this.tailer.setOffset(jsonlPath, boundary);
+        this.uncheckedSeeds.delete(jsonlPath);
+      }
       const offsetBefore = this.tailer.getOffset(jsonlPath);
-      if (!(await this.hasNewContent(jsonlPath))) return;
+      // A retry for a write already included in the seeded offset still has
+      // no unread bytes. Keep the signal until the ingest has settled.
+      const changedDuringSeed = this.changedDuringSeed.has(jsonlPath);
+      if (!(await this.hasNewContent(jsonlPath)) && !changedDuringSeed) return;
 
       // Keyed by PATH, matching `inFlight` above — not by session id (PR #3282
       // R1). `sessionIdFromPath` is the jsonl BASENAME, so two files under
@@ -489,6 +635,7 @@ export class TranscriptWatcher {
           return;
         }
         this.consecutiveAbandons = 0;
+        this.changedDuringSeed.delete(jsonlPath);
         this.cancelRetry(jsonlPath);
         if (outcome.value > 0) this.tracker.recordSessionIngest(sessionId, outcome.value);
       } catch (err) {
@@ -578,6 +725,9 @@ export class TranscriptWatcher {
   /** Cancels every retry and append that is still due, and lets no new one begin. */
   stop(): void {
     this.stopped = true;
+    this.cancelStartupCheck?.();
+    this.cancelStartupCheck = undefined;
+    this.changedDuringSeed.clear();
     this.appends.stop();
     for (const jsonlPath of [...this.retries.keys()]) this.cancelRetry(jsonlPath);
   }
@@ -766,7 +916,7 @@ export function startTranscriptWatcher(deps: TranscriptWatcherDeps = {}): () => 
 
   // Seed existing files in the background; the watch attaches regardless.
   void core
-    .seedExisting()
+    .seedExisting(true)
     .catch((err) =>
       log.warn("cockpit transcript-watcher: seed failed", { message: messageOf(err) })
     );
