@@ -57,7 +57,7 @@ interface ToolUseBlock {
   [key: string]: unknown;
 }
 
-interface TurnRow {
+export interface TurnRow {
   turnIndex: number;
   toolCalls: unknown;
   startedAt: Date | null;
@@ -121,7 +121,7 @@ const PROJECTION_DATA_COLUMNS = {
 };
 
 /** One row of agent_tool_call_projection, without the session id that a run is about. */
-interface ProjectionRow {
+export interface ProjectionRow {
   turnIndex: number;
   ordinal: number;
   toolName: string;
@@ -490,7 +490,7 @@ export class ToolCallProjectionPipeline {
  * One row per tool_use block of a turn, in array order (`ordinal`). The turn's
  * `tool_calls` holds only tool_use blocks (`turn-extractor.ts`, `extractToolCalls`).
  */
-function deriveProjectionRows({
+export function deriveProjectionRows({
   turnIndex,
   toolCalls,
   startedAt,
@@ -516,7 +516,7 @@ function rowKey(row: ProjectionRow): string {
 }
 
 /** Compares every column that an upsert writes. */
-function sameRow(derived: ProjectionRow, stored: ProjectionRow | undefined): boolean {
+export function sameRow(derived: ProjectionRow, stored: ProjectionRow | undefined): boolean {
   return (
     stored !== undefined &&
     derived.toolName === stored.toolName &&
