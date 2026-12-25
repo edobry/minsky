@@ -164,9 +164,13 @@ export interface TaskBackend {
   // ---- Optional Methods ----
   // getTasks: batch-fetch multiple tasks by ID; backends that support it avoid N+1 queries
   getTasks?(ids: string[]): Promise<Task[]>;
+  // getTaskSpecTexts: the texts of several tasks in one read; an id without a text is absent
+  getTaskSpecTexts?(ids: string[]): Promise<Record<string, string>>;
   // getTaskMetadata/setTaskMetadata: rich metadata access; only database-backed backends implement it
   getTaskMetadata?(id: string): Promise<TaskMetadata | null>;
   setTaskMetadata?(id: string, metadata: TaskMetadata): Promise<void>;
+  // replaceTaskSpec: write a new text only if the stored one still is `expected`
+  replaceTaskSpec?(id: string, expected: string, next: string): Promise<{ replaced: boolean }>;
   // updateTags: replace all tags on a task; only tag-capable backends implement it
   updateTags?(id: string, tags: string[]): Promise<void>;
   // setTaskKind: set the workflow kind on a task; only database-backed backends implement it

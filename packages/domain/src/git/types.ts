@@ -41,9 +41,13 @@ export interface GitServiceInterface {
   }): Promise<BranchResult>;
 
   /**
-   * Execute a git command in a repository
+   * Execute a git command in a repository. The command must start with `git`.
    */
-  execInRepository(workdir: string, command: string): Promise<string>;
+  execInRepository(
+    workdir: string,
+    command: string,
+    options?: { timeoutMs?: number }
+  ): Promise<string>;
 
   /**
    * Get the working directory for a session
@@ -143,6 +147,8 @@ export interface GitServiceInterface {
     options?: {
       skipIfAlreadyMerged?: boolean;
       autoResolveConflicts?: boolean;
+      /** Variables added to the environment of the merge, and so of the git hooks it runs. */
+      env?: Record<string, string>;
     }
   ): Promise<SmartUpdateResult>;
 

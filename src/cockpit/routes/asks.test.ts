@@ -58,7 +58,7 @@ async function seedSuspendedOperatorAsk(repo: FakeAskRepository): Promise<Ask> {
 async function makeHarness(repo: FakeAskRepository): Promise<{ url: string }> {
   const app = express();
   app.use(express.json());
-  mountAskRoutes(app, { askRepoOverride: repo });
+  mountAskRoutes(app, { askRepoOverride: repo, answeredVia: () => "cockpit-local" });
   const server = app.listen(0, "127.0.0.1");
   servers.push(server);
   await new Promise<void>((resolve) => server.once("listening", resolve));

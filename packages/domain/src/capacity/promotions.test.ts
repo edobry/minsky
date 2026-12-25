@@ -208,6 +208,30 @@ describe("21 December Ultra replay", () => {
     expect(view.grants[0]?.availability).toBe("shown");
   });
 
+  test("the last shown confirmation stays readable after a renewal, for its own version only", () => {
+    const steps = dec21().map((e) => ({ now: e.appliedAt, raw: e.change as unknown }));
+    const grantAfter = (extra: { now: number; raw: unknown }[]) =>
+      evaluatePromotions(foldPromotions(replay([...steps, ...extra])), {
+        now: RENEWAL + 60 * 60_000,
+        nextRenewalAt: RENEWAL + WEEK,
+      }).grants[0];
+    const now = RENEWAL + 60_000;
+
+    expect(grantAfter([])).toMatchObject({
+      availability: NEEDS_RECONFIRMATION,
+      usable: false,
+      confirmedShownAt: OBSERVED,
+    });
+    const recount = { ...grantInput, terms: { ...grantInput.terms, count: 2 } };
+    for (const raw of [
+      { action: "confirm", id: GRANT_ID, confirmedAt: now, availability: "not-shown" },
+      { action: "unconfirm", id: GRANT_ID },
+      { action: "record", record: recount },
+    ]) {
+      expect(grantAfter([{ now, raw }])?.confirmedShownAt).toBeNull();
+    }
+  });
+
   test("an unknown renewal never keeps a grant confirmed", () => {
     const view = evaluatePromotions(foldPromotions(dec21()), {
       now: OBSERVED + 180_000,
@@ -588,4 +612,135 @@ test("the account binding is the same derived token capacity assess reports", ()
     .digest("hex")
     .slice(0, 16);
   expect(accountBindingFor("anthropic", "acct-1")).toBe(expected);
+});
+
+const BINDING = "0123456789abcdef";
+
+describe("calibration isolation: imports, late bounds and updates", () => {
+  const HOUR = 3_600_000;
+  const START = at("2026-12-21T00:00:00-08:00");
+  const ENTERED = NOW;
+  const row = (observedAt: number, receivedAt: number | null = observedAt) => ({
+    provider: "anthropic",
+    limitId: "claude",
+    scope: "all",
+    durationMinutes: 10_080,
+    observedAt,
+    receivedAt,
+  });
+  const record = (overrides: Record<string, unknown> = {}) => ({
+    action: "record",
+    record: { ...proven("p"), observedAt: "2026-12-21T08:00:00-08:00", ...overrides },
+  });
+  const isolator = (events: PromotionEvent[], marks: readonly ReturnType<typeof row>[] = []) =>
+    promotionalIsolator(
+      new Map([[BINDING, foldPromotions(events)]]),
+      marks.map((m) => ({ ...m, binding: BINDING, recordId: "p" }))
+    );
+
+  test("a reading imported after the boost was entered is isolated: it has no receipt", () => {
+    const isolate = isolator(replay([{ now: ENTERED, raw: record() }]));
+    expect(isolate(row(ENTERED + HOUR, null))).toBe(true);
+    // A sampled reading of another account was received, and stays unmarked.
+    expect(isolate(row(ENTERED + HOUR))).toBe(false);
+    expect(isolate(row(BOOST_END, null))).toBe(false);
+  });
+
+  test("with only start.notAfter, isolation reaches back to it", () => {
+    const notAfter = "2026-12-20T00:00:00Z";
+    const events = replay([
+      { now: ENTERED, raw: record({ start: { exact: null, notBefore: null, notAfter } }) },
+    ]);
+    expect(isolator(events)(row(at(notAfter) + HOUR))).toBe(true);
+    expect(isolator(events)(row(at(notAfter) - HOUR))).toBe(false);
+  });
+
+  test("an update does not isolate what other accounts were sampled on since the entry", () => {
+    const events = replay([
+      { now: ENTERED, raw: record() },
+      { now: ENTERED + 2 * HOUR, raw: record({ plan: "max" }) },
+    ]);
+    expect(isolator(events)(row(ENTERED + HOUR))).toBe(false);
+    expect(isolator(events)(row(ENTERED - HOUR))).toBe(true);
+  });
+
+  test("an update isolates what it newly covers, up to the update", () => {
+    const shortEnd = ENTERED + HOUR;
+    const events = replay([
+      { now: ENTERED, raw: record({ endsAt: shortEnd }) },
+      { now: ENTERED + 3 * HOUR, raw: record() },
+    ]);
+    expect(isolator(events)(row(shortEnd + HOUR))).toBe(true);
+    expect(isolator(events)(row(ENTERED + 4 * HOUR))).toBe(false);
+  });
+
+  test("a later observation without a start does not release earlier readings", () => {
+    const unknown = { exact: null, notBefore: null, notAfter: null };
+    const events = replay([
+      { now: ENTERED, raw: record({ start: unknown }) },
+      {
+        now: ENTERED + 2 * HOUR,
+        raw: record({ start: unknown, observedAt: ENTERED + HOUR }),
+      },
+    ]);
+    const sampled = row(ENTERED + 60_000);
+    expect(isolator(events, [sampled])(sampled)).toBe(true);
+  });
+
+  test("a withdrawn spell stays unmarkable after the record is restored", () => {
+    const events = replay([
+      { now: ENTERED, raw: record() },
+      { now: ENTERED + HOUR, raw: { action: "withdraw", id: "p" } },
+      { now: ENTERED + 3 * HOUR, raw: record() },
+    ]);
+    expect(isolator(events)(row(ENTERED + 2 * HOUR))).toBe(true);
+    expect(isolator(events)(row(ENTERED + 60_000))).toBe(false);
+    expect(isolator(events)(row(ENTERED + 4 * HOUR))).toBe(false);
+  });
+
+  test("marks outside a replaced window are released", () => {
+    const marked = row(START + HOUR);
+    const corrected = {
+      start: { exact: START + 2 * HOUR, notBefore: null, notAfter: null },
+    };
+    const events = replay([
+      { now: ENTERED, raw: record() },
+      { now: ENTERED + HOUR, raw: record(corrected) },
+    ]);
+    expect(isolator(events, [marked])(marked)).toBe(false);
+    const inside = row(START + 3 * HOUR);
+    expect(isolator(events, [inside])(inside)).toBe(true);
+  });
+});
+
+describe("calibration isolation: sampled after a change", () => {
+  const HOUR = 3_600_000;
+  const record = { ...proven("p"), observedAt: "2026-12-21T08:00:00-08:00" };
+  const row = (observedAt: number, receivedAt: number) => ({
+    provider: "anthropic",
+    limitId: "claude",
+    scope: "all",
+    durationMinutes: 10_080,
+    observedAt,
+    receivedAt,
+  });
+
+  test.each([
+    [
+      "a withdrawal and restore",
+      [
+        { action: "withdraw", id: "p" },
+        { action: "record", record },
+      ],
+    ],
+    ["a correction", [{ action: "record", record: { ...record, plan: "max" } }]],
+  ])("a reading observed before %s and received after it is isolated", (_name, changes) => {
+    const events = replay([
+      { now: NOW, raw: { action: "record", record } },
+      ...changes.map((raw) => ({ now: NOW + HOUR, raw })),
+    ]);
+    const isolate = promotionalIsolator(new Map([[BINDING, foldPromotions(events)]]), []);
+    expect(isolate(row(NOW + HOUR - 1_000, NOW + HOUR + 1_000))).toBe(true);
+    expect(isolate(row(NOW + HOUR - 2_000, NOW + HOUR - 1_000))).toBe(false);
+  });
 });

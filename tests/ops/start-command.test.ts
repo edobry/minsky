@@ -9,6 +9,8 @@ const START_MS = 30_000;
 const EXIT_MS = 5_000;
 const STARTED = "ops_service.started";
 const ATTEMPTS = 5;
+/** The one job the local setting switches on. */
+const SWITCHED_ON = "remainder-expiry";
 let fixture: Awaited<ReturnType<typeof startPrivatePostgres>> | undefined;
 
 // Bounds the hooks; each check below passes its own timeout.
@@ -28,6 +30,7 @@ async function exercise(
 ) {
   if (!fixture) throw new Error("Private Postgres failed to start");
   const proc = Bun.spawn(
+    // eslint-disable-next-line custom/require-isolated-service-start -- the fixture builds the environment, with a throwaway Postgres
     [
       process.execPath,
       "--no-env-file",
@@ -137,13 +140,13 @@ describe("ops start command", () => {
   );
 
   test(
-    "a local setting starts one job in dry-run and leaves the others off",
+    "a local setting switches one job on in dry-run and leaves the others off",
     async () => {
       if (!fixture) throw new Error("Private Postgres failed to start");
       const home = fixture.env.HOME;
       const config = join(home, ".config", "minsky", "config.yaml");
       mkdirSync(join(home, ".config", "minsky"), { recursive: true });
-      // Two of the daemon's default-on jobs off, one default-off job in dry-run.
+      // The daemon's default-on jobs off, one default-off job in dry-run.
       writeFileSync(
         config,
         [
@@ -151,7 +154,9 @@ describe("ops start command", () => {
           "  jobs:",
           "    adoption-sweeper: off",
           "    package-lifecycle: off",
-          "    remainder-expiry: dry-run",
+          "    table-writes: off",
+          "    transcript-check: off",
+          `    ${SWITCHED_ON}: dry-run`,
           "    no-such-job: live",
           "",
         ].join("\n")
@@ -166,34 +171,50 @@ describe("ops start command", () => {
               })
             ).json()) as {
               localSettings: { file: string; problems: string[] };
-              loops: Array<{ name: string; mode: string; source: string; scheduled: boolean }>;
+              database?: { reachable: boolean; reason: string; waitingJobs: string[] };
+              loops: Array<{
+                name: string;
+                mode: string;
+                source: string;
+                scheduled: boolean;
+                waitsForDatabase?: boolean;
+              }>;
             };
 
             expect(body.loops.map((l) => [l.name, l.mode, l.source, l.scheduled])).toEqual([
               ["adoption-sweeper", "off", "local", false],
               ["toil-miner", "off", "default", false],
-              ["remainder-expiry", "dry-run", "local", true],
+              [SWITCHED_ON, "dry-run", "local", true],
               ["package-lifecycle", "off", "local", false],
+              ["table-writes", "off", "local", false],
+              ["transcript-check", "off", "local", false],
             ]);
             expect(body.localSettings.file).toBe(config);
             expect(body.localSettings.problems).toEqual([
               expect.stringContaining("ops.jobs.no-such-job names no Ops job"),
             ]);
 
-            // Only the one job ticks. The database is empty, so the tick ends
-            // at its first use of it.
             const started = () =>
               output()
                 .split("\n")
                 .filter((line) => line.includes('"event":"ops_loop.tick_starting"'));
-            const deadline = performance.now() + START_MS;
-            while (started().length === 0) {
-              if (performance.now() > deadline) throw new Error(`No tick: ${output()}`);
-              await Bun.sleep(100);
-            }
-            expect(started().map((line) => (JSON.parse(line) as { loop: string }).loop)).toEqual([
-              "remainder-expiry",
+            // Updating test expectation (mt#6042): a job is no longer started while Ops
+            // cannot use its database. This fixture's Postgres has no `vector` extension
+            // (neither `postgres:17` on a Mac nor the CI runner's own server), so the one
+            // job is named as waiting and nothing ticks. Before, the job was started and
+            // failed at its first use of the database.
+            expect(body.database).toEqual({
+              reachable: false,
+              reason: "not-set-up",
+              waitingJobs: [SWITCHED_ON],
+            });
+            expect(body.loops.filter((l) => l.waitsForDatabase).map((l) => l.name)).toEqual([
+              SWITCHED_ON,
             ]);
+            // The first due check ran at the start. Nothing may have started since.
+            await Bun.sleep(EXIT_MS);
+            expect(started()).toEqual([]);
+            expect(output()).toContain('"event":"ops_database.away"');
           },
           {
             args: ["--local-daemon", "--port", "0", "--state-file", join(home, "loops.json")],

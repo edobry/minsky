@@ -34,9 +34,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
-use notify_debouncer_mini::{new_debouncer, DebounceEventResult, Debouncer};
+use notify_debouncer_mini::{new_debouncer, DebounceEventResult, DebouncedEventKind, Debouncer};
 use tauri::{AppHandle, Manager};
 
+use crate::supervisor::source_change::{checkout_commit, SourceChange};
 use crate::supervisor::{resolve_repo_root, DaemonId, SupervisorCmd, SupervisorHandle};
 use crate::watcher_web::is_editor_temp_file;
 
@@ -419,19 +420,21 @@ pub(crate) fn start_backend_watcher(
     repo_root: &Path,
 ) -> Option<Debouncer<RecommendedWatcher>> {
     let tx = app.try_state::<SupervisorHandle>()?.0.clone();
-    watch_backend_tree(repo_root, move || {
+    watch_backend_tree(repo_root, move |change| {
         // Addressed to the cockpit entry: this watcher watches the
         // COCKPIT's backend source tree (mt#3815).
-        let _ = tx.send(SupervisorCmd::AutoRestart(DaemonId::Cockpit));
+        let _ = tx.send(SupervisorCmd::AutoRestart(DaemonId::Cockpit, change));
     })
 }
 
 /// The watch behind [`start_backend_watcher`], with the restart request left to
 /// the caller so it can be tested without an `AppHandle`. `on_change` runs once
-/// per debounced batch that holds at least one relevant change.
+/// per debounced batch that holds at least one relevant change. The debounce is
+/// per file, so files written together can arrive in several batches; the
+/// supervisor makes one restart of them (mt#5979).
 fn watch_backend_tree(
     repo_root: &Path,
-    on_change: impl Fn() + Send + 'static,
+    on_change: impl Fn(SourceChange) + Send + 'static,
 ) -> Option<Debouncer<RecommendedWatcher>> {
     // `packages/` itself is watched, not each `packages/*/src` (mt#5789): a list
     // of packages read here would miss every one added while the tray runs.
@@ -442,14 +445,27 @@ fn watch_backend_tree(
     ];
     let repo_root = repo_root.to_path_buf();
     let mut debouncer = new_debouncer(RESTART_DEBOUNCE, move |res: DebounceEventResult| {
-        if let Ok(events) = res {
-            if events
-                .iter()
-                .any(|e| is_relevant_watched_path(&repo_root, &e.path))
-            {
-                on_change();
-            }
+        let Ok(mut events) = res else {
+            return;
+        };
+        events.retain(|e| is_relevant_watched_path(&repo_root, &e.path));
+        if events.is_empty() {
+            return;
         }
+        // `Any` means the file has been quiet for the whole debounce time. The
+        // other kind is still being written.
+        let now = Instant::now();
+        let quiet = events.iter().all(|e| e.kind == DebouncedEventKind::Any);
+        let quiet_since = now.checked_sub(RESTART_DEBOUNCE).filter(|_| quiet);
+        on_change(SourceChange {
+            changed_by: quiet_since.unwrap_or(now),
+            files: events
+                .iter()
+                .map(|e| e.path.strip_prefix(&repo_root).unwrap_or(&e.path))
+                .map(|path| path.display().to_string())
+                .collect(),
+            commit: checkout_commit(&repo_root),
+        });
     })
     .ok()?;
     // Every root is watched by the SAME debouncer, so a burst spanning two of
@@ -790,7 +806,7 @@ mod tests {
         label: &str,
     ) -> (
         PathBuf,
-        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Receiver<SourceChange>,
         Debouncer<RecommendedWatcher>,
     ) {
         let repo = tmp(label);
@@ -799,8 +815,8 @@ mod tests {
         // The notifier reports resolved paths (`/private/var/…` on macOS).
         let repo = repo.canonicalize().expect("canonicalize");
         let (tx, rx) = std::sync::mpsc::channel();
-        let watcher = watch_backend_tree(&repo, move || {
-            let _ = tx.send(());
+        let watcher = watch_backend_tree(&repo, move |change| {
+            let _ = tx.send(change);
         })
         .expect("watcher");
         (repo, rx, watcher)
@@ -815,12 +831,21 @@ mod tests {
     fn a_package_created_after_the_watcher_starts_is_watched() {
         let (repo, rx, watcher) = watched_repo("watch-new-package");
 
+        let before = Instant::now();
         write_module(&repo.join("packages/zzz-new/src/module.ts"));
 
         let requested = rx.recv_timeout(RESTART_DEBOUNCE * 5);
         drop(watcher);
         let _ = std::fs::remove_dir_all(&repo);
-        assert!(requested.is_ok(), "no restart request for the new package");
+        let change = requested.expect("no restart request for the new package");
+        assert_eq!(
+            change.files.into_iter().collect::<Vec<_>>(),
+            ["packages/zzz-new/src/module.ts"]
+        );
+        // The time of the change, not of the report two seconds later: a daemon
+        // started in between has the file.
+        assert!(change.changed_by > before);
+        assert!(change.changed_by <= Instant::now() - RESTART_DEBOUNCE);
     }
 
     #[test]

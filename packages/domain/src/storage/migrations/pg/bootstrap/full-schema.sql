@@ -1,11 +1,12 @@
 CREATE EXTENSION IF NOT EXISTS vector;
 --> statement-breakpoint
 CREATE TYPE "public"."task_backend" AS ENUM('github-issues', 'github', 'minsky', 'db');--> statement-breakpoint
+CREATE TYPE "public"."task_origin" AS ENUM('human', 'agent', 'automated');--> statement-breakpoint
 CREATE TYPE "public"."task_status" AS ENUM('TODO', 'PLANNING', 'READY', 'IN-PROGRESS', 'IN-REVIEW', 'DONE', 'BLOCKED', 'CLOSED', 'COMPLETED');--> statement-breakpoint
 CREATE TYPE "public"."subagent_invocation_outcome" AS ENUM('completed-with-pr', 'committed-no-pr', 'partial-committed-handoff-written', 'partial-uncommitted-no-handoff', 'crashed-no-output', 'rate-limited', 'pending', 'no-workspace');--> statement-breakpoint
 CREATE TYPE "public"."memory_scope" AS ENUM('project', 'user', 'cross_project');--> statement-breakpoint
 CREATE TYPE "public"."memory_type" AS ENUM('user', 'feedback', 'project', 'reference');--> statement-breakpoint
-CREATE TYPE "public"."system_event_type" AS ENUM('ask.created', 'task.auto_created', 'pr.review_posted', 'subagent.failed', 'embeddings.provider_degraded', 'principal.message_rejected', 'principal.message_failed', 'ask.page_failed', 'task.status_changed', 'pr.merged', 'subagent.completed', 'session.started', 'memory.created', 'ask.answered', 'changeset.created', 'hook.fired', 'mcp.disconnect', 'retrospective.fired', 'deploy.build', 'deploy.smoke', 'deploy.live', 'deploy.fail', 'ask.policy_closed', 'authorization.policy_covered', 'task.bulk_edit.dry_run', 'task.bulk_edit.executed', 'guard.overridden', 'principal.message_received', 'principal.poll_advanced', 'cockpit.port_displaced');--> statement-breakpoint
+CREATE TYPE "public"."system_event_type" AS ENUM('ask.created', 'task.auto_created', 'pr.review_posted', 'subagent.failed', 'embeddings.provider_degraded', 'principal.message_rejected', 'principal.message_failed', 'ask.page_failed', 'task.status_changed', 'pr.merged', 'subagent.completed', 'session.started', 'memory.created', 'ask.answered', 'changeset.created', 'hook.fired', 'mcp.disconnect', 'retrospective.fired', 'deploy.build', 'deploy.smoke', 'deploy.live', 'deploy.fail', 'ask.policy_closed', 'authorization.policy_covered', 'task.bulk_edit.dry_run', 'task.bulk_edit.executed', 'guard.overridden', 'principal.message_received', 'principal.poll_advanced', 'cockpit.port_displaced', 'remainder.expiry.run');--> statement-breakpoint
 CREATE TYPE "public"."follow_up_status" AS ENUM('pending', 'fired', 'cancelled', 'failed');--> statement-breakpoint
 CREATE TABLE "projects" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
@@ -35,6 +36,7 @@ CREATE TABLE "sessions" (
 	"agent_id" text,
 	"project_id" uuid,
 	"interface_binding" text,
+	"preserve_workspace" boolean,
 	"short_id" text
 );
 --> statement-breakpoint
@@ -71,6 +73,7 @@ CREATE TABLE "tasks" (
 	"kind" text DEFAULT 'implementation' NOT NULL,
 	"claimed_by" text,
 	"claimed_at" timestamp with time zone,
+	"origin" "task_origin",
 	"last_indexed_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now(),
 	"updated_at" timestamp with time zone DEFAULT now(),
@@ -113,6 +116,17 @@ CREATE TABLE "work_package_transfers" (
 	"notes" text,
 	"created_at" timestamp with time zone DEFAULT now(),
 	CONSTRAINT "work_package_transfers_package_task_id_seq_pk" PRIMARY KEY("package_task_id","seq")
+);
+--> statement-breakpoint
+CREATE TABLE "pointings" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"name" text NOT NULL,
+	"query" jsonb NOT NULL,
+	"autonomy_class" text DEFAULT 'pull-only' NOT NULL,
+	"wip_limit" integer DEFAULT 1 NOT NULL,
+	"project_id" uuid,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"archived_at" timestamp with time zone
 );
 --> statement-breakpoint
 CREATE TABLE "provenance" (
@@ -255,6 +269,10 @@ CREATE TABLE "driven_session_conversations" (
 CREATE TABLE "driven_sessions" (
 	"local_id" text PRIMARY KEY NOT NULL,
 	"harness_session_id" text,
+	"harness_kind" text DEFAULT 'claude-code' NOT NULL,
+	"transport_id" text DEFAULT 'claude-stream-json' NOT NULL,
+	"harness_conversation_id" text,
+	"auth_mode" text DEFAULT 'subscription' NOT NULL,
 	"cwd" text NOT NULL,
 	"permission_mode" text NOT NULL,
 	"task_id" text,
@@ -554,6 +572,7 @@ CREATE TABLE "task_supervisions" (
 	"last_tick_at" timestamp with time zone,
 	"last_advance_at" timestamp with time zone,
 	"last_hold_reason" text,
+	"last_excluded_by_class" jsonb,
 	"last_error" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -702,10 +721,101 @@ CREATE TABLE "cockpit_conversation_shares" (
 	CONSTRAINT "cockpit_conversation_shares_token_hash_unique" UNIQUE("token_hash")
 );
 --> statement-breakpoint
+CREATE TABLE "capacity_accounts" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"provider" text NOT NULL,
+	"native_id" uuid NOT NULL,
+	CONSTRAINT "capacity_accounts_provider_native_id_unique" UNIQUE("provider","native_id"),
+	CONSTRAINT "capacity_accounts_provider_id_unique" UNIQUE("provider","id"),
+	CONSTRAINT "capacity_account_provider" CHECK ("capacity_accounts"."provider" in ('openai', 'anthropic'))
+);
+--> statement-breakpoint
+CREATE TABLE "capacity_account_aliases" (
+	"provider" text NOT NULL,
+	"account_ref" text NOT NULL,
+	"subscription_id" uuid NOT NULL,
+	CONSTRAINT "capacity_account_aliases_provider_account_ref_pk" PRIMARY KEY("provider","account_ref"),
+	CONSTRAINT "capacity_alias_format" CHECK (("capacity_account_aliases"."provider" = 'openai' and "capacity_account_aliases"."account_ref" ~ '^oa_[0-9a-f]{32}$')
+    or ("capacity_account_aliases"."provider" = 'anthropic' and "capacity_account_aliases"."account_ref" ~ '^an_[0-9a-f]{32}$'))
+);
+--> statement-breakpoint
+CREATE TABLE "capacity_sessions" (
+	"provider" text NOT NULL,
+	"native_session_id" uuid NOT NULL,
+	"subscription_id" uuid NOT NULL,
+	CONSTRAINT "capacity_sessions_provider_native_session_id_pk" PRIMARY KEY("provider","native_session_id"),
+	CONSTRAINT "capacity_session_binding" UNIQUE("provider","native_session_id","subscription_id")
+);
+--> statement-breakpoint
+CREATE TABLE "capacity_subscriptions" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"provider" text NOT NULL,
+	"account_id" uuid NOT NULL,
+	CONSTRAINT "capacity_subscriptions_provider_account_id_unique" UNIQUE("provider","account_id"),
+	CONSTRAINT "capacity_subscriptions_provider_id_unique" UNIQUE("provider","id")
+);
+--> statement-breakpoint
+CREATE TABLE "capacity_claude_consumption" (
+	"id" text PRIMARY KEY NOT NULL,
+	"at_ms" bigint NOT NULL,
+	"tokens" bigint NOT NULL,
+	"cost_usd" double precision NOT NULL,
+	"tokens_complete" boolean NOT NULL,
+	"cost_complete" boolean NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "capacity_quota_history" (
+	"id" text PRIMARY KEY NOT NULL,
+	"provider" text NOT NULL,
+	"account_ref" text,
+	"subscription_id" uuid,
+	"native_session_id" uuid,
+	"event_key" text,
+	"session_ref" text,
+	"source" text NOT NULL,
+	"limit_id" text NOT NULL,
+	"scope" text NOT NULL,
+	"duration_minutes" bigint NOT NULL,
+	"used_percent" double precision,
+	"observed_at_ms" bigint NOT NULL,
+	"received_at_ms" bigint,
+	"reset_at_ms" bigint,
+	"epoch" bigint,
+	"share" double precision,
+	"plan_type" text,
+	CONSTRAINT "capacity_quota_history_event_key_unique" UNIQUE("event_key"),
+	CONSTRAINT "capacity_history_identity" CHECK (("capacity_quota_history"."event_key" is not null and "capacity_quota_history"."subscription_id" is not null and ("capacity_quota_history"."session_ref" is null or "capacity_quota_history"."native_session_id" is not null))),
+	CONSTRAINT "capacity_quota_plan_type" CHECK ("capacity_quota_history"."plan_type" is null or "capacity_quota_history"."plan_type" in ('free', 'go', 'plus', 'pro', 'prolite', 'team', 'business', 'enterprise', 'edu', 'max', 'ultra', 'other'))
+);
+--> statement-breakpoint
+CREATE TABLE "agent_transcript_attachments" (
+	"agent_session_id" text NOT NULL,
+	"line_index" integer NOT NULL,
+	"raw_jsonl_type" text NOT NULL,
+	"attachment_type" text NOT NULL,
+	"hook_event" text,
+	"hook_name" text,
+	"parent_uuid" text,
+	"content" jsonb NOT NULL,
+	"timestamp" timestamp with time zone,
+	CONSTRAINT "agent_transcript_attachments_agent_session_id_line_index_pk" PRIMARY KEY("agent_session_id","line_index")
+);
+--> statement-breakpoint
+CREATE TABLE "principal_corpus_embeddings" (
+	"tweet_id" text PRIMARY KEY NOT NULL,
+	"vector" vector(1536),
+	"metadata" jsonb,
+	"content_hash" text,
+	"indexed_at" timestamp with time zone,
+	"created_at" timestamp with time zone DEFAULT now(),
+	"updated_at" timestamp with time zone DEFAULT now()
+);
+--> statement-breakpoint
 ALTER TABLE "sessions" ADD CONSTRAINT "sessions_project_id_projects_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."projects"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "tasks" ADD CONSTRAINT "tasks_project_id_projects_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."projects"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "work_package_members" ADD CONSTRAINT "work_package_members_package_task_id_tasks_id_fk" FOREIGN KEY ("package_task_id") REFERENCES "public"."tasks"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "work_package_transfers" ADD CONSTRAINT "work_package_transfers_package_task_id_tasks_id_fk" FOREIGN KEY ("package_task_id") REFERENCES "public"."tasks"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "pointings" ADD CONSTRAINT "pointings_project_id_projects_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."projects"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "agent_transcripts" ADD CONSTRAINT "agent_transcripts_project_id_projects_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."projects"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "agent_transcript_turns" ADD CONSTRAINT "agent_transcript_turns_agent_session_id_agent_transcripts_agent_session_id_fk" FOREIGN KEY ("agent_session_id") REFERENCES "public"."agent_transcripts"("agent_session_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "transcript_lines" ADD CONSTRAINT "transcript_lines_agent_session_id_agent_transcripts_agent_session_id_fk" FOREIGN KEY ("agent_session_id") REFERENCES "public"."agent_transcripts"("agent_session_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -722,6 +832,12 @@ ALTER TABLE "task_supervision_dispatches" ADD CONSTRAINT "task_supervision_dispa
 ALTER TABLE "conversation_run_state" ADD CONSTRAINT "conversation_run_state_project_id_projects_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."projects"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "cockpit_auth_sessions" ADD CONSTRAINT "cockpit_auth_sessions_passkey_id_cockpit_passkeys_id_fk" FOREIGN KEY ("passkey_id") REFERENCES "public"."cockpit_passkeys"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "guard_events" ADD CONSTRAINT "guard_events_project_id_projects_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."projects"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "capacity_account_aliases" ADD CONSTRAINT "capacity_alias_subscription" FOREIGN KEY ("provider","subscription_id") REFERENCES "public"."capacity_subscriptions"("provider","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "capacity_sessions" ADD CONSTRAINT "capacity_session_owner" FOREIGN KEY ("provider","subscription_id") REFERENCES "public"."capacity_subscriptions"("provider","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "capacity_subscriptions" ADD CONSTRAINT "capacity_subscription_owner" FOREIGN KEY ("provider","account_id") REFERENCES "public"."capacity_accounts"("provider","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "capacity_quota_history" ADD CONSTRAINT "capacity_quota_subscription" FOREIGN KEY ("provider","subscription_id") REFERENCES "public"."capacity_subscriptions"("provider","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "capacity_quota_history" ADD CONSTRAINT "capacity_quota_session" FOREIGN KEY ("provider","native_session_id","subscription_id") REFERENCES "public"."capacity_sessions"("provider","native_session_id","subscription_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "agent_transcript_attachments" ADD CONSTRAINT "agent_transcript_attachments_agent_session_id_agent_transcripts_agent_session_id_fk" FOREIGN KEY ("agent_session_id") REFERENCES "public"."agent_transcripts"("agent_session_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "idx_projects_slug" ON "projects" USING btree ("slug");--> statement-breakpoint
 CREATE UNIQUE INDEX "idx_sessions_short_id_unique" ON "sessions" USING btree ("short_id");--> statement-breakpoint
 CREATE INDEX "idx_tasks_embeddings_hnsw" ON "tasks_embeddings" USING hnsw ("vector" vector_l2_ops);--> statement-breakpoint
@@ -731,6 +847,8 @@ CREATE INDEX "tr_from_idx" ON "task_relationships" USING btree ("from_task_id");
 CREATE INDEX "tr_to_idx" ON "task_relationships" USING btree ("to_task_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "tr_one_parent" ON "task_relationships" USING btree ("from_task_id") WHERE type = 'parent';--> statement-breakpoint
 CREATE INDEX "work_package_members_member_task_id_idx" ON "work_package_members" USING btree ("member_task_id");--> statement-breakpoint
+CREATE INDEX "pointings_project_id_idx" ON "pointings" USING btree ("project_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "pointings_project_name_live_idx" ON "pointings" USING btree ("project_id","name") WHERE archived_at IS NULL;--> statement-breakpoint
 CREATE INDEX "idx_provenance_artifact" ON "provenance" USING btree ("artifact_id","artifact_type");--> statement-breakpoint
 CREATE INDEX "idx_provenance_session" ON "provenance" USING btree ("session_id");--> statement-breakpoint
 CREATE INDEX "idx_provenance_task" ON "provenance" USING btree ("task_id");--> statement-breakpoint
@@ -738,11 +856,13 @@ CREATE INDEX "idx_agent_transcripts_started_at" ON "agent_transcripts" USING btr
 CREATE INDEX "idx_agent_transcript_turns_fts" ON "agent_transcript_turns" USING gin ("fts_text");--> statement-breakpoint
 CREATE INDEX "idx_agent_transcript_turns_embedding" ON "agent_transcript_turns" USING hnsw ("embedding" vector_l2_ops);--> statement-breakpoint
 CREATE INDEX "idx_agent_transcript_turns_embedding_backlog" ON "agent_transcript_turns" USING btree ("agent_session_id","turn_index") WHERE "agent_transcript_turns"."embedding" IS NULL AND ("agent_transcript_turns"."user_text" IS NOT NULL OR "agent_transcript_turns"."assistant_text" IS NOT NULL);--> statement-breakpoint
+CREATE INDEX "idx_agent_transcript_turns_peer_origin" ON "agent_transcript_turns" USING btree ("agent_session_id","turn_index") WHERE "agent_transcript_turns"."user_origin" = 'peer';--> statement-breakpoint
 CREATE INDEX "idx_transcript_lines_type" ON "transcript_lines" USING btree ("agent_session_id","line_type");--> statement-breakpoint
 CREATE UNIQUE INDEX "idx_agent_spawns_parent_tool_use_id" ON "agent_spawns" USING btree ("parent_agent_session_id","parent_tool_use_id");--> statement-breakpoint
 CREATE INDEX "idx_agent_spawns_parent_turn" ON "agent_spawns" USING btree ("parent_agent_session_id","parent_turn_index");--> statement-breakpoint
 CREATE INDEX "idx_agent_spawns_child_agent_session_id" ON "agent_spawns" USING btree ("child_agent_session_id");--> statement-breakpoint
 CREATE INDEX "idx_agent_tool_call_projection_timestamp" ON "agent_tool_call_projection" USING btree ("timestamp");--> statement-breakpoint
+CREATE INDEX "idx_agent_tool_call_projection_send_message" ON "agent_tool_call_projection" USING btree ("timestamp" DESC NULLS LAST) WHERE "agent_tool_call_projection"."tool_name" = 'SendMessage';--> statement-breakpoint
 CREATE INDEX "idx_minsky_session_links_minsky_session_id" ON "minsky_session_links" USING btree ("minsky_session_id");--> statement-breakpoint
 CREATE INDEX "idx_dsc_local_id" ON "driven_session_cost" USING btree ("local_id");--> statement-breakpoint
 CREATE INDEX "idx_dsc_harness_session_id" ON "driven_session_cost" USING btree ("harness_session_id");--> statement-breakpoint
@@ -811,4 +931,31 @@ CREATE INDEX "idx_guard_events_guard_name_occurred_at" ON "guard_events" USING b
 CREATE INDEX "idx_guard_events_stream_occurred_at" ON "guard_events" USING btree ("stream","occurred_at");--> statement-breakpoint
 CREATE INDEX "idx_guard_events_project_id_occurred_at" ON "guard_events" USING btree ("project_id","occurred_at");--> statement-breakpoint
 CREATE INDEX "idx_conversation_shares_token_hash" ON "cockpit_conversation_shares" USING btree ("token_hash");--> statement-breakpoint
-CREATE INDEX "idx_conversation_shares_conversation" ON "cockpit_conversation_shares" USING btree ("conversation_id");
+CREATE INDEX "idx_conversation_shares_conversation" ON "cockpit_conversation_shares" USING btree ("conversation_id");--> statement-breakpoint
+CREATE INDEX "capacity_claude_consumption_time_idx" ON "capacity_claude_consumption" USING btree ("at_ms");--> statement-breakpoint
+CREATE INDEX "capacity_unmigrated_idx" ON "capacity_quota_history" USING btree ("id") WHERE "capacity_quota_history"."event_key" is null;--> statement-breakpoint
+CREATE INDEX "capacity_quota_series_idx" ON "capacity_quota_history" USING btree ("provider","account_ref","limit_id","scope","duration_minutes","observed_at_ms");--> statement-breakpoint
+CREATE INDEX "idx_agent_transcript_attachments_session_type" ON "agent_transcript_attachments" USING btree ("agent_session_id","attachment_type");--> statement-breakpoint
+CREATE INDEX "idx_agent_transcript_attachments_hook_name" ON "agent_transcript_attachments" USING btree ("hook_name");--> statement-breakpoint
+CREATE INDEX "idx_principal_corpus_embeddings_hnsw" ON "principal_corpus_embeddings" USING hnsw ("vector" vector_l2_ops);--> statement-breakpoint
+CREATE VIEW "public"."capacity_resolved_quota_history" AS (select "id", "provider", "account_ref", "subscription_id", "native_session_id", "event_key", "session_ref", "source", "limit_id", "scope", "duration_minutes", "used_percent", "observed_at_ms", "received_at_ms", "reset_at_ms", "epoch", "share", "plan_type" from "capacity_quota_history");
+--> statement-breakpoint
+ALTER TABLE "oauth_authorization_codes" ALTER COLUMN "payload" SET DEFAULT '{}'::jsonb;
+--> statement-breakpoint
+ALTER TABLE "oauth_access_tokens" ALTER COLUMN "payload" SET DEFAULT '{}'::jsonb;
+--> statement-breakpoint
+ALTER TABLE "oauth_refresh_tokens" ALTER COLUMN "payload" SET DEFAULT '{}'::jsonb;
+--> statement-breakpoint
+ALTER TABLE "tasks" RENAME CONSTRAINT "tasks_pkey" TO "task_embeddings_pkey";
+--> statement-breakpoint
+ALTER TABLE "agent_transcript_turns" RENAME CONSTRAINT "agent_transcript_turns_agent_session_id_turn_index_pk" TO "agent_transcript_turns_pkey";
+--> statement-breakpoint
+ALTER TABLE "minsky_session_links" RENAME CONSTRAINT "minsky_session_links_agent_session_id_minsky_session_id_pk" TO "minsky_session_links_pkey";
+--> statement-breakpoint
+ALTER TABLE "agent_transcript_attachments" RENAME CONSTRAINT "agent_transcript_attachments_agent_session_id_agent_transcripts" TO "agent_transcript_attachments_agent_session_id_fk";
+--> statement-breakpoint
+ALTER TABLE "presence_claims" RENAME CONSTRAINT "presence_claims_project_id_projects_id_fk" TO "presence_claims_project_id_fkey";
+--> statement-breakpoint
+ALTER TABLE "memories" ADD CONSTRAINT "memories_superseded_by_memories_id_fk" FOREIGN KEY ("superseded_by") REFERENCES "public"."memories"("id") ON DELETE set null;
+--> statement-breakpoint
+CREATE INDEX "asks_window_idx" ON "asks" USING btree ("window_key") WHERE "window_key" IS NOT NULL;

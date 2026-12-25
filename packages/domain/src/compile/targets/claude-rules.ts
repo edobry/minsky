@@ -25,7 +25,8 @@
  * misclassifies a hand-authored file as stale. The actual (banner-gated)
  * removal behavior is implemented directly in `compile()` below and fires
  * only on a real (non-dry-run) write, exactly matching the legacy target's
- * write-time-only removal.
+ * write-time-only removal. One leftover `--check` does report: a banner-carrying file of a
+ * rule on the short text's scope list that is no longer expected (`listLeftoverFiles`).
  */
 
 import { join, basename } from "path";
@@ -37,9 +38,22 @@ import type {
   MinskyTargetOptions,
   MinskyCompileFsDeps,
 } from "../types";
-import { loadAdaptedRules, type SkipLogFn, type DynamicImportFn } from "./rule-loader";
+import {
+  keepsRuleOutputs,
+  loadAdaptedRules,
+  ruleOutputsKeptMessage,
+  type SkipLogFn,
+  type DynamicImportFn,
+} from "./rule-loader";
 import { createSkipRecorder } from "./skip-recorder";
 import { claudeMdIsOurs } from "../monolithic-ownership";
+import { readDeclaredCompileTargets } from "../declared-targets";
+import { readShortTextSetting } from "../short-text";
+import {
+  applyShortTextScopes,
+  findLeftoverScopedFiles,
+  loadShortTextScopes,
+} from "../short-text-scopes";
 
 /**
  * Banner emitted in the BODY of every generated `.claude/rules/*.md` file,
@@ -186,6 +200,40 @@ function claudeRulesOutputDir(workspacePath: string): string {
   return join(workspacePath, ".claude", "rules");
 }
 
+/**
+ * Whether the always-apply rules go into `.claude/rules/`: when nothing else carries them. A
+ * declared list without `claude.md` says so by itself, so the files on disk do not decide.
+ */
+async function carriesAlwaysApply(
+  workspacePath: string,
+  fs: MinskyCompileFsDeps
+): Promise<boolean> {
+  const declared = await readDeclaredCompileTargets(workspacePath, fs);
+  if (declared && !declared.includes("claude.md")) return true;
+  return !(await claudeMdIsOurs(workspacePath, fs));
+}
+
+/**
+ * The rules with the short text's file scopes applied, when that text is on. Not when the
+ * always-apply rules are carried here: then no `CLAUDE.md` of ours holds the short text, so no rule
+ * has left what is loaded at start.
+ */
+async function scopedForShortText(
+  rules: Rule[],
+  unreadable: ReadonlyArray<{ name: string }>,
+  includeAlwaysApply: boolean,
+  workspacePath: string,
+  fs: MinskyCompileFsDeps
+): Promise<Rule[]> {
+  if (includeAlwaysApply || !(await readShortTextSetting(workspacePath, fs))) return rules;
+  const scopes = await loadShortTextScopes(workspacePath, fs);
+  return applyShortTextScopes(
+    rules,
+    scopes,
+    unreadable.map((source) => source.name)
+  );
+}
+
 /** Build the claude-rules target, injecting fs/dynamicImport/skip-log for tests. */
 function makeClaudeRulesTarget(
   dynamicImport?: DynamicImportFn,
@@ -206,13 +254,32 @@ function makeClaudeRulesTarget(
       fsDeps?: MinskyCompileFsDeps
     ): Promise<string[]> {
       const fs = fsDeps ?? (realFs as MinskyCompileFsDeps);
-      const rules = await loadAdaptedRules(workspacePath, fs, onSkip, dynamicImport);
+      const { record, sources } = createSkipRecorder(onSkip, "rule");
+      const rules = await loadAdaptedRules(workspacePath, fs, record, dynamicImport);
       const outputDir = options.outputPath || claudeRulesOutputDir(workspacePath);
       // Must match `compile()`'s decision exactly, or `--check` reports a file
       // as an orphan on one run and expected on the next.
-      const includeAlwaysApply = !(await claudeMdIsOurs(workspacePath, fs));
-      const { files } = buildClaudeRulesContent(rules, outputDir, { includeAlwaysApply });
+      const includeAlwaysApply = await carriesAlwaysApply(workspacePath, fs);
+      const scoped = await scopedForShortText(
+        rules,
+        sources,
+        includeAlwaysApply,
+        workspacePath,
+        fs
+      );
+      const { files } = buildClaudeRulesContent(scoped, outputDir, { includeAlwaysApply });
       return files.map((f) => f.path);
+    },
+
+    async listLeftoverFiles(
+      expected: readonly string[],
+      options: MinskyTargetOptions,
+      workspacePath: string,
+      fsDeps: MinskyCompileFsDeps
+    ): Promise<string[]> {
+      const dir = options.outputPath || claudeRulesOutputDir(workspacePath);
+      const output = { dir, banner: CLAUDE_RULES_BANNER };
+      return findLeftoverScopedFiles(expected, output, workspacePath, fsDeps);
     },
 
     async compile(
@@ -224,7 +291,8 @@ function makeClaudeRulesTarget(
       // mt#3119: `rulesSkipped` below is rules this target did not SELECT — benign. The
       // recorder captures the loader's FAILURE skips (broken import, schema-invalid,
       // ambiguous source), which are the ones an operator needs to see.
-      const { record: recordSkip, reasons: skipReasons } = createSkipRecorder(onSkip);
+      const recorder = createSkipRecorder(onSkip, "rule");
+      const { record: recordSkip, reasons: skipReasons, sources: skippedSources } = recorder;
       const rules = await loadAdaptedRules(workspacePath, fs, recordSkip, dynamicImport);
       const outputDir = options.outputPath || claudeRulesOutputDir(workspacePath);
 
@@ -233,11 +301,33 @@ function makeClaudeRulesTarget(
       // repository `CLAUDE.md` is generated, so this is `false` and the emitted
       // set is unchanged — which is what keeps its 138K always-apply corpus from
       // being duplicated into `.claude/rules/`.
-      const includeAlwaysApply = !(await claudeMdIsOurs(workspacePath, fs));
+      const includeAlwaysApply = await carriesAlwaysApply(workspacePath, fs);
 
-      const { files, rulesIncluded, rulesSkipped } = buildClaudeRulesContent(rules, outputDir, {
+      const scoped = await scopedForShortText(
+        rules,
+        skippedSources,
+        includeAlwaysApply,
+        workspacePath,
+        fs
+      );
+      const { files, rulesIncluded, rulesSkipped } = buildClaudeRulesContent(scoped, outputDir, {
         includeAlwaysApply,
       });
+
+      // mt#6318. A rule source that cannot be read: nothing under `.claude/rules/` is written
+      // and nothing is removed. The removal below would otherwise delete the broken rule's
+      // own earlier file, since it is no longer in the expected set.
+      if (keepsRuleOutputs(options, skippedSources)) {
+        recordSkip(ruleOutputsKeptMessage("claude-rules", ".claude/rules/", skippedSources));
+        return {
+          target: "claude-rules",
+          filesWritten: [],
+          definitionsIncluded: [],
+          definitionsSkipped: [...rulesSkipped, ...rulesIncluded],
+          skipReasons,
+          skippedSources,
+        };
+      }
 
       const filesWritten: string[] = [];
       const contentsByPath = new Map<string, string>();
@@ -285,6 +375,7 @@ function makeClaudeRulesTarget(
         definitionsIncluded: rulesIncluded,
         definitionsSkipped: rulesSkipped,
         skipReasons,
+        skippedSources,
         content: options.dryRun
           ? files.map(({ path: p, content: c }) => `// ${p}\n${c}`).join("\n\n")
           : undefined,

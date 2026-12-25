@@ -40,6 +40,7 @@ import type {
 } from "@minsky/domain/session/session-merge-operations";
 import type { TaskServiceInterface } from "@minsky/domain/tasks";
 import { sleep } from "@minsky/shared/sleep";
+import { REVIEWER_CALLTIME_ENV_VAR_NAMES } from "./config";
 import { log } from "./logger";
 import { TimeoutError, withTimeout } from "./with-timeout";
 
@@ -65,6 +66,16 @@ export interface AtMergeSyncDeps {
   applySyncFn?: ApplyPostMergeSyncFn;
   /** Test seam for the per-call budget. Defaults to AT_MERGE_CALL_TIMEOUT_MS. */
   callTimeoutMs?: number;
+  /** Test seam for the environment. Defaults to `process.env`. */
+  env?: Record<string, string | undefined>;
+}
+
+/** What a sync asks for about the workspace: nothing, or to leave it alone. */
+export function workspaceCleanupParam(
+  env: Record<string, string | undefined> = process.env
+): Pick<PostMergeStateSyncParams, "cleanupSession"> {
+  const keep = env[REVIEWER_CALLTIME_ENV_VAR_NAMES.WORKSPACE_CLEANUP] === "false";
+  return keep ? { cleanupSession: false } : {};
 }
 
 export interface AtMergeSyncInput {
@@ -131,7 +142,11 @@ export async function runAtMergeStateSync(
     return;
   }
 
-  const syncParams: PostMergeStateSyncParams = { sessionId, trigger: "webhook" };
+  const syncParams: PostMergeStateSyncParams = {
+    sessionId,
+    trigger: "webhook",
+    ...workspaceCleanupParam(deps.env),
+  };
   if (mergeSha) syncParams.mergeSha = mergeSha;
   if (mergedAt) syncParams.mergedAt = mergedAt;
 

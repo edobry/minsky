@@ -134,6 +134,19 @@ test("the missing reviews start at once, and the sweep ends while they run", asy
   expect(await shutdown).toBe("drained");
 });
 
+test("while a restart is due, a sweep starts nothing", async () => {
+  const reviews = heldReviews();
+  const work = new ReviewDrain();
+  work.hold();
+  const deps = { ...githubWith([1, 2]), runReviewFn: reviews.runReviewFn };
+
+  const result = await runSweep(CONFIG, SWEEPER_CONFIG, deps, work);
+
+  expect(result.missing).toHaveLength(2);
+  expect(result.retriggeredCount).toBe(0);
+  expect(reviews.started).toEqual([]);
+});
+
 test("a pull request that was settled since the scan is left alone", async () => {
   const reviews = heldReviews();
   const github = githubWith([1, 2, 3, 4, 5], {

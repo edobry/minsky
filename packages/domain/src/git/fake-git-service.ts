@@ -41,6 +41,7 @@
  * @see packages/domain/src/session/fake-session-provider.ts
  */
 
+import { assertGitCommand } from "./git-core-operations";
 import type {
   GitServiceInterface,
   CloneOptions,
@@ -67,6 +68,8 @@ export class FakeGitService implements GitServiceInterface {
   readonly recordedCommands: Array<{ workdir: string; command: string }> = [];
   /** All calls to push(), in order. */
   readonly pushedCalls: Array<PushOptions> = [];
+  /** The config of each push() call, in the same order. */
+  readonly pushConfigs: Array<PushWithConfirmationConfig | undefined> = [];
   /** All calls to popStash(), in order (repoPath values). */
   readonly popStashCalls: Array<string> = [];
   /**
@@ -136,6 +139,7 @@ export class FakeGitService implements GitServiceInterface {
   resetCallCount(): void {
     this.recordedCommands.length = 0;
     this.pushedCalls.length = 0;
+    this.pushConfigs.length = 0;
     this.popStashCalls.length = 0;
     this.commitCalls.length = 0;
   }
@@ -167,6 +171,8 @@ export class FakeGitService implements GitServiceInterface {
 
   async execInRepository(workdir: string, command: string): Promise<string> {
     this.recordedCommands.push({ workdir, command });
+    // As the real service does, so a command without `git` fails here too.
+    assertGitCommand(command);
 
     // Check user-configured errors first — they take priority over responses
     for (const { pattern, error } of this.errors) {
@@ -205,6 +211,11 @@ export class FakeGitService implements GitServiceInterface {
       return this.branchExists ? "remote-ref-exists" : "";
     }
     if (command.includes("status --porcelain")) return "";
+    // A branch with one commit of its own, whose content the base branch lacks: what a session
+    // update reads before it pushes (mt#6396). `ls-remote` for it answers from the catch-all below,
+    // non-empty, so the remote has the branch unless a test says otherwise.
+    if (command.includes("rev-list --count")) return "1";
+    if (command.includes("^{tree}")) return "branch-tree\nbase-tree";
     // No unmerged paths — the normal state of a tree (mt#4307). Without this the
     // catch-all below answers `git diff --diff-filter=U` with "mock git output",
     // which reads as one unmerged file named `mock git output` and makes every
@@ -258,7 +269,7 @@ export class FakeGitService implements GitServiceInterface {
   /**
    * `push()` — widened to `GitServiceInterface`'s post-mt#3205 contract
    * (`Promise<PushWithConfirmationResult>`, an optional `config` param).
-   * Default behavior is unchanged (`{workdir, pushed: true}`); scripted
+   * Default behavior is a push that landed; scripted
    * outcomes let a test model the confirmation-path shapes
    * (`pushUnconfirmed`/`pushConfirmedVia`/`pushTimedOut`) that a plain
    * `{pushed: true}` fake previously could never produce — those tests had
@@ -268,20 +279,21 @@ export class FakeGitService implements GitServiceInterface {
    */
   async push(
     options: PushOptions,
-    _config?: PushWithConfirmationConfig
+    config?: PushWithConfirmationConfig
   ): Promise<PushWithConfirmationResult> {
     this.pushedCalls.push(options);
+    this.pushConfigs.push(config);
     const scripted = this.pushOutcomeQueue.shift();
     if (scripted instanceof Error) {
       throw scripted;
     }
-    return { workdir: this.mockWorkdir, pushed: true, ...scripted };
+    return { workdir: this.mockWorkdir, pushed: true, pushState: "landed", ...scripted };
   }
 
   /**
    * Script push() outcomes consumed in order: an Error throws for that
    * call; a partial `PushWithConfirmationResult` is merged over the default
-   * `{workdir, pushed: true}` (e.g. `{pushed: false, pushUnconfirmed:
+   * landed push (e.g. `{pushed: false, pushState: "unknown", pushUnconfirmed:
    * true}`); `undefined` (or running off the end) returns the default.
    * Mirrors `setCommitErrors`/`setPopStashErrors`, extended to support
    * resolved-but-not-confirmed outcomes that aren't modeled as thrown

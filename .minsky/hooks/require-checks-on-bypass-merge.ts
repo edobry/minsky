@@ -8,7 +8,7 @@
 // mt#1938 shipped layer 1 of the three-layer main-red defense:
 // `.claude/hooks/require-review-before-merge.ts` enforces required-checks-status
 // on `mcp__minsky__session_pr_merge` invocations. But the agent's documented
-// bypass-merge convention (`gh api PUT /merge` via Bash / session_exec) goes
+// bypass-merge convention (`gh api PUT /merge` in a shell command) goes
 // through a different invocation path and is NOT covered by layer 1's matcher.
 //
 // On 2026-05-19 the agent invoked the bypass twice under user authorization with
@@ -18,13 +18,13 @@
 // because it's memory-resident, not structurally enforced.
 //
 // This hook closes the structural gap by applying the same `evaluateRequiredChecksStatus`
-// logic from layer 1 to the bypass invocation surface (Bash + session_exec). The pure
+// logic from layer 1 to the bypass invocation surface (`SHELL_COMMAND_TOOL_NAMES`). The pure
 // helpers are imported from `./require-review-before-merge`, so the single source of
 // truth lives in one file.
 //
 // ## Detection
 //
-// Matches Bash + session_exec commands that contain a `gh api ... PUT ... /pulls/<N>/merge`
+// Matches shell commands that contain a `gh api ... PUT ... /pulls/<N>/merge`
 // segment. The segment matcher is shared with `block-subagent-bypass-merge.ts` — both
 // hooks fire on the same surface but with different gates:
 //
@@ -57,7 +57,7 @@
 // ## Override
 //
 // `MINSKY_SKIP_REQUIRED_CHECKS=1` (already registered in `HOOK_ONLY_ENV_VARS` for
-// layer 1) bypasses this hook with a stdout audit-log line. Same env var, same
+// layer 1) bypasses this hook with a stderr audit-log line. Same env var, same
 // shape as layer 1 — no new mechanism to remember.
 //
 // @see mt#1951 — tracking task
@@ -66,7 +66,7 @@
 // @see feedback_verify_ci_fired_on_latest_commit_before_bypass_merging — the
 //      memory this hook makes structural
 
-import { readInput, writeOutput, execSync } from "./types";
+import { readInput, writeOutput, execSync, runsShellCommand } from "./types";
 import type { ToolHookInput } from "./types";
 
 // types.ts's execSync returns this shape but doesn't export the type as named —
@@ -321,12 +321,12 @@ function buildDenial(reason: string): string {
  *   - { kind: "skip" } — hook does nothing (wrong tool, subagent context,
  *     non-matching command). Entry point exits 0 without writeOutput.
  *   - { kind: "override", auditLine } — operator opted in via env var.
- *     Entry point writes auditLine to stdout and exits 0.
+ *     Entry point writes auditLine to stderr and exits 0.
  *   - { kind: "deny", reason } — bypass should be denied. Entry point
  *     writes a deny decision with reason to stdout via writeOutput.
  */
 export function dispatchBypassCheck(input: BypassDispatchInput): BypassDispatchOutput {
-  if (input.toolName !== "Bash" && input.toolName !== "mcp__minsky__session_exec") {
+  if (!runsShellCommand(input.toolName)) {
     return { kind: "skip" };
   }
   // Subagent context is denied unconditionally by the sibling
@@ -480,7 +480,7 @@ if (import.meta.main) {
   });
 
   if (checkRunsViaFallback) {
-    process.stdout.write(
+    process.stderr.write(
       `[require-checks-on-bypass-merge] gh check-runs transport failure — used minsky forge check_runs_list fallback ` +
         `(${new Date().toISOString()})\n`
     );
@@ -492,7 +492,7 @@ if (import.meta.main) {
     recordAndExit("allow", undefined, result.exercisedCheck ? "decided" : undefined);
   }
   if (result.kind === "override") {
-    process.stdout.write(result.auditLine);
+    process.stderr.write(result.auditLine);
     // mt#3084: dispatchBypassCheck's "override" outcome comes from TWO
     // distinct channels (the REQUIRED_CHECKS_OVERRIDE_ENV env var, checked
     // near the top of the function; or the mt#2658 D8 grant store, checked

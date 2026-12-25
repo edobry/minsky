@@ -20,6 +20,7 @@ import { log } from "@minsky/shared/logger";
 import type { CheckRunResult, ChecksResult, RepositoryBackend } from "../../repository/index";
 import { createRepositoryBackendFromSession } from "../session-pr-operations";
 import { withDeadline, DeadlineExceededError } from "../../utils/deadline";
+import { ENDED_FOR_RESTART, pauseOrRestart } from "../../utils/server-restart";
 
 // ── Trimmed checks payload (mt#2656) ────────────────────────────────────
 
@@ -35,6 +36,8 @@ import { withDeadline, DeadlineExceededError } from "../../utils/deadline";
 export interface TrimmedChecksResult {
   allPassed: boolean;
   timedOut?: boolean;
+  /** Carried through from {@link ChecksResult} (mt#6021). */
+  notFinished?: string;
   summary: ChecksResult["summary"];
   /** Present (possibly empty) only when `allPassed` is false. */
   failingChecks?: CheckRunResult[];
@@ -49,6 +52,8 @@ export interface TrimmedChecksResult {
   pendingWorkflowRuns?: ChecksResult["pendingWorkflowRuns"];
   /** Carried through from {@link ChecksResult} (mt#5791). */
   workflowRunsUnreadable?: string;
+  /** Carried through from {@link ChecksResult} (mt#5852). */
+  checkRunsIncomplete?: string;
 }
 
 /** A check counts as "not passing" for the failingChecks filter below. */
@@ -78,11 +83,13 @@ export function trimChecksResult(result: ChecksResult): TrimmedChecksResult {
   return {
     allPassed: false,
     ...(result.timedOut ? { timedOut: true as const } : {}),
+    ...(result.notFinished ? { notFinished: result.notFinished } : {}),
     ...(result.mergeBlocked ? { mergeBlocked: result.mergeBlocked } : {}),
     ...(result.pendingWorkflowRuns ? { pendingWorkflowRuns: result.pendingWorkflowRuns } : {}),
     ...(result.workflowRunsUnreadable
       ? { workflowRunsUnreadable: result.workflowRunsUnreadable }
       : {}),
+    ...(result.checkRunsIncomplete ? { checkRunsIncomplete: result.checkRunsIncomplete } : {}),
     summary: result.summary,
     failingChecks: result.checks.filter(isFailingOrPending),
   };
@@ -341,11 +348,12 @@ export async function sessionPrChecks(
       };
     }
 
-    // mt#5791: an unreadable run list is worth another read unless a check has
-    // already failed, which settles the verdict without it.
+    // mt#5791 / mt#5852: an unreadable run or check list is worth another read
+    // unless a check has already failed, which settles the verdict without it.
     const isUnsettled = (r: ChecksResult): boolean =>
       !r.allPassed &&
-      (r.summary.pending > 0 || (!!r.workflowRunsUnreadable && r.summary.failed === 0));
+      (r.summary.pending > 0 ||
+        (!!(r.workflowRunsUnreadable || r.checkRunsIncomplete) && r.summary.failed === 0));
 
     while (isUnsettled(result) && now() < deadline) {
       const remaining = deadline - now();
@@ -355,12 +363,12 @@ export async function sessionPrChecks(
       const waitingFor =
         result.summary.pending > 0
           ? `${result.summary.pending} pending check(s)`
-          : "the workflow runs to be readable";
+          : "the checks and workflow runs to be readable";
       log.info(`Waiting for ${waitingFor}... (${Math.round(remaining / 1000)}s remaining)`);
       // mt#2677: once per poll interval — see SessionPrChecksDependencies.onProgress.
       deps.onProgress?.(`Waiting for ${waitingFor} (${Math.round(remaining / 1000)}s remaining)`);
 
-      await sleep(sleepMs);
+      if (await pauseOrRestart(sleepMs, sleep)) return { ...result, ...ENDED_FOR_RESTART };
 
       try {
         result = await withDeadline(fetchChecks(), Math.max(0, deadline - now()));

@@ -9,12 +9,7 @@ user-invocable: true
 
 # Escalation packaging
 
-Before filing an operator Ask, follow `work-completion.mdc §Blocking operator Asks`.
-If the answer gates all remaining work, check tool support, retain a fresh
-`waiterId` and use `blocking: true`. Keep the turn active, renew pending waits
-and claim the decision once before acting. Leave notifications and Asks with
-independent work asynchronous. Retain the receipt to adopt the same Ask if
-it later blocks. An existing Ask without your receipt cannot authorize action.
+Before filing an operator Ask whose answer gates all remaining work, or that a Claude chat will act on, read and follow `work-completion.mdc §Blocking operator Asks` in full: tool check, receipt, wait, claim. For any other Ask, leave `blocking` off and keep the receipt; if it later blocks, wait for it as that section says.
 
 Identifying a decision as principal-level is necessary but not sufficient — the _form_ of the escalation determines whether the user can act on it. An escalation message must be **self-contained**: the user should be able to decide from the message alone, without round-tripping for context.
 
@@ -30,12 +25,33 @@ Run this before posting an escalation:
 4. **Make a recommendation** (with a clear "you decide" caveat). Withholding a recommendation pushes synthesis onto the user; offering one anchors and accelerates. The user can always override. **Say whose it is (mt#4051).** Derived this turn, it is yours. Carried from an ask, memory, spec, or handoff another agent wrote, it is theirs — name that source in the same sentence: _"ask#8004 marks this recommended; that label is a prior agent's framing, not mine."_ A copied marker reads as YOUR endorsement no matter how faithfully you reproduced it, because in the new surface you are its only available referent. See `claim-confidence.mdc §The corpus is agent-authored`.
 5. **Name what you do NOT need from the user** — what you can derive yourself from existing specs, code, or memory. Pruning the question reduces the response burden.
 6. **An option that carves an EXCEPTION must state the rule it carves out of (mt#4148).** "Close on outside click, **except** on an entity ref" names the exception and leaves the rule implicit — outside of _what_? Write the rule, then the exception, and say where the exception set came from: **derived from the system's structure**, or **taken from the one case that prompted the ask**. The second is the failure mode, and it is invisible from inside: you enumerate the case you were just looking at, and the set reads complete because it covers everything you had in mind. Items 1–5 cannot catch it — they ask whether each option's content is PRESENT, never whether it is RIGHT. Originating incident: ask#8509 (2026-08-13) passed all five items, the form checklist, and the lint, and its recommended option still authorized a change that would have broken the feature; the principal caught it on read. `asks_create` warns when an option LABEL carries `except`, `unless`, `other than`, or `apart from` — but the warning only marks the moment, and its word list is NARROWER than this item deliberately. Your obligation covers "only Y" and any other carve-out phrasing; the lint excludes `only` because `\bonly\b` matches inside `read-only` and it cannot tell the two apart, where you can. A silent fire is not evidence the option is scoped right — the derivation is yours either way. See `mem#258` R7.
+7. **A permission question names its downside, and carries its options.** A permission question is an ask of the kind `authorization.approve`, or of the kind `direction.decide` whose options are only a yes and a no. Fill in `downsideIfWrong`: one sentence on what goes wrong if the answer is yes and that turns out to be a mistake ("the old key stops working at once and every client is locked out until the new one is entered"). Say the same in the question, because the principal decides from the question. "None", "reversible" and "can be undone" name nothing, and `asks_create` refuses them: **when you can name no downside, do not ask.** Do the step and report in one line what you did and how to undo it (`humility.mdc §Stakes filter`). That section's list stays a question whatever you can name: deleting for good, damage to live data, spending money, keys and accounts, a change of scope, weakening a protection, GitHub settings, publishing or sending something to people outside. An `authorization.approve` ask also needs `options` with an approving and a declining value; without them it is refused. A notice that needs no answer is `coordination.notify`, a choice among alternatives is `direction.decide`.
+8. **What a thing costs is yours to measure; whether it is worth paying is the principal's.** Give the figure, its assumptions and its sensitivity ("$100/month, assuming ~2,000 input tokens per call; ±50% on that moves it to $50–$150"), with no verdict on whether it is affordable: no trailing clause such as "negligible" or "well within budget". Compare it only to another MEASURED figure, never to a threshold you invented. A verdict you relay from an advisor is still a verdict. Say which KIND of cost it is before you say how much: work absorbed by a plan already paid for and work that mints a new charge are not two points on one scale. Write the purchase sentence, both halves: "$X buys <this>; $0 buys <that>." Ask when ANY of these holds, whatever your reading of relevance: (a) a non-metered path (a subscription, an already-paid plan, an in-repo gateway) may cover the same work. **Look before you bill**, and ask when the look finds one. Having looked and found none is a passing answer; not having looked is not. Check at decision time, not from what is written down or remembered. (b) The spend follows from a design choice you made rather than one the task specified. (c) It is avoidable by accepting a documented residual (a limitation the artifact already has somewhere to record). When one holds, surface the cost with the decision it bears on and ask; do not pre-resolve it. Prefer the non-metered path; when only the metered one is available, that is the choice to surface. Consent to an outcome is not consent to a means with a price.
+9. **Before you ask for a go-ahead on a high-stakes operation on shared or production state, lead with a ranked table**: Risk / Magnitude / State / Evidence. It fires when two or more of these hold: irreversible, shared or production, multi-party; or on operator uncertainty alone. The table comes first, ahead of the line that form item 1 asks for. Detail: `docs/rules-rationale/claim-confidence.md §The risk-and-evidence ledger`.
 
-Manual-discipline form of stage 4 (Packaging) in the Ask subsystem (mt#1034) — becomes structural once that ships. Originating incident: `feedback_escalation_packaging.md` (mt#1316 shape A/B/C). Full narrative: `docs/rules-rationale/humility.md §Escalation packaging`.
+The form checks in `asks_create` cover part of this; the content list is yours. Originating incident: mem#258 (mt#1316 shape A/B/C). Full narrative: `docs/rules-rationale/humility.md §Escalation packaging`.
+
+## Several questions in one message
+
+Put them into ONE numbered list. Each number is one question with its own ask, named by its link.
+Write no second numbered list (options, steps) in the same message: options go as lettered or plain
+lines under their question. A made-up example:
+
+```
+I need three decisions:
+
+1. May I drop the old export format now? Scripts that still read it stop working. [ask#101](minsky://ask/00000000-0000-0000-0000-000000000101)
+   a. Yes (recommended): there is one format to test from today.
+   b. No: it stays for one more release.
+2. May I delete the 40 test accounts on staging? The data saved in them is gone for good. [ask#102](minsky://ask/00000000-0000-0000-0000-000000000102)
+   Recommended: yes.
+3. May I move the mail service to the paid plan? It costs money every month. [ask#103](minsky://ask/00000000-0000-0000-0000-000000000103)
+   Recommended: no, until the free limit is reached.
+```
 
 ## Form checklist — completeness is not enough
 
-1. **Lead with the action.** The first line states what the principal must do, imperatively. Justification comes after, and gets at most one line; deep context goes in `contextRefs`, not the question body.
+1. **Lead with what you need.** Title and first line say it in the first person: "I need a decision on …", "I need permission to …", "Please …", "I can't go on until …", or a plain question. Never give an order ("Pick …", "Approve …", "Answer …"). Justification comes after, and gets at most one line; deep context goes in `contextRefs`, not the question body.
 2. **Name concrete objects.** Real names ("the **minsky-ai** GitHub App"), never roles ("the implementer App"). If you don't know the object's name, look it up before writing the ask — a 15-second grep beats a round-trip.
 3. **Link the destination.** If the action happens in a portal/UI, include the direct URL to the exact page, plus numbered click-steps.
 4. **No agent jargon.** Internal tool ids (`mcp__*`), harness terms, and inline-code permission strings don't belong in principal-facing text. Describe capabilities in plain words ("I'll file the request for you").
@@ -62,6 +78,8 @@ If you cannot answer all three from the text, rewrite before creating — do not
 Originating incidents: ask `6807fb14` (2026-07-15) — routed correctly, packaged completely, unusable in form. ask#6448 (2026-07-29) — a cold reader rated it not-actionable: seven undefined names, and a recommended option whose own precondition was unmet. ask#7591 (2026-08-10) — R3, and the one that put this section here: the bar existed, but only inside `calibration-review`, so an ask filed from `/plan-task` never met it and the principal replied _"I don't really understand the context of what this is all about."_ Detail: `docs/rules-rationale/humility.md §Form`; family record mem#760.
 
 ## When this fires
+
+Also before spending money or a usage reset, or choosing a metered (pay-per-use) way to do work: content item 8 says when you must ask.
 
 Before any of:
 

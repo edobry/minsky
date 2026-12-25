@@ -29,6 +29,8 @@ import { tasksConfigSchema, type TasksConfig } from "./tasks";
 import { embeddingsConfigSchema, type EmbeddingsConfig } from "./embeddings";
 import { workspaceConfigSchema, type WorkspaceConfig } from "./workspace";
 import { rulesConfigSchema, type RulesConfig } from "./rules";
+import { skillsConfigSchema, type SkillsConfig } from "./skills";
+import { packsConfigSchema } from "./packs";
 import { mcpConfigSchema, type McpConfig } from "./mcp";
 import {
   knowledgeBasesConfigSchema,
@@ -62,6 +64,8 @@ import {
 import { projectConfigSchema, type ProjectConfig } from "./project";
 
 import { deploymentConfigSchema, type DeploymentSectionConfig } from "./deployment";
+import { mergeConfigSchema, type MergeConfig } from "./merge";
+import { compileConfigSchema } from "./compile";
 import { principalChannelConfigSchema, type PrincipalChannelConfig } from "./principal-channel";
 import { cockpitConfigSchema, type CockpitConfig } from "./cockpit";
 
@@ -113,6 +117,15 @@ export const configurationSchema = z.object({
   // Rules configuration
   rules: rulesConfigSchema,
 
+  // Skills configuration (which shipped skills this project leaves out)
+  skills: skillsConfigSchema,
+
+  // What a bare `minsky compile` writes in this project.
+  compile: compileConfigSchema,
+
+  // The project's pack list. Shown by `config doctor`; applied by nothing yet.
+  packs: packsConfigSchema,
+
   // Repository backend configuration (project-level, set during minsky init)
   repository: repositoryConfigSchema.optional(),
 
@@ -152,6 +165,9 @@ export const configurationSchema = z.object({
 
   // Deployment-tooling configuration (mt#2821 — default-service disambiguation)
   deployment: deploymentConfigSchema,
+
+  // The check of a pull request together with the newest base branch, right before the merge.
+  merge: mergeConfigSchema,
 
   // Principal Telegram channel (mt#3228, made launch-independent by mt#3230).
   // Optional: an absent section means the channel is off, which is the correct
@@ -209,6 +225,7 @@ export type {
   EmbeddingsConfig,
   WorkspaceConfig,
   RulesConfig,
+  SkillsConfig,
   McpConfig,
   KnowledgeBasesConfig,
   KnowledgeBaseEntry,
@@ -227,6 +244,7 @@ export type {
   ObservabilityProvidersConfig,
   ProjectConfig,
   DeploymentSectionConfig,
+  MergeConfig,
   PrincipalChannelConfig,
   CockpitConfig,
 };
@@ -244,6 +262,7 @@ export {
   embeddingsConfigSchema,
   workspaceConfigSchema,
   rulesConfigSchema,
+  skillsConfigSchema,
   mcpConfigSchema,
   knowledgeBasesConfigSchema,
   memoryConfigSchema,
@@ -257,6 +276,7 @@ export {
   observabilityConfigSchema,
   projectConfigSchema,
   deploymentConfigSchema,
+  mergeConfigSchema,
   principalChannelConfigSchema,
   cockpitConfigSchema,
 };

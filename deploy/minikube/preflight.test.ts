@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { handoff } from "./handoff";
-import { admit, guardedCommand, validatorProgram } from "./preflight";
+import { admit, guardedCommand, validatorProgram, waitProgram } from "./preflight";
 
 const db = "db.example.test";
 const dsn = "postgres://synthetic:fake@db.example.test:6543/example?sslmode=verify-full";
@@ -67,22 +67,47 @@ test("reject mismatched URL, multiple hosts, TLS downgrades and extra options", 
   }
 });
 
-// Exercise the emitted shell, serialized Bun validator, digest export and exec.
-// Inject only the two file reads in the child. No test touches a grant or PVC.
-for (const role of ["reviewer", "ops"] as const)
-  test(`the emitted ${role} command only execs for a valid private snapshot and DSN`, () => {
-    const args =
-      "--mode inactive --profile minsky-handoff --namespace minsky-handoff --egress cilium --db-host db.example.test --db-port 6543 --db-tls verify-full --ops-image ops:fixture --reviewer-image reviewer:fixture".split(
-        " "
-      );
-    const deployment = handoff(args).items.find(
-      (i) => i.kind === "Deployment" && i.metadata.name === role
+function emitted(role: "reviewer" | "ops"): string[] {
+  const args =
+    "--mode inactive --profile minsky-handoff --namespace minsky-handoff --egress cilium --db-host db.example.test --db-port 6543 --db-tls verify-full --ops-image ops:fixture --reviewer-image reviewer:fixture".split(
+      " "
     );
-    if (!deployment) throw new Error("Missing deployment");
-    const command: string[] = deployment.spec.template.spec.containers[0].command;
-    const raw = `${JSON.stringify(role === "ops" ? schedule(settled) : grant)}\n`;
-    const expected =
-      role === "ops" ? new Bun.CryptoHasher("sha256").update(raw).digest("hex") : "absent";
+  const deployment = handoff(args).items.find(
+    (i) => i.kind === "Deployment" && i.metadata.name === role
+  );
+  if (!deployment) throw new Error("Missing deployment");
+  return deployment.spec.template.spec.containers[0].command;
+}
+
+// The first transfer is done. Ops now runs two jobs, and its file holds a record for each.
+test("the Ops command checks the address, waits for the database, and execs on any schedule", () => {
+  const command = emitted("ops");
+  expect(guardedCommand("ops", { host: db, port: 6543 }, command.slice(4))).toEqual(command);
+  expect(command[3]).toStartWith(`\n import {connect} from "node:net";${waitProgram()}`);
+  expect(command[2]).not.toContain("OPS_REQUIRED_STATE_SHA256");
+  const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const script = command[2]?.replace(`${db} 6543`, `127.0.0.1 ${listener.port}`) ?? "";
+  const payload = 'process.exit(Bun.argv.at(-1)==="last argument"?42:9)';
+  const shell = [...command.slice(0, 2), script, command[3] ?? ""];
+  // The stand-in database only has to accept, which it does while this call blocks.
+  const start = (url: string) =>
+    Bun.spawnSync({
+      cmd: [...shell, process.execPath, "-e", payload, "last argument"],
+      env: { PATH: process.env.PATH, MINSKY_PERSISTENCE_POSTGRES_URL: url },
+      timeout: 10000,
+    }).exitCode;
+  const local = dsn.replace(db, "127.0.0.1").replace("6543", String(listener.port));
+  expect(start(local)).toBe(42);
+  for (const url of ["", local.replace("verify-full", "disable"), dsn]) expect(start(url)).toBe(1);
+  listener.stop(true);
+});
+
+// Exercise the emitted shell, serialized Bun validator and exec.
+// Inject only the two file reads in the child. No test touches a grant or PVC.
+for (const role of ["reviewer"] as const)
+  test(`the emitted ${role} command only execs for a valid private snapshot and DSN`, () => {
+    const command = emitted(role);
+    const raw = `${JSON.stringify(grant)}\n`;
     const fixture = `
    const readFileSync=()=>process.env.FIXTURE;
    const lstatSync=path=>{
@@ -96,12 +121,13 @@ for (const role of ["reviewer", "ops"] as const)
     const database = { host: db, port: 6543 };
     const launch = command.slice(4);
     expect(guardedCommand(role, database, launch)).toEqual(command);
-    const body = validatorProgram(role);
-    expect(command[3]).toBe(`\n import {lstatSync,readFileSync} from "node:fs";${body}`);
+    const body = validatorProgram();
+    expect(command[3]).toBe(
+      `\n import {connect} from "node:net";\n import {lstatSync,readFileSync} from "node:fs";${waitProgram()}${body}`
+    );
     const program = `${fixture}${body}`;
     expect(program).not.toBe(command[3]);
-    const payload =
-      'if ((process.env.OPS_REQUIRED_STATE_SHA256??"absent")!==process.env.EXPECTED||Bun.argv.at(-1)!=="last argument")process.exit(9);process.exit(42)';
+    const payload = 'process.exit(Bun.argv.at(-1)==="last argument"?42:9)';
     for (const fault of [
       "none",
       "missing",
@@ -116,7 +142,6 @@ for (const role of ["reviewer", "ops"] as const)
         cmd: [...command.slice(0, 3), program, process.execPath, "-e", payload, "last argument"],
         env: {
           PATH: process.env.PATH,
-          EXPECTED: expected,
           FAULT: fault,
           FIXTURE: fault === "empty" ? "{}" : raw,
           MINSKY_PERSISTENCE_POSTGRES_URL:
@@ -126,21 +151,26 @@ for (const role of ["reviewer", "ops"] as const)
       });
       expect(run.exitCode).toBe(fault === "none" ? 42 : 1);
     }
-    if (role === "ops") {
-      // Launching the locked validator is distinct from authorizing a tick.
-      for (const prior of [null, "2025-12-31T23:45:00.000Z"]) {
-        const current = JSON.stringify(schedule({ ...settled, lastRunAt: prior }));
-        const child = Bun.spawnSync({
-          cmd: [...command.slice(0, 3), program, process.execPath, "-e", payload, "last argument"],
-          env: {
-            PATH: process.env.PATH,
-            EXPECTED: new Bun.CryptoHasher("sha256").update(current).digest("hex"),
-            FIXTURE: current,
-            MINSKY_PERSISTENCE_POSTGRES_URL: dsn,
-          },
-          timeout: 10000,
-        });
-        expect(child.exitCode).toBe(42);
-      }
-    }
   });
+
+test("a pod waits for its database, and gives up when it never comes", async () => {
+  const program = (seconds: number) => `import {connect} from "node:net";${waitProgram(seconds)}`;
+  const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const { port } = probe;
+  probe.stop(true);
+  const start = (seconds: number) =>
+    Bun.spawn([process.execPath, "-e", program(seconds), "127.0.0.1", String(port)], {
+      stderr: "pipe",
+    });
+
+  const early = start(60);
+  await Bun.sleep(700);
+  expect(early.exitCode).toBeNull();
+  const database = Bun.listen({ hostname: "127.0.0.1", port, socket: { data() {} } });
+  expect(await early.exited).toBe(0);
+  database.stop(true);
+
+  const never = start(0);
+  expect(await never.exited).toBe(1);
+  expect(await new Response(never.stderr).text()).toContain("The database does not answer");
+});

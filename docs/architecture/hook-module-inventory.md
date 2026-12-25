@@ -12,15 +12,15 @@ census silently.
 
 ```bash
 # denominator — top-level non-test modules (excludes __fixtures__/, fixtures/, test-support/)
-find .minsky/hooks -maxdepth 1 -name '*.ts' ! -name '*.test.ts' | wc -l                  # 167
+find .minsky/hooks -maxdepth 1 -name '*.ts' ! -name '*.test.ts' | wc -l
 
 # the pinned second figure — a TEXT grep, see the correction below
 grep -lE 'packages/domain|@minsky/domain' \
-  $(find .minsky/hooks -maxdepth 1 -name '*.ts' ! -name '*.test.ts') | wc -l             # 64 at census
+  $(find .minsky/hooks -maxdepth 1 -name '*.ts' ! -name '*.test.ts') | wc -l
 
 # modules that reach persistence, and so land in ADR-026 tier 1
 grep -l ensureHookDomainBootstrap \
-  $(find .minsky/hooks -maxdepth 1 -name '*.ts' ! -name '*.test.ts') | wc -l             # 21
+  $(find .minsky/hooks -maxdepth 1 -name '*.ts' ! -name '*.test.ts') | wc -l
 ```
 
 Re-run before quoting any of them — the population drifts with every merged
@@ -37,6 +37,7 @@ modules, and **29 of them contained no
 `packages/domain` import at all** — the match is a comment, an `@see` pointer, or fixture data.
 Several of them say the _opposite_ of what the count records:
 
+<!-- prettier-ignore -->
 | Module                                    | What the grep matched                                                     |
 | ----------------------------------------- | ------------------------------------------------------------------------- |
 | `dispatcher.ts:19`                        | "does not need `packages/domain`, so it does not import it"               |
@@ -45,11 +46,11 @@ Several of them say the _opposite_ of what the count records:
 | `ask-verification.ts:10`                  | "rather than importing `packages/domain`"                                 |
 | `nonexistent-search-path-detector.ts:581` | a synthetic path inside a **test fixture string**                         |
 
-The real import count is **35**, measured with Bun's transpiler (`scanImports`) rather than a regex,
+The real import count at census was **35**, measured with Bun's transpiler (`scanImports`) rather than a regex,
 so dynamic `await import(...)` is included and comments are not.
 
 **Importing domain is not the same as having your decision there.** Of those 35 real importers, only
-**10** import the function that _is_ the verdict. The rest import an effect, a type, a constant, or a
+**10** imported the function that _is_ the verdict. The rest import an effect, a type, a constant, or a
 sub-capability. The clearest case is `check-branch-fresh.ts:70`, which imports `writeFreshnessMarker`
 — a write effect — while its decision runs real `git merge` in the working tree.
 
@@ -58,33 +59,24 @@ larger than a subtraction from 60 suggests.
 
 ## Totals
 
-| Bucket         | Count   |
-| -------------- | ------- |
-| already-domain | 13      |
-| movable        | 91      |
-| immovable      | 86      |
-| **total**      | **190** |
+This page keeps no counts. A total changes with every new module, so two pull requests that each
+add one would conflict on the same line. The census test prints them from the tables below:
 
-Of the 91 movable, **20** land in ADR-026 tier 1 (they reach persistence, so the
-`ensureHookDomainBootstrap` requirement attaches); the other 71 are tier 2 —
-leaf functions with an explicit required `deps` parameter, no container, no import-time side effect.
-The first extraction wave should avoid tier 1; that is the tier-2 column below.
+```bash
+bun test --preload ./tests/setup.ts --timeout=15000 ./.minsky/hooks/hook-module-inventory.test.ts
+```
 
-Immovable splits by reason class:
+Movable modules split in two tiers. Tier 1 reaches persistence, so the `ensureHookDomainBootstrap`
+requirement attaches. Tier 2 does not: leaf functions with an explicit required `deps` parameter, no
+container, no import-time side effect. The first extraction wave should avoid tier 1.
 
-| Reason class                    | Count |
-| ------------------------------- | ----- |
-| no-decision: library            | 45    |
-| no-decision: store              | 11    |
-| host-lifecycle                  | 10    |
-| no-decision: registry           | 10    |
-| product-baseline closure        | 3     |
-| named exclusion / local context | 2     |
-
-`no-decision:*` is the bulk of it and is not a claim that those modules are unmovable code — it says
-they carry **no guard decision** for the extraction effort to relocate. A registry is declarative wiring, a store's
-content is an effect rather than a verdict, and a library is already a callable function. Several of
-the libraries are pure logic and would lift cleanly; they are simply not what this umbrella moves.
+Immovable modules split by reason class: `no-decision: library`, `no-decision: store`,
+`no-decision: registry`, `host-lifecycle`, `product-baseline closure`, and a named exclusion or
+local context. `no-decision:*` is not a claim that those modules are unmovable code — it says they
+carry **no guard decision** for the extraction effort to relocate. A registry is declarative wiring,
+a store's content is an effect rather than a verdict, and a library is already a callable function.
+Several of the libraries are pure logic and would lift cleanly; they are simply not what this
+umbrella moves.
 
 ## How each column was produced
 
@@ -94,8 +86,8 @@ Two provenance classes, kept apart on purpose.
 `persistence`, `effects` (for registered guards), `tuning`, `plane`.
 
 - `plane` is the product-baseline closure walked from `BASELINE_ROOTS`
-  (`.minsky/hooks/self-containment.test.ts`), the same roots that test walks. It resolves to exactly
-  three modules; everything else is plant.
+  (`.minsky/hooks/test-support/baseline-roots.ts`), the same roots that `self-containment.test.ts`
+  walks. It resolves to exactly three modules; everything else is plant.
 - `effects` for a dispatcher-registered guard is its **declared** `verdictShape` read live from
   `GUARD_REGISTRY` — `recorder`/`mutator` are side-effecting, `validator`/`injector` decide only. For
   an unregistered module the column is derived from fs-write/spawn presence and is marked `derived:`.
@@ -128,11 +120,12 @@ decision inline — `code-mechanism-assertion-detector.ts` does exactly that acr
 domain call covers one of its surfaces rather than its decision. Recording it as already-domain would
 overstate the baseline in exactly the way this document exists to correct.
 
-## already-domain (13)
+## already-domain
 
 The hook module parses, calls, and relays; the verdict is a domain function. This is the shape
 the extraction waves target — `flakiness-control-detector.ts` calls itself "the thin adapter".
 
+<!-- prettier-ignore -->
 | Module                                 | Role             | Decision function in domain                                          | Effects                                       | Plane |
 | -------------------------------------- | ---------------- | -------------------------------------------------------------------- | --------------------------------------------- | ----- |
 | `block-github-mcp-pr-writes.ts`        | standalone-hook  | `checkToolDenial (detectors/github-mcp-pr-write-denial)`             | decides-only (derived: no fs write, no spawn) | plant |
@@ -149,17 +142,18 @@ the extraction waves target — `flakiness-control-detector.ts` calls itself "th
 | `tasks-status-set-guard.ts`            | standalone-hook  | `validateStatusTransition (tasks/status-transitions)`                | decides-only (derived: no fs write, no spawn) | plant |
 | `warn-bare-prohibition-dispatch.ts`    | standalone-hook  | `analyzeNegativeConstraints (validation/negative-constraint)`        | side-effecting (derived: writes fs / spawns)  | plant |
 
-## movable (91)
+## movable
 
 Decision is inline in the hook module. `Extraction unit` names the function a wave lifts; where no
 `detect*`/`scan*`/`decide*` export exists the cell says so rather than guessing, and that module
 needs a read before it is waved.
 
-### ADR-026 tier 2 — no persistence reach (71)
+### ADR-026 tier 2 — no persistence reach
 
 The preferred first extraction wave. No `ensureHookDomainBootstrap`, so no import-time side effect and no
 bootstrap requirement.
 
+<!-- prettier-ignore -->
 | Module                                          | Role             | Extraction unit                                                                                 | Effects                                                       | Plane | Tuning     |
 | ----------------------------------------------- | ---------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------- | ----- | ---------- |
 | `ask-permission-bridge.ts`                      | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | decides-only (derived: no fs write, no spawn)                 | plant | —          |
@@ -167,6 +161,7 @@ bootstrap requirement.
 | `block-bulk-process-kill.ts`                    | dispatcher-guard | findKillInvocation, findKillVerb                                                                | side-effecting (recorder+validator)                           | plant | invariant  |
 | `block-concurrent-bulk-mutation.ts`             | dispatcher-guard | findBulkMutationInvocation                                                                      | side-effecting (recorder+validator)                           | plant | invariant  |
 | `block-git-gh-cli.ts`                           | standalone-hook  | classifyAgentTypeObservation, classifyRepoScope                                                 | side-effecting (derived: writes fs / spawns)                  | plant | —          |
+| `block-live-cluster-deletion.ts`                | dispatcher-guard | findLiveClusterDeletion                                                                         | decides-only (validator)                                      | plant | invariant  |
 | `block-out-of-band-merge.ts`                    | standalone-hook  | scanForTriggerPhrases                                                                           | decides-only (derived: no fs write, no spawn)                 | plant | —          |
 | `block-secret-file-read.ts`                     | dispatcher-guard | findSecretReads, findSecretScriptInvocation, findProcessListingReads, findSecretDumpingCliReads | decides-only (validator)                                      | plant | invariant  |
 | `block-subagent-bypass-merge.ts`                | standalone-hook  | findGhApiMethod, findPrMergeEndpointToken                                                       | decides-only (derived: no fs write, no spawn)                 | plant | —          |
@@ -182,12 +177,16 @@ bootstrap requirement.
 | `claim-provenance-scan.ts`                      | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | side-effecting (recorder)                                     | plant | advisory   |
 | `context-fill-gauge.ts`                         | dispatcher-guard | findLastUsage, measureFill                                                                      | side-effecting (injector+recorder)                            | plant | preference |
 | `handoff-at-work-boundary.ts`                   | standalone-hook  | classifyBoundary, decideBoundaryReading                                                         | decides-only (derived: no fs write, no spawn)                 | plant | preference |
+| `pr-wait-by-timer.ts`                           | standalone-hook  | longestSleepSeconds, run                                                                        | side-effecting (injector+recorder)                            | plant | advisory   |
 | `coverage-claim-path.ts`                        | library          | findUnresolvedCoverageClaims                                                                    | decides-only (pure; existence check is an injected parameter) | plant | preference |
 | `deploy-verification-after-merge.ts`            | standalone-hook  | decideDeployReminder                                                                            | decides-only (derived: no fs write, no spawn)                 | plant | —          |
 | `drive-ready-to-implementation.ts`              | standalone-hook  | decideReminder                                                                                  | decides-only (derived: no fs write, no spawn)                 | plant | —          |
 | `duplicate-check-candidate-read.ts`             | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | side-effecting (injector+recorder)                            | plant | advisory   |
 | `duplicate-check-search-provenance.ts`          | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | side-effecting (injector+recorder)                            | plant | advisory   |
 | `enumeration-scope-check.ts`                    | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | side-effecting (recorder)                                     | plant | advisory   |
+| `compose-step.ts`                               | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | side-effecting (derived: writes fs / spawns)                  | plant | —          |
+| `record-connector-call.ts`                      | standalone-hook  | `connectorCallFromPayload` | side-effecting (writes fs) | plant | — |
+| `record-agent-launch.ts`                        | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | side-effecting (derived: writes fs / spawns)                  | plant | —          |
 | `spec-scope-execution-check.ts`                 | dispatcher-guard | `untouchedEnumeratedPaths`, `isQualifiedEntry`                                                  | side-effecting (recorder)                                     | plant | advisory   |
 | `evidence-record-provenance.ts`                 | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | side-effecting (recorder)                                     | plant | advisory   |
 | `guard-health-escalation-detector.ts`           | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | decides-only (injector)                                       | plant | advisory   |
@@ -197,10 +196,12 @@ bootstrap requirement.
 | `inject-git-state.ts`                           | dispatcher-guard | detectDefaultBranch                                                                             | decides-only (injector)                                       | plant | advisory   |
 | `inject-memory-capture.ts`                      | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | decides-only (injector)                                       | plant | advisory   |
 | `inject-prod-state.ts`                          | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | decides-only (injector)                                       | plant | advisory   |
+| `inject-turn-starter.ts`                        | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | side-effecting (injector+recorder)                            | plant | advisory   |
 | `inject-success-criteria.ts`                    | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | decides-only (derived: no fs write, no spawn)                 | plant | —          |
 | `loop-preflight-pr-merge-check.ts`              | standalone-hook  | checkPrState, checkTaskState                                                                    | decides-only (derived: no fs write, no spawn)                 | plant | —          |
 | `mcp-daemon-staleness-detector.ts`              | dispatcher-guard | decideAndUpdate                                                                                 | decides-only (injector)                                       | plant | advisory   |
 | `memory-search.ts`                              | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | decides-only (injector)                                       | plant | advisory   |
+| `new-repository-branch-protection.ts` | standalone-hook | createdRepositories, advisory, run | side-effecting (injector) | plant | advisory |
 | `new-surface-design-pass.ts`                    | dispatcher-guard | findDesignSkillsInvoked, decideOutcome                                                          | side-effecting (recorder)                                     | plant | advisory   |
 | `nonexistent-search-path-detector.ts`           | dispatcher-guard | findPathOperands, scanCommand                                                                   | side-effecting (recorder)                                     | plant | advisory   |
 | `operator-deferral-detector.ts`                 | dispatcher-guard | detectCapabilityDeferral, detectDenialAnchoredDeferral                                          | side-effecting (recorder)                                     | plant | advisory   |
@@ -215,7 +216,8 @@ bootstrap requirement.
 | `require-growth-justification-before-merge.ts`  | standalone-hook  | findTouchedCeilingBreaches, findRulesDirFiles                                                   | side-effecting (derived: writes fs / spawns)                  | plant | —          |
 | `require-review-before-merge.ts`                | standalone-hook  | classifyZeroCheckRuns, evaluateCheckRunsPresence                                                | decides-only (derived: no fs write, no spawn)                 | plant | —          |
 | `require-session-for-main-workspace-edits.ts`   | standalone-hook  | checkEditDenial                                                                                 | decides-only (derived: no fs write, no spawn)                 | plant | —          |
-| `retrospective-completeness-detector.ts`        | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | side-effecting (recorder)                                     | plant | preference |
+| `retrospective-artifacts.ts`                    | library          | collectWrittenArtifacts, extractHeredocWrites, isLinked                                         | decides-only (derived: no fs write, no spawn)                 | plant | preference |
+| `retrospective-completeness-detector.ts`        | dispatcher-guard | assess, buildNote                                                                               | side-effecting (injector+recorder)                            | plant | preference |
 | `retrospective-discharge.ts`                    | library          | analyzeDischarge, hasDurableArtifact, hasDeclineMarker                                          | decides-only (derived: no fs write, no spawn)                 | plant | preference |
 | `silent-stretch-detector.ts`                    | dispatcher-guard | measureSilentStretch, findTurnBoundaryTimestamps                                                | side-effecting (injector+recorder)                            | plant | preference |
 | `skill-staleness-detector.ts`                   | dispatcher-guard | detectStaleness, decideAndUpdate                                                                | decides-only (injector)                                       | plant | advisory   |
@@ -234,13 +236,14 @@ bootstrap requirement.
 | `wall-of-text-detector.ts`                      | dispatcher-guard | measureWallOfText, findOpeningPromptIndex                                                       | side-effecting (recorder)                                     | plant | preference |
 | `warn-main-workspace-mutation.ts`               | standalone-hook  | parseModifiedTracked, decideMutation, buildAdvisory                                             | side-effecting (injector+recorder)                            | plant | advisory   |
 
-### ADR-026 tier 1 — reaches persistence (20)
+### ADR-026 tier 1 — reaches persistence
 
 These call `ensureHookDomainBootstrap`. Per the extraction effort's direction decision, a guard here must go through
 that bootstrap and its acceptance evidence must show the guard **decided**, not merely ran.
 
 `turn-end-bare-ref-scan.ts` calls the bootstrap to read configuration only; it opens no database.
 
+<!-- prettier-ignore -->
 | Module                                     | Role             | Extraction unit                                                   | Effects                                       | Plane | Tuning     |
 | ------------------------------------------ | ---------------- | ----------------------------------------------------------------- | --------------------------------------------- | ----- | ---------- |
 | `ask-routing-deferral-detector.ts`         | dispatcher-guard | findOfferShape, detectDeferralPhrases                             | side-effecting (injector+recorder)            | plant | preference |
@@ -251,25 +254,30 @@ that bootstrap and its acceptance evidence must show the guard **decided**, not 
 | `duplicate-signature-scan.ts`              | dispatcher-guard | scanForSignatureMatches                                           | side-effecting (recorder)                     | plant | advisory   |
 | `gate-walk-provenance.ts`                  | standalone-hook  | classifyGateWalk, classifyMerge                                   | side-effecting (derived: writes fs / spawns)  | plant | —          |
 | `knowledge-acquisition-detector.ts`        | dispatcher-guard | findKeywordOverlap, findAllKeywordOverlaps                        | side-effecting (recorder)                     | plant | advisory   |
-| `record-agent-dispatch.ts`                 | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read) | side-effecting (mutator+recorder)             | plant | invariant  |
+| `record-agent-dispatch.ts`                 | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read) | side-effecting (recorder)                     | plant | invariant  |
 | `record-subagent-invocation.ts`            | standalone-hook  | decideRecordingAction, classifyAndRecord                          | side-effecting (derived: writes fs / spawns)  | plant | —          |
 | `retrospective-trigger-scanner.ts`         | dispatcher-guard | detectTriggerPhrases, detectTriggerPhrasesWithNomination          | side-effecting (injector+recorder)            | plant | preference |
-| `retrospective-user-correction.ts`         | library          | detectUserCorrectionByMeaning, principalAuthoredText              | decides-only (derived: no fs write, no spawn) | plant | preference |
+| `retrospective-user-correction.ts`         | library          | detectUserCorrectionByMeaning, firingUserPrompt                   | decides-only (derived: no fs write, no spawn) | plant | preference |
 | `stale-signal-sweep.ts`                    | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read) | side-effecting (recorder)                     | plant | advisory   |
 | `stamp-pr-author-link.ts`                  | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read) | decides-only (derived: no fs write, no spawn) | plant | —          |
 | `stamp-session-creator-link.ts`            | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read) | side-effecting (derived: writes fs / spawns)  | plant | —          |
 | `turn-end-bare-ref-scan.ts`                | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read) | side-effecting (injector+recorder)            | plant | advisory   |
+| `turn-end-own-work-check.ts`               | dispatcher-guard | decideOwnWork, findClosingQuestion                                | side-effecting (recorder)                     | plant | preference |
 | `turn-end-stale-state-assertion-scan.ts`   | dispatcher-guard | findPendingClaims, classifyResolved                               | side-effecting (recorder)                     | plant | advisory   |
+| `turn-end-unwaited-ask-check.ts`           | dispatcher-guard | decideUnwaitedAsks                                                | side-effecting (injector+recorder)            | plant | preference |
 | `warn-peer-task-activity.ts`               | standalone-hook  | decidePeerActivity, callerSessionIdFromCwd                        | side-effecting (injector+recorder)            | plant | advisory   |
 | `warn-stale-forward-reference.ts`          | standalone-hook  | findForwardReferences, decideStaleForwardReference                | side-effecting (injector+recorder)            | plant | advisory   |
 | `warn-unwired-task-relationship.ts`        | dispatcher-guard | findRelationshipAssertions, isDischarged                          | side-effecting (recorder)                     | plant | advisory   |
 
-## immovable (86)
+## immovable
 
+<!-- prettier-ignore -->
 | Module                                    | Role                | Reason                                                                                                                                                                                                                                                                                             | Effects                                       | Plane   |
 | ----------------------------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- | ------- |
 | `actionables-block.ts`                    | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `agent-dispatch-stamp.ts`                 | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
+| `agent-launch-join.ts`                    | store               | no decision to lift — local state store; its content is an effect, not a verdict.                                                                                                                                                                                                                  | side-effecting (derived: writes fs / spawns)  | plant   |
+| `always-loaded-size.ts`                   | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | side-effecting (derived: writes fs / spawns)  | plant   |
 | `armed-watcher.ts`                        | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `ask-conversation-map.ts`                 | store               | no decision to lift — local state store; its content is an effect, not a verdict.                                                                                                                                                                                                                  | side-effecting (derived: writes fs / spawns)  | plant   |
 | `ask-grant-store.ts`                      | store               | no decision to lift — local state store; its content is an effect, not a verdict.                                                                                                                                                                                                                  | side-effecting (derived: writes fs / spawns)  | plant   |
@@ -283,6 +291,8 @@ that bootstrap and its acceptance evidence must show the guard **decided**, not 
 | `claim-provenance-corpus-fixtures.ts`     | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `code-mechanism-assertion-dedup-store.ts` | store               | no decision to lift — local state store; its content is an effect, not a verdict.                                                                                                                                                                                                                  | side-effecting (derived: writes fs / spawns)  | plant   |
 | `command-shape.ts`                        | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
+| `sed-awk-script.ts`                       | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
+| `compaction-note-context.ts`              | library             | no decision to lift — library consumed by `session-start.ts`; the text it hands a chat after a compaction is put together by `afterCompactionText` in domain.                                                                                                                                      | side-effecting (derived: writes fs / spawns)  | plant   |
 | `consumer-account-evidence.ts`            | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `coverage-claim-path-detector.ts`         | standalone-guard    | no decision to lift — the decision is `coverage-claim-path.ts`, already movable; this is its entry point (reads stdin, writes the calibration log).                                                                                                                                                | side-effecting (derived: writes fs)           | plant   |
 | `coverage-receipt.ts`                     | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
@@ -308,7 +318,9 @@ that bootstrap and its acceptance evidence must show the guard **decided**, not 
 | `guard-tuning-store.ts`                   | store               | no decision to lift — local state store; its content is an effect, not a verdict.                                                                                                                                                                                                                  | side-effecting (derived: writes fs / spawns)  | plant   |
 | `hook-child-env.ts`                       | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `interceptor-coordinates.ts`              | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
+| `interceptor-descriptions-command-string.ts` | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `interceptor-descriptions-settings.ts`    | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
+| `interceptor-descriptions-turn-end.ts`    | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `interceptor-descriptions.ts`             | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `interceptor-provenance-paths.ts`         | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `judged-input-capture.ts`                 | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
@@ -324,6 +336,7 @@ that bootstrap and its acceptance evidence must show the guard **decided**, not 
 | `output-label-tokens.ts`                  | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `parallel-work-guard-overrides.ts`        | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `parallel-work-guard-standalone.ts`       | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
+| `permission-question.ts`                  | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `post-merge-pull.ts`                      | standalone-hook     | host-lifecycle entity — RFC §What never migrates: these keep the relay forever. It IS the harness binding, so there is no decision to relocate.                                                                                                                                                    | side-effecting (derived: writes fs / spawns)  | plant   |
 | `post-session-start.ts`                   | standalone-hook     | host-lifecycle entity — RFC §What never migrates: these keep the relay forever. It IS the harness binding, so there is no decision to relocate.                                                                                                                                                    | side-effecting (derived: writes fs / spawns)  | plant   |
 | `pr-context.ts`                           | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
@@ -352,10 +365,12 @@ that bootstrap and its acceptance evidence must show the guard **decided**, not 
 | `turn-end-scan-store.ts`                  | store               | no decision to lift — local state store; its content is an effect, not a verdict.                                                                                                                                                                                                                  | side-effecting (derived: writes fs / spawns)  | plant   |
 | `typecheck-on-edit.ts`                    | standalone-hook     | host-lifecycle entity — RFC §What never migrates: these keep the relay forever. It IS the harness binding, so there is no decision to relocate.                                                                                                                                                    | side-effecting (derived: writes fs / spawns)  | plant   |
 | `typecheck-on-stop.ts`                    | standalone-hook     | host-lifecycle entity — RFC §What never migrates: these keep the relay forever. It IS the harness binding, so there is no decision to relocate.                                                                                                                                                    | side-effecting (derived: writes fs / spawns)  | plant   |
+| `typecheck-proof.ts`                      | store               | no decision to lift — local state store; its content is an effect, not a verdict.                                                                                                                                                                                                                  | side-effecting (derived: writes fs / spawns)  | plant   |
 | `types.ts`                                | library             | product-baseline closure — SPEC.md's observability-baseline rule: transitive imports must stay node-stdlib + same-directory, because the baseline runs from an arbitrary install path.                                                                                                             | side-effecting (derived: writes fs / spawns)  | product |
+| `unchecked-unknown.ts`                    | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `unrendered-result-fields.ts`             | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 
-## Divergence: matched by the pinned grep, no import (37)
+## Divergence: matched by the pinned grep, no import
 
 Every module below is inside the pinned `60` and reaches no domain code. Listed because the grep
 figure is carried as a cross-check with its divergences named.
@@ -367,6 +382,7 @@ which is what the parent task defines as the unit ("`.claude/hooks/**` generated
 enumerates `HOOKS_DIR`, which resolves to `.minsky/hooks`, so a generated twin is never counted and
 a change to the generator's naming cannot silently add or drop rows here.
 
+<!-- prettier-ignore -->
 | Module                                         | Bucket    |
 | ---------------------------------------------- | --------- |
 | `agent-dispatch-stamp.ts`                      | movable   |
@@ -407,8 +423,9 @@ a change to the generator's naming cannot silently add or drop rows here.
 | `unrendered-result-fields.ts`                  | immovable |
 | `verify-subagent-model.ts`                     | movable   |
 
-## Real domain importers (37)
+## Real domain importers
 
+<!-- prettier-ignore -->
 | Module                                        | Bucket         | Persistence |
 | --------------------------------------------- | -------------- | ----------- |
 | `block-github-mcp-pr-writes.ts`               | already-domain | —           |
@@ -421,6 +438,7 @@ a change to the generator's naming cannot silently add or drop rows here.
 | `check-generated-file-edit.ts`                | movable        | no          |
 | `check-task-spec-read.ts`                     | movable        | no          |
 | `code-mechanism-assertion-detector.ts`        | movable        | yes         |
+| `compaction-note-context.ts`                  | immovable      | —           |
 | `constructed-identifier-batch-detector.ts`    | movable        | yes         |
 | `cross-turn-hedge-detector.ts`                | already-domain | —           |
 | `deploy-surface-detector.ts`                  | immovable      | —           |
@@ -448,8 +466,11 @@ a change to the generator's naming cannot silently add or drop rows here.
 | `standalone-dup-probe.ts`                     | immovable      | —           |
 | `task-statuses.ts`                            | immovable      | —           |
 | `tasks-status-set-guard.ts`                   | already-domain | —           |
+| `turn-end-own-work-check.ts`                  | movable        | yes         |
 | `turn-end-stale-state-assertion-scan.ts`      | movable        | yes         |
+| `turn-end-unwaited-ask-check.ts`              | movable        | yes         |
 | `two-strikes-record.ts`                       | movable        | no          |
+| `unchecked-unknown.ts`                        | immovable      | —           |
 | `warn-bare-prohibition-dispatch.ts`           | already-domain | —           |
 
 ## Cross-checks against the two required sources
@@ -487,5 +508,6 @@ arbitrary install path where no `packages/domain` resolves.
 - `docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md` — D2 (the registry as source of
   truth) and the 2026-08-20 amendment retiring self-containment.
 - `.minsky/hooks/SPEC.md` §System Overview item 2 — the observability-baseline rule.
-- `.minsky/hooks/self-containment.test.ts` — `BASELINE_ROOTS`, consumed directly by this inventory's test.
+- `.minsky/hooks/test-support/baseline-roots.ts` — `BASELINE_ROOTS`, used by this inventory's test and by
+  `self-containment.test.ts`.
 - Thin-hooks RFC (Notion `3b9937f0-3cb4-81a1-8604-c32c862a0329`, Accepted 2026-08-11, rev. 3).

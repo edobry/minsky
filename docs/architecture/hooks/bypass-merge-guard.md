@@ -4,7 +4,7 @@
 > examples for this hook/guard. The compiled rule corpus carries only a terse index entry; this
 > file is the durable detail.
 
-A PreToolUse hook on `Bash` and `mcp__minsky__session_exec` blocks ALL invocations
+A PreToolUse hook on every tool that runs a shell command (`SHELL_COMMAND_TOOL_NAMES`) blocks ALL invocations
 of `gh api -X PUT /repos/.../pulls/.../merge`. The standard merge path is
 `mcp__minsky__session_pr_merge` after reviewer-bot APPROVE; the `gh api PUT` bypass
 is not a default mechanism.
@@ -22,8 +22,7 @@ mcp__minsky__session_pr_merge(task: "mt#<id>", forceBypass: true,
 `forceBypass` requires a non-empty `bypassReason`, requires ≥1 prior review round, refuses
 when a required status check is failing (where status-check data is available) and when any
 non-approval merge blocker is active (draft / conflict / closed), and requires a present
-(non-DISMISSED) `CHANGES_REQUESTED` review (the reviewer-ABSENT/webhook-miss case is
-`acceptStaleReviewerSilence` instead). It auto-dismisses the blocking review using
+(non-DISMISSED) `CHANGES_REQUESTED` review (a reviewer that never answered is not waived). It auto-dismisses the blocking review using
 `bypassReason` as evidence, writes the canonical audit signature
 (`Bot self-approval bypass per feedback_self_authored_pr_merge_constraints`) plus the reason
 into the merge-commit body, always uses `merge_method=merge`, and runs in-band so Minsky's
@@ -40,8 +39,8 @@ unavailable.
 - **Main-agent invocations** (`agent_id` null/undefined): blocked by default. Override
   with `MINSKY_FORCE_BYPASS=1` when `session_pr_merge` has failed AND the bypass
   conditions per `feedback_self_authored_pr_merge_constraints` are met (R>=1 review
-  rounds + reviewer convergence failure: CoT leakage, self-reversal, or webhook
-  silence >5min). The override is audit-logged to stderr.
+  rounds + reviewer convergence failure: CoT leakage or
+  self-reversal). The override is audit-logged to stderr.
 
 **Override mechanism:** Set `MINSKY_FORCE_BYPASS=1` (or `true` / `yes`) in your
 environment before invoking the tool:
@@ -60,5 +59,5 @@ bot-authored PRs being bypass-merged even though a reviewer APPROVE was availabl
 `gh api PUT` was used as a shortcut rather than a last resort.
 
 **Relationship to `block-git-gh-cli.ts`:** That sibling hook enforces `merge_method=merge`
-on the same endpoint. Both hooks run on every `Bash`/`session_exec` call;
+on the same endpoint. Both hooks run on every shell command;
 this hook's denial fires first in the matcher order.

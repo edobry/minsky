@@ -882,6 +882,21 @@ describe("writes only what differs from the stored rows (mt#5941)", () => {
     expect(inserts(log)).toEqual([1]);
   });
 
+  test.each([
+    ["failDelete", "simulated orphan delete failure"],
+    ["failTurnRowCountQuery", "simulated turn-row presence probe failure"],
+  ])("a failed orphan cleanup carries its cause (%s)", async (option, message) => {
+    const store = new Map<string, FakeProjectionRow>();
+    await project(store, chat(["a", "b"]));
+    // A stored row whose call is gone: the second turn has no row in the chat any more.
+    const db = makeDb(chat(["a"]), store, 0, { [option]: true });
+
+    const result = await new ToolCallProjectionPipeline(asDb(db)).runForSession(SESSION_A);
+
+    expect(result.orphanDeleteFailed).toBe(true);
+    expect(result.firstError).toEqual(new Error(message));
+  });
+
   test("when the stored rows cannot be read, nothing is written or deleted, and the run says so", async () => {
     const store = new Map<string, FakeProjectionRow>();
     const log: StatementLog = [];
@@ -890,6 +905,7 @@ describe("writes only what differs from the stored rows (mt#5941)", () => {
     const result = await new ToolCallProjectionPipeline(asDb(db)).runForSession(SESSION_A);
 
     expect(result).toMatchObject({ turnsErrored: 2, toolCallsProjected: 0, rowsWritten: 0 });
+    expect(result.firstError).toEqual(new Error("simulated stored-rows read failure"));
     expect(log).not.toContain("delete");
     expect(inserts(log)).toEqual([]);
   });
@@ -972,13 +988,9 @@ describe("projectToolCallsForAllTranscripts", () => {
       fetchPage,
     });
 
-    // runForSession catches its own query failure and returns a zeroed
-    // result (turnsErrored stays 0 for a query-level failure — see
-    // ToolCallProjectionRunResult's docs) — but it does NOT throw, so the
-    // sweep still counts the session as scanned/processed rather than
-    // aborting the whole run.
     expect(result.sessionsScanned).toBe(1);
-    expect(result.sessionsProcessed).toBe(1);
+    expect(result.sessionsErrored).toBe(1);
+    expect(result.sessionsProcessed).toBe(0);
   });
 
   test("aggregates orphansDeleted across sessions and counts failed deletes separately (mt#3978)", async () => {
@@ -1047,6 +1059,7 @@ describe("projectToolCallsForAllTranscripts", () => {
         const isTurnsQuery = !!fields && "toolCalls" in fields;
         const isSkippedCountQuery = !!fields && "n" in fields;
         const isTurnRowCountQuery = !!fields && "turnRowCount" in fields;
+        const isStoredRowsQuery = !!fields && "argFingerprint" in fields;
         return {
           from: (_table: unknown) => ({
             where: (cond: unknown): Promise<unknown[]> => {
@@ -1059,6 +1072,11 @@ describe("projectToolCallsForAllTranscripts", () => {
                 return Promise.resolve([
                   { turnRowCount: sessionId ? (turnsBySession[sessionId]?.length ?? 0) : 0 },
                 ]);
+              }
+              if (isStoredRowsQuery) {
+                return Promise.resolve(
+                  [...store.values()].filter((row) => row.agentSessionId === sessionId)
+                );
               }
               return Promise.resolve([]);
             },

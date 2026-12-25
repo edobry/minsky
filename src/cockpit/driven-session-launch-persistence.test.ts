@@ -133,7 +133,8 @@ describe("createDrivenSessionPersistObserver", () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(upsertCalls.length).toBe(1);
-    expect((upsertCalls[0] as Record<string, unknown>).model).toBe("fable");
+    // The row holds what was passed to --model: the full name (mt#5990).
+    expect((upsertCalls[0] as Record<string, unknown>).model).toBe("claude-fable-5-2");
   });
 
   test("persists a null model when none was selected", async () => {

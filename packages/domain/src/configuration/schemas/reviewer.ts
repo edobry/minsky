@@ -43,8 +43,8 @@ export const reviewerConfigSchema = z
     url: baseSchemas.url.optional(),
 
     /**
-     * GitHub login of the reviewer bot whose reviews satisfy the merge-gate
-     * waiver logic (mt#2392). Override via `MINSKY_REVIEWER_BOT_LOGIN`. When
+     * GitHub login of the reviewer bot whose reviews satisfy the merge gate
+     * (mt#2392). Override via `MINSKY_REVIEWER_BOT_LOGIN`. When
      * unset, falls back to Minsky's own reviewer identity
      * (`REVIEWER_BOT_LOGIN` constant, `minsky-reviewer[bot]`). External
      * projects running their own reviewer App set this to their bot's login.

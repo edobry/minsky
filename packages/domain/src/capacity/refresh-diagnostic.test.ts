@@ -162,6 +162,35 @@ describe("diagnosisGate: budgeted, unexpected-command only", () => {
     });
   });
 
+  // Literal counts on purpose: written with the constant, these would pass at any number.
+  const priorDiagnoses = (count: number) => ({
+    records: Array.from({ length: count }, (_, i) =>
+      record(T - (count - i) * 60 * MIN, { source: "diagnosis" })
+    ),
+  });
+
+  test.each([3, 4, 5, 6, 7])("after %i diagnoses in a day, one more is allowed", (count) => {
+    expect(diagnosisGate(ledger(), priorDiagnoses(count), T)).toEqual({ kind: "allowed" });
+  });
+
+  test("a ninth diagnosis in a day waits for the oldest to leave the window", () => {
+    expect(diagnosisGate(ledger(), priorDiagnoses(8), T)).toEqual({
+      kind: "waiting",
+      reason: "diagnosis-limit",
+      earliestAt: T - 8 * 60 * MIN + DAY_MS,
+    });
+  });
+
+  test("spacing still holds after one diagnosis ten minutes ago", () => {
+    const at = T - 10 * MIN;
+    const log = { records: [record(at, { source: "diagnosis" })] };
+    expect(diagnosisGate(ledger({ attempts: [at] }), log, T)).toEqual({
+      kind: "waiting",
+      reason: "spacing",
+      earliestAt: at + 15 * MIN,
+    });
+  });
+
   test("the shared daily cap still applies", () => {
     const attempts = Array.from({ length: DAY_LIMIT }, (_, i) => T - DAY_MS + (i + 1) * 5000);
     expect(diagnosisGate(ledger({ attempts }), null, T)).toMatchObject({
@@ -340,12 +369,14 @@ describe("one diagnosis is one row and one budget slot", () => {
       T
     );
     expect(status).toMatchObject({ diagnoses24h: 1, rearm: "allowed" });
-    // Two distinct diagnoses still count twice, and three reach the limit.
-    const three = {
-      records: [verified(T - 3 * 60 * MIN), verified(T - 2 * 60 * MIN), verified(T - 60 * MIN)],
+    // Distinct diagnoses still count separately, up to the limit.
+    const full = {
+      records: Array.from({ length: DIAGNOSIS_LIMIT }, (_, i) =>
+        verified(T - (DIAGNOSIS_LIMIT - i) * 60 * MIN)
+      ),
     };
     expect(
-      diagnosisGate({ enabled: true, halted: UNEXPECTED, attempts: [T - 60 * MIN] }, three, T)
+      diagnosisGate({ enabled: true, halted: UNEXPECTED, attempts: [T - 60 * MIN] }, full, T)
     ).toMatchObject({ kind: "waiting", reason: "diagnosis-limit" });
   });
 

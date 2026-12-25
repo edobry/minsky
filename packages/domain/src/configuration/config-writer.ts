@@ -6,7 +6,8 @@
  */
 
 import { join } from "path";
-import { parse, stringify } from "yaml";
+import { stringify } from "yaml";
+import { parseJsonText, parseYamlText } from "./parse-config-text";
 import {
   getUserConfigDir as defaultGetUserConfigDir,
   userConfigFiles as defaultUserConfigFiles,
@@ -143,7 +144,8 @@ export class ConfigWriter {
       // Write updated configuration
       await this.writeConfigFile(configFile, currentConfig);
 
-      log.debug(`Config value set: ${keyPath} = ${JSON.stringify(value)}`);
+      // The path only: any value can be, or can hold, a credential.
+      log.debug(`Config value set: ${keyPath}`);
 
       return {
         success: true,
@@ -347,10 +349,10 @@ export class ConfigWriter {
 
       switch (extension) {
         case "json":
-          return JSON.parse(content) as Record<string, unknown>;
+          return parseJsonText(content) as Record<string, unknown>;
         case "yaml":
         case "yml":
-          return (parse(content) as Record<string, unknown>) || {};
+          return (parseYamlText(content) as Record<string, unknown>) || {};
         default:
           throw new Error(`Unsupported file format: ${extension}`);
       }

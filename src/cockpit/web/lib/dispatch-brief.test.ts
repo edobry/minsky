@@ -15,6 +15,24 @@ import {
 
 const STAMP = "<!-- minsky:dispatch:v1 parent=397c46b7-23d4 tool_use=toolu_019WF6 -->";
 
+describe("which call a brief names as its launch (mt#5792)", () => {
+  const launch = { parentAgentSessionId: "397c46b7-23d4", parentToolUseId: "toolu_real" };
+
+  test("the stored launch, for a prompt that carries no stamp", () => {
+    expect(splitDispatchBrief("Find the parser.", launch).stamp).toEqual(launch);
+  });
+
+  test("the stored launch, over a stamp copied from a refused call", () => {
+    expect(splitDispatchBrief(`Find the parser.\n\n${STAMP}`, launch).stamp).toEqual(launch);
+  });
+
+  test("the stamp, for an older worker whose launch is not stored", () => {
+    expect(splitDispatchBrief(`Find the parser.\n\n${STAMP}`).stamp?.parentToolUseId).toBe(
+      "toolu_019WF6"
+    );
+  });
+});
+
 /**
  * The heading these cases exercise, taken from the module's own allow-list
  * rather than retyped.

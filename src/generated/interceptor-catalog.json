@@ -363,6 +363,40 @@
       "sourceFile": "block-github-mcp-pr-writes"
     },
     {
+      "guardName": "block-live-cluster-deletion",
+      "description": "Denies a command that would delete the live local cluster or its data: `minikube delete` without another profile named, removing or stopping its containers and volumes, the backup's containers and compose project, the old database containers, and the docker prunes.",
+      "failureClasses": ["corrupt-record"],
+      "provenance": [
+        ".minsky/hooks/block-live-cluster-deletion.ts",
+        ".minsky/rules/hook-files.mdc"
+      ],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "PreToolUse",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "deny"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["guard"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "block-live-cluster-deletion"
+    },
+    {
       "guardName": "block-nested-fork-dispatch",
       "description": "Denies an UNDECLARED nested `fork` dispatch — a subagent calling the Agent tool with `subagent_type: \"fork\"` while no live dispatch-intent declaration covers its session. A top-level fork from the main agent is unaffected.",
       "failureClasses": ["wrong-workspace"],
@@ -426,7 +460,7 @@
     },
     {
       "guardName": "block-secret-file-read",
-      "description": "Denies four command shapes that would print a credential into the transcript: a known-secret-bearing file (`config.yaml`, `.env*`, `*.pem`) read through an emitting reader (reader and path together deny; naming the path alone is fine); a direct invocation of a secret-EMITTING script; a process listing requesting the argv column; and a vendor CLI that dumps env-var values (`railway variable list`). The last two are pipeline-scoped — a counting sink or a key-projecting `jq` stage is permitted, because that is the safe form the rule teaches.",
+      "description": "Denies five command shapes that would print a credential into the transcript: a known-secret-bearing file (`config.yaml`, `.env*`, `*.pem`) read through an emitting reader, the `Read` or `Grep` tool, or Minsky's own file readers and searchers (reader and path together deny; naming the path alone is fine); a direct invocation of a secret-EMITTING script; a process listing requesting the argv column; a vendor CLI that dumps env-var values (`railway variable list`); and a dump of the shell's own environment (`env`, `printenv`). The last three are pipeline-scoped — a counting sink or a key-projecting `jq` stage is permitted, because that is the safe form the rule teaches.",
       "failureClasses": ["secret-exposure"],
       "provenance": [".minsky/hooks/block-secret-file-read.ts", ".minsky/rules/hook-files.mdc"],
       "stratum": "registry",
@@ -1054,12 +1088,13 @@
     },
     {
       "guardName": "compile-check",
-      "description": "Blocks a commit where any compile target's generated output is out of sync with its source — including a `.minsky/rules/*.mdc` edit whose CLAUDE.md / AGENTS.md / .claude/rules outputs did not follow, the gap the retired `rules-compile-check` step guarded until mt#3058 moved those targets here (mt#2993 deleted its no-op remainder).",
+      "description": "Blocks a commit where any compile target's generated output is out of sync with its source — including a `.minsky/rules/*.mdc` edit whose CLAUDE.md / AGENTS.md / .claude/rules outputs did not follow, the gap the retired `rules-compile-check` step guarded until mt#3058 moved those targets here (mt#2993 deleted its no-op remainder). Skipped when the commit stages no source, no output and no compiler code.",
       "failureClasses": ["broken-main"],
       "provenance": [
         "src/hooks/pre-commit.ts",
         "src/hooks/compile-check-targets.test.ts",
-        "src/hooks/compile-check.test.ts"
+        "src/hooks/compile-check.test.ts",
+        "src/hooks/compile-check-scope.test.ts"
       ],
       "stratum": "precommit",
       "subject": "trajectory",
@@ -1119,6 +1154,43 @@
       "familyState": "out-of-model",
       "deliberatelyUnauthored": false,
       "sourceFile": null
+    },
+    {
+      "guardName": "compose-step",
+      "description": "Counts the tool calls of a turn the principal started and, at the 15th, tells the agent once to compose its closing message with `principal.compose`. At the end of the turn it logs whether the message was composed, changed, missed or failed.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [".minsky/hooks/compose-step.ts", ".minsky/rules/hook-observers.mdc"],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "UserPromptSubmit",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        },
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector", "injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "compose-step"
     },
     {
       "guardName": "conflict-marker-check",
@@ -1859,6 +1931,43 @@
       "sourceFile": "duplicate-signature-scan"
     },
     {
+      "guardName": "ensure-compiled",
+      "description": "When a chat starts, generates the files compiled from `.minsky/` where they are missing, in the checkout the hooks come from and in the checkout the chat works in, and says so. A checkout that never compiled has no rules and no guard scripts, and nothing else reports that: every other hook entry points into the generated tree, so there it cannot start.",
+      "failureClasses": ["blind-enforcement"],
+      "provenance": ["scripts/ensure-compiled.ts", "docs/architecture/hooks/ensure-compiled.md"],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "reason": "Fires on SessionStart, and acts only in a checkout whose generated files are missing.",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "SessionStart",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "mutate"
+        },
+        {
+          "type": "inject",
+          "audience": "agent"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "infrastructure",
+      "coordinateGaps": [],
+      "families": ["injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": null
+    },
+    {
       "guardName": "enumeration-scope-check",
       "description": "Records when a PR changes a SERIALIZED contract — a `contract/*.json` fixture, a generated manifest, a `-shape.json` — and the session's consumer sweep never reached `docs/`, which gate (h) prescribes for that change type. The strictly stronger sibling of the did-a-search-happen guards: every recorded gate-(h) failure DID sweep and missed a prescribed directory. mt#4252 produced a correct six-row consumer table, ruled the Rust side out by reading `rustConsumedFields` rather than assuming, and grepped `docs/architecture/adr-*.md` — a glob that structurally could not reach `docs/principal-channel.md`, whose own \"exhaustive per variant\" sentence the change made false. Reviewer-confirmed BLOCKING on PR #3101. Record-only: 14 decided of 1134 PR-creates over 589 transcripts, 5 flagged.",
       "failureClasses": ["unfounded-claim"],
@@ -2518,6 +2627,38 @@
       "sourceFile": "inject-success-criteria"
     },
     {
+      "guardName": "inject-turn-starter",
+      "description": "Tells the agent that its turn was not started by the principal, or that the principal is back, once at least three closing messages are waiting unread.",
+      "failureClasses": ["stale-context"],
+      "provenance": [".minsky/hooks/inject-turn-starter.ts"],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "UserPromptSubmit",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "feeder",
+      "coordinateGaps": [],
+      "families": ["injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "inject-turn-starter"
+    },
+    {
       "guardName": "interceptor-catalog-regen",
       "description": "Regenerates the interceptor catalog the `/interceptors` route reads and re-stages it, so the corpus's own read surface never describes an older set of interceptors than the one being committed. Auto-fixes rather than blocking, because the catalog is mechanically derived from the authored data with zero editorial content.",
       "failureClasses": ["broken-main", "blind-enforcement"],
@@ -2910,6 +3051,41 @@
       "sourceFile": "negative-existence-claim-detector"
     },
     {
+      "guardName": "new-repository-branch-protection",
+      "description": "Tells the agent, in the turn that created a GitHub repository, the command that previews and applies the default-branch standard, with the new repository's name in it. It exists because a repository was created and pushed to for a day with no branch rule: the practice lived only in another repository's settings. Sees a GitHub MCP create call and a gh repo create command; never refuses, and does not see a repository made on the website or by a fork.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [
+        ".minsky/hooks/new-repository-branch-protection.ts",
+        ".minsky/rules/hook-observers.mdc"
+      ],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PostToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "new-repository-branch-protection"
+    },
+    {
       "guardName": "new-surface-design-pass",
       "description": "Records when a PR ADDS a user-facing render-path surface and no design skill ran in the conversation that wrote it. The judgment half of mt#2421, whose check asks whether an artifact EXISTS and returns the same answer either way on whether anyone LOOKED: PR #2942 shipped two browser screenshots, a served branch with asserted health identity, and a reproduce recipe, and the pane had no padding. The screenshots were checked against the spec's criteria, and its only aesthetic criterion was conformance-shaped, which is satisfiable by reading class names. Keys on a `Skill` tool_use rather than on self-reported diligence, because the agent authoring the spec is the agent verifying it.",
       "failureClasses": ["unfounded-claim"],
@@ -3278,7 +3454,7 @@
     },
     {
       "guardName": "post-merge-pull",
-      "description": "Fast-forwards the main checkout after a merge, and warns when MCP server code changed. Local edits stay in the files: it updates around them, merges them if the same file changed, and leaves everything as it was if they conflict. It waits for a git lock held by another process. If the checkout could not be updated, it tells the agent and the user. The only interceptor here whose effect lands on the repo working tree rather than on the conversation.",
+      "description": "Fast-forwards the main checkout after a merge. Local edits stay in the files: it updates around them, merges them if the same file changed, and leaves everything as it was if they conflict. It waits for a git lock held by another process. If the checkout could not be updated, it tells the agent and the user. The only interceptor here whose effect lands on the repo working tree rather than on the conversation.",
       "failureClasses": ["stale-context"],
       "provenance": [".minsky/hooks/post-merge-pull.ts"],
       "stratum": "standalone",
@@ -3379,6 +3555,42 @@
       "sourceFile": "post-session-start"
     },
     {
+      "guardName": "pr-wait-by-timer",
+      "description": "Records, and tells the agent once per turn, when a pull request is waited for with a timer: a Bash sleep of 60 seconds or more around a pull request step by the conversation or its workers, or a review wait whose timeout under 60 seconds ran out. Never refuses. Does not see a worker that runs as a separate chat.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [".minsky/hooks/pr-wait-by-timer.ts", ".minsky/rules/hook-observers.mdc"],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PostToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        },
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector", "injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "pr-wait-by-timer"
+    },
+    {
       "guardName": "pre-narration-detector",
       "description": "Records a turn that states a tool outcome — created, merged, tests pass — before that result is in hand. Log-only.",
       "failureClasses": ["unfounded-claim"],
@@ -3445,7 +3657,7 @@
     },
     {
       "guardName": "record-agent-dispatch",
-      "description": "On a raw `Agent` spawn, writes the pending `subagent_invocations` row and stamps the harness `(session_id, tool_use_id)` into the prompt via `updatedInput` — the join the Stop side needs, since PreToolUse has no `agent_id` and SubagentStop has no `tool_use_id`. Mutates as well as records; never denies.",
+      "description": "On a raw `Agent` spawn, writes the pending `subagent_invocations` row under the harness `(session_id, tool_use_id)`, before the worker exists. Records only: it never denies and never changes the call, because auto mode voids its review of a call a hook rewrites.",
       "failureClasses": ["blind-enforcement"],
       "provenance": [".minsky/hooks/record-agent-dispatch.ts", ".minsky/hooks/registry.ts"],
       "stratum": "registry",
@@ -3463,9 +3675,6 @@
       "trajectory": null,
       "interventions": [
         {
-          "type": "mutate"
-        },
-        {
           "type": "record",
           "audience": "framework"
         },
@@ -3481,6 +3690,72 @@
       "familyState": "out-of-model",
       "deliberatelyUnauthored": false,
       "sourceFile": "record-agent-dispatch"
+    },
+    {
+      "guardName": "record-agent-launch",
+      "description": "After an `Agent` launch, stores which call launched which worker: the one event that names both, since PreToolUse has no `agent_id` and SubagentStop has no `tool_use_id`. Closes the dispatch row itself for a foreground launch, which reports only once its worker has stopped.",
+      "failureClasses": ["blind-enforcement"],
+      "provenance": [".minsky/hooks/record-agent-launch.ts"],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PostToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "record",
+          "audience": "framework"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "infrastructure",
+      "coordinateGaps": [],
+      "families": [],
+      "familyState": "out-of-model",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "record-agent-launch"
+    },
+    {
+      "guardName": "record-connector-call",
+      "description": "Before a worker-starting call through a claude.ai connector, writes a short-lived record the local server uses once. Only a Claude Code chat runs it, which is how the server tells one from a web or phone chat that reports the same client name.",
+      "failureClasses": ["blind-enforcement"],
+      "provenance": [".minsky/hooks/record-connector-call.ts"],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PreToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "record",
+          "audience": "framework"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "infrastructure",
+      "coordinateGaps": [],
+      "families": [],
+      "familyState": "out-of-model",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "record-connector-call"
     },
     {
       "guardName": "record-conversation-run-state",
@@ -3562,7 +3837,7 @@
       "coverageGaps": ["canary"],
       "canaryDisposition": {
         "disposition": "canary-pending",
-        "reason": "One of the two entities in `scripts/run-guard-canaries.ts`'s own MISSING set — it holds a `GuardRegistration` with no `canary`, so the registry canary path applies directly and no extraction is needed.",
+        "reason": "The one entity left in `scripts/run-guard-canaries.ts`'s own MISSING set — it holds a `GuardRegistration` with no `canary`, so the registry canary path applies directly and no extraction is needed.",
         "owner": "mt#5080",
         "source": "entity"
       },
@@ -3862,7 +4137,7 @@
     },
     {
       "guardName": "retrospective-completeness-detector",
-      "description": "Records whether a retrospective that FIRED is complete — the sections its declared triage level requires, and in-turn status reads for the fix-tasks it cites. Log-only.",
+      "description": "Tells the agent once when a retrospective that FIRED lacks the parts its triage level requires, counting a file, task or memory the closing message links; records unread fix-task ids without sending them.",
       "failureClasses": ["unrecorded-learning"],
       "provenance": [
         ".minsky/hooks/retrospective-completeness-detector.ts",
@@ -3871,12 +4146,10 @@
       "stratum": "registry",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["attentionCost", "canary"],
+      "coverageGaps": [],
       "canaryDisposition": {
-        "disposition": "canary-pending",
-        "reason": "The other entity in the runner's MISSING set — registered with no `canary`, so the registry canary path applies directly.",
-        "owner": "mt#5080",
-        "source": "entity"
+        "disposition": "canary-declared",
+        "source": "derived"
       },
       "registered": true,
       "undescribed": false,
@@ -3885,14 +4158,18 @@
       "trajectory": null,
       "interventions": [
         {
+          "type": "inject",
+          "audience": "agent"
+        },
+        {
           "type": "record",
           "audience": "review"
         }
       ],
-      "mechanism": "structural",
+      "mechanism": "lexical",
       "role": "judge",
       "coordinateGaps": [],
-      "families": ["detector"],
+      "families": ["detector", "injector"],
       "familyState": "classified",
       "deliberatelyUnauthored": false,
       "sourceFile": "retrospective-completeness-detector"
@@ -4067,8 +4344,8 @@
     },
     {
       "guardName": "session-start",
-      "description": "Records this conversation's identity as a `<harness pid> -> conversation id` mapping the MCP proxy reads, and bootstraps the remote environment in web sessions. The proxy reads its conversation id once at spawn, so without this every `/clear`, resume and fork leaves it stamping the previous conversation onto tool calls — including presence claims, which then attribute an agent's work to a stranger.",
-      "failureClasses": ["corrupt-record"],
+      "description": "Records this conversation's identity as a `<harness pid> -> conversation id` mapping the MCP proxy reads, and bootstraps the remote environment in web sessions. The proxy reads its conversation id once at spawn, so without this every `/clear`, resume and fork leaves it stamping the previous conversation onto tool calls — including presence claims, which then attribute an agent's work to a stranger. After a compaction it also hands the chat its goal, its limits and what the person typed since the chat's note was last saved, taken from the note and the chat's own file and not from the summary a model wrote; a chat without a note gets what the person typed.",
+      "failureClasses": ["corrupt-record", "stale-context"],
       "provenance": [".minsky/hooks/session-start.ts", ".minsky/rules/hook-observers.mdc"],
       "stratum": "standalone",
       "subject": "trajectory",
@@ -4091,13 +4368,17 @@
         },
         {
           "type": "mutate"
+        },
+        {
+          "type": "inject",
+          "audience": "agent"
         }
       ],
       "mechanism": "structural",
       "role": "infrastructure",
       "coordinateGaps": [],
-      "families": [],
-      "familyState": "out-of-model",
+      "families": ["injector"],
+      "familyState": "classified",
       "deliberatelyUnauthored": false,
       "sourceFile": "session-start"
     },
@@ -4630,6 +4911,41 @@
       "sourceFile": "turn-end-bare-ref-scan"
     },
     {
+      "guardName": "turn-end-own-work-check",
+      "description": "Records a chat that stops with nothing running while it owns startable tasks, or that leaves the principal a question with no ask filed. Log-only.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [
+        ".minsky/hooks/turn-end-own-work-check.ts",
+        ".minsky/rules/hook-observers.mdc"
+      ],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "Stop",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "turn-end-own-work-check"
+    },
+    {
       "guardName": "turn-end-retro-scan",
       "description": "The Stop-event sibling of the retrospective trigger scanner: injects a `/retrospective` reminder when the just-completed turn carries a failure signal.",
       "failureClasses": ["unrecorded-learning"],
@@ -4741,7 +5057,7 @@
     },
     {
       "guardName": "turn-end-untaken-action-scan",
-      "description": "Injects when the final message names a next action without taking it. Suppressed — with the suppression recorded — when the message names a principal-reserved category.",
+      "description": "Injects when the final message names a next action without taking it. Suppressed — with the suppression recorded — when the message names a principal-reserved category. Also sends a turn back once when it ends on a permission question with no real downside.",
       "failureClasses": ["lost-signal"],
       "provenance": [
         ".minsky/hooks/turn-end-untaken-action-scan.ts",
@@ -4777,6 +5093,45 @@
       "familyState": "classified",
       "deliberatelyUnauthored": false,
       "sourceFile": "turn-end-untaken-action-scan"
+    },
+    {
+      "guardName": "turn-end-unwaited-ask-check",
+      "description": "Holds the turn once when a chat stops while an ask it filed is open with the operator and no background wait for it runs, and names the command to start. For an ask without a usable receipt it names a wait whose answer cannot be claimed. Keyed on the ask table and the Stop input.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [
+        ".minsky/hooks/turn-end-unwaited-ask-check.ts",
+        ".minsky/rules/hook-observers.mdc"
+      ],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "Stop",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        },
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector", "injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "turn-end-unwaited-ask-check"
     },
     {
       "guardName": "turn-end-unwalked-task-scan",

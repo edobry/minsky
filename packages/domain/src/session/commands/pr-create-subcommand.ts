@@ -52,6 +52,8 @@ export async function sessionPrCreate(
   options?: {
     interface?: "cli" | "mcp";
     workingDirectory?: string;
+    /** Fires when the caller gives up; the update's push is then stopped (mt#3881). */
+    callSignal?: AbortSignal;
   }
 ): Promise<{
   prBranch: string;

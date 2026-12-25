@@ -948,6 +948,8 @@ export async function getServerChecksReader(
     // SHA queried against a different repository returns an empty check-run set
     // rather than an error, so a mismatch here renders an unearned "no checks"
     // (mt#4724). It is carried on the deps rather than re-derived from the url.
+    // The reader also reads the commit's workflow runs, so a run that is waiting
+    // or that failed is not shown as passed (mt#5852).
     return (headSha: string) =>
       getCheckRunsForRef({ owner: deps.repo.owner, repo: deps.repo.repo }, headSha, octokit);
   } catch (err) {

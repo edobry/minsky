@@ -22,7 +22,6 @@ import {
   startConversationSummarySweeper,
   startTopologySweeper,
   startGuardEventsSweepBackstop,
-  startInterceptorAggregatesSweeper,
   startDispatchWatchdogSweeper,
   startTaskSupervisionSweeper,
   startDeploySmokeSweeper,
@@ -45,6 +44,8 @@ import {
 } from "../../cockpit/transcript-sweep-journal";
 // mt#4537: same reason — a sweep of its own rather than more of sweepers.ts.
 import { startWakePendingRetentionSweeper } from "../../cockpit/wake-pending-retention-sweeper";
+// mt#6195: the hourly look at the main goals, a sweep of its own for the same reason.
+import { startStandingGoalsSweeper } from "../../cockpit/standing-goals-sweeper";
 import { installDaemonFileLogging } from "../../cockpit/daemon-file-log";
 import {
   classifyUncaughtException,
@@ -77,6 +78,8 @@ import {
 } from "../../cockpit/port-recovery";
 import { removeCurrentCockpitState, writeCurrentCockpitState } from "../../cockpit/lifecycle";
 import { startTranscriptWatcher } from "../../cockpit/transcript-watcher";
+import { startTranscriptSaveDelayMeter } from "../../cockpit/transcript-save-delay";
+import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
 import { ensureDevChromiumRunning } from "../../cockpit/dev-chromium";
 import { cockpitIndexHtml } from "../../cockpit/web-dist";
 import { getNativeAssetRoot } from "@minsky/shared/native-distribution";
@@ -807,6 +810,9 @@ export function createStartCommand(): Command {
       // delivered rows past the retention window and undeliverable ones at any
       // age; never an undelivered row whose addressee is still live.
       const stopWakePendingRetentionSweeper = startWakePendingRetentionSweeper();
+      // Main goals that stand still (mt#6195): once an hour, tell a busy chat whose main
+      // goal has not moved for three hours, and keep the list the first page shows.
+      const stopStandingGoalsSweeper = startStandingGoalsSweeper();
       // Prod-state cache refresh (mt#2506): periodically read the prod migration
       // ledger and write the local cache that inject-prod-state.ts injects each turn.
       const stopProdStateSweeper = startProdStateRefreshSweeper();
@@ -831,7 +837,12 @@ export function createStartCommand(): Command {
       // Transcript watcher (mt#2320): the PRIMARY transcript-capture path from
       // ADR-017 — FS-watch ~/.claude/projects and ingest-on-append so in-flight
       // sessions become searchable without an exit/manual ingest/reboot.
-      const stopTranscriptWatcher = startTranscriptWatcher();
+      const chatTails = new ChatTails();
+      const stopTranscriptWatcher = startTranscriptWatcher({ tails: chatTails });
+      // Save-delay meter (mt#6099): every five seconds, how long the oldest line of a
+      // chat file has waited for the database. It reads the files and the database
+      // itself, so it also notices a watcher that gets no events. `/api/health` shows it.
+      const stopTranscriptSaveDelayMeter = startTranscriptSaveDelayMeter();
       // Transcript sweep backstop (mt#2321): BACKSTOP half of ADR-017 — periodic
       // full-discovery ingest + embedding backfill to cover dropped FS events,
       // sessions missed while the daemon was down, and stale embeddings.
@@ -840,7 +851,8 @@ export function createStartCommand(): Command {
       // deliberately has no default (ADR-026 rule 3), so this is the only place
       // the real file-backed store is named.
       const stopTranscriptSweep = startTranscriptSweepBackstop(
-        new TranscriptSweepJournalRecorder(createFileJournalStore(), INGEST_SWEEP_LABEL)
+        new TranscriptSweepJournalRecorder(createFileJournalStore(), INGEST_SWEEP_LABEL),
+        { tails: chatTails }
       );
       // Embedding backfill (mt#4601): its OWN sweep, no longer Phase 2 of the
       // tick above. A ~45s job was queued behind a ~12-minute ingest inside a
@@ -852,7 +864,7 @@ export function createStartCommand(): Command {
           createFileJournalStore(getTranscriptBackfillJournalPath()),
           BACKFILL_SWEEP_LABEL
         ),
-        { resolveDeps: buildRealSweepDeps }
+        { resolveDeps: () => buildRealSweepDeps() }
       );
       // Guard-events sweep backstop (mt#4035, mt#3334 phase 3): THE
       // CORRECTNESS LAYER for the guard/calibration exhaust ingest — the
@@ -860,10 +872,6 @@ export function createStartCommand(): Command {
       // reliably fire, per ADR-017/mt#2313); this periodic sweep is what
       // guarantees completeness regardless of how a conversation ended.
       const stopGuardEventsSweep = startGuardEventsSweepBackstop();
-      // Interceptor-aggregates refresh (mt#4009): computes the catalog-wide
-      // guard_events rollup + canary/health/calibration joins off the request
-      // path; the interceptor-aggregates widget serves only this snapshot.
-      const stopInterceptorAggregatesSweeper = startInterceptorAggregatesSweeper();
       // Conversation-title generation (mt#3321): fill `agent_transcripts.title`
       // for conversations that don't have one, so the cockpit labels a run by
       // what it's ABOUT instead of the first 60 characters of the opening
@@ -942,15 +950,16 @@ export function createStartCommand(): Command {
         stopAskSweeper();
         stopStaleAskCloseSweeper();
         stopWakePendingRetentionSweeper();
+        stopStandingGoalsSweeper();
         stopProdStateSweeper();
         stopShortIdMapSweeper();
         stopAskStateSweeper();
         stopTopologySweeper();
         stopTranscriptWatcher();
+        stopTranscriptSaveDelayMeter();
         stopTranscriptSweep();
         stopTranscriptBackfill();
         stopGuardEventsSweep();
-        stopInterceptorAggregatesSweeper();
         stopConversationTitleSweeper();
         stopConversationSummarySweeper();
         stopDispatchWatchdogSweeper();

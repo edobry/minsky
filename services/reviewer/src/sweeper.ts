@@ -107,7 +107,7 @@
 
 import type { ReviewerConfig } from "./config";
 import { parsePositiveIntEnv } from "./config";
-import { createOctokit, getAppIdentity } from "./github-client";
+import { createOctokit, getAppIdentity, reviewedCommit } from "./github-client";
 import { githubAuthHealth } from "./auth-health";
 import type { ReviewDrain } from "./review-drain";
 import { runReview, type RunReviewDeps } from "./review-worker";
@@ -115,7 +115,7 @@ import { decideRouting, extractTierFromPRBody } from "./tier-routing";
 import type { Octokit } from "@octokit/rest";
 import type { ReviewerDb } from "./db/client";
 import { pruneStaleMarkers, listActiveMarkersForPRs, markerKey } from "./inflight-marker";
-import { readPullRequestSnapshot, recoverySkipReason } from "./boot-recovery";
+import { readPullRequestState, staleReviewReason } from "./boot-recovery";
 import { withTimeout } from "./with-timeout";
 import {
   listOpenCircuitsForPRs,
@@ -123,10 +123,22 @@ import {
   submissionFailureKey,
   type OpenCircuit,
 } from "./submission-failure-tracker";
+import {
+  REVIEW_STOPPED_MARKER,
+  buildReviewStoppedNote,
+  reviewStoppedHeadMarker,
+  stoppedByFailedReviews,
+} from "./failed-review";
+import { findBotStatusComment, upsertStatusComment } from "./status-comment";
 import { log, type ReviewerLogger } from "./logger";
 import { reconcileSweptApprovals } from "./approval-check";
 import { extractPgErrorContext } from "./webhook-events";
-import { DomainAskEmitter, makeContainerAskRepoProvider, type AskEmitter } from "./ask-emitter";
+import {
+  DomainAskEmitter,
+  circuitBreakerAskText,
+  makeContainerAskRepoProvider,
+  type AskEmitter,
+} from "./ask-emitter";
 import { buildAlertSink, loadAlertSinkConfig, type AlertSink } from "./alert-sink";
 import {
   buildReviewDomainDeps,
@@ -295,6 +307,8 @@ export async function listOpenPRs(
  * Fetch all reviews for a PR and find whether minsky-reviewer[bot] has
  * reviewed at the current HEAD SHA.
  *
+ * Which commit a review was about is `reviewedCommit`'s to say (mt#6041).
+ *
  * Returns:
  *   - null when a non-dismissed review by the bot at the current headSha exists.
  *   - A MissingReviewPR when no review or only stale/dismissed reviews exist.
@@ -306,13 +320,15 @@ export async function detectMissingReview(
   prNumber: number,
   headSha: string,
   botLogin: string,
-  authorLogin: string
+  authorLogin: string,
+  signal?: AbortSignal
 ): Promise<MissingReviewPR | null> {
   const reviews = await octokit.paginate(octokit.rest.pulls.listReviews, {
     owner,
     repo,
     pull_number: prNumber,
     per_page: 100,
+    request: { signal },
   });
 
   // Filter for non-dismissed bot reviews only — dismissed reviews signal
@@ -337,7 +353,7 @@ export async function detectMissingReview(
   }
 
   // Bot has reviewed this PR — check whether any review targets the current HEAD SHA.
-  const hasReviewAtHead = botReviews.some((r) => r.commit_id === headSha);
+  const hasReviewAtHead = botReviews.some((r) => reviewedCommit(r) === headSha);
 
   if (!hasReviewAtHead) {
     return {
@@ -848,6 +864,8 @@ async function startMissingReviews(
   // pays another OpenAI review cycle to 422 again on submit. Emit a one-shot
   // operator alert per open circuit. Fail-open: a lookup error leaves all PRs
   // eligible (prefer an extra retrigger over blocking the whole sweep).
+  // The same circuit opens for a head whose reviews fail before there is anything to post
+  // (`recordFailedReview`); `reportStoppedReview` tells the pull request and the operator.
   if (db !== undefined && filteredMissing.length > 0) {
     let openCircuits: Map<string, OpenCircuit>;
     try {
@@ -889,6 +907,11 @@ async function startMissingReviews(
           lastStatus: open.lastStatus,
           consecutiveCount: open.consecutiveCount,
         });
+
+        if (stoppedByFailedReviews(open)) {
+          await reportStoppedReview(config, deps, db, m, open);
+          continue;
+        }
 
         // One-shot operator alert (mt#2350 SC-5). Two surfaces, both deduped
         // via the `alerted` column so we alert at most once per open circuit:
@@ -965,6 +988,9 @@ async function startMissingReviews(
     }
   }
 
+  if (work && !work.startsReviews)
+    return { missing: filteredMissing, blocked, retriggeredCount: 0 };
+
   if (filteredMissing.length > 0) {
     log.warn("sweeper.primary_webhook_failing", {
       event: "sweeper.primary_webhook_failing",
@@ -988,7 +1014,7 @@ async function startMissingReviews(
         return false;
       }
       // The scan can outlast admission. What is left goes to the next process.
-      if (work?.closed) return false;
+      if (work && !work.startsReviews) return false;
 
       const dispatch = () =>
         retriggerViaRunReview(config, pr.owner, pr.repo, pr, runReviewFn, db, reviewDomainDeps);
@@ -1006,6 +1032,97 @@ async function startMissingReviews(
 }
 
 /**
+ * Say that a head is given up: one comment on the pull request, one ask to the operator and one
+ * log line.
+ *
+ * The two reports do not wait for each other. `alerted` in the row remembers the ask. The comment
+ * is looked for on GitHub in every sweep, by a marker that names the commit, and written when it
+ * is not there, so one that failed is made up for later, also by another process.
+ */
+async function reportStoppedReview(
+  config: ReviewerConfig,
+  deps: SweeperDeps,
+  db: ReviewerDb,
+  pr: MissingReviewPR,
+  open: OpenCircuit
+): Promise<void> {
+  const { owner, repo, number: prNumber, headSha } = pr;
+  const { octokit, botLogin } = deps;
+  const timeoutMs = config.githubTimeoutMs;
+  try {
+    const told = await findBotStatusComment(
+      octokit,
+      owner,
+      repo,
+      prNumber,
+      botLogin,
+      timeoutMs,
+      reviewStoppedHeadMarker(headSha)
+    );
+    if (told === null) {
+      await upsertStatusComment(
+        octokit,
+        owner,
+        repo,
+        prNumber,
+        buildReviewStoppedNote(headSha, open.consecutiveCount, open.errorClass),
+        botLogin,
+        timeoutMs,
+        REVIEW_STOPPED_MARKER
+      );
+    }
+  } catch (err: unknown) {
+    log.warn("sweeper.review_stopped_comment_failed", {
+      event: "sweeper.review_stopped_comment_failed",
+      owner,
+      repo,
+      pr: prNumber,
+      headSha,
+      error: getLoggableErrorSummary(err),
+    });
+  }
+  if (open.alerted) return;
+
+  const alert = {
+    owner,
+    repo,
+    prNumber,
+    headSha,
+    errorClass: open.errorClass,
+    lastStatus: open.lastStatus,
+    lastMessage: open.lastMessage,
+    consecutiveCount: open.consecutiveCount,
+    circuitId: open.id,
+  };
+  // "failed" is a passing fault of the ask store: leave the head unreported and try again.
+  if ((await deps.askEmitter?.emitCircuitBreakerAlert(alert)) === "failed") return;
+  await (deps.markCircuitAlertedFn ?? markCircuitAlerted)(db, open.id);
+
+  log.error("sweeper.review_given_up", {
+    event: "sweeper.review_given_up",
+    owner,
+    repo,
+    pr: prNumber,
+    headSha,
+    tries: open.consecutiveCount,
+    lastFailureClass: open.errorClass,
+    lastFailure: open.lastMessage,
+  });
+  // Not awaited, as for a refused posting: the sink is an extra channel beside the ask.
+  const { title, question } = circuitBreakerAskText(alert);
+  void Promise.resolve(deps.alertSink?.notify("error", title, question)).catch(
+    (sinkErr: unknown) => {
+      log.warn("sweeper.alert_sink_unhandled", {
+        event: "sweeper.alert_sink_unhandled",
+        pr: prNumber,
+        headSha,
+        error: getLoggableErrorSummary(sinkErr),
+      });
+    }
+  );
+}
+
+/**
  * Why a head that was missing a review needs none any more, or null when it still does. A failed
  * lookup is null too: one review too many is better than none.
  */
@@ -1015,18 +1132,25 @@ async function whySettled(
   timeoutMs: number,
   pr: MissingReviewPR
 ): Promise<string | null> {
-  const target = {
-    owner: pr.owner,
-    repo: pr.repo,
-    prNumber: pr.number,
-    headSha: pr.headSha,
-    prAuthorLogin: pr.authorLogin,
-  };
   try {
-    const snapshot = await withTimeout("sweeper.lookup", timeoutMs, (signal) =>
-      readPullRequestSnapshot(octokit, botLogin, target, signal)
-    );
-    return recoverySkipReason(target, new Date(0), snapshot);
+    return await withTimeout("sweeper.lookup", timeoutMs, async (signal) => {
+      const coordinates = { owner: pr.owner, repo: pr.repo, pull_number: pr.number };
+      const state = await readPullRequestState(octokit, coordinates, signal);
+      const stale = staleReviewReason(state, pr.headSha);
+      if (stale) return stale;
+      // The same rule as the scan.
+      const missing = await detectMissingReview(
+        octokit,
+        pr.owner,
+        pr.repo,
+        pr.number,
+        pr.headSha,
+        botLogin,
+        pr.authorLogin,
+        signal
+      );
+      return missing ? null : "already_reviewed";
+    });
   } catch (err: unknown) {
     log.warn("sweeper.lookup_failed_proceeding", {
       event: "sweeper.lookup_failed_proceeding",
@@ -1200,7 +1324,7 @@ export function startSweeper(
       return [...blocked.filter(isHeld), ...again.blocked];
     };
     blockedTimer = setTimeout(() => {
-      if (work?.closed) return;
+      if (work && !work.startsReviews) return;
       recheck().then(
         (still) => watchBlocked(deps, still),
         (err: unknown) => {

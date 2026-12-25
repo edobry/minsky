@@ -274,8 +274,8 @@ export interface ExtractInScopeFilesResult {
    *
    * Consumed by the hook entrypoint (`resolveInScopeFiles` /
    * `import.meta.main`) to route ONLY genuine failures to stderr
-   * ("GUARD DEGRADED"); routine no-scope-anywhere cases stay on stdout,
-   * matching pre-mt#2811 behavior.
+   * ("GUARD DEGRADED"); routine no-scope-anywhere cases go to stderr
+   * without that label.
    */
   genuineExtractionFailure?: boolean;
   /**
@@ -1646,10 +1646,10 @@ export interface ResolvedInScopeFiles {
 /**
  * mt#2811 R1 (PR #1953 review, BLOCKING #3): the single decision point for
  * whether a zero-files resolution should be reported LOUD (stderr, "GUARD
- * DEGRADED") or QUIET (stdout, routine). Exported and pure so it is
+ * DEGRADED") or QUIET (routine, no label). Exported and pure so it is
  * unit-testable directly — the entrypoint (`import.meta.main`) calls this
  * rather than re-deriving the logic inline, so a test asserting `false` here
- * is a direct, literal proxy for "this call would not write to stderr."
+ * is a direct, literal proxy for "this call would not report GUARD DEGRADED."
  *
  * LOUD (true) for exactly two genuine-failure classes:
  *   1. `source === "spec-fetch-failed"` — the `minsky tasks spec get` CLI
@@ -2105,7 +2105,7 @@ export function fetchTaskChildren(
     }
     // Terminal-state (or list-missed) child → per-child fallback, budget-bounded.
     if (now() - startedAt >= DUP_GUARD_OVERALL_BUDGET_MS) {
-      process.stdout.write(
+      process.stderr.write(
         `[parallel-work-guard] dup-guard budget (${DUP_GUARD_OVERALL_BUDGET_MS}ms) exhausted after ${children.length}/${ids.length} children of ${parent} — checking the partial set (fail-open-on-budget)\n`
       );
       break;
@@ -2400,21 +2400,21 @@ async function runTasksCreateGuardInner(input: ToolHookInput): Promise<FireLogDe
     case "skip":
       if (decision.degraded) {
         // mt#2811 loud degradation: a real check failure (child-enumeration
-        // CLI call errored), not a routine no-op — stderr, not stdout.
+        // CLI call errored), not a routine no-op.
         process.stderr.write(
           `[parallel-work-guard] GUARD DEGRADED (tasks_create dedup skipped): ${decision.reason}\n`
         );
       } else {
-        process.stdout.write(
+        process.stderr.write(
           `[parallel-work-guard] tasks_create dedup skipped — ${decision.reason}\n`
         );
       }
       return "allow";
     case "warn":
-      // stdout for log-grep compatibility; additionalContext so host UIs
-      // that only surface hookSpecificOutput content still see the advisory
+      // stderr for the log line, never stdout, which carries the JSON alone;
+      // additionalContext so host UIs that only surface hookSpecificOutput content still see the advisory
       // (mirrors the open-PR sweep's permit-with-warnings path, PR #1859 R1).
-      process.stdout.write(`${decision.message}\n`);
+      process.stderr.write(`${decision.message}\n`);
       writeOutput({
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
@@ -2433,7 +2433,7 @@ async function runTasksCreateGuardInner(input: ToolHookInput): Promise<FireLogDe
         overrideResolution.reason
           ? ` reason="${overrideResolution.reason}"`
           : "";
-      process.stdout.write(
+      process.stderr.write(
         `[parallel-work-guard] override fired: parent=${parent}, title="${title}", duplicate_match=${decision.auditMatch} source=${source}${reasonPart} ts=${ts}\n`
       );
       return "allow";
@@ -2542,7 +2542,7 @@ if (import.meta.main) {
   if (!taskId) {
     // No task identifier (session_start) or new-task-mode tasks_dispatch
     // (nothing pre-existing to check) — can't/needn't run the check; allow.
-    process.stdout.write(
+    process.stderr.write(
       `[parallel-work-guard] No resolvable existing-task id for ${input.tool_name} — check skipped\n`
     );
     recordAndExit("allow");
@@ -2557,7 +2557,7 @@ if (import.meta.main) {
     if (process.env["MINSKY_FORCE_PARALLEL"] === "1") {
       // Legacy env path: audit line format preserved verbatim (spec SC —
       // log-grep consumers key on this exact shape).
-      process.stdout.write(
+      process.stderr.write(
         `[parallel-work-guard] OVERRIDE active (MINSKY_FORCE_PARALLEL=1) — task=${taskId} ts=${ts}\n`
       );
     } else {
@@ -2565,7 +2565,7 @@ if (import.meta.main) {
         sweepOverride.source === "grant" && sweepOverride.reason
           ? ` reason="${sweepOverride.reason}"`
           : "";
-      process.stdout.write(
+      process.stderr.write(
         `[parallel-work-guard] OVERRIDE active — task=${taskId} source=${sweepOverride.source}${reasonPart} ts=${ts}\n`
       );
     }
@@ -2581,18 +2581,16 @@ if (import.meta.main) {
     // mt#2811 R1 (PR #1953 review, BLOCKING #3): only report LOUD (stderr,
     // "GUARD DEGRADED") for a GENUINE failure — see shouldReportAsGuardDegraded.
     // A routine "this spec has no scope structure at all" resolution stays
-    // quiet on stdout, matching pre-mt#2811 behavior — that was never the
-    // regression this task fixes, and making every such dispatch noisy on
-    // stderr would be its own new failure mode.
+    // quiet, without the label — that was never the regression this task fixes,
+    // and calling every such dispatch degraded would be its own new failure mode.
     const degraded = shouldReportAsGuardDegraded(resolved);
     const prefix = degraded ? "GUARD DEGRADED: " : "";
-    const stream = degraded ? process.stderr : process.stdout;
     if (resolved.warnings.length > 0) {
       for (const w of resolved.warnings) {
-        stream.write(`[parallel-work-guard] ${prefix}${w}\n`);
+        process.stderr.write(`[parallel-work-guard] ${prefix}${w}\n`);
       }
     } else {
-      stream.write(
+      process.stderr.write(
         `[parallel-work-guard] ${prefix}no in-scope files resolved for ${taskId} ` +
           `(source=${resolved.source}) — parallel-work file-overlap check SKIPPED\n`
       );
@@ -2601,15 +2599,15 @@ if (import.meta.main) {
   }
 
   // Extraction succeeded (possibly via a fallback strategy) — surface how on
-  // stdout (informational: the check DOES run).
+  // stderr (informational: the check DOES run).
   if (resolved.source === "dispatch-scope-param") {
-    process.stdout.write(
+    process.stderr.write(
       `[parallel-work-guard] Using tasks_dispatch 'scope' parameter directly ` +
         `(${resolved.files.length} file(s)) — spec parse skipped\n`
     );
   }
   for (const w of resolved.warnings) {
-    process.stdout.write(`[parallel-work-guard] ${w}\n`);
+    process.stderr.write(`[parallel-work-guard] ${w}\n`);
   }
 
   const inScopeFiles = resolved.files;
@@ -2621,7 +2619,7 @@ if (import.meta.main) {
   // same fail-open posture as the rest of the hook.
   const repo = deriveRepoFromGit(repoDir);
   if (!repo) {
-    process.stdout.write(
+    process.stderr.write(
       `[parallel-work-guard] Could not derive owner/repo from git remote — check skipped\n`
     );
     recordAndExit("allow");
@@ -2646,7 +2644,7 @@ if (import.meta.main) {
   const result = runParallelWorkChecks(checkInput, repoDir, currentBranch);
 
   for (const w of result.warnings) {
-    process.stdout.write(`[parallel-work-guard] ${w}\n`);
+    process.stderr.write(`[parallel-work-guard] ${w}\n`);
   }
 
   if (result.blocked) {
@@ -2664,8 +2662,8 @@ if (import.meta.main) {
 
   // When permitting (not blocking), include any aggregated warnings in
   // hookSpecificOutput.additionalContext so host UIs that only surface
-  // hookSpecificOutput content (not stdout) still see them. stdout is kept
-  // for log-grep compatibility.
+  // hookSpecificOutput content still see them. The log lines above go to
+  // stderr; stdout carries this JSON object alone (mt#6007).
   if (result.warnings.length > 0) {
     writeOutput({
       hookSpecificOutput: {

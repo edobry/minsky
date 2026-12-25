@@ -386,6 +386,16 @@ export const INTENTIONAL_MATCHER_PAIRS: ReadonlyArray<readonly [string, string]>
   ["spec-criterion-claim-detector", "operator-deferral-artifact-surface-spec"],
   ["warn-unwired-task-relationship", "operator-deferral-artifact-surface-spec"],
   ["criterion-reconciliation-scan", "operator-deferral-artifact-surface-spec"],
+  // mt#6354 — the same shell command string, one question of its own: would it
+  // delete the live cluster? No sibling reads for that.
+  ["check-guessed-session-path", "block-live-cluster-deletion"],
+  ["block-secret-file-read", "block-live-cluster-deletion"],
+  ["chained-verification-commands", "block-live-cluster-deletion"],
+  ["block-concurrent-bulk-mutation", "block-live-cluster-deletion"],
+  ["block-bulk-process-kill", "block-live-cluster-deletion"],
+  ["truncated-outcome-read", "block-live-cluster-deletion"],
+  ["cli-mcp-substitution", "block-live-cluster-deletion"],
+  ["nonexistent-search-path", "block-live-cluster-deletion"],
 ];
 
 /** Is this pair declared as an intentional co-registration? */

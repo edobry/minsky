@@ -3,7 +3,8 @@ import { assessAccount } from "./assess";
 import {
   CLAUDE_STATUS_LINE_SOURCE,
   CLAUDE_USAGE_SOURCE,
-  SUPPORTED_CLAUDE_VERSIONS,
+  MIN_CLAUDE_VERSION,
+  isSupportedClaudeVersion,
   fromClaudeCache,
   fromClaudeStatusLine,
   inspectClaudeRateLimitEvent,
@@ -167,13 +168,43 @@ describe("fromClaudeCache", () => {
     expect(JSON.stringify(frame)).not.toMatch(/secret|extra/);
   });
 
-  test("fails closed on an unsupported version", () => {
-    expect(SUPPORTED_CLAUDE_VERSIONS).toEqual(["2.1.353"]);
-    for (const version of ["2.1.352", "2.1.354", "", "2.1.353-beta"]) {
+  test("fails closed on a version outside the accepted range", () => {
+    expect(MIN_CLAUDE_VERSION).toBe("2.1.353");
+    const outside = [
+      "2.1.352",
+      "2.0.999",
+      "1.9.999",
+      "3.0.0",
+      "",
+      "2.1",
+      "2.1.353-beta",
+      "2.1.357 (Claude Code)",
+      "v2.1.357",
+      " 2.1.357",
+      "2.1.1e3",
+    ];
+    for (const version of outside) {
+      expect(isSupportedClaudeVersion(version)).toBe(false);
       expect(ingest(nativeSample(), IDENTITY, version)).toEqual({
         kind: "refused",
         reason: "unsupported-version",
       });
+    }
+  });
+
+  test("a later release of the same major version reads the same frame as the lowest one", () => {
+    const lowest = ingest(nativeSample(), IDENTITY, MIN_CLAUDE_VERSION);
+    expect(lowest.kind).toBe("frame");
+    for (const version of ["2.1.354", "2.1.357", "2.1.1000", "2.2.0", "2.10.3"]) {
+      expect(isSupportedClaudeVersion(version)).toBe(true);
+      expect(ingest(nativeSample(), IDENTITY, version)).toEqual(lowest);
+    }
+  });
+
+  test("an unrecognized form is refused whole under every accepted version", () => {
+    const unknown = cache([sessionLimit({ kind: "weekly_unheard_of" })]);
+    for (const version of [MIN_CLAUDE_VERSION, "2.1.357", "2.2.0"]) {
+      expect(ingest(unknown, IDENTITY, version).kind).toBe("refused");
     }
   });
 

@@ -28,6 +28,11 @@ import type { PersistenceHealthStatus } from "@minsky/domain/persistence/health"
 import type { ReadinessResult } from "@minsky/domain/persistence/readiness-probe";
 import type { SchemaStatus } from "@minsky/domain/persistence/schema-status";
 import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
+import {
+  reportPriority,
+  type PriorityReading,
+  type ReportedPriority,
+} from "@minsky/shared/process-priority";
 import type { BootWiringIssue } from "./boot-persistence-wiring";
 import { processRestartWait } from "./staleness-detector";
 
@@ -185,6 +190,13 @@ export interface McpHealthPayload {
    * overdue. Omitted by a process that runs no MCP server.
    */
   restartWait?: RestartWait;
+  /**
+   * Whether macOS runs the daemon and the commands it starts slower than normal
+   * programs (mt#5965). Omitted when it is not known, which includes every
+   * other system. It reports only: the tray restarts a daemon that is not
+   * ready, and a restart by the same tray gets the same priority.
+   */
+  priority?: ReportedPriority;
 }
 
 /** What the running process started from, captured once at boot (mt#5336). */
@@ -271,7 +283,9 @@ export function buildMcpHealthResponse(
   // mt#5388: injected for the same reason; the route owns the monitor.
   schema?: SchemaStatus,
   // mt#5830: defaulted, not passed by the route, to the running server's detector.
-  restartWait: RestartWait | undefined = processRestartWait()
+  restartWait: RestartWait | undefined = processRestartWait(),
+  // mt#5965: injected; the route owns the watch.
+  priority?: PriorityReading
 ): McpHealthResponse {
   // mt#4471: `ready` needs an OBSERVATION, not a type declaration. `health.mode`
   // is derived from `provider.getCapabilities().sql` — true for any SQL-capable
@@ -352,6 +366,7 @@ export function buildMcpHealthResponse(
       ...(bootWiring && bootWiring.length > 0 ? { bootWiring: [...bootWiring] } : {}),
       ...(schema ? { schema } : {}),
       ...(restartWait ? { restartWait } : {}),
+      ...(priority ? { priority: reportPriority(priority) } : {}),
     },
   };
 }

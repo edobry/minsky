@@ -21,7 +21,6 @@ import { describe, expect, test } from "bun:test";
 import {
   createAsk,
   createAskWithFormLint,
-  respondToAsk,
   validateAsksCreateParams,
   validateAsksEditParams,
   validateAuthorizationApproveOptions,
@@ -33,6 +32,7 @@ import {
   askOptionSchema,
   asksCreateParams,
 } from "./asks";
+import { respondToAsk } from "./asks-respond";
 import { APPROVAL_TOKEN } from "@minsky/shared/ask-approval";
 // The REAL production normalization function both the CLI and MCP dispatch
 // paths run raw caller input through BEFORE `command.validate()` is called
@@ -64,14 +64,10 @@ import { ValidationError } from "@minsky/domain/errors/index";
 // ---------------------------------------------------------------------------
 
 /**
- * Workspace root for tests. Points at a non-existent directory so:
- *   - `loadClaudeMd` returns [] (readFile throws ENOENT, swallowed).
- *   - `loadProjectRules` returns [] (glob returns [] on no matches).
- *   - `loadTaskSpec` returns [] when specContent is null/undefined.
- *   - `loadMemories` returns [] (v1 placeholder).
- *
- * Net effect: the policy-coverage check sees no sources, the router
- * falls through to the kind-based binding matrix.
+ * Workspace root for tests. Points at a non-existent directory. The router
+ * no longer reads it (its policy phase is removed, mt#6154) and routes every
+ * ask by the kind-based binding matrix; the value is kept so the fixtures
+ * still state that no file of a real workspace is involved.
  */
 const NONEXISTENT_WORKSPACE_ROOT = "/__nonexistent_test_dir_for_asks_create__";
 
@@ -548,7 +544,7 @@ describe("createAskWithFormLint", () => {
         repo,
         {
           kind: KIND_AUTHORIZATION_APPROVE,
-          title: "Grant a permission",
+          title: "I need a permission granted",
           question,
         },
         { workspaceRoot: NONEXISTENT_WORKSPACE_ROOT }
@@ -579,7 +575,7 @@ describe("createAskWithFormLint", () => {
       repo,
       {
         kind: KIND_AUTHORIZATION_APPROVE,
-        title: "Approve one GitHub App permission",
+        title: "I need one GitHub App permission",
         question,
       },
       { workspaceRoot: NONEXISTENT_WORKSPACE_ROOT }
@@ -1408,6 +1404,8 @@ async function seedAskInState(
 }
 
 describe("respondToAsk", () => {
+  const OPERATOR_IN_TERMINAL = { responder: "operator", answeredVia: "cli" } as const;
+
   test("walks suspended → responded → closed and writes the response payload", async () => {
     const repo = new FakeAskRepository();
     const ask = await seedAskInState(repo, "suspended");
@@ -1415,6 +1413,7 @@ describe("respondToAsk", () => {
     const result = await respondToAsk(repo, {
       id: ask.id,
       message: "go with X",
+      ...OPERATOR_IN_TERMINAL,
     });
 
     expect(result.ask.state).toBe("closed");
@@ -1450,7 +1449,7 @@ describe("respondToAsk", () => {
     };
 
     const ask = await seedAskInState(realRepo, "suspended");
-    await respondToAsk(realRepo, { id: ask.id, message: "ok" });
+    await respondToAsk(realRepo, { id: ask.id, message: "ok", ...OPERATOR_IN_TERMINAL });
 
     expect(respondInputs).toHaveLength(1);
     const captured = respondInputs[0];
@@ -1493,7 +1492,9 @@ describe("respondToAsk", () => {
     // PR #924 R3 BLOCKING #2: race-path error is now normalized to the same
     // friendly not-suspended message as the pre-check path. Single error
     // shape for "Ask is not in suspended state" regardless of cause.
-    await expect(respondToAsk(realRepo, { id: ask.id, message: "ok" })).rejects.toThrow(
+    await expect(
+      respondToAsk(realRepo, { id: ask.id, message: "ok", ...OPERATOR_IN_TERMINAL })
+    ).rejects.toThrow(
       /Ask is in "cancelled" state.*only "suspended" Asks can be responded to.*Concurrent actor/s
     );
 
@@ -1507,42 +1508,36 @@ describe("respondToAsk", () => {
     const repo = new FakeAskRepository();
     const ask = await seedAskInState(repo, "suspended");
 
-    await expect(respondToAsk(repo, { id: ask.id, message: "" })).rejects.toThrow(
-      /message is required/
-    );
+    await expect(
+      respondToAsk(repo, { id: ask.id, message: "", ...OPERATOR_IN_TERMINAL })
+    ).rejects.toThrow(/message is required/);
   });
 
   test("validation: rejects whitespace-only message", async () => {
     const repo = new FakeAskRepository();
     const ask = await seedAskInState(repo, "suspended");
 
-    await expect(respondToAsk(repo, { id: ask.id, message: "   " })).rejects.toThrow(
-      /message is required/
-    );
+    await expect(
+      respondToAsk(repo, { id: ask.id, message: "   ", ...OPERATOR_IN_TERMINAL })
+    ).rejects.toThrow(/message is required/);
   });
 
   test("validation: rejects empty id", async () => {
     const repo = new FakeAskRepository();
 
-    await expect(respondToAsk(repo, { id: "", message: "ok" })).rejects.toThrow(/id is required/);
+    await expect(
+      respondToAsk(repo, { id: "", message: "ok", ...OPERATOR_IN_TERMINAL })
+    ).rejects.toThrow(/id is required/);
   });
 
-  test("validation: rejects empty responder if explicitly provided", async () => {
+  test("validation: rejects an empty responder instead of calling it the operator (mt#2898)", async () => {
     const repo = new FakeAskRepository();
     const ask = await seedAskInState(repo, "suspended");
 
-    await expect(respondToAsk(repo, { id: ask.id, message: "ok", responder: "" })).rejects.toThrow(
-      /responder.*must not be empty/
-    );
-  });
-
-  test("uses 'operator' as default responder when not provided", async () => {
-    const repo = new FakeAskRepository();
-    const ask = await seedAskInState(repo, "suspended");
-
-    const result = await respondToAsk(repo, { id: ask.id, message: "ok" });
-
-    expect(result.ask.response?.responder).toBe("operator");
+    await expect(
+      respondToAsk(repo, { id: ask.id, message: "ok", responder: " ", answeredVia: "cli" })
+    ).rejects.toThrow(/responder must not be empty/);
+    expect((await repo.getById(ask.id))?.state).toBe("suspended");
   });
 
   test("forwards explicit responder identifier through to the response payload", async () => {
@@ -1553,53 +1548,55 @@ describe("respondToAsk", () => {
       id: ask.id,
       message: "ok",
       responder: FIXTURE_RESPONDER_ID,
+      answeredVia: "mcp",
     });
 
     expect(result.ask.response?.responder).toBe(FIXTURE_RESPONDER_ID);
+    expect(result.ask.response?.answeredVia).toBe("mcp");
   });
 
   test("throws when Ask does not exist", async () => {
     const repo = new FakeAskRepository();
 
-    await expect(respondToAsk(repo, { id: "nonexistent-ask-id", message: "ok" })).rejects.toThrow(
-      /Ask not found/
-    );
+    await expect(
+      respondToAsk(repo, { id: "nonexistent-ask-id", message: "ok", ...OPERATOR_IN_TERMINAL })
+    ).rejects.toThrow(/Ask not found/);
   });
 
   test("rejects responding to an Ask in pre-suspended state ('detected')", async () => {
     const repo = new FakeAskRepository();
     const ask = await seedAskInState(repo, "detected");
 
-    await expect(respondToAsk(repo, { id: ask.id, message: "ok" })).rejects.toThrow(
-      /only "suspended" Asks can be responded to/
-    );
+    await expect(
+      respondToAsk(repo, { id: ask.id, message: "ok", ...OPERATOR_IN_TERMINAL })
+    ).rejects.toThrow(/only "suspended" Asks can be responded to/);
   });
 
   test("rejects responding to an Ask in pre-suspended state ('routed')", async () => {
     const repo = new FakeAskRepository();
     const ask = await seedAskInState(repo, "routed");
 
-    await expect(respondToAsk(repo, { id: ask.id, message: "ok" })).rejects.toThrow(
-      /only "suspended" Asks can be responded to/
-    );
+    await expect(
+      respondToAsk(repo, { id: ask.id, message: "ok", ...OPERATOR_IN_TERMINAL })
+    ).rejects.toThrow(/only "suspended" Asks can be responded to/);
   });
 
   test("rejects responding to a terminal Ask ('closed')", async () => {
     const repo = new FakeAskRepository();
     const ask = await seedAskInState(repo, "closed");
 
-    await expect(respondToAsk(repo, { id: ask.id, message: "ok" })).rejects.toThrow(
-      /only "suspended" Asks can be responded to/
-    );
+    await expect(
+      respondToAsk(repo, { id: ask.id, message: "ok", ...OPERATOR_IN_TERMINAL })
+    ).rejects.toThrow(/only "suspended" Asks can be responded to/);
   });
 
   test("rejects responding to a cancelled Ask", async () => {
     const repo = new FakeAskRepository();
     const ask = await seedAskInState(repo, "cancelled");
 
-    await expect(respondToAsk(repo, { id: ask.id, message: "ok" })).rejects.toThrow(
-      /only "suspended" Asks can be responded to/
-    );
+    await expect(
+      respondToAsk(repo, { id: ask.id, message: "ok", ...OPERATOR_IN_TERMINAL })
+    ).rejects.toThrow(/only "suspended" Asks can be responded to/);
   });
 
   // Note: routingTarget gating is intentionally not enforced at v1.
@@ -1639,6 +1636,7 @@ describe("respondToAsk", () => {
     const result = await respondToAsk(repo, {
       id: suspended.id,
       message: "go with the first option",
+      ...OPERATOR_IN_TERMINAL,
     });
 
     expect(result.ask.state).toBe("closed");

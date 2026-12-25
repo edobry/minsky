@@ -39,4 +39,27 @@ describe("ReviewDrain", () => {
       await Promise.all([first, second]);
     }
   });
+
+  test("a hold starts no more reviews, but lets the running ones and other work go on", async () => {
+    const work = new ReviewDrain();
+    const running = Promise.withResolvers<string>();
+    const review = work.review(() => running.promise);
+    expect(work.startsReviews).toBe(true);
+
+    work.hold();
+    expect(work.startsReviews).toBe(false);
+    // Requests are still admitted, so that they can be recorded.
+    expect(work.closed).toBe(false);
+    expect(work.inflightCount).toBe(1);
+
+    running.resolve("done");
+    expect(await review).toBe("done");
+    expect(work.busyCount).toBe(0);
+  });
+
+  test("a shutdown starts no more reviews either", async () => {
+    const work = new ReviewDrain();
+    await work.close(1_000);
+    expect(work.startsReviews).toBe(false);
+  });
 });

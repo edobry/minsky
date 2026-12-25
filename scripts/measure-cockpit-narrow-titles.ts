@@ -26,7 +26,8 @@
  * For the Workstreams and Agents headers, at every width:
  *   5. Every header control (and the Agents failed-start message) is fully on
  *      screen, and below the sidebar breakpoint the page does not scroll
- *      sideways.
+ *      sideways. The failed-start message's text, as painted, covers neither
+ *      the heading nor a button.
  *   6. The Workstreams view buttons sit on one line with their label, and
  *      exactly one of them has `aria-pressed="true"`.
  * The Agents header is also checked with an invented failed-start message. That
@@ -371,26 +372,36 @@ const CONTROLS: Record<string, { toggles: string[]; links: string[] }> = {
 
 type Method = "keyboard" | "touch";
 
-async function key(ws: WebSocket, name: "Tab" | "Enter", code: number): Promise<void> {
-  const base = { key: name, code: name, windowsVirtualKeyCode: code };
-  await cdp(ws, "Input.dispatchKeyEvent", {
-    type: "keyDown",
-    ...base,
-    ...(name === "Enter" ? { text: "\r" } : {}),
-  });
+const KEYS = {
+  Tab: { key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 },
+  Enter: { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" },
+  Space: { key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " },
+} as const;
+
+async function key(ws: WebSocket, name: keyof typeof KEYS): Promise<void> {
+  const { text, ...base }: { key: string; text?: string } = KEYS[name];
+  await cdp(ws, "Input.dispatchKeyEvent", { type: "keyDown", ...base, ...(text ? { text } : {}) });
   await cdp(ws, "Input.dispatchKeyEvent", { type: "keyUp", ...base });
 }
 
-/** Activate the control the way a person would: Tab to it and Enter, or tap it. */
-async function activate(ws: WebSocket, selector: string, method: Method): Promise<void> {
+/**
+ * Activate the control the way a person would: Tab to it and press `press`
+ * (a checkbox answers Space, not Enter), or tap it.
+ */
+async function activate(
+  ws: WebSocket,
+  selector: string,
+  method: Method,
+  press: "Enter" | "Space" = "Enter"
+): Promise<void> {
   const target = `document.querySelector(${JSON.stringify(selector)})`;
   if (method === "keyboard") {
     await evaluate(ws, `String(document.activeElement?.blur())`);
     for (let presses = 0; presses < 200; presses++) {
-      await key(ws, "Tab", 9);
+      await key(ws, "Tab");
       const there = await evaluate(ws, `String(document.activeElement === ${target})`);
       if (there === "true") {
-        await key(ws, "Enter", 13);
+        await key(ws, press);
         return;
       }
     }
@@ -543,6 +554,8 @@ type Box = { name: string; x: number; y: number; width: number; height: number }
 type Header = {
   controls: string[];
   boxes: Box[];
+  /** The header items the failed-start message's text is painted over. */
+  covered: string[];
   /** How far the furthest header item reaches past either edge; 0 when none does. */
   pastEdge: number;
   groupCentres: number[];
@@ -567,18 +580,38 @@ const HEADER_EXPRESSION = `(() => {
       height: Math.round(r.height),
     };
   });
+  // Text that does not wrap paints outside its own box, so the message is
+  // measured by its text, one rectangle for each line.
+  const alert = row.querySelector('[role="alert"]');
+  let painted = [];
+  if (alert) {
+    const range = document.createRange();
+    range.selectNodeContents(alert);
+    painted = [...range.getClientRects()];
+  }
   const pastEdge = Math.max(
     0,
-    ...items.map((e) => {
-      const r = e.getBoundingClientRect();
-      return Math.round(Math.max(r.right - right, bounds.left - r.left));
-    })
+    ...[...items.map((e) => e.getBoundingClientRect()), ...painted].map((r) =>
+      Math.round(Math.max(r.right - right, bounds.left - r.left))
+    )
   );
+  const covered = items
+    .filter((e) => e !== alert)
+    .filter((e) => {
+      const r = e.getBoundingClientRect();
+      return painted.some(
+        (t) =>
+          Math.min(t.right, r.right) - Math.max(t.left, r.left) > 1 &&
+          Math.min(t.bottom, r.bottom) - Math.max(t.top, r.top) > 1
+      );
+    })
+    .map((e) => e.textContent.trim());
   const group = [...row.querySelectorAll('[role="group"] > *')];
   return {
     controls: [...row.querySelectorAll("a, button")].map((e) => e.textContent.trim()),
     boxes,
     pastEdge,
+    covered,
     groupCentres: group.map((e) => {
       const r = e.getBoundingClientRect();
       return Math.round(r.top + r.height / 2);
@@ -635,7 +668,7 @@ async function reachHeader(cdpUrl: string, base: string, page: Page, width: numb
     const wanted = page.headerControls ?? [];
     const reached = new Set<string>();
     for (let presses = 0; presses < 200 && reached.size < wanted.length; presses++) {
-      await key(tab.ws, "Tab", 9);
+      await key(tab.ws, "Tab");
       const name = await evaluate(
         tab.ws,
         `(() => {
@@ -811,6 +844,9 @@ function headerFailuresFor(page: Page, width: number, m: Measurement): string[] 
   if (header.pastEdge > 1) {
     out.push(`${at}: a header control passes the edge by ${header.pastEdge}px`);
   }
+  if (header.covered.length > 0) {
+    out.push(`${at}: the failed-start message runs over ${header.covered.join(", ")}`);
+  }
   if (width <= PHONE_MAX && m.overflowX > 1) {
     out.push(`${at}: the page scrolls sideways by ${m.overflowX}px`);
   }
@@ -900,9 +936,18 @@ async function memoriesControls(cdpUrl: string, base: string, width: number): Pr
       })()`
     );
     if (Number(bar) > width) throw new Error(`${at}: the selection bar runs off the page`);
+    await activate(tab.ws, own, "touch");
+    await waitFor(`String(${checked} === "0")`, "tap did not clear the one row");
+
+    await activate(tab.ws, '[aria-label="Select all on page"]', "keyboard", "Space");
+    await waitFor(`String(${checked} === "${MEMORY_NAMES.length}")`, "Space did not select all");
+    await activate(tab.ws, '[aria-label="Select all on page"]', "keyboard", "Space");
+    await waitFor(`String(${checked} === "0")`, "Space did not clear the selection");
+    await activate(tab.ws, own, "keyboard", "Space");
+    await waitFor(`String(${checked} === "1")`, "Space did not select one row");
     const path = await evaluate(tab.ws, "location.pathname");
     if (path !== "/memories") throw new Error(`${at}: selecting a row opened ${path}`);
-    return "sort by touch and keyboard, select all and one row by touch";
+    return "sort, select all and one row, each by touch and by keyboard";
   } finally {
     await tab.close();
   }

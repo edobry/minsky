@@ -247,6 +247,8 @@ import {
   hook,
 } from "./interceptor-provenance-paths";
 import { SETTINGS_REGISTERED_DESCRIPTIONS } from "./interceptor-descriptions-settings";
+import { TURN_END_DESCRIPTIONS } from "./interceptor-descriptions-turn-end";
+import { COMMAND_STRING_DESCRIPTIONS } from "./interceptor-descriptions-command-string";
 
 export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescription> = new Map<
   string,
@@ -459,7 +461,7 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "record-agent-dispatch",
     {
       description:
-        "On a raw `Agent` spawn, writes the pending `subagent_invocations` row and stamps the harness `(session_id, tool_use_id)` into the prompt via `updatedInput` — the join the Stop side needs, since PreToolUse has no `agent_id` and SubagentStop has no `tool_use_id`. Mutates as well as records; never denies.",
+        "On a raw `Agent` spawn, writes the pending `subagent_invocations` row under the harness `(session_id, tool_use_id)`, before the worker exists. Records only: it never denies and never changes the call, because auto mode voids its review of a call a hook rewrites.",
       failureClasses: ["blind-enforcement"],
       provenance: [hook("record-agent-dispatch"), REGISTRY],
       stratum: "registry",
@@ -492,7 +494,7 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "block-secret-file-read",
     {
       description:
-        "Denies four command shapes that would print a credential into the transcript: a known-secret-bearing file (`config.yaml`, `.env*`, `*.pem`) read through an emitting reader (reader and path together deny; naming the path alone is fine); a direct invocation of a secret-EMITTING script; a process listing requesting the argv column; and a vendor CLI that dumps env-var values (`railway variable list`). The last two are pipeline-scoped — a counting sink or a key-projecting `jq` stage is permitted, because that is the safe form the rule teaches.",
+        "Denies five command shapes that would print a credential into the transcript: a known-secret-bearing file (`config.yaml`, `.env*`, `*.pem`) read through an emitting reader, the `Read` or `Grep` tool, or Minsky's own file readers and searchers (reader and path together deny; naming the path alone is fine); a direct invocation of a secret-EMITTING script; a process listing requesting the argv column; a vendor CLI that dumps env-var values (`railway variable list`); and a dump of the shell's own environment (`env`, `printenv`). The last three are pipeline-scoped — a counting sink or a key-projecting `jq` stage is permitted, because that is the safe form the rule teaches.",
       failureClasses: ["secret-exposure"],
       provenance: [hook("block-secret-file-read"), HOOK_FILES_RULE],
       stratum: "registry",
@@ -544,6 +546,16 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
       description: "Injects a memory-capture prompt surface into the turn.",
       failureClasses: ["stale-context", "unrecorded-learning"],
       provenance: [hook("inject-memory-capture")],
+      stratum: "registry",
+    },
+  ],
+  [
+    "inject-turn-starter",
+    {
+      description:
+        "Tells the agent that its turn was not started by the principal, or that the principal is back, once at least three closing messages are waiting unread.",
+      failureClasses: ["stale-context"],
+      provenance: [hook("inject-turn-starter")],
       stratum: "registry",
     },
   ],
@@ -615,7 +627,7 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "retrospective-completeness-detector",
     {
       description:
-        "Records whether a retrospective that FIRED is complete — the sections its declared triage level requires, and in-turn status reads for the fix-tasks it cites. Log-only.",
+        "Tells the agent once when a retrospective that FIRED lacks the parts its triage level requires, counting a file, task or memory the closing message links; records unread fix-task ids without sending them.",
       failureClasses: ["unrecorded-learning"],
       provenance: [hook("retrospective-completeness-detector"), HOOK_OBSERVERS_RULE],
       stratum: "registry",
@@ -853,7 +865,7 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "turn-end-untaken-action-scan",
     {
       description:
-        "Injects when the final message names a next action without taking it. Suppressed — with the suppression recorded — when the message names a principal-reserved category.",
+        "Injects when the final message names a next action without taking it. Suppressed — with the suppression recorded — when the message names a principal-reserved category. Also sends a turn back once when it ends on a permission question with no real downside.",
       failureClasses: ["lost-signal"],
       provenance: [hook("turn-end-untaken-action-scan"), HOOK_OBSERVERS_RULE],
       stratum: "registry",
@@ -1444,12 +1456,13 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "compile-check",
     {
       description:
-        "Blocks a commit where any compile target's generated output is out of sync with its source — including a `.minsky/rules/*.mdc` edit whose CLAUDE.md / AGENTS.md / .claude/rules outputs did not follow, the gap the retired `rules-compile-check` step guarded until mt#3058 moved those targets here (mt#2993 deleted its no-op remainder).",
+        "Blocks a commit where any compile target's generated output is out of sync with its source — including a `.minsky/rules/*.mdc` edit whose CLAUDE.md / AGENTS.md / .claude/rules outputs did not follow, the gap the retired `rules-compile-check` step guarded until mt#3058 moved those targets here (mt#2993 deleted its no-op remainder). Skipped when the commit stages no source, no output and no compiler code.",
       failureClasses: ["broken-main"],
       provenance: [
         PRECOMMIT,
         "src/hooks/compile-check-targets.test.ts",
         "src/hooks/compile-check.test.ts",
+        "src/hooks/compile-check-scope.test.ts",
       ],
       stratum: "precommit",
     },
@@ -1534,6 +1547,8 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
   // module so this file stays under the `max-lines` ceiling. Spread here so
   // there is still ONE map: every consumer keeps a single lookup.
   ...SETTINGS_REGISTERED_DESCRIPTIONS,
+  ...TURN_END_DESCRIPTIONS,
+  ...COMMAND_STRING_DESCRIPTIONS,
 ]);
 
 // ---------------------------------------------------------------------------

@@ -20,6 +20,7 @@ import type { ReadinessResult } from "@minsky/domain/persistence/readiness-probe
 // Mirrors src/cockpit/health-contract.test.ts.
 import { setProcessStalenessDetector, StalenessDetector } from "./staleness-detector";
 import healthShapeFixtureJson from "../../contract/mcp-health-shape.json";
+import type { PriorityReading } from "@minsky/shared/process-priority";
 import {
   buildMcpHealthResponse,
   MCP_HEALTH_SERVICE,
@@ -59,6 +60,14 @@ function typeOf(value: unknown): string {
 }
 
 const NOW = "2026-08-22T00:58:00.000Z";
+
+const priorityOf = (commandPriority: number): PriorityReading => ({
+  state: commandPriority < 31 ? "low" : "normal",
+  ownPriority: commandPriority,
+  commandPriority,
+  normalPriority: 31,
+  checkedAt: NOW,
+});
 
 const CONNECTED: PersistenceHealthStatus = { healthy: true, mode: "connected" };
 const UNCONFIGURED: PersistenceHealthStatus = { healthy: true, mode: "unconfigured" };
@@ -309,7 +318,8 @@ describe("db / dbCheck — the machine-readable rendering (mt#4479)", () => {
       IDENTITY,
       [{ site: "knowledge-scheduler", state: "failed", reason: "x" }],
       SCHEMA_CURRENT,
-      { waitsFor: "request", checkIntervalSeconds: 60, secondsSinceCheck: null }
+      { waitsFor: "request", checkIntervalSeconds: 60, secondsSinceCheck: null },
+      priorityOf(31)
     ).body as unknown as Record<string, unknown>;
 
     for (const [field, declaredType] of Object.entries(contract.conditionalFields)) {
@@ -331,7 +341,8 @@ describe("db / dbCheck — the machine-readable rendering (mt#4479)", () => {
       IDENTITY,
       [{ site: "knowledge-scheduler", state: "failed", reason: "x" }],
       SCHEMA_CURRENT,
-      { waitsFor: "request", checkIntervalSeconds: 60, secondsSinceCheck: null }
+      { waitsFor: "request", checkIntervalSeconds: 60, secondsSinceCheck: null },
+      priorityOf(31)
     ).body as unknown as Record<string, unknown>;
     const expected = [
       ...Object.keys(contract.fields),
@@ -526,5 +537,38 @@ describe("the restart wait on /health (mt#5830)", () => {
       secondsSinceCheck: null,
     });
     setProcessStalenessDetector(null);
+  });
+});
+
+describe("the priority on /health (mt#5965)", () => {
+  const build = (priority?: PriorityReading) =>
+    buildMcpHealthResponse(
+      CONNECTED,
+      NOW,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      priority
+    );
+
+  test("the state of 2026-12-22 14:20 is visible, with a sentence that says what it means", () => {
+    const { body } = build(priorityOf(20));
+    expect(body.priority).toMatchObject({ state: "low", commandPriority: 20 });
+    expect(body.priority?.hint).toContain("priority 20");
+  });
+
+  test("a low priority changes neither the status code, `status` nor `ready`", () => {
+    const low = build(priorityOf(20));
+    const none = build();
+    expect(low.statusCode).toBe(none.statusCode);
+    expect(low.body.status).toBe(none.body.status);
+    expect(low.body.ready).toBe(none.body.ready);
+  });
+
+  test("an unknown priority is no field, and not a normal one", () => {
+    expect(build().body).not.toHaveProperty("priority");
   });
 });

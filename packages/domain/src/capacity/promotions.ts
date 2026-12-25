@@ -22,7 +22,8 @@
  * - nothing expires by operator action: status is derived from the instant.
  *
  * Observations taken inside a boost window are isolated from calibration (see
- * `promotionalIsolator`), and that isolation outlives the boost's expiry.
+ * `promotionalIsolator`), and that isolation outlives the boost's expiry. A reading with no
+ * receipt inside a window was imported, so the sampler never had the chance to mark it.
  */
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -158,13 +159,21 @@ export interface PromotionEvent {
   readonly change: PromotionChange;
 }
 
+export interface PromotionVersion {
+  readonly version: number;
+  readonly appliedAt: number;
+  readonly record: PromotionRecord;
+  /** When a later version or a withdrawal ended it; absent while it is in force. */
+  readonly endedAt?: number;
+}
+
 export interface PromotionEntry {
   readonly id: string;
   readonly record: PromotionRecord;
   readonly version: number;
   /** When the current version was applied. */
   readonly recordedAt: number;
-  readonly versions: readonly { version: number; appliedAt: number; record: PromotionRecord }[];
+  readonly versions: readonly PromotionVersion[];
   readonly confirmation: {
     readonly version: number;
     readonly confirmedAt: number;
@@ -181,6 +190,22 @@ export function accountBindingFor(provider: string, accountRef: string): string 
     .slice(0, 16);
 }
 
+/** Ends the version in force, unless a withdrawal already did. */
+function endLast(versions: readonly PromotionVersion[], at: number): PromotionVersion[] {
+  return versions.map((v, i) =>
+    i === versions.length - 1 && v.endedAt === undefined ? { ...v, endedAt: at } : v
+  );
+}
+
+/** The earliest instant a record says, or shows, that its promotion was running. */
+export function earliestStart({ start, observedAt }: PromotionRecord): number {
+  return (
+    start.exact ??
+    start.notBefore ??
+    Math.min(observedAt, start.notAfter ?? Number.MAX_SAFE_INTEGER)
+  );
+}
+
 export function foldPromotions(events: readonly PromotionEvent[]): Map<string, PromotionEntry> {
   const out = new Map<string, PromotionEntry>();
   for (const event of [...events].sort((a, b) => a.seq - b.seq)) {
@@ -194,7 +219,7 @@ export function foldPromotions(events: readonly PromotionEvent[]): Map<string, P
         version,
         recordedAt: event.appliedAt,
         versions: [
-          ...(prior?.versions ?? []),
+          ...endLast(prior?.versions ?? [], event.appliedAt),
           { version, appliedAt: event.appliedAt, record: change.record },
         ],
         // A confirmation binds to the terms it was made for.
@@ -216,7 +241,11 @@ export function foldPromotions(events: readonly PromotionEvent[]): Map<string, P
     } else if (change.action === "unconfirm") {
       out.set(prior.id, { ...prior, confirmation: null });
     } else {
-      out.set(prior.id, { ...prior, withdrawnAt: event.appliedAt });
+      out.set(prior.id, {
+        ...prior,
+        withdrawnAt: event.appliedAt,
+        versions: endLast(prior.versions, event.appliedAt),
+      });
     }
   }
   return out;
@@ -352,6 +381,11 @@ export interface GrantView extends CommonView {
   readonly expiresInMs: number | null;
   /** True when it lapses before the natural renewal; null when the renewal is unknown. */
   readonly beforeNextRenewal: boolean | null;
+  /**
+   * When the current version was last confirmed `shown`, whatever its age; null when it was not.
+   * Unlike `usable`, it survives the weekly renewal (see `reset-strategy.ts`).
+   */
+  readonly confirmedShownAt: number | null;
   readonly usable: boolean;
   readonly excludedBecause: readonly string[];
   /** Never merged into the natural renewal nor into reset-offer inventory. */
@@ -393,7 +427,7 @@ function availabilityOf(entry: PromotionEntry, ctx: PromotionContext): Availabil
 }
 
 /** `2026-12-25 02:59 EST`: assembled from parts so it does not vary with the ICU version. */
-function localTime(instant: number, zone: string): string {
+export function localTime(instant: number, zone: string): string {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: zone,
     year: "numeric",
@@ -509,6 +543,8 @@ export function evaluatePromotions(
         expiresInMs: expired ? null : entry.record.endsAt - ctx.now,
         beforeNextRenewal:
           ctx.nextRenewalAt === null ? null : entry.record.endsAt < ctx.nextRenewalAt,
+        confirmedShownAt:
+          entry.confirmation?.availability === "shown" ? entry.confirmation.confirmedAt : null,
         usable: why.length === 0,
         excludedBecause: why,
         separateFrom: ["natural-renewal", "reset-offers"] as const,
@@ -558,8 +594,24 @@ export interface IsolationWindow {
   readonly provider: PromotionRecord["provider"];
   readonly from: number;
   readonly to: number;
-  /** When the current version was entered; no sampler mark can predate it. */
-  readonly enteredAt: number;
+  /**
+   * When the sampler could mark a reading: one version of the record covered it as it was
+   * observed (`from` to `to`) and was still in force when it was received (before `until`).
+   */
+  readonly markable: readonly {
+    readonly from: number;
+    readonly to: number;
+    readonly until: number;
+  }[];
+}
+
+/** Where the window of the last of `versions` starts. */
+function windowFrom(versions: readonly PromotionVersion[]): number {
+  const { start } = (versions[versions.length - 1] as PromotionVersion).record;
+  // Without a stated start, a later observation says nothing against an earlier one.
+  return (
+    start.exact ?? start.notBefore ?? Math.min(...versions.map((v) => earliestStart(v.record)))
+  );
 }
 
 /** Every non-withdrawn boost, candidates and expired ones included. */
@@ -571,9 +623,13 @@ export function isolationWindows(
     .map((e) => ({
       recordId: e.id,
       provider: e.record.provider,
-      from: e.record.start.exact ?? e.record.start.notBefore ?? e.record.observedAt,
+      from: windowFrom(e.versions),
       to: e.record.endsAt,
-      enteredAt: e.recordedAt,
+      markable: e.versions.map((v, i) => ({
+        from: Math.max(v.appliedAt, windowFrom(e.versions.slice(0, i + 1))),
+        to: Math.min(v.endedAt ?? Number.MAX_SAFE_INTEGER, v.record.endsAt),
+        until: v.endedAt ?? Number.MAX_SAFE_INTEGER,
+      })),
     }));
 }
 
@@ -584,6 +640,8 @@ export interface ObservationKey {
   readonly scope: string;
   readonly durationMinutes: number;
   readonly observedAt: number;
+  /** Null = imported after the fact. Not part of the identity. */
+  readonly receivedAt?: number | null;
 }
 
 export interface PromotionMark extends ObservationKey {
@@ -621,26 +679,37 @@ const keyOf = (r: ObservationKey): string =>
 /**
  * Whether a stored observation belongs to a promotional period, for calibration.
  *
- * A row the sampler marked for a still-recorded boost is isolated. A row observed inside a boost
- * window BEFORE that boost was entered could not have been marked, and stored rows do not carry
- * the native account, so it is isolated for the whole provider (conservative). Withdrawn records
- * release both. Expiry releases nothing.
+ * A row the sampler marked for a still-recorded boost is isolated, while the record's current
+ * window still holds it; a corrected window releases the marks outside it. A row inside a window
+ * that the sampler could not have marked (observed before a version covering it was in force, or
+ * imported, so without receipt) carries no native account, so it is isolated for the whole
+ * provider (conservative). Withdrawn records release both. Expiry releases nothing.
  */
 export function promotionalIsolator(
   entriesByBinding: ReadonlyMap<string, ReadonlyMap<string, PromotionEntry>>,
   marks: readonly (PromotionMark & { readonly binding: string })[]
 ): (row: ObservationKey) => boolean {
-  const windows: IsolationWindow[] = [];
-  const valid = new Set<string>();
+  const windows = new Map<string, IsolationWindow>();
   for (const [binding, entries] of entriesByBinding) {
-    for (const w of isolationWindows(entries)) {
-      windows.push(w);
-      valid.add(`${binding}|${w.recordId}`);
-    }
+    for (const w of isolationWindows(entries)) windows.set(`${binding}|${w.recordId}`, w);
   }
   const marked = new Set(
-    marks.filter((m) => valid.has(`${m.binding}|${m.recordId}`)).map((m) => keyOf(m))
+    marks
+      .filter((m) => {
+        const w = windows.get(`${m.binding}|${m.recordId}`);
+        return w !== undefined && inWindow(m, w);
+      })
+      .map((m) => keyOf(m))
   );
-  return (row) =>
-    marked.has(keyOf(row)) || windows.some((w) => inWindow(row, w) && row.observedAt < w.enteredAt);
+  const unmarkable = (row: ObservationKey, w: IsolationWindow): boolean =>
+    row.receivedAt === null ||
+    // The sampler marks on receipt, against the version in force by then.
+    !w.markable.some(
+      (m) =>
+        row.observedAt >= m.from &&
+        row.observedAt < m.to &&
+        (row.receivedAt ?? row.observedAt) < m.until
+    );
+  const all = [...windows.values()];
+  return (row) => marked.has(keyOf(row)) || all.some((w) => inWindow(row, w) && unmarkable(row, w));
 }

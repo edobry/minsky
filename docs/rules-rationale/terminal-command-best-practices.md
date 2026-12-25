@@ -295,7 +295,9 @@ NEW=$(mint_command | extract_token_only)   # value in a var, never echoed
 printf '%s' "$NEW" | gh secret set NAME --repo owner/repo
 ```
 
-Applies to every secret sink: `gh secret set`, `railway variable set`, `config_credentials_add`.
+Applies to every secret sink you write to: `gh secret set`, `railway variable set`. A Minsky
+credential is not written this way: the principal types it into the masked prompt of
+`config credentials add` in a terminal, or into the form that `credentials.request` opens.
 
 ### Containment runbook (when a credential does leak)
 

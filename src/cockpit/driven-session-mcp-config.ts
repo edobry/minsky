@@ -40,16 +40,20 @@
  *
  * ## Invariant
  *
- * Like `driven-session-host.ts`, this module imports no domain code — only
- * `node:fs`. It builds a config from process-level and filesystem facts, so the
- * host can build spawn argv without reaching into the domain layer.
+ * This module imports `node:fs` and one domain leaf,
+ * `configuration/parse-config-text` (which needs only `yaml`): the operator's
+ * `.mcp.json` carries tokens, and `JSON.parse` errors can quote the file
+ * (mt#6055). Nothing else from the domain layer belongs here. It builds a config
+ * from process-level and filesystem facts, so the host can build spawn argv
+ * without the domain layer's services.
  *
  * That is why the mt#4239 additions below RETURN their rejections instead of
- * logging them: a logger would be the first import to erode the invariant, and
+ * logging them: a logger is not among the imports named above, and
  * returning the list keeps the selection logic testable without a logger or a
  * spawned process. The caller owns reporting.
  */
 import { readFileSync } from "node:fs";
+import { parseJsonText } from "@minsky/domain/configuration/parse-config-text";
 
 /**
  * The server name that is always present and always SYNTHESIZED.
@@ -94,9 +98,8 @@ function basename(p: string): string {
  *    exists so an unrecognized host shape degrades to today's behavior rather
  *    than throwing at spawn time.
  *
- * Reads the executable from `argv[0]` rather than `process.execPath`: this
- * project's ambient `process` type is a narrowed shim that does not declare
- * `execPath`, and `argv[0]` carries the same value.
+ * Reads the executable from `argv[0]`, so that one injected array supplies both
+ * the executable and the entry script.
  *
  * The parameter is injectable for tests; production passes nothing.
  */
@@ -188,13 +191,7 @@ export interface OperatorMcpServers {
 export function readOperatorMcpServers(sourcePath: string): OperatorMcpServers {
   let raw: string;
   try {
-    // `String(...)` rather than relying on the encoding argument to narrow:
-    // this project ships a narrowed ambient `node:fs` (`src/types/node.d.ts:25`)
-    // declaring ONE overload that returns `string | Buffer` regardless of
-    // options, so no argument makes it a `string`. Same class of narrowing as
-    // the `process.execPath` note above. Matches the house idiom in
-    // `src/utils/test-utils/command-source-scan.ts` and `src/utils/tsgo-binary.ts`.
-    raw = String(readFileSync(sourcePath, "utf-8"));
+    raw = readFileSync(sourcePath, "utf-8");
   } catch (err: unknown) {
     return {
       servers: {},
@@ -203,7 +200,7 @@ export function readOperatorMcpServers(sourcePath: string): OperatorMcpServers {
   }
 
   try {
-    const parsed = JSON.parse(raw) as { mcpServers?: Record<string, unknown> };
+    const parsed = parseJsonText(raw) as { mcpServers?: Record<string, unknown> };
     return { servers: parsed.mcpServers ?? {}, error: null };
   } catch (err: unknown) {
     return {
@@ -292,10 +289,9 @@ export interface DrivenSessionMcpResolution {
 /**
  * Resolve the whole `--mcp-config` payload for one driven session (mt#4239).
  *
- * Returns the rejections rather than logging them, keeping this module free of
- * every import but `node:fs` — the same no-domain-imports invariant the module
- * docblock states, and what lets the selection logic be tested without a logger
- * or a spawned process.
+ * Returns the rejections rather than logging them, keeping this module's imports
+ * to what the module docblock names, which is what lets the selection logic be
+ * tested without a logger or a spawned process.
  */
 export function resolveDrivenSessionMcpConfig(
   repoPath: string,

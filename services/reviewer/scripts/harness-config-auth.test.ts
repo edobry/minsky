@@ -10,7 +10,16 @@
  * the async wrappers, using a definitely-meaningful value so the config branch is never reached.
  */
 
-import { describe, test, expect, afterEach } from "bun:test";
+/* eslint-disable custom/no-real-fs-in-tests -- mt#6381: the key file the resolver reads is the input */
+import "reflect-metadata";
+import { describe, test, expect, afterEach, afterAll, beforeAll } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import {
+  _resetConfigurationForTests,
+  initializeConfiguration,
+} from "@minsky/domain/configuration/index";
 import {
   hasMeaningfulValue,
   resolveProviderApiKeyWithConfig,
@@ -81,5 +90,30 @@ describe("getGitHubTokenSource — whitespace-only OCTOKIT_AUTH must not mask a 
     process.env.GITHUB_TOKEN = "real-github-token";
     const source = await getGitHubTokenSource();
     expect(source).toBe("OCTOKIT_AUTH");
+  });
+});
+
+describe("a key supplied through a key file", () => {
+  const FILE_KEY = "made-up-key-in-a-file";
+  const UNSET_VAR = "MT6381_TEST_UNSET_KEY";
+  let dir: string;
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), "minsky-harness-key-"));
+    const apiKeyFile = join(dir, "bakery.txt");
+    writeFileSync(apiKeyFile, `${FILE_KEY}\n`);
+    await initializeConfiguration({
+      createProvider: async () =>
+        ({ getConfig: () => ({ ai: { providers: { google: { apiKeyFile } } } }) }) as never,
+    });
+  });
+
+  afterAll(() => {
+    _resetConfigurationForTests();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("is found, as the credential listing finds it", async () => {
+    expect(await resolveProviderApiKeyWithConfig("google", UNSET_VAR)).toBe(FILE_KEY);
   });
 });

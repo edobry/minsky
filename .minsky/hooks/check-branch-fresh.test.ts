@@ -1623,8 +1623,11 @@ describe("attemptCleanTreeAutoMerge (injectable deps)", () => {
     calls: { isWorkingTreeClean: number; runMerge: number; abortMerge: number };
   } {
     const calls = { isWorkingTreeClean: 0, runMerge: 0, abortMerge: 0 };
+    let heads = 0;
     return {
       calls,
+      // A different commit on each read: the merge moved HEAD, unless a test says otherwise.
+      headCommit: overrides.headCommit ?? (() => `head-${heads++}`),
       isWorkingTreeClean: (...args) => {
         calls.isWorkingTreeClean++;
         return overrides.isWorkingTreeClean ? overrides.isWorkingTreeClean(...args) : true;
@@ -1689,7 +1692,12 @@ describe("attemptCleanTreeAutoMerge (injectable deps)", () => {
   test("merged: true on a clean merge (exitCode 0) — reports the original ahead count", () => {
     const deps = makeAutoMergeDeps({ runMerge: () => ({ exitCode: 0 }) });
     const result = attemptCleanTreeAutoMerge(REPO, BRANCH_REF, MAIN_REF, 3, Date.now(), deps);
-    expect(result).toEqual({ attempted: true, merged: true, mergedCommitCount: 3 });
+    expect(result).toEqual({
+      attempted: true,
+      merged: true,
+      headMoved: true,
+      mergedCommitCount: 3,
+    });
     expect(deps.calls.abortMerge).toBe(0);
   });
 

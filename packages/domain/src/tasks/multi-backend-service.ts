@@ -8,6 +8,17 @@ import type {
   StatusWriteOutcome,
 } from "./types";
 export type { TaskBackend } from "./types";
+
+/**
+ * The backend of a task keeps no task text, so nothing was saved. Callers that
+ * can go on without the text recognise it by its name.
+ */
+export class TaskTextNotSavedError extends Error {
+  constructor(backendName: string) {
+    super(`The ${backendName} backend cannot save a task text; nothing was saved.`);
+    this.name = "TaskTextNotSavedError";
+  }
+}
 import type { TaskServiceInterface, TaskSpecContentResult } from "../tasks";
 import { log } from "@minsky/shared/logger";
 import { MultiBackendError, TaskBackendUnavailableError } from "./multi-backend-errors";
@@ -312,6 +323,27 @@ export class TaskServiceImpl implements TaskService {
     return this.listTasks();
   }
 
+  /**
+   * Compare-and-replace of a task's text (see `TaskServiceInterface`). A
+   * backend that cannot do it gets a plain write, as before the gate existed.
+   */
+  async replaceTaskSpec(
+    taskId: string,
+    expected: string,
+    next: string
+  ): Promise<{ replaced: boolean }> {
+    const backend = this.getBackendByPrefix(this.parsePrefixFromId(taskId));
+    if (!backend) {
+      throw new Error(`Backend not found for id: ${taskId}`);
+    }
+    if (typeof backend.replaceTaskSpec === "function") {
+      return backend.replaceTaskSpec(taskId, expected, next);
+    }
+    // `updateTask` throws when the backend cannot save a text.
+    await this.updateTask(taskId, { spec: next });
+    return { replaced: true };
+  }
+
   async updateTask(taskId: string, updates: Partial<Task>): Promise<Task> {
     const backend = this.getBackendByPrefix(this.parsePrefixFromId(taskId));
     if (!backend) {
@@ -343,7 +375,11 @@ export class TaskServiceImpl implements TaskService {
 
       await (backend as BackendWithMetadata).setTaskMetadata(taskId, metadata);
     } else {
-      // Fallback to individual updates for backends without setTaskMetadata
+      // Fallback to individual updates for backends without setTaskMetadata.
+      // A text would be dropped here, so it is refused rather than reported as saved.
+      if (updates.spec !== undefined) {
+        throw new TaskTextNotSavedError(backend.name);
+      }
 
       // Update status via backend API if provided
       if (updates.status) {
@@ -423,6 +459,31 @@ export class TaskServiceImpl implements TaskService {
     }
 
     return results;
+  }
+
+  /**
+   * The texts of several tasks, one read per backend that can do it. A backend
+   * without the bulk read is asked task by task, as `getTasks` does.
+   */
+  async getTaskSpecTexts(ids: string[]): Promise<Record<string, string>> {
+    if (ids.length === 0) return {};
+    this.assertBackendAvailable(`read the text of ${ids.length} task(s)`);
+    const byBackend = new Map<TaskBackend, string[]>();
+    for (const id of ids) {
+      const backend = this.getBackendByPrefix(this.parsePrefixFromId(id));
+      if (backend) byBackend.set(backend, [...(byBackend.get(backend) ?? []), id]);
+    }
+    const texts: Record<string, string> = {};
+    for (const [backend, backendIds] of byBackend) {
+      if (typeof backend.getTaskSpecTexts === "function") {
+        Object.assign(texts, await backend.getTaskSpecTexts(backendIds));
+      } else {
+        for (const id of backendIds) {
+          texts[id] = (await this.getTaskSpecContent(id)).content;
+        }
+      }
+    }
+    return texts;
   }
 
   async deleteTask(taskId: string, options?: DeleteTaskOptions): Promise<boolean> {

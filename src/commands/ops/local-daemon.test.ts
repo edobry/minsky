@@ -10,6 +10,7 @@
 import type { OpsShutdownClock } from "./shutdown";
 import { describe, expect, test } from "bun:test";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import { UnconfiguredPersistenceProvider } from "@minsky/domain/persistence/unconfigured-provider";
 import type { HostedLoopDefinition, PersistedState } from "./loop-host";
 import type { IntervalSweeperOptions } from "../../cockpit/sweepers";
 import opsDeployment from "../../../services/minsky-ops/deploy.config";
@@ -51,6 +52,10 @@ function start(
     shutdownClock?: OpsShutdownClock;
     stale?: boolean;
     server?: { port: number; stop(): void };
+    /** Run as in a container: no checkout, and an image built from this commit. */
+    builtFrom?: string;
+    /** What the container holds as `persistence`, and how the test reports its recovery. */
+    persistence?: { provider: unknown; recovered: () => void };
   } = {}
 ): {
   daemon: OpsLocalDaemon;
@@ -72,11 +77,22 @@ function start(
       },
     },
   ];
+  const { persistence } = options;
   const container = {
     close: async () => {
       closed.count++;
       if (options.closeFails) throw new Error("pool already closed");
     },
+    ...(persistence
+      ? {
+          has: () => true,
+          get: () => persistence.provider,
+          onRecovered: (_key: string, listener: () => void) => {
+            persistence.recovered = listener;
+            return () => {};
+          },
+        }
+      : {}),
   } as unknown as AppContainerInterface;
   const { server } = options;
   let initial = true;
@@ -94,6 +110,7 @@ function start(
     env: {
       OPS_DISABLE_STALENESS_EXIT: options.stale ? "0" : "1",
       OPS_DRAIN_TIMEOUT_MS: options.shutdownClock ? "125" : undefined,
+      MINSKY_BUILD_COMMIT: options.builtFrom,
     },
     shutdownClock: options.shutdownClock,
     serve: server ? () => server : undefined,
@@ -106,6 +123,7 @@ function start(
       },
     },
     readHead: () => {
+      if (options.builtFrom) return null;
       if (!initial) return "new-head";
       initial = false;
       return HEAD;
@@ -160,6 +178,15 @@ describe("buildOpsDaemonHealthBody", () => {
 });
 
 describe("the ops daemon", () => {
+  test("reports the commit its image was built from when there is no checkout", async () => {
+    const { daemon } = start(world(), { builtFrom: "f".repeat(40) });
+    try {
+      expect((await readHealth(daemon.port)).body.commit).toBe("f".repeat(40));
+    } finally {
+      await daemon.shutdown("test over");
+    }
+  });
+
   test("serves its identity and loops on the loopback health route, and 404 elsewhere", async () => {
     const w = world();
     const { daemon } = start(w);
@@ -238,6 +265,8 @@ describe("the ops daemon", () => {
     });
     try {
       daemon.staleness.tick();
+      await daemon.staleness.settled();
+      daemon.staleness.tick();
       expect(daemon.host.health()[0]?.scheduled).toBe(false);
     } finally {
       await daemon.shutdown("test");
@@ -304,6 +333,7 @@ describe("the ops daemon", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     try {
       daemon.staleness.tick();
+      await daemon.staleness.settled();
       w.nowMs += MINUTE_MS;
       const { body } = await readHealth(daemon.port);
       // The 45-minute cap plus the default five-second drain.
@@ -362,6 +392,52 @@ describe("the ops daemon", () => {
     const { daemon, exits } = start(w, { closeFails: true });
     await daemon.shutdown("SIGTERM");
     expect(exits).toEqual([1]);
+  });
+});
+
+describe("the ops daemon and a database that answers late (mt#6042)", () => {
+  test("says so on /health, then starts the waiting job at once and drops the entry", async () => {
+    const w = world();
+    const persistence = {
+      provider: new UnconfiguredPersistenceProvider("connection refused", true) as unknown,
+      recovered: () => {},
+    };
+    const { daemon, check } = start(w, { persistence });
+    try {
+      await check(LIFECYCLE);
+      expect(w.ticks).toEqual([]);
+      const away = await readHealth(daemon.port);
+      expect(away.status).toBe(200);
+      expect(away.body.status).toBe("ok");
+      expect(away.body.database).toEqual({
+        reachable: false,
+        reason: "not-set-up",
+        waitingJobs: [LIFECYCLE],
+      });
+      expect(away.body.loops[0]?.waitsForDatabase).toBe(true);
+
+      // The container has the real provider again and says so. No scheduler check
+      // follows: the daemon itself has to start what waited.
+      persistence.provider = {
+        capabilities: { sql: true },
+        getDatabaseConnection: async () => ({}),
+        getRawSqlConnection: async () => async () => [],
+      };
+      persistence.recovered();
+      for (let waited = 0; waited < 200 && !w.saved.state[LIFECYCLE]?.lastRunAt; waited++) {
+        await Bun.sleep(5);
+      }
+      expect(w.ticks).toEqual([LIFECYCLE]);
+
+      await check(LIFECYCLE);
+      expect(w.ticks).toEqual([LIFECYCLE]);
+      const back = await readHealth(daemon.port);
+      expect(back.body.database).toBeUndefined();
+      expect(back.body.loops[0]?.waitsForDatabase).toBeUndefined();
+      expect(back.body.loops[0]?.lastRunAt).toBe(new Date(START_MS).toISOString());
+    } finally {
+      await daemon.shutdown("test");
+    }
   });
 });
 

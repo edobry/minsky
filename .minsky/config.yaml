@@ -9,3 +9,33 @@ repository:
   github:
     owner: "edobry"
     repo: "minsky"
+  # What this repository is, for the default-branch standard. The check names
+  # are this repository's own jobs and the reviewer App's check; another
+  # repository declares its own. See docs/pr-workflow.md.
+  defaultBranchProtection:
+    pullRequests: true
+    requiredChecks:
+      - "build"
+      - "Prevent Placeholder Tests"
+      - "cold-start-migrate"
+      - "minsky-reviewer/approval"
+
+# What a bare `minsky compile` writes, whether or not the outputs are there yet.
+compile:
+  targets:
+    - claude-skills
+    - cursor-rules-ts
+    - claude.md
+    - agents.md
+    - claude-rules
+    - claude-agents
+    - claude-hooks
+    - codex-hooks
+    - codex-agents
+
+# Checked right before each merge: the pull request together with the newest base branch.
+# docs/merge-check.md says what a refusal means and how a person switches this off.
+merge:
+  combinationCheck:
+    command: "bun scripts/check-merge-combination.ts"
+    timeoutSeconds: 360

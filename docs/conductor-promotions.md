@@ -36,8 +36,10 @@ What comes out is one of three things:
 - **A dated boost.** The page says until when Claude offers the boost, in the viewer's time zone,
   and that a chat can be told whether the account has it. `capacity promotions` returns it under
   `notice`, with a complete record and the commands for both answers.
-- **Wording only.** No single entry with exact times was found. The page quotes what Claude Code
-  shows and asks for nothing. A date that appears only in that text is never used.
+- **Wording only.** No single entry with exact times was found, or the boost has not started. The
+  page quotes what Claude Code shows and asks for nothing. For a boost with a known later start,
+  `capacity promotions` also says when it starts, and says nothing once the account has decided on
+  it. A date that appears only in that text is never used.
 - **Nothing.** This means that no notice was seen, never that there is no promotion.
 
 ### Answering
@@ -49,6 +51,9 @@ they only preview; add `--execute` to apply each one.
 - **No, it does not:** `record`, then `withdraw`. Do not use `confirm --availability not-shown` for
   this: calibration would still leave out every reading taken during the boost. Withdrawing puts
   those readings back.
+
+For an extension of a decided boost, `ifNo` records the added time alone, under its own id, and
+withdraws that record. The boost already decided stays as it was.
 
 A boost counts as decided once its current version is confirmed or withdrawn, and is then not
 raised again. A record that is neither is raised until it is completed. A boost entered by hand
@@ -77,18 +82,108 @@ When there is no `notice`, `noticeOmitted` says why:
 - Only Claude boosts are noticed. ChatGPT promotions, and boosts announced only elsewhere, are
   entered by hand as below.
 
-### Unused resets are not detected
+### Unused resets are read from the usage page, not from this Mac
 
 Claude shows the number of unused resets and their expiry only on its signed-in usage page
 (Settings, Usage). The usage figures that Claude Code keeps on this Mac had no field for them on
-2026-12-21, while an unused reset existed. So Conductor treats unused resets as unknown until the
-operator supplies them, and never infers one from a renewal or from the wording of a notice.
+2026-12-21, while an unused reset existed, and had none on 2026-12-24. Conductor never infers one
+from a renewal or from the wording of a notice.
+
+So the usage page is the source. A chat with a browser tool reads the page and passes its text to
+`capacity reset-offers`, which stores how many unused resets there are, whether each is for the
+whole week or one model, and until when. Nobody types a number. Until a reading is stored, and when
+the stored one is older than six hours, unused resets are reported as not known. See
+[Reset offers read from the usage page](conductor-capacity.md#reset-offers-read-from-the-usage-page).
+
+This reading does not record a grant for you. The grants in this file's history are still the ones
+an operator recorded and confirmed, and `capacity recommend` still plans with those. It reports the
+reading beside them, with its age.
 
 By the [help page on limit resets](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset),
 a used reset cannot be undone, the weekly limit still renews on its usual day, and unused resets are
 lost when the plan is cancelled or downgraded.
 
 Look again when the usage figures gain such a field or Claude Code documents one.
+
+## Fable resets and hard work
+
+A recorded Fable reset makes `capacity recommend --difficulty hard` put Fable first. That reset, or a
+whole-week one, makes every answer for the account say when a reset is worth using. A whole-week reset
+alone moves no work to Fable, because it gives back the work of every model alike. How that works is
+described in
+[conductor-recommend.md](conductor-recommend.md#hard-work-and-a-recorded-fable-reset).
+
+A grant counts for this when all of these hold:
+
+- its status is `active`: started, not past its use-by time, not withdrawn;
+- its current version was confirmed `shown`, however long ago. The answer always gives that date;
+- its `resetScope` contains `model:fable`, or `all` for a whole-week reset;
+- its `models` are `null` or contain `fable`.
+
+Compared with `usable`:
+
+- **Wider:** a confirmation still counts after a weekly renewal, because unused resets are kept across
+  it, so nobody has to confirm again every week.
+- **Narrower:** the scope must include Fable, and `models`, when given, must name it. `usable` asks only
+  that a scope is known and never looks at `models`.
+- **The same:** `models: null` is accepted, because the scope already says what the reset clears.
+- **`surfaces` is ignored by both.** A grant recorded for the web app only still moves hard work in the
+  CLI to Fable: a reset clears the account's allowance, wherever that was used.
+
+`usable` itself is unchanged. [Advice about surplus](#contract-for-surplus-guidance) needs it, and also a
+match on the models and surfaces in `usableOnlyOn`, where unknown is not a match.
+
+### Recording Fable resets
+
+Copy the number of unused resets and the use-by time from the usage page (Settings, Usage). Resets
+with the same use-by time are one record with a `count`. Each command previews until `--execute` is
+added. The numbers and dates here are invented:
+
+```bash
+RESETS='{"id":"fable-resets","provider":"anthropic","plan":null,"source":"operator-observed","observedAt":"2026-11-04T12:00:00-05:00","timezone":"America/New_York","start":{"exact":null,"notBefore":null,"notAfter":"2026-11-04T12:00:00-05:00"},"endsAt":"2026-12-31T23:59:00-05:00","terms":{"kind":"reset-grant","count":3,"resetScope":["model:fable"],"models":null,"surfaces":null}}'
+minsky observability capacity promotion record --account-binding "$B" --record "$RESETS"
+minsky observability capacity promotion confirm --account-binding "$B" --id fable-resets \
+  --confirmed-at 2026-11-04T12:00:00-05:00 --availability shown
+```
+
+A whole-week reset is a separate record with `"resetScope":["all"]`, as in the worked example below.
+
+### After a reset was used
+
+`capacity recommend` usually [notices a use](conductor-recommend.md#noticing-a-used-reset) in the stored
+readings and asks for it to be recorded, but it never changes the record. When some are left, record the
+same `id` again with the lower `count` and confirm it. The new version does not count until it is
+confirmed:
+
+```bash
+RESETS=$(jq -c '.terms.count = 2' <<< "$RESETS")
+minsky observability capacity promotion record --account-binding "$B" --record "$RESETS"
+minsky observability capacity promotion confirm --account-binding "$B" --id fable-resets \
+  --confirmed-at 2026-11-20T09:00:00-05:00 --availability shown
+```
+
+When none is left, withdraw it:
+
+```bash
+minsky observability capacity promotion withdraw --account-binding "$B" --id fable-resets
+```
+
+Only falls after the last confirmation are counted, so confirming also clears the notice. If no reset was
+used, confirm the unchanged record again.
+
+Record a use before you change the record of another reset. When Fable did nearly all the work, or its
+share of the shared week is unknown, the readings do not show whether a Fable or a whole-week reset was
+used. Such a use is taken as recorded once any reset is recorded again and confirmed after it, so changing
+the other record drops the notice, and the used reset counts again. A reset recorded for the first time does
+not do this, and confirming one of the two again only moves the notice to the other.
+
+When the notice says that the used reset does not match a recorded one, no reset of that kind was recorded.
+If it was one of the recorded resets after all, record its use as above; otherwise confirm the records
+again.
+
+Take a new reading before you confirm. The notice then shows the shared points that came back beside the
+number that was expected. That a Fable reset gives back shared points is the offer's stated term and has
+not been measured yet.
 
 ## Three things a popup mixes together
 
@@ -184,7 +279,9 @@ factor: the meter already includes the boost, and the factor and peak exceptions
 
 After the natural renewal (02:00 EST Tue 22 Dec), the grant is still valid until 25 Dec but its
 availability reads `needs-reconfirmation`. Check the account and confirm again with the new
-instant if it is still shown, or with `--availability not-shown` if it is gone.
+instant if it is still shown, or with `--availability not-shown` if it is gone. Until then it does
+not count for surplus advice, but it still counts for
+[hard work](#fable-resets-and-hard-work).
 
 ### Reversing a change
 
@@ -240,6 +337,10 @@ a known `resetScope`. `beforeNextRenewal` says whether it lapses before the natu
 `--next-renewal-at` that has already passed is treated as unknown: the renewal it named has
 happened, so every grant needs reconfirmation and `beforeNextRenewal` is null.
 
+`confirmedShownAt` is when the grant's current version was last confirmed `shown`, whatever its age,
+or `null`. It feeds the [Fable reset advice](#fable-resets-and-hard-work) and never makes a grant
+`usable`.
+
 A grant carries its `models` and `surfaces`, and `usableOnlyOn` restates them: `usable` holds
 only on those models and surfaces, and `unknown` means the grant did not say.
 
@@ -253,7 +354,14 @@ unmarked. With no promotion history at all, nothing is marked and nothing is wit
 
 - marked readings, for any boost still recorded (expired included);
 - readings inside a boost window that predate when that boost was entered, for the whole
-  provider, since stored readings do not carry the native account and could not have been marked.
+  provider, since stored readings do not carry the native account and could not have been marked;
+- in the same way, unmarked readings inside a window that were imported after the fact (they have
+  no receipt time), or were observed while the version of the record then in force did not cover
+  them when they were observed, or had been replaced or withdrawn by the time they were received.
+
+A boost with no stated start is taken to run from the earliest time any version of its record
+shows it: the observation, or `start.notAfter` when that is earlier. Re-recording a boost with a
+narrower window releases the marks outside it.
 
 Withdrawing a boost releases both. Candidates are isolated too: an unknown effect is still a
 possible effect. The calibration report states `promotional.status` (`applied` with an `isolated`
@@ -266,7 +374,7 @@ Advice that targets pre-renewal surplus reads `promotions` from `capacity recomm
 `capacity promotions`) and must:
 
 - use a boost only through `usableFactor`, never `maxFactor` or `combinedUpTo`;
-- treat a grant as spendable only when `usable` is true, only on the models and surfaces in
+- treat a grant as spendable only when `usable` is true (not `confirmedShownAt`), only on the models and surfaces in
   `usableOnlyOn` (an `unknown` there is not a match), and never add it to the natural renewal's
   headroom;
 - use `expiresAt` / `beforeNextRenewal` as the use-by deadline for a grant, independent of the

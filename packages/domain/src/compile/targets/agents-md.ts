@@ -15,9 +15,16 @@ import { classifyRuleType, RuleType } from "../../rules/rule-classifier";
 import type { Rule } from "../../rules/types";
 import type { MinskyCompileTarget, MinskyTargetOptions, MinskyCompileFsDeps } from "../types";
 import { evaluateSizeBudget } from "../size-budget";
+import { loadShortText, readShortTextSetting, type ReadShortTextSetting } from "../short-text";
 import { DEFAULT_AGENTS_MD_SIZE_BUDGET } from "../agents-md-size-budget";
 import type { MinskyMonolithicCompileResult } from "../size-budget-report";
-import { loadAdaptedRules, type SkipLogFn, type DynamicImportFn } from "./rule-loader";
+import {
+  keepsRuleOutputs,
+  loadAdaptedRules,
+  ruleOutputsKeptMessage,
+  type SkipLogFn,
+  type DynamicImportFn,
+} from "./rule-loader";
 import { createSkipRecorder } from "./skip-recorder";
 import { MONOLITHIC_GENERATED_BANNER } from "../../rules/compile/banner-constants";
 import { isForeignMonolith, monolithicSkipIfNotOurs } from "../monolithic-ownership";
@@ -44,7 +51,7 @@ export { DEFAULT_AGENTS_MD_SIZE_BUDGET };
  */
 export const DEFAULT_AGENTS_MD_SECTIONS: Record<string, string[]> = {
   "Build & Test": ["bun_over_node", "tests"],
-  "Code Style": ["comments", "constants-management", "ensure-ascii-code-symbols"],
+  "Code Style": ["comments", "constants-management"],
   Architecture: ["domain-oriented-modules", "architecture"],
   Testing: ["testing-standards", "test-infrastructure", "testing-boundaries"],
   "Git & PR Workflow": ["pr-description-guidelines"],
@@ -145,10 +152,11 @@ export function buildContent(
   return { content: lines.join("\n"), rulesIncluded, rulesSkipped };
 }
 
-/** Build the agents.md target, injecting fs/dynamicImport/skip-log for tests. */
+/** Build the agents.md target, injecting fs/dynamicImport/skip-log/setting for tests. */
 function makeAgentsMdTarget(
   dynamicImport?: DynamicImportFn,
-  onSkip?: SkipLogFn
+  onSkip?: SkipLogFn,
+  readShortText: ReadShortTextSetting = readShortTextSetting
 ): MinskyCompileTarget {
   return {
     id: "agents.md",
@@ -175,13 +183,22 @@ function makeAgentsMdTarget(
     ): Promise<MinskyMonolithicCompileResult> {
       const fs = fsDeps ?? (realFs as MinskyCompileFsDeps);
       // mt#3119: capture the loader's FAILURE skips so they reach the result.
-      const { record: recordSkip, reasons: skipReasons } = createSkipRecorder(onSkip);
+      const recorder = createSkipRecorder(onSkip, "rule");
+      const { record: recordSkip, reasons: skipReasons, sources: skippedSources } = recorder;
       const rules = await loadAdaptedRules(workspacePath, fs, recordSkip, dynamicImport);
 
-      const { content, rulesIncluded, rulesSkipped } = buildContent(
-        rules,
-        DEFAULT_AGENTS_MD_SECTIONS
-      );
+      // With the short text on, no rule body is in the output.
+      const shortText = (await readShortText(workspacePath, fs))
+        ? await loadShortText(workspacePath, "codex", fs)
+        : undefined;
+      const { content, rulesIncluded, rulesSkipped } =
+        shortText === undefined
+          ? buildContent(rules, DEFAULT_AGENTS_MD_SECTIONS)
+          : {
+              content: shortText,
+              rulesIncluded: [],
+              rulesSkipped: rules.map((rule) => rule.id),
+            };
 
       const sizeEvaluation = evaluateSizeBudget({
         sizeChars: content.length,
@@ -205,9 +222,30 @@ function makeAgentsMdTarget(
           definitionsIncluded: [],
           definitionsSkipped: [...rulesSkipped, ...rulesIncluded],
           skipReasons,
+          skippedSources,
           skippedForeignOutputs: [foreignSkip],
           content: options.dryRun ? content : undefined,
           contentsByPath: options.dryRun ? new Map<string, string>() : undefined,
+          sizeChars: sizeEvaluation.sizeChars,
+          sizeBudget: sizeEvaluation.budget,
+          sizeBudgetStatus: sizeEvaluation.status,
+          topContributors: sizeEvaluation.topContributors,
+          ruleContentChars: sizeEvaluation.ruleContentChars,
+          perRuleViolations: sizeEvaluation.perRuleViolations,
+        };
+      }
+
+      // mt#6318 — see `claude-md.ts`'s sibling guard: AGENTS.md is left as it is while a rule
+      // source cannot be read.
+      if (keepsRuleOutputs(options, skippedSources)) {
+        recordSkip(ruleOutputsKeptMessage("agents.md", "AGENTS.md", skippedSources));
+        return {
+          target: "agents.md",
+          filesWritten: [],
+          definitionsIncluded: [],
+          definitionsSkipped: [...rulesSkipped, ...rulesIncluded],
+          skipReasons,
+          skippedSources,
           sizeChars: sizeEvaluation.sizeChars,
           sizeBudget: sizeEvaluation.budget,
           sizeBudgetStatus: sizeEvaluation.status,
@@ -227,6 +265,7 @@ function makeAgentsMdTarget(
         definitionsIncluded: rulesIncluded,
         definitionsSkipped: rulesSkipped,
         skipReasons,
+        skippedSources,
         content: options.dryRun ? content : undefined,
         contentsByPath: options.dryRun ? contentsByPath : undefined,
         sizeChars: sizeEvaluation.sizeChars,

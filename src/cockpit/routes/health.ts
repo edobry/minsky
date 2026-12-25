@@ -23,6 +23,7 @@ import { execSync } from "child_process";
 import { cockpitWebDistDir } from "../web-dist";
 import { TranscriptWatcherTracker } from "../transcript-watcher-tracker";
 import { TranscriptSweepTracker } from "../transcript-sweep-tracker";
+import { TranscriptSaveDelayTracker } from "../transcript-save-delay";
 import { getTranscriptBackfillJournalPath, readJournalSummary } from "../transcript-sweep-journal";
 import { DispatchWatchdogSweepTracker } from "../dispatch-watchdog";
 import { ProdStateSweepTracker } from "../prod-state-sweep-tracker";
@@ -43,8 +44,10 @@ import { getPgRetryCounters } from "@minsky/domain/persistence/postgres-retry";
 import { getSurvivedExceptions } from "../daemon-error-policy";
 import { getPrincipalChannelStatus } from "../principal-channel-launch";
 import { getSchemaReadiness } from "../schema-readiness";
+import { createLaunchJobWatch } from "../launch-job-priority";
 import { nextConsecutiveDegraded } from "../degraded-run-length";
 import { findRepoRoot } from "../web-dist";
+import { lastBuildProblem } from "@minsky/shared/last-build";
 import type { WidgetModule } from "../types";
 
 const serverStartTime = Date.now();
@@ -172,17 +175,40 @@ export function readWebBundleIdentity(
   }
 }
 
+/** Whether a browser gets the Cockpit's page. The server answers without it too. */
+export interface PageStatus {
+  /** False when there is no page to serve. True in dev mode, where Vite makes it. */
+  present: boolean;
+  /** What went wrong with the last build after a merge, or null. An older page is served then. */
+  buildProblem: string | null;
+}
+
 /** Options accepted by {@link mountHealthRoutes}. */
 export interface HealthRoutesOptions {
+  /** The page's file, or null in dev mode. */
+  indexHtml: string | null;
   /** __dirname of server.ts — used to resolve package.json for the version field. */
   serverDirname: string;
   /** Every registered widget, keyed by id (registry-gated data endpoint). */
   availableWidgets: Map<string, WidgetModule>;
 }
 
+/** Read on every request: a build can bring the page in, or fail, while this process runs. */
+export function readPageStatus(
+  indexHtml: string | null,
+  repoRoot: string | undefined = findRepoRoot([process.cwd()])
+): PageStatus {
+  return {
+    present: indexHtml === null || fs.existsSync(indexHtml),
+    buildProblem: repoRoot ? lastBuildProblem(repoRoot) : null,
+  };
+}
+
 /** Mount /api/health, /api/widgets, and /api/widget/:id/data on `app`. */
 export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOptions): void {
-  const { serverDirname, availableWidgets } = opts;
+  const { serverDirname, availableWidgets, indexHtml } = opts;
+
+  const launchJobWatch = createLaunchJobWatch();
 
   /** GET /api/health */
   app.get("/api/health", (_req, res) => {
@@ -255,6 +281,7 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
       // the tray's watcher rebuilds it without restarting this process. Same
       // value RailFooter renders, from the same build-time resolution.
       webBundle: readWebBundleIdentity(serverDirname),
+      page: readPageStatus(indexHtml),
       uptimeSec,
       // gh#1761, semantics widened by mt#3563: DB reachability as of the last
       // probe. "ok" means a query actually completed through the SHARED pool
@@ -397,6 +424,13 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
         activeSessionCount: watcherTracker.trackedSessionCount,
         activeSessions: watcherTracker.getLiveSessions(),
       },
+      // mt#6099: how long chat lines stand in their file before the database has them,
+      // measured every five seconds from the files and the database, not from the
+      // watcher's counters above: a watcher without file events counts nothing and looks
+      // idle. `error` and `stopped` mean that nothing is known, never that all is well.
+      // It does not change `status`: the tray restarts the daemon on an unhealthy one,
+      // and after a restart every chat is gone through once more.
+      transcriptSaving: TranscriptSaveDelayTracker.getInstance().getSummary(),
       // mt#3297: whether the DB has the schema this build expects. The status
       // code cannot carry this — the daemon boots fine and answers 200 whether
       // or not its migrations are applied, which is exactly how a merged
@@ -404,6 +438,9 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
       // green. `current: null` means the check could not run, and is
       // deliberately NOT reported as current.
       schema: getSchemaReadiness(),
+      // mt#5968: which Minsky launch jobs macOS slows down. It does not change `status`: the tray
+      // restarts the daemon on an unhealthy one, and a restart gets the same priority.
+      launchJobs: launchJobWatch.current(),
       // mt#4532: the tracker's counters are PROCESS-scoped and reset on every
       // restart, which on a working day is a median 13.4 minutes — shorter than
       // one sweep tick. `acrossRestarts` is the durable journal beside them, and

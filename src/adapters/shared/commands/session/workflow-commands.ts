@@ -9,7 +9,11 @@
  * `session.pr.*` consolidation and was deleted in mt#3941. `pr.approve` is the
  * live approve path.
  */
-import { CommandCategory, type CommandDefinition } from "../../command-registry";
+import {
+  CommandCategory,
+  type CommandDefinition,
+  type CommandExecutionContext,
+} from "../../command-registry";
 import { type LazySessionDeps, withErrorLogging } from "./types";
 import {
   sessionApproveCommandParams,
@@ -20,6 +24,7 @@ import {
 import { sessionCommitCommandParams } from "../session-parameters";
 import { type AIReviewResult } from "@minsky/domain/ai/review-service";
 import type { SessionMergeDependencies } from "@minsky/domain/session/session-merge-operations";
+import { createMergeTurn } from "@minsky/domain/session/merge-turn/merge-turn";
 import type {
   PersistenceProvider,
   SqlCapablePersistenceProvider,
@@ -30,6 +35,7 @@ import { DrizzleAskRepository, type AskRepository } from "@minsky/domain/ask/rep
 import { log } from "@minsky/shared/logger";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { shapeCommitResultForTransport } from "./commit-result-transport";
+import { backgroundWaitAfterPush } from "@minsky/domain/session/pr-background-wait";
 
 // mt#2635: bumped from 800 -> 2000. At 800 chars, a real ESLint-warning-
 // threshold failure (mt#2637 R1 diagnosis: 10 warnings) or a TypeScript
@@ -338,6 +344,7 @@ export function createSessionCommitCommand(getDeps: LazySessionDeps): CommandDef
               // through to sessionCommit's own DEFAULT_*_PHASE_TIMEOUT_MS.
               commitTimeoutMs: params.commitTimeoutMs as number | undefined,
               pushTimeoutMs: params.pushTimeoutMs as number | undefined,
+              callSignal: context.callSignal,
               // mt#3021 SC3: mass-deletion sanity gate override.
               overrideReason: params.overrideReason as string | undefined,
             },
@@ -354,6 +361,13 @@ export function createSessionCommitCommand(getDeps: LazySessionDeps): CommandDef
             persistenceProvider
           );
 
+          const reviewWait = await backgroundWaitAfterPush({
+            pushed: result.pushed,
+            sessionId: resolvedSessionId,
+            callerActorId: params.callerActorId as string | undefined,
+            getSession: (id) => deps.sessionProvider.getSession(id),
+          });
+
           // mt#4417: the object below is the CLI's payload. `shapeCommitResultForTransport`
           // trims it for MCP only — the harness pastes an MCP result verbatim into a
           // `<task-notification>` turn, so `message` (which is the caller's own input on
@@ -362,18 +376,21 @@ export function createSessionCommitCommand(getDeps: LazySessionDeps): CommandDef
           return shapeCommitResultForTransport(
             {
               // mt#3205 (Gap 2): `success` must not read as a pass when the
-              // push is genuinely unconfirmed — `git.push`'s adapter already
-              // overrides `success` to track `pushed` (mt#3177); this mirrors
-              // that, but narrower: `pushUnconfirmed` is the specific
-              // ambiguous-outcome flag (push timed out AND the remote-ref
-              // check could not confirm it landed). A definite `pushError`
+              // push was stopped, refused or is genuinely unconfirmed —
+              // `git.push`'s adapter already overrides `success` to track
+              // `pushed` (mt#3177); this mirrors that, but narrower. A
+              // definite `pushError`
               // (rejected, no upstream, etc.) or a legitimate no-op
               // (`nothingToCommit` with nothing to push) intentionally keep
               // `success: true` — those are already distinguishable via the
               // `pushError`/`nothingToCommit` fields and existing callers
               // (see workflow-commands-commit-push-outcome.test.ts) rely on
               // `success: true` alongside a definite `pushError`.
-              success: result.success && !result.pushUnconfirmed,
+              success:
+                result.success &&
+                (result.pushed ||
+                  result.pushError !== undefined ||
+                  (result.nothingToCommit === true && !result.resumedPush)),
               sessionId: resolvedSessionId,
               commitHash: result.commitHash,
               shortHash: result.shortHash,
@@ -395,6 +412,9 @@ export function createSessionCommitCommand(getDeps: LazySessionDeps): CommandDef
               // exactly how four recurrences produced a commit whose message
               // described work still sitting in a stash.
               stashRestore: result.stashRestore,
+              // mt#6301: what generating the files compiled from `.minsky/` did after a commit
+              // that finished a merge. A failed compile is a warning here, not a failed commit.
+              compile: result.compile,
               // mt#3210: set when an App-token push was denied (403) and
               // pushSessionCommitWithFallback retried via keychain — preserved
               // for the caller even when the retry succeeded, so a
@@ -408,6 +428,10 @@ export function createSessionCommitCommand(getDeps: LazySessionDeps): CommandDef
               // NO way to tell WHY, defeating the point of returning a
               // structured outcome instead of throwing.
               nothingToCommit: result.nothingToCommit,
+              // mt#3881: what became of the push, and what to do about it.
+              pushState: result.pushState,
+              pushDetail: result.pushDetail,
+              runningPush: result.runningPush,
               pushError: result.pushError,
               pushTimedOut: result.pushTimedOut,
               // mt#3177: on a pushTimedOut outcome, a remote-ref check now runs
@@ -420,6 +444,7 @@ export function createSessionCommitCommand(getDeps: LazySessionDeps): CommandDef
               resumedPush: result.resumedPush,
               oneline: params.oneline === true,
               noFiles: params.noFiles === true,
+              ...reviewWait,
             },
             params.message,
             context?.interface
@@ -706,15 +731,20 @@ export function createSessionPrApproveCommand(getDeps: LazySessionDeps): Command
 export function buildSessionMergeDeps(
   deps: Awaited<ReturnType<LazySessionDeps>>,
   container: MergeDepContainer | undefined,
-  askRepository?: AskRepository
+  askRepository?: AskRepository,
+  call: Pick<CommandExecutionContext, "callSignal" | "onProgress"> = {}
 ): SessionMergeDependencies {
+  const persistenceProvider = container?.has("persistence")
+    ? (container.get("persistence") as PersistenceProvider)
+    : undefined;
   return {
     sessionDB: deps.sessionProvider,
     taskService: deps.taskService,
     gitService: deps.gitService,
-    persistenceProvider: container?.has("persistence")
-      ? (container.get("persistence") as PersistenceProvider)
-      : undefined,
+    persistenceProvider,
+    mergeTurn: createMergeTurn(persistenceProvider),
+    signal: call.callSignal,
+    onProgress: call.onProgress,
     askRepository,
   };
 }
@@ -727,8 +757,8 @@ export function buildSessionMergeDeps(
 import {
   MERGE_ERROR_SUMMARY_EXCERPT_LIMIT,
   classifyMergeError,
+  toMergeError,
   withOriginalMessage,
-  mergeErrorMessage,
   type MergeErrorClass,
 } from "./merge-error-classification";
 
@@ -740,7 +770,9 @@ export function createSessionPrMergeCommand(getDeps: LazySessionDeps): CommandDe
     id: "session.pr.merge",
     category: CommandCategory.SESSION,
     name: "merge",
-    description: "Merge an approved session pull request",
+    description:
+      "Merge an approved session pull request. Merges run one at a time, and are checked with the " +
+      "newest base branch first, so this can take minutes",
     parameters: sessionMergeCommandParams,
     mutating: true,
     execute: withErrorLogging(
@@ -779,54 +811,15 @@ export function createSessionPrMergeCommand(getDeps: LazySessionDeps): CommandDe
               repo: params.repo as string | undefined,
               json: params.json as boolean | undefined,
               cleanupSession: shouldCleanup,
-              acceptStaleReviewerSilence: params.acceptStaleReviewerSilence as boolean | undefined,
               forceBypass: params.forceBypass as boolean | undefined,
               bypassReason: params.bypassReason as string | undefined,
             },
-            buildSessionMergeDeps(deps, context.container, askRepository)
+            buildSessionMergeDeps(deps, context.container, askRepository, context)
           );
 
           return { success: true, result, printed: true };
         } catch (err) {
-          const errorClass = classifyMergeError(err);
-          if (errorClass.kind === "other") {
-            throw err;
-          }
-
-          const originalMessage = mergeErrorMessage(err);
-
-          if (errorClass.kind === "conflict") {
-            throw mcpStructuredError({
-              code: McpErrorCode.CONFLICT,
-              summary: withOriginalMessage(
-                "Merge conflict prevented PR from merging",
-                originalMessage
-              ),
-              details: { originalMessage },
-            });
-          }
-
-          if (errorClass.kind === "rate-limit") {
-            throw mcpStructuredError({
-              code: McpErrorCode.RATE_LIMITED,
-              summary: withOriginalMessage(
-                "GitHub API rate limit exceeded — wait a few minutes before retrying the merge",
-                originalMessage
-              ),
-              details: { originalMessage },
-            });
-          }
-
-          // errorClass.kind === "degraded"
-          const statusSuffix = errorClass.status ? ` (HTTP ${errorClass.status})` : "";
-          throw mcpStructuredError({
-            code: McpErrorCode.SERVICE_DEGRADED,
-            summary: withOriginalMessage(
-              `GitHub API degraded/unavailable${statusSuffix}`,
-              originalMessage
-            ),
-            details: { originalMessage },
-          });
+          throw toMergeError(err);
         }
       }
     ),

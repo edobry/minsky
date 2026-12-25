@@ -8,10 +8,9 @@
  *   config.credentials.list              — list configured providers (no values)
  *   config.credentials.remove <provider> — unset a provider's credential
  *
- * The CLI surface is interactive: when `token` is omitted, the operator is
- * prompted via a masked TTY input. When `token` is passed as a parameter
- * (MCP path), the prompt is skipped — the caller is responsible for
- * handling the secret safely on their side.
+ * No command takes the key as a parameter: a value passed that way lands in
+ * shell history, a process listing or a tool call's input. `add` reads it only
+ * from the masked prompt in a terminal, and refuses outside the CLI.
  */
 
 import { z } from "zod";
@@ -25,6 +24,8 @@ import {
   removeCredential,
   recheckCredential,
   recheckAllCredentials,
+  removalNote,
+  replacementNote,
 } from "@minsky/domain/credentials";
 import { CredentialEntryAbortedError, promptMaskedLine } from "../../../../utils/masked-prompt";
 
@@ -40,94 +41,92 @@ const providerSchema = z.string().refine((value) => KNOWN_PROVIDER_IDS.includes(
 /**
  * config.credentials.add <provider>
  */
-export const configCredentialsAddRegistration = defineCommand({
-  id: "config.credentials.add",
-  category: CommandCategory.CONFIG,
-  name: "credentials.add",
-  description:
-    "Add a credential (Supabase PAT / GitHub PAT / Anthropic key) via interactive masked-paste flow",
-  requiresSetup: false,
-  parameters: composeParams(sharedParams, {
-    provider: {
-      schema: providerSchema,
-      description: `Credential provider id (${KNOWN_PROVIDER_IDS.join(" | ")})`,
-      required: true as const,
-    },
-    token: {
-      schema: z.string(),
-      description:
-        "Token value (MCP / scripted path). Omit on CLI to get a masked interactive prompt.",
-      required: false as const,
-    },
-  }),
-  execute: async (params, _ctx) => {
-    const provider = getCredentialProvider(params.provider);
-    if (!provider) {
-      return {
-        success: false,
-        json: params.json || false,
-        error: `Unknown provider: ${params.provider}`,
+export function createCredentialsAddRegistration(
+  prompt: typeof promptMaskedLine = promptMaskedLine
+) {
+  return defineCommand({
+    id: "config.credentials.add",
+    category: CommandCategory.CONFIG,
+    // The leaf word only: the CLI takes the groups above it from `id`, and a
+    // dotted name adds one more level (`credentials add credentials.add`).
+    name: "add",
+    description:
+      "Add a provider's credential (an access token or API key) by pasting it at a masked " +
+      "prompt in a terminal. Takes no key parameter; agents use `credentials.request`.",
+    requiresSetup: false,
+    parameters: composeParams(sharedParams, {
+      provider: {
+        schema: providerSchema,
+        description: `Credential provider id (${KNOWN_PROVIDER_IDS.join(" | ")})`,
+        required: true as const,
+      },
+    }),
+    execute: async (params, ctx) => {
+      /** A failed add must also fail the CLI process, so scripts and `&&` see it. */
+      const failed = <T extends object>(details: T) => {
+        if (ctx.interface === "cli") process.exitCode = 1;
+        return { success: false as const, json: params.json || false, ...details };
       };
-    }
 
-    let token = params.token;
-    if (!token) {
-      // Interactive entry path — emit acquire guidance to stdout, then mask the paste.
-      // Note: writing acquire guidance to stdout is intentional. The TOKEN itself is
-      // masked; the URL/scope info is non-sensitive instruction text.
+      const provider = getCredentialProvider(params.provider);
+      if (!provider) {
+        return failed({ error: `Unknown provider: ${params.provider}` });
+      }
+      if (ctx.interface !== "cli") {
+        // Over MCP, stdin and stdout are the protocol: there is nothing to prompt on.
+        return failed({
+          error:
+            "This command reads the key from a masked prompt, so it works only in a terminal. " +
+            `Call credentials.request for ${provider.id} instead.`,
+        });
+      }
+
+      // The acquire guidance goes to stdout on purpose: none of it is sensitive,
+      // and the key itself is masked.
       process.stdout.write(`\nProvider: ${provider.displayName}\n`);
       process.stdout.write(`Generate token at: ${provider.acquireUrl}\n`);
       process.stdout.write(`Scope guidance: ${provider.scopeGuidance}\n\n`);
+      let token: string;
       try {
-        token = await promptMaskedLine({ prompt: "Paste token (hidden): " });
+        token = await prompt({ prompt: "Paste token (hidden): " });
       } catch (error) {
         if (error instanceof CredentialEntryAbortedError) {
-          return {
-            success: false,
-            json: params.json || false,
-            error: "Credential entry aborted.",
-          };
+          return failed({ error: "Credential entry aborted." });
         }
-        return {
-          success: false,
-          json: params.json || false,
-          error: error instanceof Error ? error.message : String(error),
-        };
+        return failed({ error: error instanceof Error ? error.message : String(error) });
       }
-    }
 
-    if (!token || token.trim().length === 0) {
+      if (!token || token.trim().length === 0) {
+        return failed({ error: "No token provided." });
+      }
+
+      const result = await addCredential(params.provider, token);
+
+      if (!result.validate.ok) {
+        return failed({
+          provider: result.provider,
+          validate: result.validate,
+          error: `Validation failed: ${result.validate.detail}`,
+        });
+      }
+
+      const note = replacementNote(result);
       return {
-        success: false,
-        json: params.json || false,
-        error: "No token provided.",
-      };
-    }
-
-    const result = await addCredential(params.provider, token);
-
-    if (!result.validate.ok) {
-      return {
-        success: false,
+        success: true,
         json: params.json || false,
         provider: result.provider,
-        validate: result.validate,
-        error: `Validation failed: ${result.validate.detail}`,
+        configFilePath: result.stored?.configFilePath,
+        validate: { ok: result.validate.ok, detail: result.validate.detail },
+        test: result.test
+          ? { ok: result.test.ok, detail: result.test.detail, scopeGap: result.test.scopeGap }
+          : undefined,
+        ...(note && { note }),
       };
-    }
+    },
+  });
+}
 
-    return {
-      success: true,
-      json: params.json || false,
-      provider: result.provider,
-      configFilePath: result.stored?.configFilePath,
-      validate: { ok: result.validate.ok, detail: result.validate.detail },
-      test: result.test
-        ? { ok: result.test.ok, detail: result.test.detail, scopeGap: result.test.scopeGap }
-        : undefined,
-    };
-  },
-});
+export const configCredentialsAddRegistration = createCredentialsAddRegistration();
 
 /**
  * config.credentials.list
@@ -135,7 +134,7 @@ export const configCredentialsAddRegistration = defineCommand({
 export const configCredentialsListRegistration = defineCommand({
   id: "config.credentials.list",
   category: CommandCategory.CONFIG,
-  name: "credentials.list",
+  name: "list",
   // mt#3569: the description states what this command ENUMERATES, not "what
   // exists". The previous wording ("List configured credentials") read as an
   // exhaustive presence check; twice, an agent took a provider's absence from the
@@ -162,7 +161,7 @@ export const configCredentialsListRegistration = defineCommand({
 export const configCredentialsRemoveRegistration = defineCommand({
   id: "config.credentials.remove",
   category: CommandCategory.CONFIG,
-  name: "credentials.remove",
+  name: "remove",
   description: "Remove a configured credential",
   requiresSetup: false,
   parameters: composeParams(sharedParams, {
@@ -174,11 +173,13 @@ export const configCredentialsRemoveRegistration = defineCommand({
   }),
   execute: async (params, _ctx) => {
     const result = await removeCredential(params.provider);
+    const note = removalNote(result);
     return {
       success: true,
       json: params.json || false,
       provider: params.provider,
       removed: result.removed,
+      ...(note && { note }),
     };
   },
 });
@@ -194,7 +195,7 @@ export const configCredentialsRemoveRegistration = defineCommand({
 export const configCredentialsRecheckRegistration = defineCommand({
   id: "config.credentials.recheck",
   category: CommandCategory.CONFIG,
-  name: "credentials.recheck",
+  name: "recheck",
   description: "Re-test a stored credential and surface 401 invalidations",
   requiresSetup: false,
   parameters: composeParams(sharedParams, {

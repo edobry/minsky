@@ -94,21 +94,30 @@ catches fixture names reaching the real log.
 ### Interface
 
 - **Event**: SessionStart
-- **Input**: None used from stdin
-- **Env vars**: `CLAUDE_CODE_REMOTE`, `CLAUDE_PROJECT_DIR`
-- **Output**: None (side effects only)
+- **Input**: `session_id`, `source` and `transcript_path` from stdin, read once
+- **Env vars**: `CLAUDE_CODE_REMOTE`, `CLAUDE_PROJECT_DIR`; for the compaction text also
+  `MINSKY_STATE_DIR`, `CLAUDE_CONFIG_DIR` and `MINSKY_HOOK_OVERRIDE` (the name
+  `compaction-note-context`, or `all`, switches the text off)
+- **Output**: None, except after a compaction: then `hookSpecificOutput.additionalContext`
 - **Exit code**: 0
 
 ### Behavior
 
-1. Guard: exits immediately if `CLAUDE_CODE_REMOTE` is not `"true"` (local sessions skip entirely)
-2. If `node_modules/` or `node_modules/winston/` is missing, runs `bun install`
-3. If `gitleaks` is not in PATH, downloads v8.21.2 linux_x64 binary from GitHub releases to `/usr/local/bin/gitleaks`
+1. Records the `<harness pid> -> conversation id` mapping, on every `source`
+2. If `source` is `compact`: hands the chat its goal, limits and the person's own words
+   (`compaction-note-context.ts`, page `docs/architecture/hooks/compaction-note-context.md`).
+   Every other `source` gets no text, and the module is not loaded
+3. Guard: exits if `CLAUDE_CODE_REMOTE` is not `"true"` (local sessions stop here)
+4. If `node_modules/` or `node_modules/winston/` is missing, runs `bun install`
+5. If `gitleaks` is not in PATH, downloads v8.21.2 linux_x64 binary from GitHub releases to `/usr/local/bin/gitleaks`
 
 ### Edge cases
 
 - Hardcodes gitleaks version `8.21.2` and architecture `linux_x64`
 - Assumes `/usr/local/bin/` is writable (container environment)
+- Stdin that cannot be read: nothing is recorded and no text is handed over; steps 3 to 5 still run
+- A failure while the compaction text is put together: the chat gets no text, and the log of
+  compactions gets a line with the reason
 
 ---
 
@@ -129,7 +138,7 @@ catches fixture names reaching the real log.
 3. Keeps only `.ts` / `.tsx` paths; with none left, exits silently before any spawn
 4. **Per-file root detection** (`projectRootFor`): a file under `$HOME/.local/state/minsky/sessions/<uuid>/` roots at that session; a file inside the project dir (`$CLAUDE_PROJECT_DIR`, else the payload `cwd`) roots at the project dir, nested tsconfigs notwithstanding; any other file roots at its nearest ancestor holding a `tsconfig.json`, falling back to the project dir when there is none
 5. Groups the files by root. **State tracking**: appends each root once to `/tmp/claude-typecheck-roots-${session_id}-${agent_id}.txt` (or `-main.txt` if no agent_id)
-6. Runs the pinned `<root>/node_modules/.bin/tsgo --noEmit` once per root; a missing binary skips that root's check and says so in the output
+6. Runs the pinned `<root>/node_modules/.bin/tsgo --noEmit` once per root; a missing binary skips that root's check and says so in the output. The run goes through `typecheck-proof.ts` without waiting for other processes: a pass is stored as a proof, so the Stop after the last edit of a turn does not check the same tree again (mt#6165)
 7. On tsgo failure, filters that root's errors into two categories:
    - **File errors**: lines starting with `${relative_path}(` for each edited file in the root
    - **Cascade errors**: remaining errors in other files
@@ -181,7 +190,12 @@ Handles both **Stop** and **SubagentStop** events. Determines which state file t
 1. Reads stdin JSON, determines state file path from `session_id` and `agent_id`
 2. Reads unique project roots from state file (deduplication via `Set`)
 3. Adds roots retained in `<stateFile>.fallback` (failing fallback roots and timed-out roots from an earlier Stop), and — only when no edit-tracked roots exist — the current `cwd` then `CLAUDE_PROJECT_DIR` fallback
-4. For each root: skips a missing directory or one without `tsconfig.json`; otherwise runs the local `tsgo --noEmit` and collects `error TS<n>` lines, with or without a file position. A failure that printed no TS diagnostic is identified by its whole normalized output, so two different unclassified failures never look identical
+4. For each root: skips a missing directory or one without `tsconfig.json`; otherwise type-checks it through `typecheck-proof.ts` (mt#6165) and collects the result:
+   - A **fingerprint** of everything that decides the result is taken (commit, content of changed and new sources/JSON/lockfiles, package list of each `node_modules`, source files in ignored directories that the root tsconfig's `include` can reach, the checker's path, stat and version). If `<state dir>/typecheck-proofs/<root key>.json` holds the same fingerprint, the root passes **without starting the checker**
+   - Otherwise one process takes `<root key>.lock` and checks; others poll for its proof until their wait limit (at most 20s, less when several roots remain), then take the lock or check for themselves. A holder whose pid is gone, or whose lock is past the time the holder itself wrote into it (its check limit plus 15s), is replaced. A caller without a fingerprint queues on the same lock and then checks
+   - A proof is written only for a **pass** whose fingerprint, and the stat of every listed file, is the same before and after the check. A failure, a timeout, a damaged proof, no git, a slow git (3s per command) or an unwritable state folder all mean: check, as before, and store nothing
+   - Every root of every run appends one line to `<state dir>/typecheck-runs.jsonl` with `outcome` `proof`, `proof-after-wait`, `checked-pass`, `checked-fail` or `checked-timeout`
+   - A check runs the local `tsgo --noEmit` and collects `error TS<n>` lines, with or without a file position. A failure that printed no TS diagnostic is identified by its whole normalized output, so two different unclassified failures never look identical
    - `<stateFile>.fallback` is rewritten each Stop with the fallback-origin roots that still fail plus every root (any origin) whose check timed out — unverified is not clean. Roots now clean, or no longer checkable, are dropped. This file, never the edit-tracked roots file, carries them, because a non-empty edit-tracked file would suppress a later Stop's own `cwd` fallback
 5. If any root failed, computes a signature (sha256 over the sorted roots and their normalized diagnostics) and reads `<stateFile>.repeat.json` (`{signature, count}`):
    - `count` increments only when the signature is unchanged AND `stop_hook_active` is not `false` (a fresh user turn resets it to 1)
@@ -308,9 +322,11 @@ import without triggering the stdin-blocking entry point. See
 - **Event**: PostToolUse (session_pr_merge, merge_pull_request)
 - **Input**: None used from stdin
 - **Env vars**: `CLAUDE_PROJECT_DIR`
-- **Output (stdout)**: Plain text warning if MCP server source changed. If the checkout could not be
-  updated, or there is something else to say about it, one JSON object instead (`systemMessage` +
-  `additionalContext`), which reaches the agent and the user and also carries the warning
+- **Output (stdout)**: Nothing, unless the checkout could not be updated or there is something else
+  to say about it. Then one JSON object (`systemMessage` + `additionalContext`), which reaches the
+  agent and the user. It says nothing about changed server code: the MCP server restarts itself.
+  For a stdio server, `mcp-daemon-staleness-detector` also tells the agent. That detector skips an
+  HTTP server, whose clients reconnect by themselves
 - **Output (stderr)**: None, except the shared exec helper's warning if git cannot be started
 - **Exit code**: Always 0, the documented one for JSON output; a failed pull is reported in the JSON
 - **Timeout**: 20s; the hook stops its own pull at 17s and any other git command at 19s, so that it
@@ -323,7 +339,10 @@ applies, pops or drops one.
 
 If another git process holds a lock, any git command here waits and tries again, with pauses of 0.1s
 to 2s and no new attempt after 14s. The pull also tries again if another fetch moved the ref under
-it. No other failure is retried.
+it. If another fetch wrote `FETCH_HEAD` while the pull was using it (git then says "Cannot
+fast-forward to multiple branches" or "not something we can merge in"), it tries again within the
+same limits with `git fetch --no-write-fetch-head origin main` and `git merge --ff-only` of
+`origin/main`, which do not use that file. No other failure is retried.
 
 1. Names any `post-merge-pull: auto-stash` entry less than a day old, left by the version of this
    hook that stashed
@@ -331,7 +350,8 @@ it. No other failure is retried.
 3. Pulls: `git pull --ff-only origin main`, which goes around edits to files the update leaves alone
 4. If git refuses because the same files changed: merges the edits onto the new main as a tree
    object, moves the files straight to it, advances the branch, then runs the post-merge git hook.
-   If they conflict, or a file changes meanwhile, leaves everything as it was and says so
+   If they conflict, or a file changes meanwhile, leaves everything as it was and says so. If the
+   last step, unstaging the edits, fails, says that they are safe but staged, and how to unstage
 5. If the branch was locked, git has moved the files but not the branch. Finishes with
    `git merge --ff-only <that commit>` once the lock is gone
 6. If the pull failed in any other way, or step 5 did: says that the checkout is behind, why, and
@@ -339,9 +359,8 @@ it. No other failure is retried.
    of the update may already be in the checkout, it says so and names the command that finishes
    that update first. It leaves them there, because taking them back could take a local edit with
    them. If the checkout has the update although the pull
-   failed, says that instead, and that the post-merge git hook may be unfinished
-7. Records HEAD after pull
-8. If HEAD changed AND `src/` files were modified in the diff: prints warning about stale MCP server
+   failed, says that instead, and that the post-merge git hook may be unfinished. For a git command
+   that `block-git-gh-cli` refuses, it says what agents do instead: use a tool, or tell the user
 
 ---
 
@@ -421,7 +440,7 @@ path is live-verified by `scripts/smoke-transcript-ingest-hook.ts`.
 5. **tsgo**: `--noEmit` for both edit and stop; edit checks each edited root once (fast feedback), stop checks all tracked roots (correctness gate)
 6. **Error filtering**: edit hook separates file-local vs cascade errors; stop hook aggregates all
 7. **Review gate**: five gates in fixed order — review presence → spec verification → documentation impact → review freshness (covers HEAD) → CI check_runs presence (mt#1309). API/parse failures on the CI gate produce a distinct deny reason from the webhook-miss case.
-8. **Post-merge pull**: ff-only, never takes local edits out of the working tree, waits for a held lock, warns if src/ changed or the update failed
+8. **Post-merge pull**: ff-only, never takes local edits out of the working tree, waits for a held lock, tries again if another fetch wrote FETCH_HEAD, reports a failed update or edits left staged
 
 ## Deferred follow-ups
 

@@ -1,7 +1,12 @@
 #!/usr/bin/env bun
 // PreToolUse hook (mt#2874): block session_pr_merge when a PR touches
-// `.minsky/rules/**` AND grows the committed CLAUDE.md by more than a
+// `.minsky/rules/**` AND grows the compiled CLAUDE.md by more than a
 // threshold, without a `Size-budget justification:` marker in the PR body.
+//
+// Both sizes are measured by compiling the rule sources of the head commit and
+// of the merge-base in a temporary folder (./always-loaded-size), so the gate
+// gives the same answer whether or not the generated file is committed. A
+// measurement that fails refuses the merge and says why.
 //
 // Why: the mt#2802 aggregate size-budget check (rules compile --check) makes
 // CLAUDE.md's total regrowth visible, but it puts the COST of the aggregate
@@ -20,19 +25,14 @@
 // Escape hatch: MINSKY_SKIP_SIZE_JUSTIFICATION=1 — operator override,
 // audit-logged (registered in HOOK_ONLY_ENV_VARS).
 //
-// Unit note (R1 fix): this gate measures BYTES, not chars. The size comes
-// from GitHub's contents API `.size` field — the same server-side byte count
-// `wc -c` reports — NOT from `content.length` (JS string length / UTF-16
-// code units), which is what the sibling mt#2802 size-budget module
-// (`packages/domain/src/rules/compile/size-budget.ts`) measures and rightly
-// calls "chars". The two units diverge for any multi-byte UTF-8 character
-// (em dashes, arrows, checkmarks — all over this repo's rule prose): each is
-// ONE UTF-16 code unit but 3 BYTES. Every identifier/message below says
-// "bytes" precisely because that's what's actually being compared — do not
-// rename back to "chars" to match the size-budget module; the two gates
-// genuinely measure different units for different reasons (this one avoids
-// decoding base64 content just to count chars; size-budget.ts already has
-// the decoded string in hand from the compile step).
+// Unit note (R1 fix): this gate measures BYTES, not chars: the size on disk
+// of the compiled file, the count `wc -c` reports. The sibling mt#2802
+// size-budget module (`packages/domain/src/compile/size-budget.ts`) measures
+// `content.length` (UTF-16 code units) and rightly calls it "chars". The two
+// diverge for any multi-byte UTF-8 character (em dashes, arrows, checkmarks):
+// each is ONE code unit but 3 BYTES. Every identifier and message below says
+// "bytes" because that is what is compared; the per-rule ceiling, which the
+// compiler reports, stays in chars.
 //
 // @see mt#2874 — this hook
 // @see mt#2802 — the aggregate size-budget check this gate complements (the
@@ -45,17 +45,23 @@ import { readInput, writeOutput } from "./types";
 import type { ToolHookInput } from "./types";
 import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
 import type { MergeGateFireLogContext } from "./merge-gate-fire-log";
-import { resolveMergeGateTaskId, unresolvedTaskWarning } from "./merge-gate-task-resolution";
+import { resolveMergeGateTaskId, unresolvedMergeOutcome } from "./merge-gate-task-resolution";
 import { classifyOverride } from "./fire-log";
 import { computeFenceInternalLines } from "./markdown-sections";
 import {
+  PR_FILES_TIMEOUT_MS,
   deriveRepoFromGit,
   fetchPrContext,
   fetchMergeBaseSha,
-  fetchFileSizeAtRef,
   formatContextFailureWarnings,
+  retryUnansweredLookup,
+  retryUnreadFiles,
 } from "./pr-context";
-import type { PrFile } from "./pr-context";
+import type { ExecFn, PrFile } from "./pr-context";
+import { ALWAYS_LOADED_FILE, measureGrowth } from "./always-loaded-size";
+import type { GrowthMeasurement, PerRuleViolation } from "./always-loaded-size";
+
+export type { PerRuleViolation };
 
 // ---------------------------------------------------------------------------
 // Override env var (single source of truth — also registered in HOOK_ONLY_ENV_VARS)
@@ -93,7 +99,7 @@ export const RULES_DIR_PREFIX = ".minsky/rules/";
 export const GROWTH_THRESHOLD_BYTES = 2000;
 
 /** The file whose growth this gate prices. */
-export const TARGET_FILE = "CLAUDE.md";
+export const TARGET_FILE = ALWAYS_LOADED_FILE;
 
 // ---------------------------------------------------------------------------
 // Per-rule ceiling, priced at the authoring PR (mt#3676)
@@ -111,12 +117,6 @@ export const TARGET_FILE = "CLAUDE.md";
 // Parity is deliberate: mt#3676 moves WHERE the cost is charged, not WHAT the
 // ceiling allows, and a merge gate stricter than the commit gate would be
 // surprising in the other direction.
-
-/** A rule over the ceiling, as the compile command reports it. */
-export interface PerRuleViolation {
-  id: string;
-  size: number;
-}
 
 /**
  * Map `.minsky/rules/<id>.mdc` to `<id>`; null for anything else.
@@ -152,52 +152,6 @@ export function findTouchedCeilingBreaches(
       .filter((id): id is string => typeof id === "string")
   );
   return violations.filter((v) => touched.has(v.id));
-}
-
-/**
- * Read the per-rule ceiling violations for the working tree at `cwd` by asking
- * the compiler, which is the only thing that knows a rule's COMPILED
- * contribution — that differs from its source body (measured: `hook-observers`
- * 6060 chars at source, 5983 compiled), and a source-side approximation would
- * decide the verdict wrongly for any rule near the line.
- *
- * Returns `null` when the answer could not be obtained (command missing, spawn
- * failure, unparseable output). `null` means "unknown" and the caller WARNS
- * rather than denying — a merge gate that hard-fails on its own tooling being
- * unavailable would block every rules PR the moment the CLI moves.
- */
-export function readPerRuleViolations(cwd: string): PerRuleViolation[] | null {
-  let stdout: string;
-  try {
-    const proc = Bun.spawnSync(
-      ["bun", "run", "src/cli.ts", "compile", "--check", "--target", "claude.md"],
-      { cwd, stdout: "pipe", stderr: "pipe", timeout: 60_000 }
-    );
-    stdout = proc.stdout.toString();
-  } catch {
-    return null;
-  }
-  const start = stdout.indexOf("{");
-  const end = stdout.lastIndexOf("}");
-  if (start === -1 || end === -1 || end <= start) return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stdout.slice(start, end + 1));
-  } catch {
-    return null;
-  }
-  if (parsed === null || typeof parsed !== "object") return null;
-  const raw = (parsed as { perRuleViolations?: unknown }).perRuleViolations;
-  if (!Array.isArray(raw)) return null;
-  const violations: PerRuleViolation[] = [];
-  for (const entry of raw) {
-    if (entry === null || typeof entry !== "object") continue;
-    const { id, size } = entry as { id?: unknown; size?: unknown };
-    if (typeof id === "string" && id.length > 0 && typeof size === "number") {
-      violations.push({ id, size });
-    }
-  }
-  return violations;
 }
 
 /** Deny text for a PR that pushed one or more rules past the per-rule ceiling. */
@@ -427,6 +381,230 @@ function buildDenyMessage(
   );
 }
 
+/** Deny text for a pull request whose sizes could not be measured. */
+export function buildCouldNotMeasureDenyMessage(reason: string, rulesFiles: string[]): string {
+  const fileList = rulesFiles.map((f) => `  - ${f}`).join("\n");
+  return (
+    `Merge blocked: the growth gate could not measure this pull request, so it does not know ` +
+    `whether ${TARGET_FILE} grows past ${GROWTH_THRESHOLD_BYTES} bytes or a rule passes the ` +
+    `per-rule ceiling.\n\n` +
+    `Reason: ${reason}\n\n` +
+    `The gate compiles the rule sources of the head commit and of the merge-base in a ` +
+    `temporary folder and compares the two files.\n\n` +
+    `Rules files touched:\n${fileList}\n\n` +
+    `To unblock, choose one of:\n` +
+    `  1. Repair the cause named above, then merge again.\n` +
+    `  2. Add a \`Size-budget justification:\` section to the PR body (use ` +
+    `mcp__minsky__session_pr_edit). With one the gate does not measure.\n` +
+    `  3. Operator override: set \`${OVERRIDE_ENV_VAR}=1\` (audit-logged).`
+  );
+}
+
+export interface MeasuredGrowthVerdict {
+  blocked: boolean;
+  reason?: string;
+  /** `null` when there was no measurement to take it from. */
+  deltaBytes: number | null;
+}
+
+/**
+ * The gate's answer for a pull request that touches rule sources, from the measurement of its
+ * two commits. A failed measurement refuses the merge unless the body carries the
+ * justification, which covers both size checks.
+ */
+export function judgeMeasuredGrowth(
+  files: PrFile[],
+  prBody: string,
+  measurement: GrowthMeasurement,
+  thresholdBytes: number = GROWTH_THRESHOLD_BYTES
+): MeasuredGrowthVerdict {
+  if (hasSizeBudgetJustification(prBody)) {
+    const deltaBytes = measurement.ok ? measurement.head.bytes - measurement.base.bytes : null;
+    return { blocked: false, deltaBytes };
+  }
+  if (!measurement.ok) {
+    return {
+      blocked: true,
+      reason: buildCouldNotMeasureDenyMessage(measurement.reason, findRulesDirFiles(files)),
+      deltaBytes: null,
+    };
+  }
+  const { head, base } = measurement;
+  const deltaBytes = head.bytes - base.bytes;
+  // The per-rule ceiling first: a pull request that crossed it is told about the rule.
+  const breaches = findTouchedCeilingBreaches(head.perRuleViolations, files);
+  if (breaches.length > 0) {
+    return { blocked: true, reason: buildPerRuleCeilingDenyMessage(breaches), deltaBytes };
+  }
+  const result = checkGrowthJustification(files, prBody, head.bytes, base.bytes, thresholdBytes);
+  return { blocked: result.blocked, reason: result.reason, deltaBytes };
+}
+
+// ---------------------------------------------------------------------------
+// From the pull request to the gate's answer
+// ---------------------------------------------------------------------------
+
+const MERGE_BASE_AFTER_SECOND_ASK_MS = 5000;
+/** After a second ask for the pull request, the second ask for the list gets this much. */
+const LIST_AFTER_SECOND_LOOKUP_MS = 10_000;
+
+/** Deny text for a pull request the gate could not look up. */
+function buildCouldNotLookUpDenyMessage(task: string, reason: string): string {
+  return (
+    `Merge blocked: the growth gate could not look up the pull request of ${task}, so it does ` +
+    `not know whether the PR touches .minsky/rules/**.\n\n` +
+    `Reason (asked twice): ${reason}\n\n` +
+    `Merge again once GitHub answers (\`gh auth status\` shows whether gh can ask). Operator ` +
+    `override: set \`${OVERRIDE_ENV_VAR}=1\` in the environment the chat is started from ` +
+    `(audit-logged).`
+  );
+}
+
+/** Deny text for a pull request whose file list the gate could not read. */
+export function buildCouldNotLookDenyMessage(prNumber: number, reason: string): string {
+  return (
+    `Merge blocked: the growth gate could not look at which files PR #${prNumber} changes, so it ` +
+    `does not know whether the PR touches .minsky/rules/**.\n\n` +
+    `Reason (asked twice): ${reason}\n\n` +
+    `Merge again once GitHub answers. Operator override: set \`${OVERRIDE_ENV_VAR}=1\` ` +
+    `(audit-logged).`
+  );
+}
+
+export interface GrowthGateTarget {
+  repo: string;
+  task: string;
+  headBranch?: string;
+  repoDir: string;
+}
+
+export interface GrowthGateDeps {
+  /** Runs `gh`. */
+  exec?: ExecFn;
+  measure?: typeof measureGrowth;
+}
+
+export interface GrowthGateAnswer {
+  decision: "allow" | "warn" | "deny";
+  /** `decided` only when the answer rests on what the gate read. */
+  outcome: "decided" | "crashed";
+  output?: Parameters<typeof writeOutput>[0];
+}
+
+/** Allow, with a warning when there is one to show. */
+function passing(warnings: string[], outcome: "decided" | "crashed"): GrowthGateAnswer {
+  if (warnings.length === 0) return { decision: "allow", outcome };
+  return {
+    decision: "warn",
+    outcome,
+    output: {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        additionalContext: warnings.map((w) => `⚠️ ${w}`).join("\n"),
+      },
+    },
+  };
+}
+
+function refusing(reason: string, outcome: "decided" | "crashed"): GrowthGateAnswer {
+  return {
+    decision: "deny",
+    outcome,
+    output: {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: reason,
+      },
+    },
+  };
+}
+
+export function evaluateGrowthGate(
+  target: GrowthGateTarget,
+  deps: GrowthGateDeps = {}
+): GrowthGateAnswer {
+  const { repo, task, headBranch, repoDir } = target;
+  const { exec, measure = measureGrowth } = deps;
+
+  const options = { task, headBranch, cwd: repoDir, exec, include: { files: true } };
+  const first = fetchPrContext(repo, options);
+  const context = retryUnansweredLookup(repo, options, first);
+  const lookupAskedTwice = context !== first;
+
+  if (!context.ok) {
+    // No answer is not "no pull request": the gate has seen neither its body nor its files.
+    if (context.lookupFailure !== undefined) {
+      return refusing(buildCouldNotLookUpDenyMessage(task, context.lookupFailure), "crashed");
+    }
+    // mt#3920: `crashed` — there was no pull request to check. GitHub said so, and the review
+    // gate on the same call refuses that merge.
+    return passing(formatContextFailureWarnings(context), "crashed");
+  }
+
+  const { headSha, baseBranch, body: prBody } = context;
+
+  // An unread list holds no rule file either, so it is settled before the list is searched.
+  const askedTwice = context.filesFailure !== undefined;
+  const listed = retryUnreadFiles(repo, context, {
+    cwd: repoDir,
+    exec,
+    timeout: lookupAskedTwice ? LIST_AFTER_SECOND_LOOKUP_MS : PR_FILES_TIMEOUT_MS,
+  });
+  const { files: prFiles, warnings } = listed;
+  if (listed.filesFailure) {
+    // A justification covers both size checks, so no file list could refuse this merge.
+    if (hasSizeBudgetJustification(prBody)) {
+      const unread =
+        `[growth-justification] Could not list the files of PR #${context.prNumber} ` +
+        `(${listed.filesFailure}). Allowed: the body carries a Size-budget justification.`;
+      return passing([unread], "crashed");
+    }
+    return refusing(buildCouldNotLookDenyMessage(context.prNumber, listed.filesFailure), "crashed");
+  }
+
+  // Cheap short-circuit BEFORE the size-comparison `gh` calls: a PR that
+  // doesn't touch .minsky/rules/** never needs the merge-base/head size
+  // fetch — saves 2 `gh` round-trips on the common case (most PRs don't
+  // touch rules at all).
+  if (findRulesDirFiles(prFiles).length === 0) {
+    // mt#3920: `decided` — the file list was fetched and scanned; a PR that touches no
+    // rules is a verdict on real data, not a short-circuit taken before the check.
+    return passing(warnings, "decided");
+  }
+
+  // A justification covers both size checks, so no measurement could refuse this merge:
+  // the two compiles are skipped.
+  if (hasSizeBudgetJustification(prBody)) return passing(warnings, "decided");
+
+  // Both sizes come from compiling the rule sources of the two commits in a temporary
+  // folder (./always-loaded-size), with the compiler of the checkout this gate judges. `repoDir`
+  // may be a subfolder of it: the measurement looks up the top-level folder.
+  // Anything that keeps the gate from a number is a refusal that says so.
+  // A second ask took time out of the hook's limit; this lookup gives some of it back.
+  const mergeBaseSha = fetchMergeBaseSha(repo, baseBranch, headSha, {
+    cwd: repoDir,
+    exec,
+    timeout: askedTwice || lookupAskedTwice ? MERGE_BASE_AFTER_SECOND_ASK_MS : undefined,
+  });
+  const measurement: GrowthMeasurement = mergeBaseSha
+    ? measure({ repoDir, headSha, baseSha: mergeBaseSha })
+    : {
+        ok: false,
+        reason: `GitHub did not give the merge-base of ${baseBranch} and ${headSha}`,
+        elapsedMs: 0,
+      };
+
+  const verdict = judgeMeasuredGrowth(prFiles, prBody, measurement);
+  if (verdict.blocked) {
+    const warningContext =
+      warnings.length > 0 ? `${warnings.map((w) => `⚠️ ${w}`).join("\n")}\n\n` : "";
+    // `crashed` when there was no number to judge: the refusal is not a verdict on the sizes.
+    return refusing(`${warningContext}${verdict.reason}`, measurement.ok ? "decided" : "crashed");
+  }
+  return passing(warnings, "decided");
+}
+
 // ---------------------------------------------------------------------------
 // Top-level hook entry point
 // ---------------------------------------------------------------------------
@@ -445,31 +623,9 @@ if (import.meta.main) {
     fireLogContext
   );
 
-  // Operator override: skip with an audit line on stdout. This is the
-  // ESTABLISHED convention across this hook family, verified by direct
-  // inspection (not assumed) — `grep -rn "override active" .minsky/hooks/*.ts`
-  // shows 14+ hooks writing their override-audit line to `process.stdout`,
-  // including the DIRECTLY comparable sibling
-  // `require-deploy-verification-before-merge.ts` (same event, same
-  // `session_pr_merge` matcher, same "operator override on a merge gate"
-  // shape), which writes via `process.stdout.write` and says so explicitly
-  // ("matching the sibling override-audit convention"). The one exception in
-  // the family is `block-subagent-bypass-merge.ts` (`console.error`/stderr),
-  // which is a DIFFERENT shape — a hard, no-fail-open, main-agent-only
-  // bypass audit trail, not a "gate skipped, audit and move on" line. stdout
-  // is correct here; Claude Code's hook-output parser tolerates a non-JSON
-  // stdout line by logging "Ignoring non-JSON line" and proceeding (verified
-  // empirically by every sibling hook using this exact pattern in
-  // production). This line does NOT echo the env value — MINSKY_SKIP_SIZE_
-  // JUSTIFICATION is a boolean flag, not a secret, but omitting the value
-  // keeps the audit line stable regardless of which truthy spelling
-  // ("1"/"true"/"yes") was used. (mt#3084 R1: several sibling merge-gate
-  // hooks — `require-deploy-verification-before-merge.ts`,
-  // `require-checks-on-bypass-merge.ts`, `require-review-before-merge.ts` —
-  // previously DID echo the raw value; reviewer BLOCKING #2 flagged this as
-  // a secret-handling-posture violation and all were brought in line with
-  // this file's presence-only convention. This was the correct pattern all
-  // along, not merely "unlike most siblings.")
+  // Operator override: skip with an audit line on stdout. It is alone there: the gate exits
+  // right after, so no answer can follow it. Where one could, stdout must hold only that
+  // JSON object (mt#3625, mt#6007). The line does not echo the env value.
   if (isOverrideSet()) {
     process.stdout.write(
       `[growth-justification] override active: ${OVERRIDE_ENV_VAR} set at ` +
@@ -487,21 +643,17 @@ if (import.meta.main) {
   // which source produced the id, and WARN rather than allow when neither does.
   const resolution = resolveMergeGateTaskId(input);
   fireLogContext.taskResolutionSource = resolution.source;
-  const task = resolution.taskId;
-  if (!task) {
-    writeOutput({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        additionalContext: `⚠️ ${unresolvedTaskWarning(GUARD_NAME, resolution.reason)}`,
-      },
-    });
-    // mt#3920: UNSET, deliberately — no task id resolved, so the gate never ran its
+  if (resolution.taskId === null) {
+    const { decision, output } = unresolvedMergeOutcome(GUARD_NAME, resolution);
+    writeOutput(output);
+    // mt#3920: UNSET, deliberately — no pull request resolved, so the gate never ran its
     // check. Neither a clean decision nor a crash: nothing broke, there was simply
     // nothing to check against.
-    recordAndExit("warn");
+    recordAndExit(decision);
   }
+  const { taskId: task, headBranch, repoDir } = resolution;
 
-  const repo = deriveRepoFromGit(input.cwd);
+  const repo = deriveRepoFromGit(repoDir);
   if (!repo) {
     writeOutput({
       hookSpecificOutput: {
@@ -515,135 +667,7 @@ if (import.meta.main) {
     recordAndExit("warn", undefined, "crashed");
   }
 
-  const context = fetchPrContext(repo, {
-    task,
-    headBranch: resolution.headBranch,
-    cwd: input.cwd,
-    include: { files: true },
-  });
-
-  if (!context.ok) {
-    writeOutput({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        additionalContext: formatContextFailureWarnings(context)
-          .map((w) => `⚠️ ${w}`)
-          .join("\n"),
-      },
-    });
-    // mt#3920: `crashed` — the PR-context fetch failed, so the check never ran. Fail-open
-    // on a broken probe, not a verdict.
-    recordAndExit("warn", undefined, "crashed");
-  }
-
-  const { headSha, baseBranch, body: prBody, files: prFiles, warnings: topLevelWarnings } = context;
-
-  // Cheap short-circuit BEFORE the size-comparison `gh` calls: a PR that
-  // doesn't touch .minsky/rules/** never needs the merge-base/head size
-  // fetch — saves 2 `gh` round-trips on the common case (most PRs don't
-  // touch rules at all).
-  const rulesFiles = findRulesDirFiles(prFiles);
-  if (rulesFiles.length === 0) {
-    // mt#3920: `decided` — the file list was fetched and scanned; a PR that touches no
-    // rules is a verdict on real data, not a short-circuit taken before the check.
-    if (topLevelWarnings.length > 0) {
-      writeOutput({
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          additionalContext: topLevelWarnings.map((w) => `⚠️ ${w}`).join("\n"),
-        },
-      });
-      recordAndExit("warn", undefined, "decided");
-    }
-    recordAndExit("allow", undefined, "decided");
-  }
-
-  // mt#3676: per-rule ceiling, checked BEFORE the aggregate size comparison —
-  // it needs no `gh` round-trips, and a PR that crossed the ceiling should be
-  // told about the specific rule rather than about total CLAUDE.md growth.
-  // Skipped entirely when the PR body already carries the justification marker,
-  // which covers both checks (see the section header above for why parity).
-  if (!hasSizeBudgetJustification(prBody)) {
-    const violations = readPerRuleViolations(input.cwd);
-    if (violations === null) {
-      writeOutput({
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          additionalContext:
-            `⚠️ [growth-justification] Could not read per-rule ceiling state from the compiler ` +
-            `— per-rule check skipped (the aggregate check below still ran).`,
-        },
-      });
-    } else {
-      const breaches = findTouchedCeilingBreaches(violations, prFiles);
-      if (breaches.length > 0) {
-        writeOutput({
-          hookSpecificOutput: {
-            hookEventName: "PreToolUse",
-            permissionDecision: "deny",
-            permissionDecisionReason: buildPerRuleCeilingDenyMessage(breaches),
-          },
-        });
-        // mt#3920: `decided` — the per-rule ceiling state was read and evaluated.
-        recordAndExit("deny", undefined, "decided");
-      }
-    }
-  }
-
-  const mergeBaseSha = fetchMergeBaseSha(repo, baseBranch, headSha, { cwd: input.cwd });
-  if (!mergeBaseSha) {
-    writeOutput({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        additionalContext:
-          `⚠️ [growth-justification] Could not resolve merge-base commit for ${baseBranch}...` +
-          `${headSha} — size-justification check skipped.`,
-      },
-    });
-    // mt#3920: `crashed` — the merge-base fetch failed, so the size comparison never ran.
-    recordAndExit("warn", undefined, "crashed");
-  }
-
-  const headSizeBytes = fetchFileSizeAtRef(repo, TARGET_FILE, headSha, { cwd: input.cwd });
-  const baseSizeBytes = fetchFileSizeAtRef(repo, TARGET_FILE, mergeBaseSha, { cwd: input.cwd });
-
-  if (headSizeBytes === null || baseSizeBytes === null) {
-    writeOutput({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        additionalContext:
-          `⚠️ [growth-justification] Could not fetch ${TARGET_FILE} size at head or merge-base ` +
-          `— size-justification check skipped.`,
-      },
-    });
-    // mt#3920: `crashed` — the size fetch failed, so the comparison never ran.
-    recordAndExit("warn", undefined, "crashed");
-  }
-
-  const result = checkGrowthJustification(prFiles, prBody, headSizeBytes, baseSizeBytes);
-  const allWarnings = [...topLevelWarnings, ...result.warnings];
-
-  if (result.blocked) {
-    const warningContext =
-      allWarnings.length > 0 ? `${allWarnings.map((w) => `⚠️ ${w}`).join("\n")}\n\n` : "";
-    writeOutput({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "deny",
-        permissionDecisionReason: `${warningContext}${result.reason}`,
-      },
-    });
-    // mt#3920: the three exits below are all downstream of `checkGrowthJustification` —
-    // the gate exercised its check and reached a verdict.
-    recordAndExit("deny", undefined, "decided");
-  } else if (allWarnings.length > 0) {
-    writeOutput({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        additionalContext: allWarnings.map((w) => `⚠️ ${w}`).join("\n"),
-      },
-    });
-    recordAndExit("warn", undefined, "decided");
-  }
-  recordAndExit("allow", undefined, "decided");
+  const answer = evaluateGrowthGate({ repo, task, headBranch, repoDir });
+  if (answer.output) writeOutput(answer.output);
+  recordAndExit(answer.decision, undefined, answer.outcome);
 }

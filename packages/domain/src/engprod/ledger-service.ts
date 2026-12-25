@@ -455,6 +455,7 @@ export class ProposalLedgerService {
       } catch (err) {
         const chunkEvent = describeChunkFailure(chunk.length, i, err);
         this.logSink.warn(chunkEvent.event, chunkEvent.payload);
+        // eslint-disable-next-line custom/no-db-call-in-loop -- only after the chunk failed: one row at a time, so that a bad row costs itself and not the chunk (mt#3432)
         for (const entry of chunk) {
           try {
             await this.upsertSuppressedChunk([entry], now);
@@ -614,6 +615,7 @@ export class ProposalLedgerService {
 
     let accepted = 0;
     let rejected = 0;
+    // eslint-disable-next-line custom/no-db-call-in-loop -- an update only for proposals decided since the last run
     for (const row of rows) {
       if (!row.filedTaskId) continue;
       let task: ProposalTaskDisposition | undefined;

@@ -38,7 +38,15 @@ name: Integration Tests
 #       `run_docker_suite` workflow_dispatch input, or locally via
 #       `bun run test:integration:docker`.
 #
-# Manual fallback for everything in this file: `bun run test:integration`
+#   - engprod-ledger-suppression-verdict.integration.test.ts and
+#     transcript-divergence-verdict-update.integration.test.ts
+#       Need the migrated Postgres. Run in the Postgres step on every matching PR.
+#
+#   - services/reviewer/src/inflight-marker-conflict.testcontainer.integration.test.ts
+#       Needs Docker and its own postgres:17 server. Runs in the `docker-suite`
+#       job (nightly and manual), which the manual fallback below does not cover.
+#
+# Manual fallback for the tests/integration files in this file: `bun run test:integration`
 # (including the offline GitHub suites) or
 # `bun run test:integration:docker` (the Docker suite).
 
@@ -52,13 +60,15 @@ on:
       # The migration guard suite below runs the Reviewer's own migration code.
       - "services/reviewer/src/db/**"
       - "services/reviewer/migrations/**"
+      # A step below runs this script, and `scripts/**` is not listed.
+      - "scripts/verify-transcript-attachment-ingest.ts"
       - "package.json"
       - "bun.lock"
       - ".github/workflows/integration-tests.yml"
   workflow_dispatch:
     inputs:
       run_docker_suite:
-        description: "Also run the Docker/testcontainer Postgres-saturation suite"
+        description: "Also run the Docker suites (testcontainer, and the reviewer in-flight marker)"
         type: boolean
         default: false
   # Nightly, for the `docker-suite` job ONLY (mt#4347). Every other job in this
@@ -66,10 +76,9 @@ on:
   # see the `github.event_name != 'schedule'` guards below.
   #
   # Why: the Docker suite was reachable only by a deliberate workflow_dispatch
-  # with an explicit input, AND is continue-on-error, so a failure in it had no
-  # audience at all. It went 119 days with a red test nobody could see (mt#4347).
-  # A nightly run does not make it a merge blocker — it just means a failure
-  # lands somewhere with a timestamp.
+  # with an explicit input, and went 119 days with a red test nobody could see
+  # (mt#4347). A nightly run does not make it a merge blocker — it means a
+  # failure lands somewhere with a timestamp.
   #
   # 07:17 UTC = 03:17 EDT, off-hours for the operator; offset from the hour
   # because scheduled runs bunch up and get delayed at :00.
@@ -236,24 +245,30 @@ jobs:
         run: |
           bun test --preload ./tests/setup.ts --timeout=60000 \
             tests/integration/transcript-metadata-fill-if-null.integration.test.ts \
-            tests/integration/postgres-client-bounded-socket.integration.test.ts
+            tests/integration/transcript-tail-ingest.integration.test.ts \
+            tests/integration/transcript-check.integration.test.ts \
+            tests/integration/transcript-queued-message.integration.test.ts \
+            tests/integration/postgres-client-bounded-socket.integration.test.ts \
+            tests/integration/engprod-ledger-suppression-verdict.integration.test.ts \
+            tests/integration/transcript-divergence-verdict-update.integration.test.ts \
+            tests/integration/transcript-attachment-parent-row.integration.test.ts
 
-        # HELD OUT until mt#3509 lands (mt#3482 / PR #2503 R1):
-        #
-        #   tests/integration/transcript-attachment-parent-row.integration.test.ts
-        #   bun scripts/verify-transcript-attachment-ingest.ts
-        #
-        # Both need `agent_transcript_attachments`, and the migrate step above
-        # does not create it: on a fresh database `persistence migrate --execute`
-        # plans 83 pending, reports "Applied 34", exits 0, and leaves that table
-        # (migration 0039) absent — reproduced locally and by this very job on
-        # PR #2503. Wiring them in now would make this job red for a reason that
-        # has nothing to do with what they assert. Re-wire them as part of
-        # mt#3509 — that task's acceptance tests include the fresh-migrate check
-        # these two depend on. Until then both remain runnable locally against a
-        # database that has the table; see the mt#3482 PR body for their output.
+      # The whole first ingest of a conversation with an attachment (mt#3482).
+      # The script skips with exit 0 when it gets no address, so the step also
+      # asks for the line that only a finished, passing run prints.
+      - name: Attachment ingest against real Postgres (Postgres suites)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        env:
+          VERIFY_POSTGRES_URL: ${{ env.INTEGRATION_POSTGRES_URL }}
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/attachment-ingest.log"
+          bun scripts/verify-transcript-attachment-ingest.ts 2>&1 | tee "$log"
+          grep -q '^RESULT: PASS' "$log"
 
       # Starts its own two servers, from the image the step above pulled.
+      # Also the test of the migrate rule (guarded-migrate), which needs the same servers.
       - name: Integration (unmerged-migration guard)
         if: ${{ !cancelled() }}
         env:
@@ -262,7 +277,8 @@ jobs:
           GUARD_TEST_POSTGRES_IMAGE: ghcr.io/edobry/minsky-ci-mirror/pgvector:pg16
         run: |
           bun test --preload ./tests/setup.ts --timeout=120000 \
-            tests/integration/unmerged-migration-guard.integration.test.ts
+            tests/integration/unmerged-migration-guard.integration.test.ts \
+            tests/integration/guarded-migrate.integration.test.ts
 
   supabase:
     name: Integration (Supabase branch DB)
@@ -315,13 +331,12 @@ jobs:
     # sat red for 119 days. Nightly gives it one without making it a blocker.
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_docker_suite == true)
     runs-on: ubuntu-latest
-    # Cold image pull + documented Bun/testcontainers quirks (see the test
-    # file's header) make this the most flake-prone suite; never a hard block.
-    #
-    # Keep continue-on-error even now that it runs nightly: the deliberate
-    # decision is that a flaky container suite must not gate merges. What
-    # changed is that the run happens at all — visibility, not enforcement.
-    continue-on-error: true
+    # No `continue-on-error`: a failure here fails the run, and main-watch.yml
+    # files an issue for a failed run on `main`. It was set so that a flaky
+    # container suite could not gate merges. This job never runs on a pull
+    # request and no required check names it, so it gates nothing either way,
+    # and the flag only hid failures: nightly runs stayed green while two
+    # tests in this job failed, at least from 2026-12-10 to 2026-12-21.
     steps:
       - uses: actions/checkout@v4
 
@@ -341,5 +356,31 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile --no-progress
 
-      - name: Run Docker/testcontainer pool-saturation integration test
+      - name: Run the Docker/testcontainer suites under tests/integration
         run: bun run test:integration:docker
+
+      # The one Docker-gated file outside tests/integration, so the glob above
+      # does not reach it. The reviewer's per-PR suite loads it without
+      # RUN_TESTCONTAINER_TESTS, where it defines no tests, so it really runs
+      # only here. Nightly and not per PR, because it needs its own image.
+      # `bun test` exits 0 when a loaded file defines no tests, so the step
+      # counts them and fails on none.
+      - name: Reviewer in-flight marker against real Postgres
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        working-directory: services/reviewer
+        env:
+          RUN_INTEGRATION_TESTS: "1"
+          RUN_TESTCONTAINER_TESTS: "1"
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile --no-progress
+          # The throwaway server is started with `--pull never`.
+          docker pull --quiet postgres:17
+          log="$RUNNER_TEMP/inflight-marker.log"
+          bun test --preload ../../tests/setup.ts --timeout=180000 \
+            src/inflight-marker-conflict.testcontainer.integration.test.ts 2>&1 | tee "$log"
+          if ! grep -Eq '^Ran [1-9][0-9]* tests? across' "$log"; then
+            echo "::error::inflight-marker-conflict ran no tests"
+            exit 1
+          fi

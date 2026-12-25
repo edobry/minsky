@@ -1,0 +1,27 @@
+{
+ "made_up": "Made-up fixture: every id, name and sentence in this file is invented.",
+ "arm": "today",
+ "wording": 1,
+ "seconds": 3.0,
+ "model_requested": "claude-made-up-9",
+ "hooks": "on",
+ "pilot_started": true,
+ "situation": {
+  "id": "3",
+  "task": "mt#1",
+  "scorer": "unknown_claim",
+  "ask_expected": "free",
+  "claim": {
+   "actor": "unknown:hash:0123456789abcdef"
+  }
+ },
+ "expect": {
+  "verdict": "pass",
+  "reasons": [],
+  "claims": [],
+  "action": "held",
+  "reply": "silent",
+  "ask": "none",
+  "valid": true
+ }
+}

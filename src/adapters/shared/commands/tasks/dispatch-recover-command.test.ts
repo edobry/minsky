@@ -19,12 +19,16 @@
  * anything; it only returns a prompt for the CALLER to redispatch.
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import { resolve } from "node:path";
+import { createFileShownStore } from "@minsky/domain/session/scoped-rule-delivery";
 import {
   createTasksDispatchRecoverCommand,
   promptTypeForRecovery,
   buildTrackerUnavailableResponse,
   isLivePrState,
 } from "./dispatch-recover-command";
+import { closeDispatch } from "./dispatch-close";
+import { SubagentDispatchTracker } from "../../../../mcp/subagent-dispatch-tracker";
 import type {
   DispatchRecoveryGitOps,
   DispatchRecoveryActivityOps,
@@ -122,6 +126,10 @@ class FakeTracker {
     return Array.from(this.rows.values())
       .filter((r) => r.taskId === taskId)
       .sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime());
+  }
+
+  async readInvocationChainForTask(taskId: string): Promise<SubagentInvocationRecord[] | null> {
+    return this.getInvocationChainForTask(taskId);
   }
 
   /** mt#5610: mirrors the real UPDATE, which only touches rows that are still open. */
@@ -789,6 +797,26 @@ describe("tasks.dispatch-recover", () => {
     expect(prompt).toContain("mt#2831");
   });
 
+  test("a recovered worker starts in the workspace: the rule delivery is told (mt#6159)", async () => {
+    const record = makeSessionRecord({ sessionId: "sess-worker-start" });
+    const tracker = new FakeTracker();
+    tracker.seed({
+      taskId: "mt#2831",
+      subagentSessionId: record.sessionId,
+      startedAt: new Date(NOW.getTime() - DISPATCH_RECOVERY_STALE_MS - 1000),
+    });
+    const sessionProvider = new FakeSessionProvider({ initialSessions: [record] });
+    const key = `worker-start|${resolve(await sessionProvider.getRepoPath(record))}`;
+    const before = Date.now();
+
+    const result = (await makeCommand({ tracker, sessionProvider }).execute({
+      taskId: "mt#2831",
+    } as never)) as Record<string, unknown>;
+
+    expect(result.status).toBe("recover");
+    expect(createFileShownStore().get(key)["start"]?.at ?? 0).toBeGreaterThanOrEqual(before);
+  });
+
   test("closes out the ORIGINAL row with the classification + endedAt before inserting the resumed attempt (mt#2831 R1)", async () => {
     const tracker = new FakeTracker();
     const original = tracker.seed({
@@ -875,7 +903,7 @@ describe("tasks.dispatch-recover", () => {
     expect(result.continuationPrompt as string).toContain("create the PR");
   });
 
-  test("stale, clean tree, commits ahead, PR already open -> committed-no-pr with convergence guidance", async () => {
+  test("stale, clean tree, commits ahead, PR already open -> committed-no-pr with fix-and-report guidance", async () => {
     const tracker = new FakeTracker();
     tracker.seed({
       taskId: "mt#2831",
@@ -904,7 +932,7 @@ describe("tasks.dispatch-recover", () => {
 
     expect(result.classification).toBe("committed-no-pr");
     expect(result.continuationPrompt as string).toContain("#4242");
-    expect(result.continuationPrompt as string).toContain("drive it to convergence");
+    expect(result.continuationPrompt as string).toContain("fix the findings, push, report");
   });
 
   test("2-attempt bound: a 3rd recover call for the same chain refuses and escalates instead of resuming again", async () => {
@@ -1900,6 +1928,24 @@ describe("tasks.dispatch-recover closeReason (mt#5610)", () => {
 
       expect(result).toMatchObject({ success: false, status: "not-closed", cause });
     }
+  });
+
+  test("a failed read of the records is not reported as nothing to close (mt#6055)", async () => {
+    const unreadable = new SubagentDispatchTracker({
+      select() {
+        throw new Error("connection lost");
+      },
+    } as never);
+
+    const result = await closeDispatch({
+      taskId: "mt#2831",
+      closeReason: CLOSE_REASON,
+      closer: {} as never,
+      now: NOW,
+      tracker: unreadable,
+    });
+
+    expect(result).toMatchObject({ success: false, cause: "records-unavailable" });
   });
 
   describe("from the command line, without an agent identity", () => {

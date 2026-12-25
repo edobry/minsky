@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { sleep } from "./sleep";
+import { clock } from "./test-support/fake-clock";
 
 describe("sleep", () => {
   test("resolves with undefined after at least the requested delay", async () => {
@@ -13,15 +14,23 @@ describe("sleep", () => {
   });
 
   test("does not resolve before the delay elapses", async () => {
-    let resolved = false;
-    const pending = sleep(50).then(() => {
-      resolved = true;
-    });
+    // mt#5619: on a fake clock. A short real wait can outlast the delay on a busy machine.
+    clock.useFakeTimers();
+    try {
+      let resolved = false;
+      void sleep(50).then(() => {
+        resolved = true;
+      });
 
-    await new Promise((r) => setTimeout(r, 10));
-    expect(resolved).toBe(false);
+      clock.advanceTimersByTime(49);
+      await Promise.resolve();
+      expect(resolved).toBe(false);
 
-    await pending;
-    expect(resolved).toBe(true);
+      clock.advanceTimersByTime(1);
+      await Promise.resolve();
+      expect(resolved).toBe(true);
+    } finally {
+      clock.useRealTimers();
+    }
   });
 });

@@ -13,6 +13,7 @@ import type {
   MinskyTargetOptions,
   MinskyCompileFsDeps,
 } from "./types";
+import { forgetLoadedDefinitions } from "./loaded-definitions";
 import { checkStaleness } from "./staleness";
 import {
   guardForeignWrites,
@@ -25,6 +26,7 @@ import { cursorRulesTsTarget } from "./targets/cursor-rules-ts";
 import { claudeHooksTarget } from "./targets/claude-hooks";
 import { codexHooksTarget } from "./targets/codex-hooks";
 import { codexAgentsTarget } from "./targets/codex-agents";
+import { codexSkillsTarget } from "./targets/codex-skills";
 import { claudeMdTarget } from "./targets/claude-md";
 import { agentsMdTarget } from "./targets/agents-md";
 import { claudeRulesTarget } from "./targets/claude-rules";
@@ -96,6 +98,7 @@ export class MinskyCompileService {
 
     const fs = fsDeps ?? (realFs as MinskyCompileFsDeps);
     const { workspacePath, check, overwrite, ...targetOptions } = options;
+    forgetLoadedDefinitions();
 
     if (check) {
       return this.runCheckMode(target, targetOptions, workspacePath, fs);
@@ -240,6 +243,9 @@ export function createMinskyCompileService(): MinskyCompileService {
   // presence-gated question `minskyCompileTargetsFromPresence` answers.
   service.registerTarget(codexHooksTarget);
   service.registerTarget(codexAgentsTarget);
+  // Registered so `--target codex-skills` and `init` under Codex can run it. A
+  // bare `minsky compile` does not select it: see `./targets/codex-skills.ts`.
+  service.registerTarget(codexSkillsTarget);
   service.registerTarget(claudeMdTarget);
   service.registerTarget(agentsMdTarget);
   service.registerTarget(claudeRulesTarget);

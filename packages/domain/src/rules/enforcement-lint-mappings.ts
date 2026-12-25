@@ -14,13 +14,19 @@ import type {
 const ESLINT_CONFIG = "eslint.config.js";
 
 /** One of this repo's own rules, implemented in eslint-rules/. */
-function custom(rule: string, severity: LintSeverity, description: string): LintMechanism {
+function custom(
+  rule: string,
+  severity: LintSeverity,
+  description: string,
+  notCovered?: string
+): LintMechanism {
   return {
     type: "eslint",
     name: `custom/${rule}`,
     eslintRuleId: `custom/${rule}`,
     severity,
     description,
+    ...(notCovered ? { notCovered } : {}),
     configPath: `eslint-rules/${rule}.js`,
     portability: "portable",
   };
@@ -54,7 +60,7 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
   ),
   entry(
     "no-jest-patterns",
-    { rules: ["bun-test-patterns", "test-infrastructure"] },
+    { rules: ["bun-test-patterns"] },
     custom("no-jest-patterns", "error", "Errors on Jest imports and API usage in test files")
   ),
   entry(
@@ -85,6 +91,16 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     )
   ),
   entry(
+    "no-real-time-verdict",
+    { rules: ["testing-standards", "eslint-custom-rules"] },
+    custom(
+      "no-real-time-verdict",
+      "error",
+      "In *.test.* and *.spec.* files, errors on a lower bound on a count or an expected call after a fixed real wait, on a connection cut after one, and on real elapsed time limited to under a second",
+      "a short limit handed to the code under test, a wait in another file, and an exact claim after a fixed wait"
+    )
+  ),
+  entry(
     "testing-boundaries",
     { rules: ["testing-boundaries"] },
     custom(
@@ -104,7 +120,7 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
   ),
   entry(
     "no-cli-execution-in-tests",
-    { rules: ["testing-boundaries", "bun-test-patterns"] },
+    { rules: ["testing-boundaries"] },
     custom(
       "no-cli-execution-in-tests",
       "warn",
@@ -153,6 +169,20 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
       severity: "error",
       description:
         "Errors on formatting that differs from the project Prettier config. CI turns this rule off and runs format:check instead",
+      configPath: ESLINT_CONFIG,
+      portability: "portable",
+    }
+  ),
+  entry(
+    "file-size",
+    { rules: ["code-style"] },
+    {
+      type: "eslint",
+      name: "max-lines",
+      eslintRuleId: "max-lines",
+      severity: "error",
+      description:
+        "Errors on files of more than 1500 lines, not counting blank ones, nor comments in .ts and .js files. The configured warnings at 400 (800 for TSX) never show, because the error setting for the same files replaces them",
       configPath: ESLINT_CONFIG,
       portability: "portable",
     }
@@ -303,6 +333,16 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     )
   ),
   entry(
+    "direct-front-matter-import",
+    CUSTOM_RULE_DOC,
+    custom(
+      "no-direct-front-matter-import",
+      "error",
+      "Errors on an import of gray-matter outside the front-matter wrapper, which reads YAML only",
+      "a specifier built at run time; .mjs and .cjs files; packages that bring gray-matter in themselves"
+    )
+  ),
+  entry(
     "hand-rolled-command-params",
     CUSTOM_RULE_DOC,
     custom(
@@ -347,6 +387,35 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
       "In cockpit server files, errors on a daemon loop not registered with sweep liveness"
     )
   ),
+  entry(
+    "isolated-service-start",
+    CUSTOM_RULE_DOC,
+    custom(
+      "require-isolated-service-start",
+      "error",
+      "In scripts and tests/, errors on starting a Minsky service with this machine's configuration"
+    )
+  ),
+  entry(
+    "db-call-in-loop",
+    { rules: ["efficient-database-queries"] },
+    custom(
+      "no-db-call-in-loop",
+      "error",
+      "In service code, errors on a database call per item of a loop, also through a function of the same file; not across files",
+      "scripts/, tests and the Cockpit's web code; a query behind another file, in a while loop or in a function passed by name"
+    )
+  ),
+  entry(
+    "unguarded-bulk-upsert",
+    { rules: ["efficient-database-queries", "eslint-custom-rules"] },
+    custom(
+      "no-unguarded-bulk-upsert",
+      "error",
+      "In service code, errors on a Drizzle upsert of many rows that would write unchanged rows again",
+      "scripts/, tests and the Cockpit's web code; raw SQL, a loop in another file, a wrong condition, and deleting and inserting again"
+    )
+  ),
 ];
 
 export const SET_ASIDE_LINT_RULES: SetAsideLintRule[] = [
@@ -357,5 +426,9 @@ export const SET_ASIDE_LINT_RULES: SetAsideLintRule[] = [
   {
     eslintRuleId: "custom/require-subprocess-network-timeout",
     reason: "registered off until the existing violations are cleaned up (mt#3313)",
+  },
+  {
+    eslintRuleId: "custom/no-unquoted-git-argument",
+    reason: "on only in packages/domain/src, which no file-kind sample sits in (mt#6348)",
   },
 ];

@@ -8,7 +8,7 @@
  * a GitHub origin, and neither App installation covering it reported 9/9
  * `healthy: true` (flowtato, 2026-09-14T20:44Z; peezombie.me still does).
  *
- * Seven checks, each a read, each answering for the project named by the
+ * Nine checks, each a read, each answering for the project named by the
  * caller's `workspace` (the doctor's provider is per-workspace since mt#5155):
  *
  *   (a) harness   — recorded `workspace.harness` vs the CALLER's harness
@@ -18,6 +18,8 @@
  *   (e) hooks     — the observability baseline is registered and installed
  *   (f) token     — the user token reaches the repo with push rights
  *   (g) rules     — installed rules whose automatic check is not in place (rule-check.ts)
+ *   (h) packs     — the `packs` list as written; shown, not applied (packs-check.ts)
+ *   (i) branch    — the default branch's rules vs the standard (default-branch-check.ts, mt#6327)
  *
  * Dependencies are injected so each branch is unit-testable with no network
  * and no real filesystem; the defaults are the production collaborators.
@@ -36,7 +38,10 @@ import {
 } from "../setup/app-coverage";
 import { resolveHookInstallDir } from "../setup/hook-provisioning";
 import { checkTokenRepoAccess } from "../setup/token-repo-access";
+import { defaultBranchCheck } from "./default-branch-check";
+import { readDefaultBranchProtection } from "./default-branch-live";
 import { compiledCheck, harnessCheck, hooksCheck } from "./harness-checks";
+import { packsCheck } from "./packs-check";
 import { coverageCheck, identityCheck, tokenCheck } from "./repository-checks";
 import { ruleChecksCheck } from "./rule-check";
 import type {
@@ -100,6 +105,9 @@ function withDefaults(deps: ProjectDoctorDeps): Deps {
     appCoverage: deps.appCoverage ?? defaultAppCoverage,
     tokenRepoAccess:
       deps.tokenRepoAccess ?? ((ownerRepo, token) => checkTokenRepoAccess(ownerRepo, token)),
+    readDefaultBranch:
+      deps.readDefaultBranch ??
+      ((ownerRepo, token) => readDefaultBranchProtection(ownerRepo, token)),
     hookInstallDir: deps.hookInstallDir ?? resolveHookInstallDir(),
     pathExists: deps.pathExists ?? existsSync,
     readTextFile: deps.readTextFile ?? ((p) => String(readFileSync(p, { encoding: "utf-8" }))),
@@ -143,6 +151,8 @@ export async function runProjectDoctorChecks(
   diagnostics.push(hooksCheck(input, full, recordedHarness));
   diagnostics.push(await ruleChecksCheck(input, full));
   diagnostics.push(await tokenCheck(input, full, identity.ownerRepo));
+  diagnostics.push(await defaultBranchCheck(input, full, identity.ownerRepo));
+  diagnostics.push(packsCheck(input));
 
   return diagnostics;
 }

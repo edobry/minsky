@@ -10,6 +10,8 @@ import {
   groupAsks,
   askSubject,
   inlineActionsFor,
+  answerModeFor,
+  defaultAnswerLabels,
   consequenceSnippet,
   isStanding,
   STANDING_AGE_MS,
@@ -186,7 +188,9 @@ describe("consequenceSnippet", () => {
 });
 
 describe("inlineActionsFor", () => {
-  test("explicit options render as lettered resolve actions + Defer", () => {
+  // Updating test expectations (mt#6158): the trailing "Defer" action is gone
+  // from every set, and with it the `action` field that told it from an answer.
+  test("explicit options render as lettered answers", () => {
     const actions = inlineActionsFor({
       kind: DECIDE_KIND,
       options: [
@@ -194,22 +198,48 @@ describe("inlineActionsFor", () => {
         { label: "Hold", value: "hold" },
       ],
     });
-    expect(actions.map((a) => a.label)).toEqual(["Ship it", "Hold", "Defer"]);
-    expect(actions[0]).toMatchObject({ action: "resolve", optionLetter: "A" });
-    expect(actions[1]).toMatchObject({ action: "resolve", optionLetter: "B" });
-    expect(actions[2]).toMatchObject({ action: "defer" });
+    expect(actions).toEqual([
+      { label: "Ship it", optionLetter: "A" },
+      { label: "Hold", optionLetter: "B" },
+    ]);
   });
 
-  test("optionless authorization asks get Approve(A)/Deny(B)/Defer — matching the resolve payload contract", () => {
+  test("optionless authorization asks get Approve(A)/Deny(B) — matching the resolve payload contract", () => {
     const actions = inlineActionsFor({ kind: AUTH_KIND, options: undefined });
-    expect(actions.map((a) => a.label)).toEqual(["Approve", "Deny", "Defer"]);
+    expect(actions.map((a) => a.label)).toEqual(["Approve", "Deny"]);
     expect(actions[0]?.optionLetter).toBe("A");
     expect(actions[1]?.optionLetter).toBe("B");
   });
 
   test("optionless quality.review asks label B as Request changes — AskDetail contract (PR #2027 R1)", () => {
     const actions = inlineActionsFor({ kind: "quality.review", options: undefined });
-    expect(actions.map((a) => a.label)).toEqual(["Approve", "Request changes", "Defer"]);
+    expect(actions.map((a) => a.label)).toEqual(["Approve", "Request changes"]);
     expect(actions[1]?.optionLetter).toBe("B");
+  });
+});
+
+describe("answerModeFor (mt#6344)", () => {
+  test("a question without options is answered in words unless its kind has two answers", () => {
+    expect(answerModeFor({ kind: DECIDE_KIND })).toBe("words");
+    expect(answerModeFor({ kind: "stuck.unblock", options: [] })).toBe("words");
+    expect(answerModeFor({ kind: AUTH_KIND })).toBe("default");
+    expect(answerModeFor({ kind: "quality.review", options: [] })).toBe("default");
+    expect(inlineActionsFor({ kind: DECIDE_KIND })).toEqual([]);
+  });
+
+  test("a credential request is answered in its panel, and only Decline is lettered", () => {
+    const request = {
+      kind: AUTH_KIND,
+      metadata: { credentialRequest: { provider: "example-provider" } },
+    };
+    expect(answerModeFor(request)).toBe("panel");
+    expect(inlineActionsFor(request)).toEqual([{ label: "Decline", optionLetter: "B" }]);
+  });
+});
+
+describe("defaultAnswerLabels (mt#5991)", () => {
+  test("a review's B reads as changes requested, every other kind's as denied", () => {
+    expect(defaultAnswerLabels("quality.review")).toEqual(["Approved", "Changes requested"]);
+    expect(defaultAnswerLabels(AUTH_KIND)).toEqual(["Approved", "Denied"]);
   });
 });

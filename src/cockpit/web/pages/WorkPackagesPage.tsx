@@ -16,6 +16,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "../lib/api-client";
+import { useProject } from "../lib/project-context";
 import { Button } from "../components/ui/button";
 import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
@@ -38,10 +39,11 @@ interface WorkPackagesResponse {
   workPackages: WorkPackageItem[];
 }
 
-async function fetchWorkPackages(): Promise<WorkPackagesResponse> {
-  // apiFetch default-appends ?project= from the shell's persisted selection
-  // (mt#4730 structural scoping); the route filters tasks.project_id on it.
-  const res = await apiFetch("/api/work-packages");
+async function fetchWorkPackages(
+  projectParam: { project: string } | undefined
+): Promise<WorkPackagesResponse> {
+  // The route filters tasks.project_id on ?project= (mt#4730).
+  const res = await apiFetch("/api/work-packages", projectParam);
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     throw new Error(`Failed to load work packages: ${res.status}${body ? ` — ${body}` : ""}`);
@@ -76,12 +78,14 @@ export function groupWorkPackages(items: WorkPackageItem[]): {
 
 export function WorkPackagesPage() {
   const queryClient = useQueryClient();
+  const { selectedSlug, queryParam } = useProject();
   const [actionError, setActionError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ["work-packages"],
-    queryFn: fetchWorkPackages,
+    // Keyed by project, so a switch asks again at once (mt#5937).
+    queryKey: ["work-packages", selectedSlug],
+    queryFn: () => fetchWorkPackages(queryParam),
     refetchInterval: 30_000,
   });
 

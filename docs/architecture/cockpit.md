@@ -311,12 +311,10 @@ The MCP, reviewer, ops daemon and cockpit daemon cards render one row set for ev
 
 Which changed files count is per daemon, and follows what restarts it (`src/cockpit/widgets/restart-rules.ts`):
 
-| Card           | Counts                                                                                                                       |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| MCP server     | Anything under `src/` or a `packages/*/src/`                                                                                 |
-| Cockpit daemon | `.ts`, `.mts`, `.cts` and `.json` files under those roots, without tests, fixtures or `web/`                                 |
-| Reviewer       | Its deploy surface (including `services/reviewer/`, `package.json`, `bun.lock`, `tsconfig.json`), plus any `packages/*/src/` |
-| Ops daemon     | `src/` (without `src/cockpit/web/`) and `packages/*/src/`, without tests, plus `package.json` and `bun.lock`                 |
+| Card                             | Counts                                                                                                                                                                              |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MCP server, Reviewer, Ops daemon | The files the daemon loads ([Which files restart a local service](../deployment-platforms.md#which-files-restart-a-local-service))                                                  |
+| Cockpit daemon                   | What the tray restarts it for: `.ts`, `.mts`, `.cts` and `.json` files under `src/` or a `packages/*/src/`, without tests, fixtures or `web/`, whether or not the daemon loads them |
 
 A service whose declared platform is not `local` takes on new code by being deployed, so its card counts its deploy surface.
 
@@ -480,15 +478,47 @@ becomes FTS-searchable shortly after its turns hit disk — no session exit, no
 manual `transcripts ingest`, no MCP reboot. Existing transcripts are seeded at
 start with their tailer offset at EOF (history is owned by the boot sweep); only post-attach appends are tailed. The shared incremental-read
 primitive is `JsonlTailer` (`packages/domain/src/transcripts/jsonl-tailer.ts`),
-reused by the Rung-1 live renderer. Ingest dedup is owned by the
-service's timestamp high-water-mark, so a missed/dropped FS event is recovered
+reused by the Rung-1 live renderer. The service knows by a line's place in the
+file whether it is new, so a missed/dropped FS event is recovered
 by the periodic sweep backstop; the watcher fails open (an
 unsupported recursive watch logs and no-ops).
 
-**Memory.** The watcher ingests two files at a time, whatever the number of busy
-chats. Other files wait in order, as a path only. A file that changes during its
-ingest goes back to the end of the queue, and one whose ingest lost the database
-is tried again after a minute. The sources read a file in pieces
+**What a new line writes.** Postgres stores a whole transcript again whenever one line
+is added to `agent_transcripts.transcript`. The watcher therefore keeps the end of each
+chat in memory (`turn-tail.ts`) and writes only the line itself (`transcript_lines`),
+the last turns, their tool calls and spawns, and the time of the last activity. The
+transcript gets the new lines in one go after a minute without another one, or after
+five minutes (`src/cockpit/transcript-append-schedule.ts`). Until then
+`agent_transcripts.ingested_at` is earlier than `last_ingested_jsonl_timestamp`. The
+sweep first appends whatever a stopped process left.
+
+**Reading the stored transcript.** Code that needs the newest lines calls
+`appendWaitingLines` first, as the conversation page and
+`AgentTranscriptService.getTranscript` do. Code that writes turns has to hold the chat
+(`lockChat`) and append before it reads, or it deletes the newest turns:
+`writeStoredTurns` does both.
+
+The first new line of a chat after a start, and any line after which the stored turns
+are not the expected ones, takes the way through the whole chat.
+
+**Reading a chat's file.** With the end of a chat, the watcher keeps the place up to
+which it has read the file, and reads on from there. The bytes in front of the place
+have to be the same as before; a file that was cut, rewritten or replaced is read whole.
+The sweep shares what the watcher keeps (`chat-tails.ts`). It compares the last 64 KB of
+each file with the last captured lines, and reads a file only when they differ.
+
+**When something fails.** Lines are stored before the spawns and tool calls that belong
+to them, and those of a whole chat before its turns. Until all of it is stored,
+`agent_transcripts.ingest_last_error` says so, and the next ingest or sweep writes the
+rest even when no line is new.
+
+**Memory.** The watcher goes through two whole chats at a time, whatever the number of
+busy ones. New lines of a chat whose end it keeps never wait for them; four chats at a
+time store such lines. An ingest of new lines that turns out to need the whole chat
+writes nothing and queues again. Other files wait in order, as a path only. A file that changes
+during its ingest goes back to the end of the queue, and one whose ingest lost the
+database is tried again after a minute. An ingest that is given up after five minutes
+keeps its place until it has ended, for 15 minutes at most. The sources read a file in pieces
 (`packages/domain/src/transcripts/jsonl-lines.ts`), so an ingest that waits for
 the database holds no copy of it. `scripts/verify-cockpit-memory.ts` measures the
 server's memory with made-up transcripts and a throwaway database.
@@ -1135,10 +1165,11 @@ sweep.
 
 This is a SEPARATE endpoint from `/api/health`'s per-domain sweep trackers
 (`prodStateSweep`, `transcriptSweep`, `dispatchWatchdogSweep`). Those cover 3
-of the **17** registered sweeps. The other 14 — ask advancement, stale-ask close,
-short-id map refresh, ask-state refresh, topology, deploy.smoke, scheduled
-follow-ups, conversation presence, conversation title, conversation summary,
-guard-events sweep backstop, interceptor-aggregates, stdio-log rotation, and
+of the **19** registered sweeps. The other 16 — ask advancement, stale-ask close,
+wake-pending retention, short-id map refresh, ask-state refresh, topology,
+transcript embedding backfill, deploy.smoke, scheduled follow-ups, task
+supervision, conversation presence, conversation title, conversation summary,
+guard-events sweep backstop, stdio-log rotation, and
 the self-scheduled principal-channel poll — have no domain-specific tracker of
 their own, which is why the domain fields above exist on the shared registry
 rather than being deferred to a per-sweep tracker that may not exist. Settle the

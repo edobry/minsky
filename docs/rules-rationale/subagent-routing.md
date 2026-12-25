@@ -110,10 +110,10 @@ dispatch-model registry, and the reporting register.
 
 ## Scoped rules in generated prompts
 
-Claude Code does not load path-scoped rules or nested `CLAUDE.md` files for a file that a worker
-reads through an MCP tool, such as the session file tools, or for a workspace other than the folder
-the worker started in. The generated prompt therefore has a `## Scoped Rules` section that points
-at them, whether the worker starts in the main checkout or inside its workspace.
+Claude Code's own file tools load a path-scoped rule only for a matching file in the folder the chat
+started in. Minsky's file tools add the matching rules to their answers. The shell and `session_exec`
+bring none, and Minsky's tools deliver no nested `CLAUDE.md`. The generated prompt therefore has a
+`## Scoped Rules` section that tells the worker which route brings what.
 
 **When it appears.** Only in prompts for Claude Code, and only when the workspace has a
 `.claude/rules/` folder. Other clients get no section.
@@ -123,5 +123,14 @@ at them, whether the worker starts in the main checkout or inside its workspace.
 because it already loads. Without a scope it names no rule. A rule file or folder that cannot be
 read is named as unread. Rule text is never copied into the prompt.
 
-**What the worker does.** Reads the listed files from its workspace before working on the files
-in scope. For any other file, it checks `.claude/rules/` itself.
+**What the worker does.** The section tells it that rules come with the answer when it reads, writes,
+edits or search-and-replaces a file through Minsky's file tools. A rule over 8,000 characters comes as
+name, first sentence and path only, to be read at that path before the file is changed. A search gives
+a pointer only. Where no rule comes (the shell, `session_exec`, native tools outside the checkout the
+chat started in), the worker checks `.claude/rules/` by hand, and it looks in a file's folders for a
+nested `CLAUDE.md`. It also reads the files the prompt lists before working on the files in scope.
+
+**How delivery works** is described in `docs/architecture/scoped-rules-in-file-tool-answers.md`. A
+prompt that Minsky generates for a worker (`session_generate_prompt`, `tasks_dispatch`,
+`tasks_dispatch-recover`, `tasks_prepare-claude-handoff`, the task supervisor) makes the rules arrive
+again for that worker, whatever the parent was shown.

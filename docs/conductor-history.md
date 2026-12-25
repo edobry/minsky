@@ -235,7 +235,7 @@ reading that carries one of those is rejected and the Claude batch reports
 
 By default the sampler and calibrator use user-level Minsky configuration
 for loopback Postgres. They ignore unrelated shell URL overrides. When the
-tray selects the restricted database route, these two scheduled jobs use
+tray selects the restricted database route, these scheduled jobs use
 the Ops URL and TLS directory instead. The connection must use
 `minsky_native_ops` on `127.0.0.1`, port 10000–65535, database `minsky`
 and `sslmode=verify-full`. The provider refresh job gets neither setting.
@@ -287,9 +287,17 @@ bash scripts/prepare-capacity-sampler.sh --ops
 This probes the same trusted Claude executable as the legacy setup below
 and atomically writes only the choice and version pin or refusal reason to
 `$state/ops.json` (0600 in the existing 0700 directory). It starts nothing.
+Claude Code 2.1.353 and every later release of major version 2 are accepted
+(see [Which Claude Code the check runs](#which-claude-code-the-check-runs)). If
+`claude --version` reports anything else, run it as
+`CLAUDE_BIN=/absolute/path/to/an/accepted/claude bash ...`. When the setting
+already names a working client and this run finds none it can use, nothing is
+written and the command exits 1; `REPLACE_WORKING_CLIENT=1` replaces the
+setting with a Codex-only result on purpose. To move a working setting to
+another client, use `--rebind` as described below, not this command.
 Restart the **Ops daemon** from the tray. Only the default local daemon
 (port 48767 and machine state file) reads this marker at startup. Missing,
-unsafe or invalid markers leave both loops absent. Hosted Ops ignores them.
+unsafe or invalid markers leave all of them absent. Hosted Ops ignores them.
 
 ```sh
 curl -fsS http://127.0.0.1:48767/health |
@@ -298,12 +306,20 @@ stat -f '%Sm %Lp' "$state/calibration.json"
 ```
 
 Check the expected commit and new PID. Look for scheduled `capacity-sampler`
-(60000 ms) and `capacity-calibration` (3600000 ms). Previously recorded
+(60000 ms), `capacity-calibration` (3600000 ms) and `capacity-notices` (60000 ms),
+which [messages the account owner](conductor-notices.md). Previously recorded
 attempts survive restarts. Check `dueAt`, advancing `lastRunAt` and any
 `lastErrorAt`. A completed tick can still refuse a source. Inspect [sampling
 health](#inspect-sampling-health) and the [calibration report](conductor-calibration.md).
-After a Claude executable change, verify the new version, repeat the opt-in
-and restart Ops. Ordinary checkout updates require no bundle refresh.
+A Claude executable that changes at the same path needs no step while the
+[usage check](#optional-adaptive-claude-refresh) is enabled: the check reads the
+new version and records it (see
+[Which Claude Code the check runs](#which-claude-code-the-check-runs)). Without
+that check the sampler reports `client-changed` until the opt-in is repeated.
+While the check is halted, record the change with `--rebind --execute` and the
+same path instead, which keeps the setting and the ledger together. Neither
+needs an Ops restart. A client at another path needs `--rebind --execute` and an
+Ops restart. Ordinary checkout updates require no bundle refresh.
 
 Ops checks whether the sampler is due every five seconds to avoid skipping
 a minute after a delayed timer. Each minute advances one bounded page.
@@ -321,8 +337,8 @@ Ops retries at the next scheduled time. Leave the lock files in place.
 The minute sampler is passive. Claude Code can leave its usage cache stale
 even after completing a turn. On a Mac whose owner has authorized **signed-in
 usage requests**, opt in separately from the sampler. Verify the trusted
-Claude Code 2.1.353 executable, the account currently signed in and the
-existing sampler pin in `ops.json` first. From the trusted checkout run
+Claude Code executable (an accepted version), the account currently signed in
+and the existing sampler pin in `ops.json` first. From the trusted checkout run
 
 ```sh
 bun --no-env-file scripts/refresh-claude-usage.ts --enable
@@ -333,24 +349,30 @@ Restart local Ops from the tray. Check for `capacity-claude-refresh` in
 `/health` alongside the original two jobs. A minute tick is an eligibility
 check. The client runs at most once per ten minutes when a Claude project
 transcript changed after the last attempt or cache fetch, including a final
-check if work then stops. Otherwise the interval is an hour to pick up web
-or remote use. Each awake tick can run once. Missed ticks never accumulate.
+check if work then stops. It also runs once per ten minutes, with or without
+such a change, while the local usage cache shows the shared week or Fable at
+95% or more, so that a used reset or the renewal is read within ten minutes;
+`capacity assess` names that next check. Otherwise the interval is an hour to
+pick up web or remote use. Each awake tick can run once. Missed ticks never accumulate.
 Ten-minute spacing limits background checks to 144 per day in steady state,
 under the 150-attempt rolling cap. Activity detection uses only file metadata
 under `~/.claude/projects` (one project level, at most 8,192 directory entries,
 no linked logs). Sessions without saved transcripts can therefore get only
-hourly background coverage; use an explicit request, described below, when a
-decision needs a newer reading.
+hourly background coverage below 95%; use an explicit request, described below,
+when a decision needs a newer reading.
 
 Earlier releases spaced active checks five minutes apart. Replaying 137 ledger
 attempts at ten-minute spacing retained 86 and freed up to 51 opportunities.
-The ledger format is unchanged, so old and new helpers read the same file.
+That change left the ledger format as it was. The optional field `timeouts`
+came later, and a helper from before it refuses a ledger that has the field: see
+[below](#diagnosing-an-unexpected-command-result).
 
 The first enrollment counts the latest recent cache fetch toward the 150
 attempts per rolling day. A dedicated SQLite writer lock serializes ticks
 and operator changes. Keep the private 0600 `claude-refresh.json` in
 `~/.local/state/minsky/conductor` intact across restarts. It records the
-enrolled account UUID, client pin, attempt timestamps and diagnostic state.
+enrolled account UUID, client pin, attempt timestamps, diagnostic state and,
+while such a row is open, the number of silent timeouts in a row.
 Every attempted check consumes a slot even if authentication or refresh
 fails. Neither disable nor rearm resets the rolling budget. Run
 
@@ -387,7 +409,10 @@ a process that died holding it: that next check is then skipped, never run
 alongside.
 A fresh intervening fetch suppresses the request.
 
-The helper verifies the pinned binary, checks Claude Code's local auth status
+The helper verifies that the file at the enrolled path is the recorded one (a
+file that changed gets only its version read in that pass, see
+[Which Claude Code the check runs](#which-claude-code-the-check-runs)), checks
+Claude Code's local auth status
 and runs the built-in `/usage` command in print mode with zero model turns,
 a deliberately unavailable model, hooks disabled, no tools, no external MCP
 configuration and no session persistence. The empty working directory and
@@ -404,9 +429,15 @@ Use `--status` to check `checks`, `gate`, `outcome`, `halted` and `attempts24h`.
 `checks` is `enabled` or `stopped`. While halted, the last outcome belongs to an
 earlier check, so it appears only as `priorOutcome`, never as `outcome`.
 A successful local command with no fresh evidence backs off exponentially
-to hourly. A lost login, unsafe or mismatched identity, changed client,
+to hourly. A lost login, unsafe or mismatched identity, a client the check may
+not follow (another path, a missing or unsafe file, a version outside the
+accepted range, or three version reads in a row that settle nothing),
 backwards clock, interrupted attempt or unexpected command result stops
-automatic requests. While enabled and halted, every scheduled Ops tick fails
+automatic requests. A client that changed at the same path to an accepted
+version does not stop them. One result is not unexpected at first: a usage command
+killed at its deadline without any output is a failed check with that backoff,
+and only the third in a row stops them
+([below](#diagnosing-an-unexpected-command-result)). While enabled and halted, every scheduled Ops tick fails
 without launching anything, so `/health` shows a fresh `lastErrorAt` for
 `capacity-claude-refresh` instead of a quiet success. A disabled ledger does not fail.
 Verify the signed-in account and client and resolve the cause before explicitly running
@@ -416,6 +447,29 @@ bun --no-env-file scripts/refresh-claude-usage.ts --rearm
 ```
 
 #### Diagnosing an unexpected command result
+
+One usage command that is killed at its deadline without any output does not halt the checker. It
+counts as a failed check: the ledger's `failures` goes up by one, the next check waits for the usual
+backoff of 10, 20, 40 and then 60 minutes, and the ledger gets a field `timeouts` with the number of
+such timeouts in a row. The third in a row halts with `unexpected-command`. A timeout after any
+output, a nonzero exit and an unexpected answer halt at once, as before. The first attested answer
+removes the field.
+
+A build from before this rule refuses a ledger that has the `timeouts` field. Before going back to
+such a build, see that no row is open:
+
+```sh
+jq 'has("timeouts")' "$HOME/.local/state/minsky/conductor/claude-refresh.json"
+```
+
+It prints `false` after the next attested check, at most an hour later. If it stays `true`, stop
+Ops, remove the field and start Ops again; the older build then counts that check as an ordinary
+failure:
+
+```sh
+f="$HOME/.local/state/minsky/conductor/claude-refresh.json"
+jq 'del(.timeouts)' "$f" > "$f.new" && chmod 600 "$f.new" && mv "$f.new" "$f"
+```
 
 A check that halts with `unexpected-command` records why in the private 0600
 `claude-refresh-diagnostic.json` beside the ledger, using fixed categories only:
@@ -450,7 +504,7 @@ or oversized), rearm refuses and `--diagnose` refuses with `diagnostics`. Do
 not delete it or move it aside on its own: on a legacy ledger halted with
 another code, that file may be the only record of the requirement, and without
 it `--rearm` would no longer ask for a diagnosis. The log is also the only count
-of recent diagnoses, so a fresh log must not let a fourth diagnosis run inside
+of recent diagnoses, so a fresh log must not let a ninth diagnosis run inside
 the rolling day. Repair it only after a full quiet day, and then replace it with
 a valid log that carries `pending`.
 
@@ -463,9 +517,10 @@ bun --no-env-file scripts/refresh-claude-usage.ts --status    # repeat until qui
 ```
 
 Continue only when `--status` shows `checks: "stopped"` and `attempts24h: 0`.
-Every check, request or diagnosis that reaches the client is recorded as a
-ledger attempt first, so that means nothing, diagnoses included, ran in the last
-24 hours. Then, still from the trusted
+Every sign-in check, usage command and diagnosis is recorded as a ledger attempt
+before it starts, so that means none of them, diagnoses included, ran in the
+last 24 hours. A version read of a changed program is not an attempt and runs
+none of these. Then, still from the trusted
 checkout, run the repair in a subshell so your shell stays where it was:
 
 ```sh
@@ -500,7 +555,7 @@ single rename after it is fully written, and a failed run removes its unrenamed
 temporary file. It never touches the ledger `claude-refresh.json`: its attempts
 still enforce the shared 150-per-day cap and the 15-minute spacing. The helper
 never reads the backup. After a quiet day, an empty record list undercounts
-nothing, because every earlier diagnosis is outside the three-per-day window.
+nothing, because every earlier diagnosis is outside the eight-per-day window.
 
 For a halted ledger, then run `--diagnose` from the trusted checkout. A verified
 diagnosis and an explicit `--rearm` are needed whatever the halt code, and that
@@ -511,7 +566,9 @@ stricter, never looser: while the ledger is not halted it has no effect until
 the next halt, and a successful `--enable` or `--rearm` clears it.
 Enable and rearm both keep the ledger's owner and client: if the signed-in
 account or the Ops pin differs from the ledger, they print `binding-mismatch`,
-exit 1 and change nothing.
+exit 1 and change nothing. They never follow a changed program either: if the
+file changed while the checks were halted, record it with `--rebind` first
+(see [Which Claude Code the check runs](#which-claude-code-the-check-runs)).
 
 ```sh
 bun --no-env-file scripts/refresh-claude-usage.ts --diagnose
@@ -525,7 +582,7 @@ halted ledger). It uses the same writer lock, enrolled pin, binary check,
 account and cache checks, login lookup, durable reservation, sign-in preflight
 and zero-turn usage arguments as a check, and counts toward the shared
 150-per-day cap. It also needs 15 minutes since the latest attempt of any kind
-and allows at most three diagnoses per rolling day. It prints one JSON line with
+and allows at most eight diagnoses per rolling day. It prints one JSON line with
 the categories and `verified`, exits 1 unless verified, and leaves the check
 halted either way. A failed identity, pin or sign-in check stops the diagnosis
 with `result: "halted"` and that check's code as `reason`, but the ledger stays
@@ -533,6 +590,102 @@ with `result: "halted"` and that check's code as `reason`, but the ledger stays
 differs from the ledger's owner, the diagnosis is not verified, its cache is
 `unverified`, and it stops with `reason: "account-changed"`. Only an explicit
 `--rearm` resumes checks.
+
+#### Which Claude Code the check runs
+
+The check runs the Claude Code program at one path, the one in `ops.json`. On
+a Mac with the self-updating install that path is `~/.local/bin/claude`, the
+program a terminal runs. The principal decided on 2026-12-23 that the check
+follows this program when it updates itself, instead of stopping at every
+update.
+
+**Accepted versions: 2.1.353 or later, below 3.0.0.** 2.1.353 is the lowest
+version whose usage cache was checked against the reader. The cache names no
+client version and holds the provider's answer, so no list of single versions
+is kept: the reader's strict form check refuses any reading it does not
+recognize, whole, under every version. A new major version is not accepted
+until a person has looked, because the client's own command line may change
+with it.
+
+What happens when the program changes:
+
+- **The file behind the path differs** (the link points elsewhere, or the file
+  was replaced). The next scheduled or requested check starts only
+  `claude --version`, with the same protections as every other launch, and
+  waits at most five seconds for the answer. For an
+  accepted version it records the new file and version in `ops.json` and in the
+  ledger, and the check after it runs as usual. `--status` shows the version,
+  the version before it and the time of the change under `client`. The
+  sampler never starts the program; it uses the version recorded for the file
+  that is there, and reports `client-changed` in between.
+- **The version is outside the range**, or carries a suffix such as `-beta`.
+  The checks stop with `unsupported-version`. `--status` shows the version as
+  the program printed it and what to do under `unsupported`, and the sampler
+  reports `unsupported-version`. The age of the last reading keeps showing
+  wherever readings are shown.
+- **The version read settles nothing.** The program gave no answer in time or
+  ended abnormally (the first start of a new file can be slow), or the install
+  changed the file once more while its version was read. That pass ends without
+  a stop and records neither file nor version, and the next pass reads again.
+  `--status` counts such passes as `unsettledReads` under `client`. The third
+  one in a row stops the checks with `client-changed`, because one update does
+  not explain more. A read that settles ends the row, and so does the earlier
+  file coming back.
+- **The program updates itself during the sign-in check.** No usage command
+  starts with the new file. That check ends, and the next one reads the version.
+
+A version read is not a usage request. It is not counted as an attempt, so it
+does not show in `attempts24h` and does not use the daily cap.
+
+What does not change: the path is never followed, so a setting or a ledger that
+names another path stops the checks with `client-changed`. A file that is
+missing, is not a regular file, or that group or others can write stops them
+too, whatever its version, at once. So does a program that ends normally
+without printing a version, or that prints more than the output limit. Every
+launch keeps the protections described above,
+and while the checks are halted nothing is started, not even `--version`.
+
+To move the check to another program, or to record a changed program while the
+checks are halted, use the one command for it:
+
+```sh
+bun --no-env-file scripts/refresh-claude-usage.ts --rebind "$HOME/.local/bin/claude"
+bun --no-env-file scripts/refresh-claude-usage.ts --rebind "$HOME/.local/bin/claude" --execute
+```
+
+Without `--execute` it is a preview: it reads the program's version and prints
+what would change, and writes nothing. With `--execute` it writes `ops.json`
+and then the ledger, and puts `ops.json` back if the ledger cannot be written.
+The ledger keeps its account, its
+attempt count and any halt, so a halted ledger still needs `--rearm`
+afterwards. A version outside the range, a missing or unsafe file and a path
+that is not absolute are refused with nothing written. The output names
+versions, never paths.
+
+Both forms start the program once, for `claude --version` only. That launch
+holds the same lock and has the same protections as every other one. It makes
+no reservation in the ledger, which is how a preview writes nothing, and it is
+not counted as an attempt.
+
+If the command itself is killed between its two writes, `ops.json` is ahead of
+the ledger. Run the same `--rebind --execute` again: it writes both. Until
+then, checks for another path stop with `client-changed`, which `--rearm` lifts
+afterwards. An enabled check for the same path reads the version again by
+itself.
+
+Ops reads `ops.json` once, when it starts. After `--rebind --execute` to
+another path, **restart the Ops daemon**. Until then each scheduled check
+starts nothing and fails, so the stopped checks show; nothing is halted.
+
+The way back is the same command with the earlier path, for example
+`--rebind /opt/homebrew/bin/claude --execute`, followed by an Ops restart. The
+time of a change is kept in `claude-client.json` beside the ledger, not in the
+ledger, so after the way back `ops.json` and the ledger have the form they had
+before.
+
+Following needs the check enabled and not halted. With the check disabled or
+halted, a changed program shows as `client-changed` in the sampler until
+`--rebind --execute` with the same path records it.
 
 #### Requesting a fresh reading
 
@@ -548,9 +701,14 @@ account and client pin from the same ledger and Ops enrollment as scheduled tick
 passes every check they do: enabled, not halted, account, pin, zero-turn
 attestation, the writer lock, a durable reservation before launch, failure
 backoff and the shared 150-per-day cap. It does not require `CAPACITY_OPS`.
-Assessment, Cockpit, MCP and Codex never start the client. Only three paths
-can: the scheduled tick, this command and `--diagnose` above, and all three
-share the same lock, reservation, attempt history and cap.
+Assessment, Cockpit, MCP and Codex never start the client. Only four commands
+can: the scheduled tick, this command, `--diagnose` above and `--rebind`, and
+all four hold the same lock. The first three share the reservation, attempt
+history and cap for every sign-in check and usage command. The one launch
+outside that history is a version read, which starts only `claude --version`:
+a tick or request makes one when the program at the path changed, with a
+reservation in the ledger, and `--rebind` makes one without (see
+[Which Claude Code the check runs](#which-claude-code-the-check-runs)).
 
 A request is eligible five minutes after the later of the last attempt and the
 newest cache fetch, whether or not transcripts changed. It does not loosen
@@ -568,13 +726,21 @@ applies. Output is one JSON line with a fixed `result`:
   time. `interval` means the last attempt or fetch is under five minutes old
   but the cache is past the 90-second horizon, so assessment still reads it as
   stale. A request that waits never reports a recent attempt as current evidence.
+- `waiting` with `reason` `client-updated`: the program at the path changed.
+  This request read only its version, or found the change during its sign-in
+  check, and ran no usage command. `earliestAt` is the same latest bound, and
+  never earlier than now: after a sign-in check it is five minutes later,
+  because that check counts as an attempt.
 - `in-flight`: another check holds the lock or a recorded client is still
   running. Nothing launched; re-read instead of retrying.
 - `disabled`, `not-enrolled` or `halted` (with the ledger's fixed halt code,
   exit status 1). A request never rearms.
 
 A request refused before the sign-in check does not write the ledger, so repeated
-or concurrent requests coalesce onto one attempt. The answer describes only this request: it never
+or concurrent requests coalesce onto one attempt. The one exception is a request
+that finds a changed program: it reads the version and writes the ledger,
+`ops.json` and `claude-client.json` without reaching the sign-in check and
+without counting an attempt. The answer describes only this request: it never
 carries the ledger's `gate`, and carries `outcome` only when this request ran
 a check. Once the sign-in check starts,
 the attempt counts toward the cap even if the check then finds newer evidence. Output never includes provider text, account, path
@@ -587,24 +753,30 @@ minsky observability capacity assess anthropic
 (MCP: `capacity_assess`). The strict 90-second evidence freshness is unchanged:
 a refreshed cache is a fresher input, not an extended measurement.
 
-To measure use, read `--status`: `attempts24h` counts every attempt from all
-three launch paths (the scheduled tick, `--request` and `--diagnose`), including
-failures, because they share one attempt history in the ledger. `gate`,
+To measure use, read `--status`: `attempts24h` counts every attempt from the
+three commands that make one (the scheduled tick, `--request` and `--diagnose`),
+including failures, because they share one attempt history in the ledger. A
+version read is not an attempt and is not in that count. `gate`,
 `outcome` and `checkedAt` show the last decision. The ledger is the only record
 of attempts; the private diagnostic log described above holds only the fixed
 failure and diagnosis categories, never another copy of the attempts.
 
-A changed client also requires a verified compatible version, a fresh Ops
-pin and a daemon restart. Replacing the sampler pin alone cannot authorize
-a different client. The refresh helper never enables itself on hosted Ops.
+A client at another path is never taken up by itself: it needs an accepted
+version, `--rebind --execute` and a daemon restart. A program that changed at
+the same path to an accepted version needs none of these. Replacing the sampler
+pin alone cannot authorize a client at another path: the ledger still names the
+earlier one, and the checks stop with `client-changed`. The refresh helper never
+enables itself on hosted Ops.
 For disposable verification with a fake executable and isolated home run
-`bash scripts/smoke-claude-refresh.sh`.
+`bash scripts/smoke-claude-refresh.sh`. `bash scripts/smoke-capacity-ops-setting.sh`
+checks the same way that the `--ops` opt-in records an accepted version and
+keeps a working client.
 
 ### Disable or roll back
 
 If you enabled adaptive refresh, disable it first as described above.
 
-Move `$state/ops.json` aside, restart Ops, verify both loops disappeared
+Move `$state/ops.json` aside, restart Ops, verify the loops disappeared
 and wait for any remaining sampler or calibration children to exit. This
 leaves history, identity and reports intact. To roll back, restore each saved
 plist for a migration-compatible bundle from `$backup` to its original path, run
@@ -625,11 +797,18 @@ unless the launchd environment specifies otherwise. Shell-only settings and
 project dotenv files are unavailable. Keep credentials out of the plist.
 
 From the repository root, run the following once. The preparation step uses
-`$HOME/.bun/bin/bun` and `/opt/homebrew/bin/claude`. Set `BUN_BIN` and
-`CLAUDE_BIN` to trusted absolute paths if needed. Claude is optional. A missing, failed,
+`$HOME/.bun/bin/bun` and the `claude` found first on `PATH`, and prints the
+Claude path and version it used. Set `BUN_BIN` and `CLAUDE_BIN` to trusted
+absolute paths if needed. Claude is optional. A missing, failed,
 timed-out or unsupported version probe produces a Codex-only job. Set `INTERVAL_SECONDS`
 to change the 60-second interval (minimum 30). A longer interval can miss
 readings. Disable any previous installation first.
+
+**Claude Code 2.1.353 or later, below 3.0.0, is accepted.** If `claude --version`
+reports anything else, set `CLAUDE_BIN` to the absolute path of an accepted
+executable every time you run the preparation, including the `--ops` opt-in and
+the upgrade below. The `--ops` opt-in keeps a setting that names a working
+client when a later run finds none it can use: it writes nothing and exits 1.
 
 ```bash
 bash scripts/prepare-capacity-sampler.sh &&
@@ -641,9 +820,10 @@ bash scripts/prepare-capacity-sampler.sh &&
 
 The installed Bun bundle runs independently of the checkout. A single launchd
 label prevents overlapping scheduled ticks. Preparation checks Claude's
-`--version` once with a five-second timeout. Only 2.1.353 is supported.
-Replacing the Claude executable disables Claude readings until you disable
-and reinstall with a supported version. Codex sampling continues.
+`--version` once with a five-second timeout. This independent job has no usage
+check beside it that could read a new version, so replacing the Claude
+executable disables Claude readings until you disable and reinstall with an
+accepted version. Codex sampling continues.
 
 Check the run count and state. Idle jobs normally show as stopped.
 During a large scan one run can span several sampling intervals.
@@ -692,9 +872,16 @@ Health failures leave history collection running. Check launchd above.
   absent, invalid or mismatched account. Check the active sign-in. `undated`,
   `observed-after-receipt`, `malformed` and `unknown-schema` reject unsafe
   evidence. No receipt or reset is inferred.
-- `client-changed` requires preparing the job again. `client-missing`,
-  `probe-failed`, `probe-timeout` and `unsupported-version` can describe the
-  installation-time check. Verify the executable and supported version first.
+- `client-changed` means the Claude executable differs from the recorded one.
+  Under Ops with the usage check enabled it clears by itself, usually within a
+  minute or two, once the check has read the new version. Otherwise record the
+  program with `--rebind` (Ops) or prepare the job again (independent job).
+  `unsupported-version` under Ops means the program updated itself to a version
+  outside the accepted range: see
+  [Which Claude Code the check runs](#which-claude-code-the-check-runs).
+  `client-missing`, `probe-failed`, `probe-timeout` and `unsupported-version`
+  can also describe the installation-time check. Verify the executable and its
+  version first.
 - `unavailable`, `too-large` and `timeout` indicate a failed read, size cap
   or deadline. The overall watchdog records timeout for unfinished work.
   `persistence-failed` has two causes. Either the history write could not be
@@ -758,7 +945,9 @@ using the [cutover procedure](#one-time-cutover-from-0122-or-0123).
 
 For an existing loaded sampler, run the definitions below from the new checkout.
 Keep the same trusted executable paths and interval overrides. The upgrade
-expects a verified Claude executable. Set `expected_args=3` only for intentional
+expects a verified Claude executable: if `claude --version` reports a version
+outside the accepted range, `export CLAUDE_BIN` with the absolute path of an
+accepted executable first, or the argument check fails and leaves the job stopped. Set `expected_args=3` only for intentional
 Codex-only operation. These commands leave the separate calibration job
 and Postgres history alone.
 

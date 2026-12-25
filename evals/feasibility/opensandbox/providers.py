@@ -197,4 +197,6 @@ class McpClient:
         except subprocess.TimeoutExpired:
             self.p.kill()
             self.p.wait(timeout=grace_s)
+        finally:
+            self.p.stdout.close()
         return self.p.returncode

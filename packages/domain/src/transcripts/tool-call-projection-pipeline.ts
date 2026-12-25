@@ -36,7 +36,7 @@
  *   fetchTranscriptPage / keyset-pagination convention this mirrors
  */
 
-import { eq, and, gt, sql } from "drizzle-orm";
+import { eq, and, gt, gte, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
 import { agentTranscriptTurnsTable } from "../storage/schemas/agent-transcript-turns-schema";
@@ -74,6 +74,8 @@ export interface ToolCallProjectionRunResult {
   rowsWritten: number;
   /** Turns whose projection failed (query or insert error) — logged, not thrown. */
   turnsErrored: number;
+  /** What made the first of these errors. */
+  firstError?: unknown;
   /**
    * Turns skipped because `tool_calls` was non-null but NOT a jsonb array —
    * the double-encoded-string shape (mt#3360). Counted separately from
@@ -147,8 +149,14 @@ export class ToolCallProjectionPipeline {
    * Project tool calls for a single session. Used both by the incremental
    * ingest path (one session at a time) and by the batched full-corpus sweep
    * below (one session per iteration).
+   *
+   * `fromTurn` limits the run to the end of a chat, for an ingest that changed
+   * nothing before it (mt#5974).
    */
-  async runForSession(agentSessionId: string): Promise<ToolCallProjectionRunResult> {
+  async runForSession(
+    agentSessionId: string,
+    fromTurn: number = 0
+  ): Promise<ToolCallProjectionRunResult> {
     const result = emptyRunResult();
 
     // mt#3360: filter on jsonb_typeof(tool_calls) = 'array' at the SQL level
@@ -174,6 +182,7 @@ export class ToolCallProjectionPipeline {
         .where(
           and(
             eq(agentTranscriptTurnsTable.agentSessionId, agentSessionId),
+            gte(agentTranscriptTurnsTable.turnIndex, fromTurn),
             sql`${agentTranscriptTurnsTable.toolCalls} IS NOT NULL`,
             sql`jsonb_typeof(${agentTranscriptTurnsTable.toolCalls}) = 'array'`
           )
@@ -182,6 +191,8 @@ export class ToolCallProjectionPipeline {
       log.error(`ToolCallProjectionPipeline: failed to load turns for session ${agentSessionId}`, {
         error: getLoggableErrorSummary(err),
       });
+      result.turnsErrored++;
+      result.firstError = err;
       return result;
     }
 
@@ -198,9 +209,9 @@ export class ToolCallProjectionPipeline {
     }
 
     result.turnsScanned = rows.length;
-    result.skippedNonArray = await this.countSkippedNonArray(agentSessionId);
+    result.skippedNonArray = await this.countSkippedNonArray(agentSessionId, fromTurn);
 
-    const stored = await this.loadStoredRows(agentSessionId);
+    const stored = await this.loadStoredRows(agentSessionId, fromTurn, result);
     if (stored === null) {
       result.turnsErrored = rows.length;
       return result;
@@ -208,7 +219,10 @@ export class ToolCallProjectionPipeline {
 
     const derived = rows.flatMap(deriveProjectionRows);
     const storedByKey = new Map(stored.map((row) => [rowKey(row), row]));
-    const changed = derived.filter((row) => !sameRow(row, storedByKey.get(rowKey(row))));
+    // In one order, so that two processes never wait for each other's rows (mt#6018).
+    const changed = derived
+      .filter((row) => !sameRow(row, storedByKey.get(rowKey(row))))
+      .sort((a, b) => a.turnIndex - b.turnIndex || a.ordinal - b.ordinal);
     result.toolCallsProjected = derived.length - changed.length;
 
     for (let start = 0; start < changed.length; start += PROJECTION_INSERT_CHUNK_SIZE) {
@@ -220,6 +234,7 @@ export class ToolCallProjectionPipeline {
       } catch (err) {
         // The next ingest finds these rows still missing or different, and writes them then.
         result.turnsErrored += new Set(chunk.map((row) => row.turnIndex)).size;
+        result.firstError ??= err;
         log.warn(
           `ToolCallProjectionPipeline: failed to write ${chunk.length} row(s) for session ${agentSessionId}`,
           { error: getLoggableErrorSummary(err) }
@@ -232,8 +247,18 @@ export class ToolCallProjectionPipeline {
     // and compounding it with a delete makes the session harder to reason
     // about, not easier. A later clean run removes the orphans. Same posture as
     // mt#3514's `erroredChunks > 0` skip.
-    if (result.turnsErrored === 0) {
-      const turnRowCount = await this.countTurnRows(agentSessionId);
+    //
+    // Also skipped when every stored row belongs to a call that still exists
+    // (mt#5974). The delete reads the tool calls of the whole chat, and an ingest
+    // that only appended lines never has anything for it to remove.
+    const callsPerTurn = new Map(
+      rows.map((row) => [row.turnIndex, Array.isArray(row.toolCalls) ? row.toolCalls.length : 0])
+    );
+    const mayHaveOrphans = stored.some(
+      (row) => row.ordinal >= (callsPerTurn.get(row.turnIndex) ?? 0)
+    );
+    if (result.turnsErrored === 0 && mayHaveOrphans) {
+      const turnRowCount = await this.countTurnRows(agentSessionId, result);
       if (turnRowCount === null) {
         // The presence probe could not answer, so the delete must not run —
         // but reporting that as a clean no-op would hide it. See
@@ -243,6 +268,7 @@ export class ToolCallProjectionPipeline {
         const outcome = await this.removeOrphanedRows(agentSessionId);
         result.orphansDeleted = outcome.deleted;
         result.orphanDeleteFailed = outcome.failed;
+        result.firstError ??= outcome.error;
         if (outcome.deleted > 0) {
           log.warn(
             `ToolCallProjectionPipeline: removed ${outcome.deleted} orphaned projection row(s) ` +
@@ -273,7 +299,10 @@ export class ToolCallProjectionPipeline {
    * delete must not run — and the caller reports that as `orphanDeleteFailed`
    * rather than as a clean no-op.
    */
-  private async countTurnRows(agentSessionId: string): Promise<number | null> {
+  private async countTurnRows(
+    agentSessionId: string,
+    result: ToolCallProjectionRunResult
+  ): Promise<number | null> {
     try {
       // The selected field is named for what it counts (rather than a generic
       // `n`) so this query is distinguishable from `countSkippedNonArray`'s —
@@ -290,6 +319,7 @@ export class ToolCallProjectionPipeline {
           `skipping orphan removal rather than risking a delete on an unknown state`,
         { error: getLoggableErrorSummary(err) }
       );
+      result.firstError ??= err;
       return null;
     }
   }
@@ -334,7 +364,7 @@ export class ToolCallProjectionPipeline {
    */
   private async removeOrphanedRows(
     agentSessionId: string
-  ): Promise<{ deleted: number; failed: boolean }> {
+  ): Promise<{ deleted: number; failed: boolean; error?: unknown }> {
     try {
       const deleted = await this.db
         .delete(agentToolCallProjectionTable)
@@ -368,7 +398,7 @@ export class ToolCallProjectionPipeline {
         `ToolCallProjectionPipeline: failed to remove orphaned projection rows for ${agentSessionId}`,
         { error: getLoggableErrorSummary(err) }
       );
-      return { deleted: 0, failed: true };
+      return { deleted: 0, failed: true, error: err };
     }
   }
 
@@ -381,7 +411,7 @@ export class ToolCallProjectionPipeline {
    * still report how many exist. Fails open (returns 0, logs) rather than
    * letting a diagnostic-only count crash the projection sweep.
    */
-  private async countSkippedNonArray(agentSessionId: string): Promise<number> {
+  private async countSkippedNonArray(agentSessionId: string, fromTurn: number): Promise<number> {
     try {
       const rows = await this.db
         .select({ n: sql<number>`count(*)::int` })
@@ -389,6 +419,7 @@ export class ToolCallProjectionPipeline {
         .where(
           and(
             eq(agentTranscriptTurnsTable.agentSessionId, agentSessionId),
+            gte(agentTranscriptTurnsTable.turnIndex, fromTurn),
             sql`${agentTranscriptTurnsTable.toolCalls} IS NOT NULL`,
             sql`jsonb_typeof(${agentTranscriptTurnsTable.toolCalls}) <> 'array'`
           )
@@ -404,7 +435,11 @@ export class ToolCallProjectionPipeline {
   }
 
   /** The session's rows as stored now, or `null` when they could not be read. */
-  private async loadStoredRows(agentSessionId: string): Promise<ProjectionRow[] | null> {
+  private async loadStoredRows(
+    agentSessionId: string,
+    fromTurn: number,
+    result: ToolCallProjectionRunResult
+  ): Promise<ProjectionRow[] | null> {
     try {
       return await this.db
         .select({
@@ -416,12 +451,19 @@ export class ToolCallProjectionPipeline {
           timestamp: agentToolCallProjectionTable.timestamp,
         })
         .from(agentToolCallProjectionTable)
-        .where(eq(agentToolCallProjectionTable.agentSessionId, agentSessionId));
+        .where(
+          and(
+            eq(agentToolCallProjectionTable.agentSessionId, agentSessionId),
+            gte(agentToolCallProjectionTable.turnIndex, fromTurn)
+          )
+        );
     } catch (err) {
       log.error(
         `ToolCallProjectionPipeline: failed to load stored rows for session ${agentSessionId}`,
         { error: getLoggableErrorSummary(err) }
       );
+      // The cause tells the watcher whether trying again soon can help.
+      result.firstError ??= err;
       return null;
     }
   }

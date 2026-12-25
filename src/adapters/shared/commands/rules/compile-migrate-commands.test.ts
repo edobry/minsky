@@ -9,7 +9,11 @@
  * constructed directly.
  */
 import { describe, test, expect } from "bun:test";
-import { reportSingleTargetCompile } from "./compile-migrate-commands";
+import {
+  registerCompileMigrateCommands,
+  reportSingleTargetCompile,
+} from "./compile-migrate-commands";
+import { PACKAGES_NOT_INSTALLED } from "@minsky/domain/compile/run-checkout-compile";
 import type { CompileRulesResult } from "@minsky/domain/rules/rules-command-operations";
 
 function makeResult(overrides: Partial<CompileRulesResult> = {}): CompileRulesResult {
@@ -159,5 +163,30 @@ describe("reportSingleTargetCompile", () => {
       });
       expect(reportSingleTargetCompile("claude.md", result)).toBeUndefined();
     });
+  });
+});
+
+describe("rules compile where the packages are not installed (mt#6358)", () => {
+  test("refuses with the install message and compiles nothing", async () => {
+    let compiles = 0;
+    const commands = new Map<string, (params: object) => Promise<unknown>>();
+    registerCompileMigrateCommands(
+      {
+        registerCommand: (cmd) =>
+          void commands.set(cmd.id, cmd.execute as (params: object) => Promise<unknown>),
+      },
+      {
+        notInstalled: () => true,
+        compileRules: async () => {
+          compiles += 1;
+          return makeResult();
+        },
+      }
+    );
+
+    const execute = commands.get("rules.compile");
+
+    await expect(execute?.({ target: "claude.md" })).rejects.toThrow(PACKAGES_NOT_INSTALLED);
+    expect(compiles).toBe(0);
   });
 });

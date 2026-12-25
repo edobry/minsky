@@ -12,6 +12,8 @@
  * them means the queue (not the item) is unhealthy.
  */
 import type { AskItem } from "../widgets/AskDetail";
+import { readCredentialRequest } from "@minsky/shared/credential-request";
+import { readAppGrantRequest } from "@minsky/shared/app-grant-request";
 
 // ---------------------------------------------------------------------------
 // Staleness (standing asks)
@@ -98,20 +100,12 @@ export function groupAsks(asks: AskItem[], now: number = Date.now()): AskGroup[]
   return [...groups.values()];
 }
 
-/**
- * The default inline action set for an ask, mirroring AskPage's resolve
- * payload contract (mt#1147 / mt#2615): explicit options render as their own
- * buttons (lettered); optionless asks get Approve/Deny. Every set includes
- * Defer. Escalate stays on the detail page — the inline surface carries the
- * COMMON path, not every path.
- */
+/** One answer offered as a lettered choice. */
 export interface InlineAction {
-  /** Button label — the option label or Approve/Deny/Defer. */
+  /** Button label — the option label or Approve/Deny. */
   label: string;
-  /** Action discriminator for the mutation dispatch. */
-  action: "resolve" | "defer";
-  /** For resolve: the option letter (A/B/…) driving payload composition. */
-  optionLetter?: string;
+  /** The option letter (A/B/…) driving payload composition. */
+  optionLetter: string;
 }
 
 /**
@@ -192,22 +186,51 @@ export function defaultOptionLabels(kind: AskItem["kind"]): readonly [string, st
   return ["Approve", kind === "quality.review" ? "Request changes" : "Deny"];
 }
 
-export function inlineActionsFor(ask: Pick<AskItem, "options" | "kind">): InlineAction[] {
-  const actions: InlineAction[] = [];
-  if (ask.options && ask.options.length > 0) {
-    ask.options.forEach((opt, i) => {
-      actions.push({
+/** How an answer of A or B reads afterwards, in the order of {@link defaultOptionLabels}. */
+export function defaultAnswerLabels(kind: AskItem["kind"]): readonly [string, string] {
+  return ["Approved", kind === "quality.review" ? "Changes requested" : "Denied"];
+}
+
+/**
+ * How a question is answered. The list, the question's page and the thread's
+ * confirm card all decide it here.
+ *
+ * - `panel`: a credential or App grant request, whose own panel on the page
+ *   takes the answer. Declining is the one lettered choice.
+ * - `options`: the options the question brought.
+ * - `default`: an approval or a review without options, answered A or B.
+ * - `words`: any other question without options, answered in a sentence.
+ */
+export type AskAnswerMode = "panel" | "options" | "default" | "words";
+
+type AnswerableAsk = Pick<AskItem, "options" | "kind"> & { metadata?: AskItem["metadata"] };
+
+export function answerModeFor(ask: AnswerableAsk): AskAnswerMode {
+  if (readCredentialRequest(ask) || readAppGrantRequest(ask)) return "panel";
+  if (ask.options && ask.options.length > 0) return "options";
+  if (ask.kind === "authorization.approve" || ask.kind === "quality.review") return "default";
+  return "words";
+}
+
+/** The lettered answers a question offers; none when it is answered in words. */
+export function inlineActionsFor(ask: AnswerableAsk): InlineAction[] {
+  switch (answerModeFor(ask)) {
+    case "words":
+      return [];
+    case "panel":
+      return [{ label: "Decline", optionLetter: "B" }];
+    case "options":
+      return (ask.options ?? []).map((opt, i) => ({
         label: opt.label,
-        action: "resolve",
         optionLetter: String.fromCharCode("A".charCodeAt(0) + i),
-      });
-    });
-  } else {
-    // The letter-to-payload mapping is shared; the wording is per kind.
-    const [aLabel, bLabel] = defaultOptionLabels(ask.kind);
-    actions.push({ label: aLabel, action: "resolve", optionLetter: "A" });
-    actions.push({ label: bLabel, action: "resolve", optionLetter: "B" });
+      }));
+    case "default": {
+      // The letter-to-payload mapping is shared; the wording is per kind.
+      const [aLabel, bLabel] = defaultOptionLabels(ask.kind);
+      return [
+        { label: aLabel, optionLetter: "A" },
+        { label: bLabel, optionLetter: "B" },
+      ];
+    }
   }
-  actions.push({ label: "Defer", action: "defer" });
-  return actions;
 }

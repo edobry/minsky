@@ -185,3 +185,53 @@ describe("detectWriterDivergence — hostile input", () => {
     expect(Array.isArray(verdict.divergentTips)).toBe(true);
   });
 });
+
+describe("WriterDivergenceScanner — a verdict after every few lines", () => {
+  /** The definition: a tip is a known leaf that no other known leaf descends from. */
+  const byDefinition = (leaves: string[], parents: Map<string, string | null>) => {
+    const ancestors = (leaf: string) => {
+      const chain = new Set<string>();
+      for (let at = parents.get(leaf); at && !chain.has(at); at = parents.get(at)) chain.add(at);
+      return chain;
+    };
+    const known = leaves.filter((leaf) => parents.has(leaf));
+    const covered = new Set(known.flatMap((leaf) => [...ancestors(leaf)]));
+    const tips = known.filter((leaf) => !covered.has(leaf));
+    return {
+      divergentTips: tips.length >= 2 ? tips : [],
+      unresolvedLeaves: leaves.filter((leaf) => !parents.has(leaf)),
+    };
+  };
+
+  test("is the one that the whole file gives, for random trees", () => {
+    let seed = 6_018;
+    const random = (below: number) => (seed = (seed * 48_271) % 2_147_483_647) % below;
+    let divergent = 0;
+    for (let chat = 0; chat < 300; chat++) {
+      const scanner = new WriterDivergenceScanner();
+      const parents = new Map<string, string | null>();
+      const leaves: string[] = [];
+      // Each line continues the one before or an old one. Some are written later than their place.
+      const lines = Array.from({ length: 45 }, (_, i) => ({
+        uuid: `line-${i}`,
+        parentUuid: i === 0 ? null : `line-${random(8) > 0 ? i - 1 : random(i)}`,
+        written: i + (random(10) === 0 ? random(20) : 0),
+      })).sort((a, b) => a.written - b.written);
+      for (const { uuid, parentUuid } of lines) {
+        parents.set(uuid, parentUuid);
+        scanner.observe({ type: "user", uuid, parentUuid });
+        if (random(3) === 0) {
+          // Mostly the newest line, sometimes an old one, one that comes later, or none.
+          const leafUuid = random(5) > 0 ? uuid : `line-${random(55)}`;
+          if (!leaves.includes(leafUuid)) leaves.push(leafUuid);
+          scanner.observe({ type: "last-prompt", leafUuid });
+        }
+        if (random(3) === 0) expect(scanner.verdict()).toEqual(byDefinition(leaves, parents));
+      }
+      const verdict = scanner.verdict();
+      expect(verdict).toEqual(byDefinition(leaves, parents));
+      if (verdict.divergentTips.length > 0) divergent++;
+    }
+    expect(divergent).toBeGreaterThan(50);
+  });
+});

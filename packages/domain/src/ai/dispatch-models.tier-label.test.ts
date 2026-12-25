@@ -1,27 +1,22 @@
 /**
  * `modelTierLabel` — tier resolution for an arbitrary recorded model id (mt#3845).
  *
- * The defect this exists to prevent: `dispatchModelLabelForCanonicalId` matches
- * `canonicalId` EXACTLY, and the registry pins one dated build per tier, so it
- * answers `undefined` for every id that is not the currently-pinned one. As of
- * 2026-08-17 that is every model in the local transcript corpus — all 15,304
- * sampled assistant blocks record `claude-opus-5` while the registry's opus row
- * pins `claude-opus-4-8`. A display path resolving through exact match renders a
- * raw dated id today and goes stale again at the next model bump.
+ * The defect this exists to prevent: a display path that resolved a recorded id
+ * by EXACT match against the one build the registry names per tier rendered a
+ * raw id for every other build. The tier is read out of the id instead.
  */
 import { describe, test, expect } from "bun:test";
 import { modelTierLabel, DISPATCH_MODELS } from "./dispatch-models";
 
 describe("modelTierLabel", () => {
-  test("resolves a registry-pinned canonicalId to its curated label", () => {
+  test("resolves the model each registry entry names to its label", () => {
     for (const model of DISPATCH_MODELS) {
-      expect(modelTierLabel(model.canonicalId)).toBe(model.label);
+      expect(modelTierLabel(model.modelId)).toBe(model.label);
     }
   });
 
-  test("resolves an id the registry does NOT pin — the corpus case", () => {
-    // `claude-opus-5` is what every sampled block actually records, and it is
-    // not the registry's pinned opus build.
+  test("resolves an id the registry does NOT name — the corpus case", () => {
+    // Older builds, which stored transcripts record.
     expect(modelTierLabel("claude-opus-5")).toBe("Opus");
     expect(modelTierLabel("claude-sonnet-4-5-20250929")).toBe("Sonnet");
     expect(modelTierLabel("claude-haiku-9")).toBe("Haiku");

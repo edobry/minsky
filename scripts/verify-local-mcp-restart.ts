@@ -18,7 +18,7 @@
  * Exit code is 0 only when every check passes.
  */
 
-import { execFileSync, spawn, type ChildProcess } from "child_process";
+import { execFileSync, type ChildProcess } from "child_process";
 import {
   chmodSync,
   mkdirSync,
@@ -32,6 +32,7 @@ import { tmpdir } from "os";
 import { join, resolve } from "path";
 import { DaemonClient } from "../src/mcp/shim/client";
 import type { JsonRpcMessage } from "../src/mcp/shim/protocol";
+import { createIsolatedServices } from "../src/utils/test-utils/isolated-services";
 
 const NEVER_SECONDS = 24 * 60 * 60;
 /** The tray polls every 5 seconds, so that is how soon it notices an exit. */
@@ -62,22 +63,15 @@ const root = mkdtempSync(join(tmpdir(), "minsky-restart-"));
 const git = (repo: string, ...rest: string[]) =>
   execFileSync("git", ["-C", repo, ...rest], { env, timeout: 30_000, encoding: "utf8" }).trim();
 
-function isolatedEnv(): NodeJS.ProcessEnv {
-  const inherited = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([name]) => !/^(MINSKY_|PG|GIT_|SUPABASE_)|DATABASE|POSTGRES/.test(name)
-    )
-  );
-  return {
-    ...inherited,
-    MINSKY_STATE_DIR: join(root, "state"),
-    MINSKY_LOCAL_MCP_TOKEN_PATH: join(root, "token"),
-    XDG_CONFIG_HOME: join(root, "config"),
-    MINSKY_MCP_DISABLE_NEVER_CONNECTED_EXIT: "1",
-    GIT_CONFIG_GLOBAL: join(root, "gitconfig"),
-  };
-}
-const env = isolatedEnv();
+const services = createIsolatedServices();
+const own = {
+  MINSKY_LOCAL_MCP_TOKEN_PATH: join(root, "token"),
+  MINSKY_MCP_DISABLE_NEVER_CONNECTED_EXIT: "1",
+  GIT_CONFIG_GLOBAL: join(root, "gitconfig"),
+};
+const { env } = services.place(own);
+// `git_commit` runs in a Minsky project only.
+services.makeProject();
 
 function createRepo(name: string): string {
   const repo = join(root, name);
@@ -97,10 +91,9 @@ function superviseLikeTheTray(checkout: string) {
   let child: ChildProcess;
   let stopped = false;
   const start = () => {
-    child = spawn(
-      "bun",
-      ["run", cli, "mcp", "start", "--local-daemon", "--port", String(port), "--repo", checkout],
-      { cwd: resolve(cli, "..", ".."), env, stdio: ["ignore", log, log], detached: true }
+    child = services.start(
+      ["mcp", "start", "--local-daemon", "--port", String(port), "--repo", checkout],
+      { entry: cli, env: own, stdio: ["ignore", log, log] }
     );
     child.on("exit", (code) => {
       if (stopped) return;
@@ -115,12 +108,7 @@ function superviseLikeTheTray(checkout: string) {
     logPath,
     stop() {
       stopped = true;
-      if (child.pid === undefined) return;
-      try {
-        process.kill(-child.pid, "SIGTERM");
-      } catch {
-        // intentional-swallow: the group is already gone.
-      }
+      child.kill("SIGTERM");
     },
   };
 }
@@ -306,7 +294,6 @@ async function run(server: ReturnType<typeof superviseLikeTheTray>, checkout: st
 }
 
 if (listeners().length > 0) throw new Error(`port ${port} is in use; pass --port`);
-mkdirSync(join(root, "config"), { recursive: true });
 writeFileSync(join(root, "gitconfig"), "[user]\n\tname = Check\n\temail = check@example.com\n");
 say(`checking ${cli} in ${root}`);
 const checkout = createRepo("checkout");
@@ -319,6 +306,7 @@ try {
   server.stop();
 }
 await sleep(6_000);
+await services.stop();
 check("nothing listens after the stop", listeners().length === 0, `port ${port}`);
 
 process.stdout.write("\n");

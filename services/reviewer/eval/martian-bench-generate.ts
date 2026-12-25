@@ -63,6 +63,7 @@ import "reflect-metadata";
 import { callReviewer, type ReviewOutput } from "../src/providers";
 import { buildCriticConstitution, buildReviewPrompt } from "../src/prompt";
 import type { ReviewerConfig } from "../src/config";
+import { resolveProviderKey } from "@minsky/domain/ai/provider-connection";
 import { computeCostUsd } from "../src/token-cost";
 import { resolveGitHubTokenWithConfig, getGitHubTokenSource } from "../scripts/harness-config-auth";
 import { setupConfiguration } from "@minsky/domain/config-setup";
@@ -96,14 +97,12 @@ function parseModelSpec(spec: string): ModelConfigArg {
   return { provider: provider as Provider, model };
 }
 
-/** Config path each provider's key lives at, per `config_credentials_list` /
- * `harness-config-auth.ts`'s `resolveOpenAIKey` — same shape, generalized across the three
- * providers `--model` accepts, since `resolveOpenAIKey` only covers openai. */
-function configApiKeyOf(
+/** The configured key of one of the providers `--model` accepts, key file included. */
+export function configApiKeyOf(
   config: ReturnType<typeof getConfiguration>,
   provider: Provider
 ): string | undefined {
-  return config.ai?.providers?.[provider]?.apiKey || undefined;
+  return resolveProviderKey(config.ai?.providers?.[provider]);
 }
 
 /** Env var name each provider's key is read from — matches
@@ -123,7 +122,7 @@ function envVarNameOf(provider: Provider): string {
 }
 
 /** Env first (matches the deployed reviewer's own resolution and keeps a run overridable),
- * then Minsky's configured `ai.providers.<provider>.apiKey` — the same two-step resolution
+ * then the key Minsky's configuration supplies for the provider — the same two-step resolution
  * `resolveOpenAIKey` implements for openai, generalized here to all three `--model` providers
  * so a config-only anthropic/google key is not silently treated as absent either. */
 async function resolveModelApiKeyWithConfig(provider: Provider): Promise<string | undefined> {
@@ -490,7 +489,7 @@ async function main() {
   const apiKey = await resolveModelApiKeyWithConfig(args.model.provider);
   if (!apiKey) {
     console.error(
-      `Error: no credential for provider "${args.model.provider}". Set ${envVarNameOf(args.model.provider)}, or configure ai.providers.${args.model.provider}.apiKey in Minsky.`
+      `Error: no credential for provider "${args.model.provider}". Set ${envVarNameOf(args.model.provider)}, or configure ai.providers.${args.model.provider}.apiKey or apiKeyFile in Minsky.`
     );
     process.exit(1);
   }

@@ -29,7 +29,9 @@ import {
 import {
   createClaudeConfigReader,
   createClaudeNoticeReader,
+  createClaudePlanReader,
   createCodexSessionReader,
+  type ClaudePlanSource,
   type DirEntry,
   type LocalFs,
 } from "./local-sources";
@@ -192,7 +194,7 @@ const claudeStateSource = ({ env, home, fs }: ClaudeStateOptions) => ({
 });
 
 /** Runs one read and gives up at the deadline, even when the read itself never returns. */
-function withinDeadline<T>(
+export function withinDeadline<T>(
   deadlineMs: number | undefined,
   read: (signal: AbortSignal) => Promise<T>
 ): Promise<T> {
@@ -215,6 +217,12 @@ export function readClaudeNoticeLive(
   return withinDeadline(options.deadlineMs, (signal) => reader.read(signal));
 }
 
+/** The plan name in Claude Code's state file and when it was written (mt#5961). No request. */
+export function readClaudePlanLive(options: ClaudeStateOptions = {}): Promise<ClaudePlanSource> {
+  const reader = createClaudePlanReader(claudeStateSource(options));
+  return withinDeadline(options.deadlineMs, (signal) => reader.read(signal));
+}
+
 /**
  * The derived binding of the account signed in to Claude Code, the same token `capacity assess`
  * reports; null when no account is named. Never returns the account identifier.
@@ -222,9 +230,22 @@ export function readClaudeNoticeLive(
 export async function signedInClaudeBinding(
   options: ClaudeStateOptions = {}
 ): Promise<string | null> {
+  return (await signedInClaudeAccount(options))?.binding ?? null;
+}
+
+/**
+ * The account signed in to Claude Code, for a read on this machine (mt#6285): its native id, by
+ * which its stored readings are looked up, and its derived binding. Null when no account is named.
+ * The native id is for that lookup only and must never be returned, logged or stored.
+ */
+export async function signedInClaudeAccount(
+  options: ClaudeStateOptions = {}
+): Promise<{ readonly nativeId: string; readonly binding: string } | null> {
   const reader = createClaudeConfigReader(claudeStateSource(options));
   const { accountUuid } = await withinDeadline(options.deadlineMs, (signal) => reader.read(signal));
-  return isIdentity(accountUuid) ? accountBindingFor("anthropic", accountUuid.toLowerCase()) : null;
+  if (!isIdentity(accountUuid)) return null;
+  const nativeId = accountUuid.toLowerCase();
+  return { nativeId, binding: accountBindingFor("anthropic", nativeId) };
 }
 
 export function collectCapacityLive(

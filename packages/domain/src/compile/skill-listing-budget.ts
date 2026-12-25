@@ -28,7 +28,7 @@
  * are irrelevant here (only the description field is charged).
  */
 
-import matter from "gray-matter";
+import { FrontMatterRefusedError, parseFrontMatter } from "../text/front-matter";
 
 /** Target per-description length. A description is a routing key, not documentation. */
 export const DESCRIPTION_TARGET_CHARS = 250;
@@ -93,20 +93,25 @@ export interface SkillListingBudgetEvaluation {
 /**
  * Read a skill's charged description length from its emitted `SKILL.md`.
  *
- * Uses `gray-matter` — the same parser the compile targets use — rather than a
- * hand-rolled reader. A hand-rolled one misparses quoted scalars, embedded colons, and
+ * Uses the same front-matter reader as the compile targets rather than a
+ * hand-rolled one. A hand-rolled one misparses quoted scalars, embedded colons, and
  * leading blank lines, and would silently under- or over-count the very budget this
  * module exists to measure.
  *
  * A file with no frontmatter, unparseable frontmatter, or a non-string `description`
  * charges 0: nothing reaches the listing, which is the truthful reading. Parse failures
- * are surfaced to the caller rather than swallowed.
+ * are surfaced to the caller rather than swallowed, and front matter that is not
+ * YAML throws.
  */
-export function descriptionCharsFromSkillMd(raw: string): { chars: number } | { error: string } {
+export function descriptionCharsFromSkillMd(
+  raw: string,
+  path: string
+): { chars: number } | { error: string } {
   let data: Record<string, unknown>;
   try {
-    data = matter(raw).data as Record<string, unknown>;
+    data = parseFrontMatter(raw, path).data as Record<string, unknown>;
   } catch (error) {
+    if (error instanceof FrontMatterRefusedError) throw error;
     const reason = error instanceof Error ? error.message : String(error);
     return { error: `Failed to parse frontmatter: ${reason}` };
   }

@@ -70,6 +70,7 @@ import type { EventEmitterWithTryEmit } from "@minsky/domain/events/emitter";
 import { isEnrichmentEnabled } from "../../mcp/middleware/memory-enrichment";
 import { getBootWiringIssues, runWhenPersistenceLive } from "../../mcp/boot-persistence-wiring";
 import { watchEventLoop } from "../../mcp/event-loop-stalls";
+import { startPriorityWatch } from "../../mcp/priority-watch";
 import {
   type InstructionsBundleHolder,
   type OAuthProviderRef,
@@ -289,7 +290,7 @@ export function injectAgentIdMeta(
  * belongs at env-var read in `createStartCommand`. See ADR-011 §Retraction
  * and the inline comment in discovery-config.ts.
  */
-async function registerAllTools(
+export async function registerAllTools(
   commandMapper: CommandMapper,
   container?: import("@minsky/domain/composition/types").AppContainerInterface
 ): Promise<void> {
@@ -986,6 +987,8 @@ async function startHttpServer(
     host: options.host,
   });
 
+  const priorityWatch = startPriorityWatch();
+
   app.get("/health", async (_req, res) => {
     // `container.get()` is synchronous by design: `AppServices["persistence"]`
     // is typed as a plain `BasePersistenceProvider`, not a Promise. All async
@@ -1037,7 +1040,9 @@ async function startHttpServer(
       getPgRetryCounters(),
       runtimeIdentity,
       getBootWiringIssues(),
-      schema
+      schema,
+      undefined,
+      priorityWatch.current()
     );
     res.status(health.statusCode).json(health.body);
   });
@@ -1413,14 +1418,16 @@ let subagentTrackerWireAttemptInFlight: Promise<boolean> | null = null;
  * `timeoutMs` is exposed (default `SUBAGENT_TRACKER_WIRE_TIMEOUT_MS`) so
  * tests can exercise the bounded-timeout branch without a real 5s wait —
  * mirrors `getTrackerForDispatch`'s `timeoutMs` parameter in
- * dispatch-command.ts.
+ * dispatch-command.ts. `build` is exposed for tests too: one that let an attempt
+ * time out can then wait until that attempt has ended.
  *
  * @see mt#3017 — the reference implementation this mirrors (registry-setup.ts's getTracker)
  * @see mt#3044 — this task
  */
 export function wireSubagentDispatchTrackerWithRetry(
   container: AppContainerInterface,
-  timeoutMs: number = SUBAGENT_TRACKER_WIRE_TIMEOUT_MS
+  timeoutMs: number = SUBAGENT_TRACKER_WIRE_TIMEOUT_MS,
+  build = buildSubagentDispatchTracker
 ): Promise<boolean> {
   if (subagentTrackerWireAttemptInFlight) {
     return subagentTrackerWireAttemptInFlight;
@@ -1442,7 +1449,7 @@ export function wireSubagentDispatchTrackerWithRetry(
   // clears so the NEXT call retries.
   subagentTrackerWireAttemptInFlight = (async () => {
     try {
-      const result = await Promise.race([buildSubagentDispatchTracker(container), timeout]);
+      const result = await Promise.race([build(container), timeout]);
       return result === TIMEOUT_SENTINEL ? false : result;
     } catch (err) {
       log.debug("[mt#3044] SubagentDispatchTracker wire-retry attempt threw", {

@@ -11,9 +11,9 @@ logs to stderr and exits 0. It must never block a subagent stop.
 ## What it writes
 
 `tasks.dispatch` writes a PENDING row at dispatch time (`dispatch-command.ts`, Step 5) carrying
-`task_id`, `agent_type`, `suggested_model`, `started_at`, and the pessimistic placeholder
-`outcome: "crashed-no-output"`. This hook is what turns that placeholder into a real record. It
-owns, exclusively:
+`task_id`, `agent_type`, `suggested_model`, `started_at`, and the placeholder
+`outcome: "pending"`, as every dispatch-time writer does. This hook is what turns that placeholder
+into a real record. It owns, exclusively:
 
 | Column                                                     | Source                                                    |
 | ---------------------------------------------------------- | --------------------------------------------------------- |
@@ -71,20 +71,30 @@ the tracker and therefore never load the module that throws, while no row ever c
 hook-written column. Not handled yet: no CI check loads each hook as its own entry point;
 `scripts/verify-hook-domain-bootstrap.ts` (see Verification) is run by hand.
 
-## Correlation keys
+## The key: the launch
 
-The upsert key is the SUBAGENT's Minsky session id, extracted from the last `/sessions/<id>/`
-path segment of `cwd` — NOT the harness `agent_id`, and NOT the task id. Dispatch writes the
-pending row keyed on it.
+A finished worker is written under one key: `(session_id, tool_use_id)` of the `Agent` call that
+launched it. See "How a launch and its worker are joined" below for where the hook learns it.
 
-- **Strong binding** — when the current-invocation marker names an exact row, it is passed as
-  `id` and the tracker updates THAT row, immune to late-Stop misattribution across an
-  auto-resumed dispatch.
+- **Launch known** — the row with that pair is updated. If no row carries it, because the
+  dispatch-time write did not land, a row is inserted for this launch.
+- **Launch not known** — nothing is written to the database. The stop is noted in
+  `<state dir>/agent-unjoined-stops/<agent id>.json` (time, the chat it came from, the workspace
+  of its folder; no prompt or message text), and a warning goes to stderr. `record-agent-launch`
+  removes the note when it closes the row. A note that stays for its week is a worker whose row
+  nobody closed.
+- **The marker's row** — the current-invocation marker of the folder, when it names a row, is
+  passed along as `id`. The tracker asks the launch key first: `tasks.dispatch` and
+  `tasks.dispatch-recover` write the marker, nothing clears it, and in a workspace it names the
+  dispatch INTO that workspace, not a worker launched from a chat in it. The marker's row is
+  taken in one case, a launch row that has ended while the marker's row is open and has no
+  launch key of its own (a worker continued after a recovery). A stop whose launch key names no
+  row never takes the marker's row: it gets a row of its own, under a new id.
 - **Unresolved task id** — the hook records anyway, sending `UNKNOWN_TASK_ID`; the tracker's
   UPDATE path drops the sentinel so the real dispatch-time `task_id` survives. Same treatment
   `UNKNOWN_AGENT_TYPE` gets for `agent_type`.
 
-  The sentinel only ever _persists_ on an orphan INSERT (a Stop with no matching dispatch row).
+  The sentinel only ever _persists_ on an INSERT (a launch with no dispatch row).
   It is safe to persist: `task_id` has no FK and no CHECK constraint, consumers query it by
   equality against a real task id so a sentinel row simply never
   matches, and it cannot collide with a real id (`<backend>#<number>`). Emitted events are
@@ -92,8 +102,21 @@ pending row keyed on it.
   rather than publishing the sentinel as a related-entity key, since the dispatch watchdog reads
   `related_task_id` as a real task id.
 
-- **Neither key** — the only case where the write is genuinely skipped: an INSERT would create
-  an orphan row keyed on nothing.
+### What is no longer a key
+
+A worker runs in the folder of the chat that launched it. So everything the stop event can read
+from `cwd` describes that chat, not the worker's launch:
+
+- **The workspace**, from the `/sessions/<id>/` segment of `cwd`. It still decides whether the
+  workspace is classified (see "Subagents with no workspace"), and it is named in the warning.
+- **The task id**, from the workspace's session record or a `task/mt-N` branch.
+
+Until December 2026 a stop without a known launch was written by these: onto the newest open row
+of the workspace, which belongs to another dispatch and then lost its `ended_at IS NULL` state for
+the watchdog, or as an extra row. A foreground worker launched from a workspace chat took that
+path on every launch, because its launch is reported only after its stop event. With a known
+launch the workspace was still sent behind the pair, and selected another launch's row when no
+row carried the pair.
 
 ## Timeouts
 
@@ -127,19 +150,70 @@ None. There is no bypass env var — the hook is fail-safe by construction rathe
 - `guard-dispatcher-framework.md` — why this hook is standalone rather than a registry member.
 - `dispatch-watchdog-injection-hook.md` — the primary consumer of `ended_at`.
 
-## The PreToolUse half: the agent-dispatch record and its stamp
+## How a launch and its worker are joined
 
-Everything above is the `SubagentStop` side. Its counterpart is a `PreToolUse` guard on the
-`Agent` tool that writes the `pending` `subagent_invocations` row on the **RAW spawn path** — the
-one `tasks_dispatch` / `session_generate_prompt` never see, because those tools write the row
-themselves.
+Three hooks write one row between them, because no single event before the end names both sides:
 
-It also stamps the harness `(session_id, tool_use_id)` pair into the dispatch prompt via
-`updatedInput`, and **that stamp is the JOIN**: `PreToolUse` has no `agent_id`, `SubagentStop` has
-no `tool_use_id`, and nothing else connects the two events. The Stop side recovers the stamp from
-`agent_transcript_path` to close on the parent key.
+| Event                    | Has `tool_use_id` | Has the worker's `agent_id` | Hook                         |
+| ------------------------ | ----------------- | --------------------------- | ---------------------------- |
+| `PreToolUse` on `Agent`  | yes               | no                          | `record-agent-dispatch`      |
+| `PostToolUse` on `Agent` | yes               | yes, in the result          | `record-agent-launch`        |
+| `SubagentStop`           | no                | yes                         | `record-subagent-invocation` |
 
-Posture: it never denies, and it **emits the stamp even when the DB write fails** — the prompt is
-sent either way, so a lost row must not also cost the correlation key.
+`record-agent-dispatch` writes the `pending` row on the **RAW spawn path**, the one
+`tasks_dispatch` and `session_generate_prompt` never see. It never denies and never changes the
+call. Override: `MINSKY_SKIP_AGENT_DISPATCH_RECORD=1`.
 
-Override: `MINSKY_SKIP_AGENT_DISPATCH_RECORD=1`.
+`record-agent-launch` stores the join in `<state dir>/agent-launch-joins/<agent id>.json`: one
+file per worker, so launches made in parallel cannot overwrite each other, and local, so the stop
+hook can read it before it opens a database connection. Entries are kept for a week.
+
+The order of the events depends on the launch:
+
+- **Background** — launch reported, worker runs, worker stops. The stop hook finds the stored join
+  and closes the row.
+- **Foreground** — worker runs, worker stops, launch reported. The stop hook finds no launch,
+  writes nothing to the database and notes the stop as unjoined. `record-agent-launch` then
+  closes the row through the same function, under the pair from its own event, and removes the
+  note.
+
+A launch made by a worker is reported in either order; 101 of 109 such launches in one Mac's
+transcripts were reported at once, like a background launch, the rest when finished. The pair is
+the top-level chat's `session_id` and the call's `tool_use_id` in both.
+
+`record-agent-launch` also closes the row of a background worker whose unjoined note already
+exists when the launch is reported: that worker stopped before its launch was stored. The stop
+hook, for its part, asks the launch store once more after writing its note. `record-agent-launch`
+stores first and looks for a note second, so one of the two always sees the other; when both do,
+both write the same row.
+
+### The stamp in older prompts
+
+Until December 2026 `record-agent-dispatch` wrote the key into the prompt instead. Claude Code's
+auto mode reviews a call before hooks run and voids that review when a hook changes the call
+afterwards, so launches were refused, and other calls in the same response could be. A prompt sent
+again after such a refusal often carried the refused call's stamp, and the wrong row was closed.
+
+Nothing writes a stamp now. Readers ask the stored join first and use a stamp only when there is
+none: the stop hook, and `classifyUserLineOrigin` for deciding who wrote a worker's opening line.
+The stop hook accepts a stamp only in the opening prompt, because a worker may read a file that
+quotes one, and only when that prompt was sent before 2026-12-22T20:44:56Z, when the writer was
+removed: a stamp in a younger prompt was copied from an older call.
+
+Not covered:
+
+- A launch that produced no worker keeps its `pending` row.
+- A worker whose launch is never reported to `record-agent-launch` keeps its `pending` row, and
+  its stop stays noted as unjoined. Three workers between 2026-12-22T20:44Z and 2026-12-23T02:15Z
+  had no stored launch and no transcript on the Mac that recorded them; why their launch was not
+  reported is not known.
+- A second stop of a worker whose row has ended (a worker that was sent a further message) is
+  written to the marker's row when that row is open and has no launch key, which is the same
+  shape as a worker continued after a recovery.
+- The task id read from the worker's folder is the launching chat's, and it replaces the task
+  id the dispatch gave the row.
+- `record-agent-dispatch` still joins the open row of a workspace that the prompt names. Two
+  workers running at the same time, launched with prompts naming the same workspace, can share
+  one dispatch row.
+- The workspace is still classified from the launching chat's folder, so a worker launched from a
+  workspace chat is recorded with that workspace's commit and pull request.

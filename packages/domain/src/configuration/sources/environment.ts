@@ -112,7 +112,7 @@ export const environmentMappings = {
   MINSKY_REVIEWER_WEBHOOK_SECRET: "reviewer.webhookSecret",
   MINSKY_REVIEWER_URL: "reviewer.url",
 
-  // Bot-identity de-hardcoding (mt#2392). The merge-gate waiver logic, the
+  // Bot-identity de-hardcoding (mt#2392). The merge gate, the
   // reviewer-watch detector, and the check-run submitter resolve bot identities
   // from these config paths (falling back to Minsky's own App logins when
   // unset) so external projects can run Minsky against their own bots.
@@ -307,6 +307,7 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   MINSKY_TEST_READY_TIMEOUT_MS: "test-fixture", // src/commands/mcp/start-command.test.ts (mt#3140) — readiness-marker deadline override for the shutdown-path tests
   MINSKY_TEST_CLOCK_SHIFT_DAYS: "test-fixture", // tests/clock-shift.ts (mt#4726) — moves the wall clock forward by N days for the whole suite, so a fixture pinned to an absolute instant expires in a scheduled nightly instead of on a real PR. Set only by scripts/run-tests-clock-shifted.ts; UNSET is inert and every ordinary run is unaffected
   MINSKY_TEST_IGNORE_LOCAL_FILES_IN: "test-fixture", // packages/domain/src/configuration/sources/local-files.ts (mt#5865) — the folders whose `.minsky/config.local.yaml` and `.env` are not read. Set only by tests/setup.ts, for a test run and what it starts; elsewhere every file it leaves out is reported as an error
+  MINSKY_TEST_TEMP_LEDGER: "test-fixture", // scripts/lib/temp-leftovers.ts (mt#6341) — the file in which the test processes of one run note the temp folders they make. Set only by the test runners
   // mt#4017 — NOT hook-read: this one is read by scripts/drizzle-config-loader.ts,
   // which calls loadConfiguration() itself, so the var is present in process.env
   // when the loader's own environment source parses it. It is the sanctioned-
@@ -412,6 +413,7 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   // local/dev opt-in) don't crash the loader via the env-var-to-config dot-path
   // parser.
   MINSKY_AUTO_MIGRATE: "tunable", // src/domain/persistence/providers/postgres-provider.ts (auto-migrate opt-in, default OFF per mt#2560)
+  MINSKY_BUILD_COMMIT: "tunable", // packages/shared/src/build-commit.ts (set by the Dockerfiles; the commit an image was built from)
   MINSKY_MIGRATIONS_FOLDER: "tunable", // src/domain/persistence/providers/postgres-provider.ts (migrations path override)
   // mt#5605: read straight from the environment by persistence/postgres-tls.ts (and the Reviewer),
   // never through the config tree, so the dot-path parser must skip it.
@@ -442,7 +444,7 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   MINSKY_SKIP_STALE_SIGNAL_SWEEP: "operator-override", // .claude/hooks/stale-signal-sweep.ts (mt#3959) — skip the log-only sweep for artifacts quoting an output label this PR stopped emitting
   MINSKY_SKIP_UNRENDERED_RESULT_FIELD_SCAN: "operator-override", // .claude/hooks/unrendered-result-field-scan.ts (mt#3913) — skip the log-only scan for *Result counter fields no output site renders
   MINSKY_SKIP_NEW_SURFACE_DESIGN_PASS: "operator-override", // .claude/hooks/new-surface-design-pass.ts (mt#4124) — skip the log-only scan for a branch that ADDS a render-path surface with no design skill invoked
-  MINSKY_SKIP_AGENT_DISPATCH_RECORD: "operator-override", // .claude/hooks/record-agent-dispatch.ts (mt#2292) — skip the dispatch-row DB write on the raw Agent spawn path; the prompt stamp is still emitted, so the Stop side can still correlate
+  MINSKY_SKIP_AGENT_DISPATCH_RECORD: "operator-override", // .claude/hooks/record-agent-dispatch.ts (mt#2292) — skip the dispatch-row DB write on the raw Agent spawn path; the Stop side then inserts the row
   MINSKY_SKIP_BRIDGE_RETIREMENT: "operator-override", // .claude/hooks/bridge-memory-retirement.ts (mt#2062) — suppress bridge-memory retirement reminder
   MINSKY_SKIP_READY_CHAIN_WALK: "operator-override", // .claude/hooks/drive-ready-to-implementation.ts (mt#3373) — suppress the READY -> /implement-task chain-walk reminder
   MINSKY_COCKPIT_PREVIEW: "tunable", // src/cockpit/server.ts (mt#2096) — preview-mode guard disabling mutation endpoints

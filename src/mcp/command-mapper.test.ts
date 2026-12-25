@@ -4,7 +4,7 @@
  * @refactored Uses project utilities and proper TypeScript imports
  */
 import { describe, test, expect, beforeEach } from "bun:test";
-import { CommandMapper } from "./command-mapper";
+import { CommandMapper, withParamDescriptions } from "./command-mapper";
 import { z } from "zod";
 import type { ProjectContext } from "../types/project";
 import type { MinskyMCPServer, ToolDefinition } from "./server";
@@ -477,5 +477,137 @@ describe("CommandMapper", () => {
       );
       await expect(handler({ task: "mt#1" })).resolves.toBe("ok");
     });
+  });
+});
+
+// mt#6139: a client with an old tool definition sends a boolean as text.
+describe("CommandMapper boolean sent as text (mt#6139)", () => {
+  const TOOL = "bool.text";
+
+  async function register(
+    parameters: z.ZodType | undefined,
+    mode: "eager" | "lazy" = "eager",
+    extra: Partial<Parameters<CommandMapper["addCommand"]>[0]> = {}
+  ) {
+    let tool: ToolDefinition | undefined;
+    const seen: Array<Record<string, unknown>> = [];
+    const handler = async (args: Record<string, unknown>) => {
+      seen.push(args);
+      return "ok";
+    };
+    new CommandMapper({
+      addTool: (added: ToolDefinition) => {
+        tool = added;
+      },
+    } as unknown as MinskyMCPServer).addCommand({
+      name: TOOL,
+      description: "mt#6139",
+      parameters,
+      ...(mode === "eager" ? { handler } : { getHandler: async () => handler }),
+      ...extra,
+    });
+    const run = tool?.handler ?? (await tool?.getHandler?.());
+    if (!run) throw new Error("tool was not registered");
+    return { run, seen };
+  }
+
+  test.each(["eager", "lazy"] as const)(
+    "a %s tool receives optional, default and nullable booleans",
+    async (mode) => {
+      const { run, seen } = await register(
+        z.object({
+          a: z.boolean().optional(),
+          b: z.boolean().optional().default(true),
+          c: z.boolean().nullable(),
+        }),
+        mode
+      );
+
+      await run({ a: "true", b: "false", c: "false" });
+
+      expect(seen).toEqual([{ a: true, b: false, c: false }]);
+    }
+  );
+
+  test("a string and a union that accepts strings keep the string", async () => {
+    const { run, seen } = await register(
+      z.object({ s: z.string(), u: z.union([z.boolean(), z.string()]) })
+    );
+
+    await run({ s: "false", u: "false" });
+
+    expect(seen).toEqual([{ s: "false", u: "false" }]);
+  });
+
+  test("numbers, arrays, null and missing values pass as before", async () => {
+    const { run, seen } = await register(
+      z.object({ a: z.boolean(), b: z.boolean(), c: z.boolean(), d: z.boolean().optional() })
+    );
+
+    await run({ a: 1, b: ["false"], c: null });
+
+    expect(seen).toEqual([{ a: 1, b: ["false"], c: null }]);
+  });
+
+  test.each(["yes", "1", "", "True"])("refuses %p for a boolean", async (raw) => {
+    const { run, seen } = await register(z.object({ flag: z.boolean().optional() }));
+
+    await expect(run({ flag: raw })).rejects.toThrow(
+      `Invalid value for parameter "flag" of "${TOOL}": expected a boolean`
+    );
+    expect(seen).toHaveLength(0);
+  });
+
+  test("a tool that checks values itself is given the other text", async () => {
+    const { run, seen } = await register(z.object({ flag: z.boolean() }), "eager", {
+      validatesParamValues: true,
+    });
+
+    await run({ flag: "yes" });
+
+    expect(seen).toEqual([{ flag: "yes" }]);
+  });
+
+  test.each([
+    ["no schema", undefined],
+    ["a plain-object legacy schema", { flag: { type: "boolean" } } as unknown as z.ZodType],
+  ])("a tool with %s is left alone", async (_label, parameters) => {
+    const { run, seen } = await register(parameters);
+
+    await run({ flag: "false" });
+
+    expect(seen).toEqual([{ flag: "false" }]);
+  });
+
+  test("records the parameter name and never the value", async () => {
+    const records: unknown[] = [];
+    const { run } = await register(z.object({ flag: z.boolean() }), "eager", {
+      booleanTextLog: (message, meta) => records.push({ message, meta }),
+    });
+
+    await run({ flag: "true" });
+
+    expect(records).toEqual([
+      {
+        message: "mcp.boolean_text_converted",
+        meta: { event: "mcp.boolean_text_converted", parameter: "flag" },
+      },
+    ]);
+  });
+});
+
+describe("withParamDescriptions (mt#6191)", () => {
+  const described = (schema: z.ZodType) =>
+    withParamDescriptions(z.toJSONSchema(z.object({ value: schema })), {
+      value: "Said on the parameter.",
+    }).properties as Record<string, { description?: string; anyOf?: unknown[] }>;
+
+  test("a union with one described branch keeps the parameter's text", () => {
+    const { value } = described(
+      z.union([z.string().describe("Comma-separated."), z.array(z.string())])
+    );
+
+    expect(value?.description).toBe("Said on the parameter.");
+    expect(value?.anyOf?.[0]).toMatchObject({ description: "Comma-separated." });
   });
 });

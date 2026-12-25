@@ -15,12 +15,18 @@
  * Run via: bun run test:components
  */
 import { jsonResponse } from "../test-utils/query-client";
-import { describe, test, expect, afterEach, mock } from "bun:test";
+import { describe, test, expect, afterEach, beforeEach, mock } from "bun:test";
 import { render, cleanup, waitFor, screen, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ENTITY_REF_ATTR } from "../lib/peek-dismiss";
-import { AskDetail, type AskItem, type AskActionInFlight } from "./AskDetail";
+import {
+  AskDetail,
+  type AskItem,
+  type AskActionInFlight,
+  AskActionError,
+  resolveAsk,
+} from "./AskDetail";
 import { inlineActionsFor } from "../lib/ask-groups";
 
 const originalFetch = global.fetch;
@@ -60,8 +66,7 @@ function renderAsk(
         <AskDetail
           ask={ask}
           onResolve={() => {}}
-          onDefer={() => {}}
-          onEscalate={() => {}}
+          onAnswerInWords={() => {}}
           acting={actionState.acting ?? null}
           actionError={actionState.actionError}
           onClose={() => {}}
@@ -70,6 +75,28 @@ function renderAsk(
     </QueryClientProvider>
   );
 }
+
+describe("AskDetail — the downside a permission question names (mt#6154)", () => {
+  test("shows the stored downside beside the question", () => {
+    renderAsk(
+      baseAsk({
+        kind: "authorization.approve",
+        state: "routed",
+        metadata: { downsideIfWrong: "The old key stops working and every client is locked out." },
+      })
+    );
+    const block = screen.getByTestId("ask-downside");
+    expect(block.textContent).toContain("If yes turns out to be a mistake");
+    expect(block.textContent).toContain(
+      "The old key stops working and every client is locked out."
+    );
+  });
+
+  test("renders no downside block when the ask stores none", () => {
+    renderAsk(baseAsk({ kind: "authorization.approve", state: "routed", metadata: {} }));
+    expect(screen.queryByTestId("ask-downside")).toBeNull();
+  });
+});
 
 describe("AskDetail — Shape 3: ask.parentTaskId (mt#3175)", () => {
   test("renders through <EntityRef> as a real link, not dead monospace text", async () => {
@@ -92,6 +119,42 @@ describe("AskDetail — Shape 3: ask.parentTaskId (mt#3175)", () => {
     global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
     const { container } = renderAsk(baseAsk());
     expect(container.querySelector('a[href^="/tasks/"]')).toBeNull();
+  });
+});
+
+describe("AskDetail — an answer he typed in a chat", () => {
+  const closed = (response: AskItem["response"]): AskItem =>
+    baseAsk({
+      state: "closed",
+      title: "Which colour for the door",
+      question: "Paint the door red or keep it green?",
+      response,
+    });
+  const inChat = {
+    chat: "0a1b2c3d-chat",
+    at: "2026-01-05T10:10:00.000Z",
+    lineId: "line-10",
+    quote: "red",
+    message: "Make it red, please.",
+    recordedBy: "com.anthropic.claude-code:conv:recorder",
+    title: "Which colour for the door",
+    question: "Paint the door red or keep it green?",
+    option: "red",
+    questionShownBefore: true,
+    saidBefore: "",
+  };
+
+  test("the ask page shows the question as it stood beside his words", () => {
+    renderAsk(closed({ responder: "operator", payload: { option: "red", chosen: "red" }, inChat }));
+    expect(screen.getByTestId("ask-in-chat-question").textContent).toContain(
+      "Paint the door red or keep it green?"
+    );
+    expect(screen.getByTestId("ask-in-chat-words").textContent).toContain("Make it red, please.");
+  });
+
+  test("an answer given another way shows no such panel", () => {
+    renderAsk(closed({ responder: "operator", payload: { option: "red", chosen: "red" } }));
+    expect(screen.queryByTestId("ask-in-chat-answer")).toBeNull();
   });
 });
 
@@ -281,13 +344,17 @@ describe("AskDetail — credential-request render mode (mt#4030)", () => {
     expect(screen.getByRole("radio", { name: /^B\) Deny/ })).toBeTruthy();
   });
 
-  test("defer and escalate survive the render-mode switch", async () => {
+  // Updating test expectation (mt#6158): Defer and Escalate changed nothing on
+  // the server and are gone, so the form is the only control and no empty row
+  // of buttons is left under it. Before: both buttons were expected here.
+  test("the form stands alone: no Defer, no Escalate, no empty row of answers", async () => {
     mockProviders();
     renderAsk(baseAsk(CREDENTIAL_REQUEST_ASK));
 
     await waitFor(() => expect(screen.getByTestId("credential-request-form")).toBeTruthy());
-    expect(screen.getByRole("button", { name: /Defer/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Escalate/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Defer/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Escalate/ })).toBeNull();
+    expect(screen.queryByTestId("ask-answer-row")).toBeNull();
   });
 });
 
@@ -404,8 +471,7 @@ describe("AskDetail — the in-flight action is visible and named (mt#4503)", ()
           <AskDetail
             ask={ask}
             onResolve={(_, letter) => sent.push(letter)}
-            onDefer={() => {}}
-            onEscalate={() => {}}
+            onAnswerInWords={() => {}}
             acting={acting}
           />
         </MemoryRouter>
@@ -416,7 +482,7 @@ describe("AskDetail — the in-flight action is visible and named (mt#4503)", ()
     expect(sent).toEqual([]);
     fireEvent.click(optionButton(/^Send: B\) Hold off$/));
     expect(sent).toEqual(["B"]);
-    rerender(panel({ kind: "resolve", optionLetter: "B" }));
+    rerender(panel({ optionLetter: "B" }));
 
     const send = optionButton(/^Send: B\) Hold off$/);
     expect(send.querySelector('[data-testid="pending-spinner"]')).not.toBeNull();
@@ -433,26 +499,13 @@ describe("AskDetail — the in-flight action is visible and named (mt#4503)", ()
 
   test("the status line says what is happening, and is announced", () => {
     global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
-    renderAsk(baseAsk(TWO_OPTIONS), { acting: { kind: "resolve", optionLetter: "A" } });
+    renderAsk(baseAsk(TWO_OPTIONS), { acting: { optionLetter: "A" } });
 
     const status = screen.getByTestId("ask-action-status");
     expect(status.textContent).toBe("Saving your response…");
     // Not merely visual: a screen reader has to be told too, which is why the
     // button's own spinner is aria-hidden and this carries the announcement.
     expect(status.getAttribute("role")).toBe("status");
-  });
-
-  test("defer and escalate name themselves rather than borrowing the resolve wording", () => {
-    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
-
-    const { unmount } = renderAsk(baseAsk(TWO_OPTIONS), { acting: { kind: "defer" } });
-    expect(screen.getByTestId("ask-action-status").textContent).toBe("Deferring…");
-    expect(optionButton(/Defer/).getAttribute("aria-busy")).toBe("true");
-    unmount();
-
-    renderAsk(baseAsk(TWO_OPTIONS), { acting: { kind: "escalate" } });
-    expect(screen.getByTestId("ask-action-status").textContent).toBe("Escalating…");
-    expect(optionButton(/Escalate/).getAttribute("aria-busy")).toBe("true");
   });
 
   test("a failure is rendered where the operator clicked, with the server's own message", () => {
@@ -478,7 +531,7 @@ describe("AskDetail — the in-flight action is visible and named (mt#4503)", ()
     // error yet, and showing "not saved" beneath a live spinner would read as a
     // second failure that has not happened.
     renderAsk(baseAsk(TWO_OPTIONS), {
-      acting: { kind: "resolve", optionLetter: "A" },
+      acting: { optionLetter: "A" },
       actionError: new Error("resolve failed (500): boom"),
     });
 
@@ -488,11 +541,9 @@ describe("AskDetail — the in-flight action is visible and named (mt#4503)", ()
 });
 
 describe("AskDetail — default option labels match the Asks list (mt#5925)", () => {
-  /** The list's words for an ask's answers, without its trailing Defer. */
+  /** The list's words for an ask's answers. */
   function listLabels(ask: AskItem): string[] {
-    return inlineActionsFor(ask)
-      .filter((a) => a.action === "resolve")
-      .map((a) => a.label);
+    return inlineActionsFor(ask).map((a) => a.label);
   }
 
   function radioNames(container: HTMLElement): string[] {
@@ -554,8 +605,7 @@ describe("AskDetail — a failed send keeps the choice (mt#5925)", () => {
           <AskDetail
             ask={ask}
             onResolve={(_, letter) => sent.push(letter)}
-            onDefer={() => {}}
-            onEscalate={() => {}}
+            onAnswerInWords={() => {}}
             acting={acting}
             actionError={actionError}
           />
@@ -565,7 +615,7 @@ describe("AskDetail — a failed send keeps the choice (mt#5925)", () => {
     const { rerender } = render(panel(null));
     fireEvent.click(screen.getByRole("radio", { name: "B) Request changes" }));
     fireEvent.click(screen.getByRole("button", { name: "Send: B) Request changes" }));
-    rerender(panel({ kind: "resolve", optionLetter: "B" }));
+    rerender(panel({ optionLetter: "B" }));
     rerender(panel(null, new Error("resolve failed (503): unavailable")));
 
     const option = screen.getByRole("radio", {
@@ -575,5 +625,193 @@ describe("AskDetail — a failed send keeps the choice (mt#5925)", () => {
     expect(screen.getByTestId("ask-action-error").textContent).toContain("503");
     fireEvent.click(screen.getByRole("button", { name: "Send: B) Request changes" }));
     expect(sent).toEqual(["B", "B"]);
+  });
+});
+
+// Updating test expectations (mt#6158): an answer is the only thing left to
+// fail, so the rows for Defer ("The question was not deferred") and Escalate
+// ("The question was not escalated") went with their buttons, and
+// `AskActionError` no longer takes the action's name.
+describe("AskDetail says whether a failed answer was refused or lost (mt#6051)", () => {
+  const TWO_OPTIONS = {
+    options: [
+      { label: "Run it", value: "run" },
+      { label: "Hold off", value: "hold" },
+    ],
+  };
+
+  test("an answer the server refused reads as not saved", () => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+    renderAsk(baseAsk(TWO_OPTIONS), {
+      actionError: new AskActionError("resolve failed (503): boom", 503),
+    });
+    expect(screen.getByTestId("ask-action-error").textContent).toBe(
+      "Your response was not saved: resolve failed (503): boom"
+    );
+  });
+
+  test("an answer that got no reply says it is not known", () => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+    renderAsk(baseAsk(TWO_OPTIONS), {
+      actionError: new AskActionError("no reply from the server"),
+    });
+    expect(screen.getByTestId("ask-action-error").textContent).toBe(
+      "It is not known whether your response was saved: no reply from the server"
+    );
+  });
+
+  test("a long word in the error is allowed to wrap", () => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+    renderAsk(baseAsk(TWO_OPTIONS), { actionError: new Error("x".repeat(60)) });
+    expect(screen.getByRole("alert").className).toContain("[overflow-wrap:anywhere]");
+  });
+});
+
+describe("an error whose text never arrives (mt#6051)", () => {
+  test("still carries the status", async () => {
+    global.fetch = mock(async () => {
+      const body = new ReadableStream({
+        start(controller) {
+          controller.error(new TypeError("network error"));
+        },
+      });
+      return new Response(body, { status: 409 });
+    }) as unknown as typeof fetch;
+
+    const error = await resolveAsk("ask-1", {}).catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(AskActionError);
+    expect(error).toMatchObject({ status: 409 });
+  });
+});
+
+describe("AskDetail offers no Defer and no Escalate (mt#6158)", () => {
+  const TWO_OPTIONS = [
+    { label: "Paint it green", value: "green" },
+    { label: "Leave it grey", value: "grey" },
+  ];
+  const QUESTIONS: [string, Partial<AskItem>][] = [
+    ["with options", { options: TWO_OPTIONS }],
+    ["without options", {}],
+    ["of kind quality.review", { kind: "quality.review" }],
+  ];
+
+  test.each(QUESTIONS)("a question %s has neither button", (_, overrides) => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+    renderAsk(baseAsk({ state: "routed", ...overrides }));
+
+    expect(screen.queryByRole("button", { name: /defer/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /escalate/i })).toBeNull();
+  });
+
+  test("a question with options keeps its row of answers", () => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+    renderAsk(baseAsk({ state: "routed", options: TWO_OPTIONS }));
+
+    const row = screen.getByTestId("ask-answer-row");
+    expect(row.querySelectorAll('input[type="radio"]').length).toBe(2);
+    expect(row.querySelectorAll("button").length).toBe(0);
+  });
+
+  test("a question without options says how to answer it, and names no button", () => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+    renderAsk(baseAsk({ state: "routed", shortId: "ask#9102" }));
+
+    const note = screen.getByTestId("ask-no-options");
+    // The command as the CLI mounts it (under `tools`), with this ask's id.
+    expect(note.textContent).toContain(
+      "minsky tools asks respond 'ask#9102' --message \"your answer\""
+    );
+    expect(note.textContent).not.toMatch(/defer|escalat/i);
+    // The words stand alone: no row of answers, and no button inside them.
+    expect(screen.queryByTestId("ask-answer-row")).toBeNull();
+    expect(note.querySelectorAll("button").length).toBe(0);
+  });
+
+  test("a question with no short id is named by its full id in the command", () => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+    renderAsk(baseAsk({ state: "routed" }));
+
+    expect(screen.getByTestId("ask-no-options").textContent).toContain(
+      "minsky tools asks respond 'ask-1'"
+    );
+  });
+
+  // With the two buttons gone, a review whose stored list of options is empty
+  // would show no control and no words at all. It gets the two default
+  // answers, as it does in the Asks list.
+  test.each<AskItem["kind"]>(["quality.review", "authorization.approve"])(
+    "a %s question with an empty list of options still offers its two answers",
+    (kind) => {
+      global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+      renderAsk(baseAsk({ state: "routed", kind, options: [] }));
+
+      const row = screen.getByTestId("ask-answer-row");
+      expect(row.querySelectorAll('input[type="radio"]').length).toBe(2);
+      expect(screen.queryByTestId("ask-no-options")).toBeNull();
+    }
+  );
+});
+
+describe("AskDetail takes an answer in words (mt#6344)", () => {
+  const field = () =>
+    screen.queryByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement | null;
+  const send = () => screen.queryByRole("button", { name: "Send: your answer" });
+  const write = (value: string) =>
+    fireEvent.change(field() as HTMLTextAreaElement, { target: { value } });
+
+  beforeEach(() => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+  });
+
+  test("an empty or blank answer has no send control", () => {
+    renderAsk(baseAsk({ state: "routed" }));
+    expect(send()).toBeNull();
+    write("   \n  ");
+    expect(send()).toBeNull();
+    write("Green.");
+    expect(send()).not.toBeNull();
+  });
+
+  test("Cancel puts the send control away and keeps the words", () => {
+    renderAsk(baseAsk({ state: "routed" }));
+    write("Green.");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(send()).toBeNull();
+    expect(field()?.value).toBe("Green.");
+    write("Green, please.");
+    expect(send()).not.toBeNull();
+  });
+
+  test("after Cancel, Tab from the field brings the send control back without an edit", () => {
+    renderAsk(baseAsk({ state: "routed" }));
+    write("Green.");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.keyDown(field() as HTMLTextAreaElement, { key: "Tab", shiftKey: true });
+    expect(send()).toBeNull();
+    fireEvent.keyDown(field() as HTMLTextAreaElement, { key: "Tab" });
+    expect(send()).not.toBeNull();
+    expect(field()?.value).toBe("Green.");
+  });
+
+  test.each<AskItem["kind"]>(["authorization.approve", "quality.review"])(
+    "a %s question without options keeps its two answers and has no text field",
+    (kind) => {
+      renderAsk(baseAsk({ state: "routed", kind }));
+      expect(screen.getAllByRole("radio").length).toBe(2);
+      expect(field()).toBeNull();
+    }
+  );
+
+  test("a read-only question has no text field", () => {
+    const client = new QueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <AskDetail ask={baseAsk({ state: "closed" })} readOnly />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(field()).toBeNull();
   });
 });

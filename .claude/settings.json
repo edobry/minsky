@@ -20,36 +20,42 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-subagent-merge-without-grant.ts",
+            "onFailure": "block",
             "timeout": 10,
             "statusMessage": "Checking subagent merge-capability grant..."
           },
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/require-review-before-merge.ts",
+            "onFailure": "block",
             "timeout": 15,
             "statusMessage": "Checking for PR review..."
           },
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/require-execution-evidence-before-merge.ts",
+            "onFailure": "block",
             "timeout": 60,
             "statusMessage": "Checking for execution evidence on new test files..."
           },
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/require-deploy-verification-before-merge.ts",
+            "onFailure": "block",
             "timeout": 60,
             "statusMessage": "Checking for deploy-verification commitment on deploy/infra PRs..."
           },
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/require-growth-justification-before-merge.ts",
+            "onFailure": "block",
             "timeout": 90,
             "statusMessage": "Checking for size-budget justification on rules-touching PRs that grow CLAUDE.md..."
           },
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-out-of-band-merge.ts",
+            "onFailure": "block",
             "timeout": 15,
             "statusMessage": "Checking for coupled out-of-band steps in PR body..."
           },
@@ -97,6 +103,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-subagent-bypass-merge.ts",
+            "onFailure": "block",
             "timeout": 30,
             "statusMessage": "Checking for subagent bypass-merge..."
           },
@@ -109,6 +116,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/require-checks-on-bypass-merge.ts",
+            "onFailure": "block",
             "timeout": 30,
             "statusMessage": "Checking required CI status before bypass-merge..."
           },
@@ -119,15 +127,63 @@
             "statusMessage": "Checking for git/gh CLI..."
           },
           {
-            "_comment": "ADR-028 D1 guard-dispatcher pilot (mt#2650): the SOLE settings.json entry for every guard migrated onto .minsky/hooks/dispatch-pretooluse.ts's in-process registry on this matcher (check-guessed-session-path, chained-verification-commands, block-secret-file-read, block-concurrent-bulk-mutation, block-bulk-process-kill). Takes the migrated guard's ORIGINAL slot in this block to preserve first-deny-wins execution order relative to its siblings — do not add new individual hook commands here; register them in .minsky/hooks/registry.ts's GUARD_REGISTRY instead. Timeout is DERIVED (mt#3981, absorbing mt#3675) — see .minsky/hooks/dispatch-timeout-budget.ts and registry.test.ts's dispatcher-parity block; it moved 20 -> 25 when mt#4055 added the fourth guard to this matcher, and 25 -> 27 when mt#4081 added the fifth (a 2s pure-string decision, no subprocess), and 27 -> 32 when mt#4096 added truncated-outcome-read (a 5s pure-string decision), and 32 -> 37 when mt#4144 added cli-mcp-substitution (a 5s decision: one read of the generated completion manifest plus a transcript tool-name scan, no subprocess and no domain code), and 37 -> 42 when mt#4215 added nonexistent-search-path (a 5s decision: an argument-grammar parse plus a bounded number of stat calls and at most one readdir per missing path, no subprocess and no domain code).",
+            "_comment": "ADR-028 D1 guard-dispatcher pilot (mt#2650): the SOLE settings.json entry for every guard migrated onto .minsky/hooks/dispatch-pretooluse.ts's in-process registry on this matcher (check-guessed-session-path, chained-verification-commands, block-secret-file-read, block-concurrent-bulk-mutation, block-bulk-process-kill). Takes the migrated guard's ORIGINAL slot in this block to preserve first-deny-wins execution order relative to its siblings — do not add new individual hook commands here; register them in .minsky/hooks/registry.ts's GUARD_REGISTRY instead. Timeout is DERIVED (mt#3981, absorbing mt#3675) — see .minsky/hooks/dispatch-timeout-budget.ts and registry.test.ts's dispatcher-parity block; it moved 20 -> 25 when mt#4055 added the fourth guard to this matcher, and 25 -> 27 when mt#4081 added the fifth (a 2s pure-string decision, no subprocess), and 27 -> 32 when mt#4096 added truncated-outcome-read (a 5s pure-string decision), and 32 -> 37 when mt#4144 added cli-mcp-substitution (a 5s decision: one read of the generated completion manifest plus a transcript tool-name scan, no subprocess and no domain code), and 37 -> 42 when mt#4215 added nonexistent-search-path (a 5s decision: an argument-grammar parse plus a bounded number of stat calls and at most one readdir per missing path, no subprocess and no domain code), and 42 -> 44 when mt#6354 added block-live-cluster-deletion (a 2s pure-string decision).",
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts",
-            "timeout": 42,
+            "onFailure": "block",
+            "timeout": 44,
             "statusMessage": "Running guard dispatcher (PreToolUse)..."
           },
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-out-of-band-merge.ts",
+            "onFailure": "block",
+            "timeout": 15,
+            "statusMessage": "Checking for coupled out-of-band steps in PR body..."
+          }
+        ]
+      },
+      {
+        "_comment": "mt#6357: the two other tools that run a shell command, with the same command hooks as Bash and session_exec above. Those two are not named here: they would run every hook twice. The dispatcher timeout is derived, see registry.test.ts.",
+        "matcher": "^(?:mcp__terminal__run_in_terminal|Monitor)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-subagent-bypass-merge.ts",
+            "onFailure": "block",
+            "timeout": 30,
+            "statusMessage": "Checking for subagent bypass-merge..."
+          },
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/gate-walk-provenance.ts",
+            "timeout": 15,
+            "statusMessage": "Recording whether this task was ever gated..."
+          },
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/require-checks-on-bypass-merge.ts",
+            "onFailure": "block",
+            "timeout": 30,
+            "statusMessage": "Checking required CI status before bypass-merge..."
+          },
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-git-gh-cli.ts",
+            "timeout": 30,
+            "statusMessage": "Checking for git/gh CLI..."
+          },
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts",
+            "onFailure": "block",
+            "timeout": 44,
+            "statusMessage": "Running guard dispatcher (PreToolUse)..."
+          },
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-out-of-band-merge.ts",
+            "onFailure": "block",
             "timeout": 15,
             "statusMessage": "Checking for coupled out-of-band steps in PR body..."
           }
@@ -164,6 +220,17 @@
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/require-session-for-main-workspace-edits.ts",
             "timeout": 30,
             "statusMessage": "Checking main-workspace edit guard..."
+          }
+        ]
+      },
+      {
+        "matcher": "^(?:mcp__.+__tasks_dispatch|mcp__.+__tasks_dispatch-recover|mcp__.+__tasks_dispatch_recover)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-connector-call.ts",
+            "timeout": 10,
+            "statusMessage": "Recording a connector call..."
           }
         ]
       },
@@ -234,6 +301,17 @@
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/loop-preflight-pr-merge-check.ts",
             "timeout": 15,
             "statusMessage": "Checking loop preflight (PR/task terminal state)..."
+          }
+        ]
+      },
+      {
+        "matcher": "^(?:Read|Grep|mcp__.+__session_read_file|mcp__.+__session_grep_search|mcp__.+__repo_read_file|mcp__.+__repo_search)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts",
+            "timeout": 10,
+            "statusMessage": "Checking for a read of a key file..."
           }
         ]
       },
@@ -364,11 +442,29 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "_comment": "mt#6182 composing step \u2014 counts the tool calls of a turn and, at the 15th call of a turn the principal started with nothing composed yet, gives the agent one note to compose its closing message with principal.compose. matcher '*' because the count needs EVERY tool call; that is also why it is standalone: the PreToolUse dispatcher starts only for the tools a guard is registered on, and a match-all dispatcher entry would run every guard twice on those. One call appends a character to a small state file and reads it; no transcript read. No statusMessage, same per-call-noise reason as the run-state writer above. Never denies; exits 0 on every path. Off: MINSKY_HOOK_OVERRIDE=compose-step, read by the hook itself.",
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/compose-step.ts",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "SessionStart": [
       {
         "hooks": [
+          {
+            "_comment": "Chat-start repair of the files compiled from .minsky/. The script is tracked and outside every generated tree, so it is there when .claude/hooks/ is not. It generates what is missing in the checkout the hooks come from and in the checkout around the hook input's cwd (a desktop-app worktree), and says so. The timeout is CHAT_START_HOOK_TIMEOUT_SECONDS in the script; scripts/ensure-compiled.test.ts compares the two. Page: docs/architecture/hooks/ensure-compiled.md",
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/scripts/ensure-compiled.ts",
+            "timeout": 135,
+            "statusMessage": "Checking generated files..."
+          },
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/session-start.ts"
@@ -389,7 +485,7 @@
             "_comment": "ADR-028 guard-dispatcher Stop entrypoint (mt#2357): the SOLE settings.json entry for every Stop-event guard registered in .minsky/hooks/registry.ts's GUARD_REGISTRY. Do not add new individual Stop hook commands here; register them in GUARD_REGISTRY instead. Timeout is DERIVED (mt#3981, absorbing mt#3675) from .minsky/hooks/dispatch-timeout-budget.ts's deriveDispatchTimeoutMs over the registered Stop guards' timeoutMs — see .minsky/hooks/registry.test.ts's dispatcher-parity block for the check that keeps this value honest; it replaces the hand-recomputed-comment convention that let this entry sit stale at 49 against a live 58s sum (mt#3536/mt#3593 pattern) until this task's negative control caught it. typecheck-on-stop.ts above stays deliberately standalone (predates the framework; emits its own block decisions on its own 60s budget).",
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-stop.ts",
-            "timeout": 63,
+            "timeout": 69,
             "statusMessage": "Running guard dispatcher (Stop)..."
           }
         ]
@@ -400,6 +496,16 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "_comment": "mt#6182 composing step \u2014 logs whether a due closing message was composed, changed, missed or failed. Writes nothing to stdout, so it cannot block or send the agent back. Standalone beside its PreToolUse half (see that entry): the three events share one state file and one off switch.",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/compose-step.ts",
             "timeout": 5
           }
         ]
@@ -499,6 +605,40 @@
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/verify-subagent-model.ts",
             "timeout": 10,
             "statusMessage": "Verifying subagent model tier..."
+          }
+        ]
+      },
+      {
+        "_comment": "mt#6293 timer waits on a pull request. Observer, never blocks: a Bash sleep of 60s or more around a pull request step, or a review wait whose timeout under 60s ran out, is recorded and told once per turn. Reads this conversation's transcript and its workers' only. Override: MINSKY_HOOK_OVERRIDE=pr-wait-by-timer.",
+        "matcher": "Bash|mcp__.+__session_pr_drive|mcp__.+__session_pr_wait-for-review|mcp__.+__session_pr_wait_for_review",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/pr-wait-by-timer.ts",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "_comment": "mt#6327 a GitHub repository was just created. Observer, never blocks: after a GitHub MCP create_repository call, or a gh repo create run through Bash or session_exec, tells the agent the command that previews and applies the default-branch standard, with the new repository's name in it. Reads the tool call and its result only; no state file. Timeout 10: one bun process and one fire-log row. Override: MINSKY_HOOK_OVERRIDE=new-repository-branch-protection.",
+        "matcher": "Bash|mcp__.+__session_exec|mcp__.+__create_repository",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/new-repository-branch-protection.ts",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "_comment": "mt#5792 launch join. Stores which Agent call launched which worker, from the one event that names both. Timeout 30, as for record-subagent-invocation: a background launch writes one small local file, but a foreground launch reports after its worker has stopped, and then this hook also closes the dispatch row through that hook's 8s-bounded path.",
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-agent-launch.ts",
+            "timeout": 30,
+            "statusMessage": "Recording subagent launch..."
           }
         ]
       },
@@ -648,7 +788,7 @@
             "_comment": "ADR-028 D1 guard-dispatcher UserPromptSubmit entrypoint: the SOLE settings.json entry for EVERY UserPromptSubmit guard registered in .minsky/hooks/registry.ts's GUARD_REGISTRY. Do not add new individual hook commands here; register them in GUARD_REGISTRY instead. Timeout is DERIVED (mt#3981, absorbing mt#3675) from .minsky/hooks/dispatch-timeout-budget.ts's deriveDispatchTimeoutMs over the registered UserPromptSubmit guards' timeoutMs — see .minsky/hooks/registry.test.ts's dispatcher-parity block, which fails naming this entry if a guard's budget changes without this value following. This replaces the hand-recomputed-comment convention (prior history: mem#746 found the comment's own prose disagreeing with its own arithmetic) with a checked derivation.",
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-userpromptsubmit.ts",
-            "timeout": 240,
+            "timeout": 245,
             "statusMessage": "Running guard dispatcher (UserPromptSubmit)..."
           }
         ]
@@ -659,6 +799,16 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "_comment": "mt#6182 composing step \u2014 a new turn: stores who started it and sets the tool-call count to 0. Standalone beside its PreToolUse half (see that entry).",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/compose-step.ts",
             "timeout": 5
           }
         ]
@@ -727,7 +877,7 @@
     ],
     "MessageDisplay": [
       {
-        "_comment": "mt#2565: linkifies bare mt#NNNN / PR #N refs in assistant output as it is displayed; the stored transcript keeps the bare ref. This event fires per BATCH OF COMPLETED LINES while a message streams, synchronously in the display path — far hotter than any other event here — so it deliberately does NOT go through the guard dispatcher (ADR-028 D7(5): keep per-invocation IO out of a hot path) and the hook itself loads no domain code. Timeout=5 is a ceiling, not a budget: the measured per-invocation cost is process startup plus a small state-file read. If a SECOND MessageDisplay consumer ever appears, add a dispatch-messagedisplay.ts entrypoint with a transform-shaped outcome rather than a second command here.",
+        "_comment": "mt#2565: linkifies bare mt#NNNN / PR #N refs in assistant output as it is displayed; the stored transcript keeps the bare ref. This event fires per BATCH OF COMPLETED LINES while a message streams, synchronously in the display path — far hotter than any other event here — so it deliberately does NOT go through the guard dispatcher (ADR-028 D7(5): keep per-invocation IO out of a hot path) and in a terminal the hook itself loads no domain code. In Claude app chats it does (mt#5964): it loads configuration for the web link address and caches it for 10 minutes. Timeout=5 is a ceiling, not a budget. If a SECOND MessageDisplay consumer ever appears, add a dispatch-messagedisplay.ts entrypoint with a transform-shaped outcome rather than a second command here.",
         "hooks": [
           {
             "type": "command",

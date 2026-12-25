@@ -13,9 +13,9 @@
  *
  * ## Default behavior
  *
- * Appends `?project=<selected-slug>` from the persisted selection
- * (`loadPersistedSlug()` in `project-context.tsx` — the SAME source of truth
- * `useProject()` reads, so the two never diverge) UNLESS:
+ * Appends `?project=<selected-slug>` from this tab's selection
+ * (`currentProjectSlug()` in `project-context.tsx` — what `useProject()` reads,
+ * whatever another tab has stored since) UNLESS:
  *
  *   - the caller already set `project` explicitly in `params` — explicit
  *     always wins, so every existing call site that already threads
@@ -35,7 +35,7 @@
  * mt#4730 census — a NEW fetch site gets `?project=` sent automatically with
  * zero code, whether or not the surface it targets currently honors it.
  */
-import { loadPersistedSlug } from "./project-context";
+import { currentProjectSlug } from "./project-context";
 
 export interface ApiFetchOptions {
   /** Opt out of the default `?project=` append for a deliberately-global fetch. */
@@ -51,7 +51,7 @@ function resolveParams(
 ): ApiFetchParams | undefined {
   if (options?.global) return params;
   if (params && "project" in params && params.project !== undefined) return params;
-  const slug = loadPersistedSlug();
+  const slug = currentProjectSlug();
   if (!slug) return params;
   return { ...(params ?? {}), project: slug };
 }

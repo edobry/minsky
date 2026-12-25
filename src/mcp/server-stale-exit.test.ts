@@ -5,7 +5,7 @@
  * so most tests run on a fake clock.
  */
 
-import { afterEach, describe, expect, jest, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import express from "express";
 import type { AddressInfo } from "net";
 import { DisconnectTracker } from "./disconnect-tracker";
@@ -14,6 +14,7 @@ import { DaemonClient } from "./shim/client";
 import type { JsonRpcMessage } from "./shim/protocol";
 import { processRestartWait, setProcessStalenessDetector } from "./staleness-detector";
 import { createTestServer } from "./test-support/create-test-server";
+import { clock, pass as passTime, untilTrue } from "@minsky/shared/test-support/fake-clock";
 import { getToolsCallHandler } from "./test-support/tools-call-handler";
 
 const SECOND = 1_000;
@@ -21,19 +22,12 @@ const MINUTE = 60 * SECOND;
 const WAIT_TOOL = "wait";
 const QUICK_TOOL = "quick";
 
-/** Bun has these, and the installed version of its types does not know them yet. */
-const clock = jest as typeof jest & {
-  useFakeTimers(): void;
-  useRealTimers(): void;
-  advanceTimersByTime(ms: number): void;
-};
-
 afterEach(() => {
   clock.useRealTimers();
   setProcessStalenessDetector(null);
 });
 
-function createServer(transportType: "stdio" | "http" = "stdio") {
+function createServer(transportType: "stdio" | "http" = "stdio", quickReply = "ok") {
   DisconnectTracker.resetForTest("stale-exit-test");
   const exits: number[] = [];
   const server = createTestServer({
@@ -53,7 +47,11 @@ function createServer(transportType: "stdio" | "http" = "stdio") {
       return "waited";
     },
   });
-  server.addTool({ name: QUICK_TOOL, description: "Answers at once", handler: async () => "ok" });
+  server.addTool({
+    name: QUICK_TOOL,
+    description: "Answers at once",
+    handler: async () => quickReply,
+  });
   return { server, exits };
 }
 
@@ -65,24 +63,24 @@ function becomeStale(server: MinskyMCPServer): void {
   };
 }
 
-/** Lets time pass in steps, with whatever each step wakes up settling before the next. */
-async function pass(ms: number, everyStep: () => void = () => {}): Promise<void> {
-  for (let left = ms; left > 0; left -= SECOND) {
-    everyStep();
-    clock.advanceTimersByTime(Math.min(left, SECOND));
-    for (let turn = 0; turn < 30; turn++) await Promise.resolve();
-  }
-}
+/** These waits are minutes long, so time passes a second at a time. */
+const pass = (ms: number, everyStep?: () => void) => passTime(ms, { stepMs: SECOND, everyStep });
 
 /** Serves `server` over HTTP, on `port` if given. */
 async function listen(server: MinskyMCPServer, port = 0) {
   const app = express();
   app.use(express.json());
-  app.all("/mcp", (req, res) => void server.handleHttpRequest(req, res));
+  /** The method of every message that has reached this server. */
+  const received: string[] = [];
+  app.all("/mcp", (req, res) => {
+    received.push(req.body?.method);
+    void server.handleHttpRequest(req, res);
+  });
   const listener = app.listen(port, "127.0.0.1");
   await new Promise<void>((done) => listener.on("listening", () => done()));
   return {
     port: (listener.address() as AddressInfo).port,
+    received,
     stop: () => {
       listener.closeAllConnections();
       listener.close();
@@ -117,6 +115,7 @@ async function connect(port: number) {
 
 interface Internals {
   inFlightRequests: Map<number, { limitMs: number }>;
+  exitCommitted: boolean;
   server: unknown;
   triggerStaleSignal(sdkServer: unknown): void;
 }
@@ -136,6 +135,29 @@ function caller(server: MinskyMCPServer) {
 }
 
 describe("a server that has to restart for new code (mt#5927)", () => {
+  test("restarts when it learns that after the call that had it look, without another call", async () => {
+    clock.useFakeTimers();
+    const { server, exits } = createServer();
+    let becameStale: () => void = () => {};
+    (server as unknown as { stalenessDetector: unknown }).stalenessDetector = {
+      // Still working out whether the server loads what changed.
+      getStaleWarning: (_nowMs: number | undefined, onStale: () => void) => {
+        becameStale = onStale;
+        return null;
+      },
+      isCurrentlyStale: () => false,
+    };
+    const call = caller(server)(QUICK_TOOL);
+    await pass(MINUTE);
+    expect(call.reply).toBe("ok");
+    expect(exits).toEqual([]);
+
+    becomeStale(server);
+    becameStale();
+    await pass(2 * SECOND);
+    expect(exits).toEqual([0]);
+  });
+
   test("a call that is running finishes and gets its own reply, then the server exits", async () => {
     clock.useFakeTimers();
     const { server, exits } = createServer();
@@ -213,15 +235,15 @@ describe("a server that has to restart for new code (mt#5927)", () => {
     try {
       const call = await connect(port);
       const stuck = call(2, WAIT_TOOL, { forMs: 60 * MINUTE });
-      await Bun.sleep(50);
       const internals = server as unknown as Internals;
+      await untilTrue(() => internals.inFlightRequests.size > 0, { limitMs: 12_000 });
       for (const running of internals.inFlightRequests.values()) running.limitMs = 300;
       becomeStale(server);
       internals.triggerStaleSignal(internals.server);
 
-      const outcome = await Promise.race([stuck, Bun.sleep(3 * SECOND).then(() => "no reply")]);
-      expect(JSON.stringify(outcome)).toContain("may have taken effect");
-      await Bun.sleep(300);
+      // No limit of its own: a server that never answers runs into the test's timeout.
+      expect(JSON.stringify(await stuck)).toContain("may have taken effect");
+      await untilTrue(() => exits.length > 0, { limitMs: 12_000 });
       expect(exits).toEqual([0]);
     } finally {
       stop();
@@ -231,7 +253,7 @@ describe("a server that has to restart for new code (mt#5927)", () => {
 
   test("a call that arrives in the server's last moment is answered by the next server", async () => {
     const old = createServer("http");
-    const next = createServer("http");
+    const next = createServer("http", "ok from the next server");
     const first = await listen(old.server);
     let second: Awaited<ReturnType<typeof listen>> | undefined;
     try {
@@ -239,13 +261,15 @@ describe("a server that has to restart for new code (mt#5927)", () => {
       becomeStale(old.server);
       const internals = old.server as unknown as Internals;
       internals.triggerStaleSignal(internals.server);
+      // The last moment: the server has decided to exit and is still listening.
+      await untilTrue(() => internals.exitCommitted, { limitMs: 12_000 });
 
       const late = call(2, QUICK_TOOL);
-      await Bun.sleep(100);
+      await untilTrue(() => first.received.includes("tools/call"), { limitMs: 12_000 });
       first.stop();
       second = await listen(next.server, first.port);
 
-      expect(JSON.stringify(await late)).toContain('"text":"ok"');
+      expect(JSON.stringify(await late)).toContain('"text":"ok from the next server"');
     } finally {
       first.stop();
       second?.stop();

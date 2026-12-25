@@ -34,8 +34,9 @@
  * | usage-limit auto-continue  | `origin: {kind: "auto-continuation"}`             |
  * | local-command caveat       | `origin: {kind: "human"}` AND `isMeta: true`      |
  * | SDK-driven prompt          | `promptSource: "sdk"`                             |
+ * | sent by another chat       | `fromConnector: true` AND `textNotTyped: true`    |
  *
- * The last four rows are OVERLAPPING, not alternative: the harness stamps
+ * Several rows are OVERLAPPING, not alternative: the harness stamps
  * `isMeta: true` on peer, coordinator, task-notification and auto-continuation
  * lines as well as naming their kind. Which marker wins is the whole subject of
  * {@link classifyUserLineOrigin}'s precedence list — and the `local-command
@@ -104,6 +105,13 @@ export const HARNESS_META_ORIGIN: UserTextOrigin = "harness_meta";
 export const DISPATCH_BRIEF_ORIGIN: UserTextOrigin = "dispatch_brief";
 
 /**
+ * A message another chat sent into this one through the desktop app's own
+ * connector. The app files it as `origin.kind: "human"`, so the kind alone
+ * reads as the operator.
+ */
+export const OTHER_CHAT_ORIGIN: UserTextOrigin = "other_chat";
+
+/**
  * The mt#2292 dispatch stamp's version token — THE definition (PR #3242 R2).
  *
  * Lives here rather than in `.minsky/hooks/agent-dispatch-stamp.ts`, which
@@ -128,7 +136,35 @@ export const DISPATCH_BRIEF_ORIGIN: UserTextOrigin = "dispatch_brief";
  * importer of THIS module is unaffected.
  */
 export { DISPATCH_STAMP_VERSION } from "@minsky/shared/dispatch-stamp";
-import { DISPATCH_STAMP_VERSION } from "@minsky/shared/dispatch-stamp";
+import { DISPATCH_STAMP_VERSION, type DispatchStamp } from "@minsky/shared/dispatch-stamp";
+
+/**
+ * Minsky-added key carrying the stored launch on a worker's opening line (mt#5792).
+ *
+ * Set in memory by the readers that have the launch, never stored: a hand-written prompt has
+ * no marker in its text, and the harness marks the line in no way either.
+ */
+const WORKER_LAUNCH_KEY = "minskyWorkerLaunch";
+
+/**
+ * Mark the line that opened a worker's conversation with the launch that wrote it.
+ *
+ * `lines` must start at the beginning of the conversation: the opening line is the first
+ * `user` line, which was the launch prompt in all 448 workers whose launch result could be
+ * compared (2026-12-22). Later `user` lines stay unmarked, because the operator can speak to
+ * a worker directly. The given lines are left as they are.
+ */
+export function withWorkerLaunch<T>(lines: readonly T[], launch: DispatchStamp | null): T[] {
+  const opening = launch ? lines.findIndex((line) => readField(line, "type") === "user") : -1;
+  return lines.map((line, index) =>
+    index === opening ? (Object.assign({}, line, { [WORKER_LAUNCH_KEY]: launch }) as T) : line
+  );
+}
+
+/** The launch {@link withWorkerLaunch} put on this line, if any. */
+export function readWorkerLaunch(line: unknown): DispatchStamp | undefined {
+  return readField(line, WORKER_LAUNCH_KEY) as DispatchStamp | undefined;
+}
 
 /**
  * Does this text carry a marker Minsky itself wrote to mark an agent-composed
@@ -142,9 +178,10 @@ import { DISPATCH_STAMP_VERSION } from "@minsky/shared/dispatch-stamp";
  * produces incidentally. INSTABILITY: the harness is a vendor whose prose we do
  * not control, whereas `PROMPT_WATERMARK` is ours, versioned, and any change to
  * it is a greppable change in this repo. The rule is really *read the
- * provenance the writer recorded, not the shape of the prose* — and for a
- * dispatch the prompt body is the only channel that provably crosses the
- * boundary (`agent-dispatch-stamp.ts`'s own docblock says so).
+ * provenance the writer recorded, not the shape of the prose*.
+ *
+ * Since mt#5792 this is the fallback, for a worker whose launch is not stored: launches no
+ * longer carry a stamp, only generated prompts carry the watermark.
  *
  * **`TASK_PROMPT_WATERMARK` is deliberately NOT in this set (mt#4401).**
  * `<!-- minsky:task-prompt:v1 -->` marks the prompts `tasks decompose|estimate|
@@ -256,6 +293,18 @@ function readPromptSource(line: unknown): string | undefined {
 }
 
 /**
+ * Did another chat send this text through the desktop app's connector?
+ *
+ * Both fields are needed. Over every local transcript on 2026-12-22, all 16
+ * lines carrying both were written by another chat. Either one alone was the
+ * operator: `textNotTyped` also marks text he dictated, pasted or sent with a
+ * button, and `fromConnector` also marks what he typed on his phone.
+ */
+function cameFromAnotherChat(line: unknown): boolean {
+  return readField(line, "fromConnector") === true && readField(line, "textNotTyped") === true;
+}
+
+/**
  * `promptSource` values that describe HOW an operator's own prompt reached the
  * harness rather than who wrote it. `typed` is the interactive case; `queued` is
  * the operator's message held while a turn was in flight — both are the human.
@@ -274,7 +323,9 @@ const OPERATOR_PROMPT_SOURCES: ReadonlySet<string> = new Set(["typed", "queued"]
  *    isSidechain, isVisibleInTranscriptOnly, message, parentUuid, promptId,
  *    sessionId, session_id, slug, timestamp, type, userType, uuid, version`),
  *    so no later check would catch it — this is the one kind with a dedicated
- *    flag and it is checked where it cannot be shadowed.
+ *    flag and it is checked where it cannot be shadowed. A message another chat
+ *    sent is checked here too: the app gives it `origin.kind: "human"`, so step
+ *    2 would take it for the operator.
  * 2. `origin.kind`, which names the writer directly — with ONE carve-out, for
  *    `human`. A kind of `human` is conclusive and returns operator EVEN IF
  *    `promptSource` says otherwise: the writer is a stronger statement than the
@@ -301,11 +352,11 @@ const OPERATOR_PROMPT_SOURCES: ReadonlySet<string> = new Set(["typed", "queued"]
  * 3. `isMeta` next: the harness's own "this is not the human" bit, for a line
  *    that named no kind of its own.
  * 4. `promptSource` last, as a fallback for lines carrying no `origin`.
- * 5. A Minsky dispatch marker in the TEXT **and** structural corroboration that
- *    the record is a subagent transcript's. The marker is the only signal a
- *    dispatch prompt carries, since it is ours rather than the harness's; the
- *    corroborator is what stops an operator QUOTING one from matching. Last, so
- *    any explicit harness verdict above outranks both.
+ * 5. The stored launch, when the reader put one on the line (mt#5792). Else a
+ *    Minsky dispatch marker in the TEXT **and** structural corroboration that
+ *    the record is a subagent transcript's; the corroborator is what stops an
+ *    operator QUOTING a marker from matching. Last, so any explicit harness
+ *    verdict above outranks both.
  * 6. Otherwise operator, per the fail-open rationale in this module's header.
  *
  * Takes `unknown` rather than `RawTurnLine` deliberately. Three different types
@@ -320,6 +371,7 @@ const OPERATOR_PROMPT_SOURCES: ReadonlySet<string> = new Set(["typed", "queued"]
  */
 export function classifyUserLineOrigin(line: unknown): UserTextOrigin {
   if (readField(line, "isCompactSummary") === true) return COMPACT_SUMMARY_ORIGIN;
+  if (cameFromAnotherChat(line)) return OTHER_CHAT_ORIGIN;
 
   const isMeta = readField(line, "isMeta") === true;
   const originKind = readOriginKind(line);
@@ -337,6 +389,8 @@ export function classifyUserLineOrigin(line: unknown): UserTextOrigin {
   if (promptSource !== undefined && !OPERATOR_PROMPT_SOURCES.has(promptSource)) {
     return normalizeKind(promptSource);
   }
+
+  if (readWorkerLaunch(line) !== undefined) return DISPATCH_BRIEF_ORIGIN;
 
   // mt#4401 — LAST before the fail-open, and deliberately so. A Minsky dispatch
   // prompt carries none of the four harness fields above, so this is the only
@@ -368,4 +422,20 @@ export function classifyUserLineOrigin(line: unknown): UserTextOrigin {
  */
 export function isOperatorAuthored(line: unknown): boolean {
   return classifyUserLineOrigin(line) === OPERATOR_ORIGIN;
+}
+
+/**
+ * True only when the harness itself says a person sent this line.
+ *
+ * The strict form of {@link isOperatorAuthored}, for a reader that turns the
+ * text into a permission. A line with no `origin` at all reads as the operator
+ * above, which is right for showing what he said and wrong for approving in his
+ * name: a line nobody marked must not count as his. Every demotion
+ * {@link classifyUserLineOrigin} knows still applies, so a message another chat
+ * sent through the app (`origin.kind: "human"` with `fromConnector` and
+ * `textNotTyped`) is refused here too.
+ */
+export function isMarkedAsSentByAPerson(line: unknown): boolean {
+  const kind = readOriginKind(line);
+  return kind !== undefined && isHumanKind(normalizeKind(kind)) && isOperatorAuthored(line);
 }

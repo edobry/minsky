@@ -39,7 +39,10 @@ export interface FolderSuite {
   preloads: string[];
   /** Patterns of files to leave out. A list, also an empty one, replaces the one in bunfig.toml. */
   ignore?: string[];
-  /** Files that must share a process, in the order in which they must load. */
+  /**
+   * Files that must share a process, so that they never run at the same time. Inside the process
+   * bun runs them in a random order, like all its files: they may not rely on which comes first.
+   */
   runTogether: string[][];
 }
 
@@ -50,13 +53,7 @@ export const HOOK_SUITE: FolderSuite = {
   script: "run-tests-hooks.ts",
   dir: HOOKS_DIR,
   preloads: ["./tests/setup.ts"],
-  runTogether: [
-    // Both run every guard's canary, and some canaries keep state under one fixed name in
-    // ~/.local/state/minsky/turn-end-scan and /tmp.
-    ["canary-runner", "guard-feedback-shape"],
-    // The second imports the first, and in a process of its own would run the first one's tests too.
-    ["self-containment", "hook-module-inventory"],
-  ].map((names) => names.map((name) => `${HOOKS_DIR}/${name}.test.ts`)),
+  runTogether: [],
 };
 
 /** The names that `bun test <directory>` takes for test files. */
@@ -149,6 +146,16 @@ export async function runFolderSuite(suite: FolderSuite, args: readonly string[]
       ...(suite.ignore ?? []).map((pattern) => `--path-ignore-patterns=${pattern}`),
       ...testArgs,
     ],
+    // The weights are checked in, so the split follows from the files and the two numbers alone.
+    repeat: {
+      command: [
+        "bun",
+        `scripts/${suite.script}`,
+        ...args.filter((arg) => !arg.startsWith("--shards=")),
+        `--shards=${shards}`,
+      ],
+      exactSplit: true,
+    },
   });
 }
 

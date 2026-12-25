@@ -4,14 +4,14 @@ description: >-
   Produce a structured end-of-conversation handoff summary so the next agent (or
   future-you) can resume cleanly. Use when the user asks for "a summary,"
   "handoff," "what we did," "where do we resume." Auto-trigger when the
-  conversation has shipped 3+ PRs, hit multiple MCP disconnects, run multiple
-  retrospectives, or compaction is approaching.
+  conversation has shipped 3+ PRs, hit multiple MCP disconnects, or run multiple
+  retrospectives. Before a compaction, use /smart-compact.
 user-invocable: true
 ---
 
 # Handoff Skill
 
-Produces a standardized end-of-conversation summary capturing motivation, shipped work, queued work, process artifacts, and recommended next sessions. Distinct from `/retrospective` (failure analysis) and `/incident-memo` (multi-incident synthesis): handoff is the multi-success state-capture for resumption.
+Produces a standardized end-of-conversation summary capturing what he wants to reach in his own words, shipped work, what was tried and rejected, queued work, process artifacts, and recommended next sessions. Distinct from `/retrospective` (failure analysis) and `/incident-memo` (multi-incident synthesis): handoff is the multi-success state-capture for resumption.
 
 The structured payload (work queue: task ids + statuses + next actions + operational notes) is
 persisted as a **succession-origin work package** — a claimable `kind: "work-package"` task
@@ -30,20 +30,51 @@ Optional: a hint about what to focus on (e.g., "for next agent," "summarize the 
   - Conversation has shipped **3+ PRs** in this session
   - Conversation has run **2+ retrospectives**
   - Conversation has hit **2+ MCP disconnects** (operational friction signal)
-  - Compaction warning fires or context-density indicators surface — but NOT on a reading marked
-    `ESTIMATED`, which means the gauge could not identify the model's context window and is
-    measuring against an assumed one that may be several times too small (mt#4968). Such a
-    reading is not evidence of anything; re-read it against Claude Code's own status line
-    (`context_window.used_percentage`) before treating it as a trigger, and never relay the
-    figure to the principal as fact.
   - User signals end-of-session intent ("stopping here," "let's pick this up later," "I need to step away")
+- **Not a trigger**: an approaching compaction or a context-density indicator. The same chat goes on
+  afterwards, so save its state with `/smart-compact`. A reading marked `ESTIMATED` measures against
+  an assumed context window that may be several times too small (mt#4968): compare it with Claude
+  Code's own status line (`context_window.used_percentage`) first, and never relay it as fact.
 - **Skip** if the conversation is short and single-purpose (one PR shipped, one task done) — a normal end-of-turn summary suffices, not a full handoff.
 
 ## Process
 
-### 1. Identify the original motivation
+### 0. Check every request and every direction he typed
 
-What triggered this conversation? Quote or paraphrase the user's first substantive ask. Lead the handoff with this — it gives the next agent the "why" before the "what."
+**A chat, or a move of chats, is finished only when the request audit reports 0 gaps and no
+direction without a record.** Silence from him means open, not done.
+
+**A direction is not a request.** A goal, a strategy, a principle or a proposal he approved outlives
+the work. No answer, merged PR or task about the topic finishes it; it stays, in his words, until he
+ends it. An answer settles a question and nothing else.
+
+1. `bun scripts/request-audit.ts extract` lists what he typed in this chat and what it told him that
+   he never answered. For a move, name every old chat, Claude or Codex, and every chat one of them
+   took over from, back to the first of the chain: `extract <chat id> ...`.
+2. Judge each message as the command's output explains, and write down where each chat came from.
+3. Close every gap: file or extend a task and tell its owner, or put the question to him in an ask.
+   Work this chat leaves behind goes into the package of step 8, which is then its owner.
+4. Put every direction on record in his own words: in the Direction section of its area's task, or
+   in a memory when it applies to all work. Quote it in the package of step 8 as well. Never reword
+   it; your reading may stand beside it, marked as yours.
+5. `bun scripts/request-audit.ts check <folder> --brief <task id of the package>`, after step 8
+   (`--last` only when no chat follows this one). Give its counts in the handoff. While it exits
+   non-zero, write "not finished" with the numbers, and list the rows.
+6. Show him the directions from `directions.md` in that folder, one line each with his words, and
+   ask what is missing or wrong. He sees that faster than any check does. Ask in a message of its
+   own, right after the handoff summary: the summary itself stays a state document.
+
+For a move, a separate agent then samples 30 requests and traces each one to its owner. The folder
+holds his private messages: quote none of them in the repository, a PR or a log. His directions are
+quoted in a Direction section, a memory, the package and the chat with him, and nowhere else.
+
+### 1. Identify what he wants to reach
+
+Lead the handoff with every goal, strategy, principle and approved proposal he stated, in this chat
+and in the chats it took over from. Quote each one in his own words, with date and chat; quote an
+approval together with the proposal it answered. Take them from step 0's list. Do not paraphrase,
+and do not stop at his first request: a reworded or missing direction is how one gets lost. Then
+say in one line what triggered this conversation. The next agent gets the "why" before the "what."
 
 ### 2. Survey shipped work
 
@@ -61,12 +92,12 @@ never uses pipe (`|`) tables; see `## Output format` below for why.
 
 Durable changes that aren't code:
 
-- New / updated **memory entries** (`feedback_*`, `project_*`)
+- New / updated **memory entries** (`mem#N`)
 - New / updated **CLAUDE.md or `.minsky/rules/*.mdc` rules**
 - **Notion memos** posted (with URL)
-- **Skills added or modified** under `.claude/skills/`
+- **Skills added or modified** under `.minsky/skills/`
 
-These survive the conversation; the next agent reads them automatically. Calling them out reminds the user what changed in the system, not just in the codebase.
+These survive the conversation; the next agent finds them when it looks, so name each one with its id. Calling them out reminds the user what changed in the system, not just in the codebase.
 
 ### 4. Survey queued work
 
@@ -104,7 +135,6 @@ the ref-shaped case of the general rule in step 5.
 What's mid-flight or unresolved?
 
 - PRs awaiting review or merge
-- Tasks awaiting `/verify-task` to transition IN-REVIEW → DONE
 - Investigations that surfaced a problem but didn't fix it
 - Spec calibrations the user might want to review before implementation
 
@@ -117,7 +147,7 @@ file it via `mcp__minsky__asks_create` (kind `direction.decide`, packaged per
 evaporates and never reaches the attention surface; an ask persists and is answerable on the
 cockpit `/ask` surface. (For a non-principal next-step a lookup or standing default resolves,
 that's a normal "Suggested next sessions" entry, not an ask.) This is the handoff enforcement
-of the escalation-packaging family (memory `3e3f29d8`; R4 2026-06-12 was an end-of-session
+of the escalation-packaging family (mem#258; R4 2026-06-12 was an end-of-session
 handoff that named the mt#2372 lens decision in prose with no ask).
 
 **A thread that names concrete actionable work needs a task id too.** Step 4's requirement is not
@@ -169,6 +199,23 @@ reviewed."_ A pass had cleared that backlog 49 minutes before the handoff was wr
 pointer in the record resolved; the false claim was in the prose, where there was no pointer to
 validate. The next agent acted on it and found the work already done.
 
+**List what was tried and rejected, and why.** The next agent starts cold, and the first idea it
+has is usually the one this conversation already had. Without this list it walks the same dead ends,
+or redoes the whole investigation to be sure. Walk the conversation for every approach that was
+attempted, measured or seriously considered and then dropped, and write one line each:
+
+- **what** was tried, concretely enough to recognise it (the command, the design, the file);
+- **why** it was dropped: what was observed, with the number or the error where there was one;
+- **what would change that**: the condition under which it is worth trying again, or "nothing: it
+  cannot work, because ...".
+
+This is not the investigation log (see the anti-patterns): the log is the path, this is the list of
+doors found closed. A rejection that was a guess and not an observation is marked as a guess, so
+the successor may test it. If nothing was tried and dropped, write "Nothing was tried and
+rejected" and why (for example: the first approach worked). The list goes into the package as
+`## Tried and rejected`; the package is refused when that section is missing or empty, and
+`tasks_package_succeed` refuses in all of its forms: without a new briefing it checks the stored one.
+
 ### 6. Recommend next sessions
 
 In **priority order**, list 1-4 specific next-session kickoffs. Each entry:
@@ -182,8 +229,8 @@ Order by impact, not by task ID. The first item should be the one you'd start wi
 
 State explicitly: **resume in same conversation OR new session.** Apply this rule:
 
-- **Resume in new session if** any of: conversation has 4+ PRs merged, 2+ MCP disconnects, 2+ retrospectives, compaction warnings, or fresh task scope (different concern from current work)
-- **Continue same session if** none of the above AND there's a specific cheap continuation (one more commit on an open PR, one verify-task transition)
+- **Resume in new session if** any of: conversation has 4+ PRs merged, 2+ MCP disconnects, 2+ retrospectives, or fresh task scope (different concern from current work)
+- **Continue same session if** none of the above AND there's a specific cheap continuation (one more commit on an open PR, one merge)
 
 When in doubt, recommend new session. Cost of fresh-context restart is low; cost of context-collapse mid-action is high.
 
@@ -224,10 +271,14 @@ depends on whether this conversation already holds a package** (mt#5133):
   discipline as chat output, step 9), with the succession-origin sections the create seam
   validates (the succeed command runs the same validation):
   - The line `Origin: succession` near the top.
-  - `## Situation` — the original motivation (step 1), what shipped and what process
+  - The line `Duplicate check: no candidates found.` (or the candidates).
+  - `## Situation` — first his directions, each quoted in his own words with date and chat
+    (step 1; the request audit refuses a package that only rewords one), then what shipped and what process
     artifacts landed (steps 2-3), and where things stand now.
   - `## Decisions` — contestable judgment made on the principal's behalf, each with its
     rationale: the reasoning that must survive the fold.
+  - `## Tried and rejected` — step 5's list: what was tried, why it was dropped, what would
+    change that. Required: the create and the succeed both refuse a briefing without it.
   - `## Provenance` — which conversation wrote this, when, and from what evidence; any
     non-ref state claim carries its as-of timestamp plus the command that settles it
     (step 5's discipline).
@@ -278,14 +329,29 @@ Handoff package [mt#<n>](minsky://task/mt%23<n>) recorded: <short cluster descri
 
 ## Handoff — <short cluster description> (<date range>)
 
-### Original motivation
+**Requests:** <counts from the audit> — finished | not finished, N gaps: ...
+**Directions:** <how many on record, ended by him, without a record>
 
-<quoted or paraphrased first substantive user ask>
+### What he wants to reach
+
+- "<his words>" (<date>, <chat>) — <your reading, marked as yours, or nothing>
+- "<his yes>", to: "<the proposal he approved>" (<date>, <chat>)
+
+<!-- One line per goal, strategy, principle and approved proposal, from step 0's list. Never
+reworded, and never only his first request. Write "None stated." when the audit found none. -->
+
+**Started by:** <one line on what triggered this conversation>
 
 ### What shipped (production-effective)
 
 - **mt#X** task description (PR #N) — what changed
 - **mt#Y** ...
+
+### Tried and rejected
+
+- <what was tried> — dropped because <what was observed>; worth another try only if <condition>
+
+<!-- Step 5's list. "Nothing was tried and rejected", with why, when that is the case; never leave it out or empty. -->
 
 ### Process artifacts landed
 
@@ -326,7 +392,10 @@ For shorter conversations (1-2 PRs, no retrospectives), compress to:
 ```markdown
 Handoff package [mt#<n>](minsky://task/mt%23<n>) recorded: <short cluster description>
 
+**Requests:** <counts from the audit> — finished | not finished, N gaps: ...
+**Directions:** <how many on record, ended by him, without a record> — then each one, quoted, one line each
 **Shipped:** mt#X (PR #N), ...
+**Tried and rejected:** <what> — <why>; ... | nothing
 **Queued:** mt#Y (READY) ...
 **Next:** `/implement-task mt#Y`
 **Resume:** <same | new>
@@ -359,7 +428,8 @@ Instead:
    mt#5133 a hop succeeds the package it holds instead of minting a new one, so read the
    briefing's `## Transfers` section first: one line per transfer (seq, origin, when, which
    conversation, its notes), the succession notes being each predecessor's outcome — then
-   the members. When you hand off, step 8's succeed branch appends your own entry to it. (A
+   the members. **Read `## Tried and rejected` before you plan anything**: do not try one of
+   its entries again unless the condition it names now holds, and say so when you do. When you hand off, step 8's succeed branch appends your own entry to it. (A
    handoff written before ADR-046 points at
    `minsky://memory/<uuid>` instead — dereference those with `memory_get`; the rest of this
    guidance applies unchanged.)
@@ -403,7 +473,7 @@ queue, independent of whatever text actually survived into the chat.
 
 ## Anti-patterns
 
-- **Don't include investigation logs.** The conversation has the journey; the handoff has the destination. Raw debug output, MCP errors, dismissed reviewer findings — all noise for the next agent.
+- **Don't include investigation logs.** The conversation has the journey; the handoff has the destination. Raw debug output, MCP errors, dismissed reviewer findings — all noise for the next agent. The approaches that were tried and dropped are NOT log: each goes in `Tried and rejected` with its reason (step 5), one line, without the path that led there.
 - **Don't enumerate every task in the system.** Only tasks this conversation touched (filed, edited, merged, escalated). The reader can `tasks_list` for the rest.
 - **Don't editorialize the work.** "We did great work today" is editorial. "mt#1556 + mt#1558 merged; reviewer service is healthy" is factual.
 - **Don't repeat the retrospective.** If the conversation ran a retrospective, link to where it was produced (in chat or in Notion); don't re-narrate the analysis.
@@ -431,54 +501,30 @@ queue, independent of whatever text actually survived into the chat.
   written** — the rule had been split and verified under the ceiling ~23h earlier — and the next
   session repeated it to the principal verbatim, inside a planning report, at verified altitude. One
   ~10s command falsified it.
-- **Don't end with a question.** The handoff is a state document. If a question is needed, it goes in a separate turn.
+- **Don't end with a question.** The handoff is a state document. If a question is needed, it goes in a separate turn. Step 0's question about his directions is always needed, and goes in the message right after the summary.
 
 ## Key principles
 
 - **Audience: the next agent (or future-you), cold start.** Write so a fresh context can pick up without rereading the conversation. Cite task IDs and file paths concretely.
 - **State, not narrative.** What IS, not what HAPPENED. Past-tense "shipped" is OK; "we then decided to..." is not.
 - **Tight is better than complete.** A 200-line handoff is unread. A 60-line handoff is consulted. Default to compression; expand only when the cluster is genuinely complex.
-- **Cite durable artifacts by path.** "memory entry `feedback_X`" not "the memory we updated." "CLAUDE.md `Recovery layer spec discipline` section" not "the new rule."
+- **Cite durable artifacts by path.** "`mem#607`" not "the memory we updated." "CLAUDE.md `Recovery layer spec discipline` section" not "the new rule."
 - **Recommendation, not menu.** "Start with `/implement-task mt#1310`" is actionable. "Here are the open tasks" is a tasks-list copy.
 - **Handoff is a distinct artifact from a normal turn-end report.** A short conversation (1-2 PRs, no retrospectives) that doesn't meet this skill's auto-trigger thresholds should still close with a Tier-1 turn-end report per `communication-contract.mdc` (BLUF: what happened / what you need to know / what's next) — not a compressed handoff. Invoke this skill's full structure only when the auto-trigger signals above actually fire.
 
 ## Citing uuid-keyed records (mt#2696)
 
 Memories and Asks are keyed by Postgres `uuid` primary keys, not by a stable name
-like a task ID or a rule section. When a handoff cites one — a memory entry
-without a `feedback_*`/`project_*` name, or an open/pending Ask — the id form
-used in the citation determines whether the next agent can actually
-dereference it:
+like a task ID or a rule section. When a handoff cites one, the id form used
+determines whether the next agent can actually dereference it:
 
-- **MUST** carry either the **full UUID** or an **id form the get/lookup
-  tools resolve** — post-mt#2696, `memory_get`, `asks_respond`, `asks_edit`,
-  and `asks_wait-for-response` all resolve an unambiguous hex-prefix to the
-  full record (unique match), a clean not-found error (no match), or an
-  ambiguity error listing candidates (2+ matches) — never a raw Postgres
-  `invalid input syntax for type uuid` crash.
-- **Author handoffs with an 8-hex-char prefix** (git-short-SHA style, e.g.
-  `d8591800`) as the citation convention — this is deliberately a
-  **handoff-authoring convention for collision safety**, independent of
-  the resolver's technical floor. The resolver's minimum accepted prefix
-  length is a configurable parameter (`resolveIdPrefix`'s
-  `minPrefixLength`, `MIN_ID_PREFIX_LENGTH` in
-  `packages/domain/src/utils/id-prefix-resolver.ts`, currently defaulted to
-  8 at every call site this skill's tools use) — do not treat 8 as a
-  load-bearing technical constant when writing handoffs; treat it as "long
-  enough that a collision within one project's memory/ask corpus is
-  vanishingly unlikely," which just happens to currently coincide with the
-  resolver's default floor. A shorter prefix may still resolve (if
-  unambiguous) or may be rejected as too-short depending on the current
-  floor — don't rely on that boundary; always author at 8+ hex chars.
+- **MUST** carry the **short id** (`mem#N`, `ask#N`, `ws#N`), linked with the
+  full UUID when you have it.
 - **SHOULD** carry the record's **name alongside** the id (a memory's `name`
-  field, an Ask's `title`) as a search fallback — if the id somehow doesn't
-  resolve (rotated, deleted, or the prefix collides after this skill was
-  read), the name lets the next agent fall back to `memory_search` /
-  `asks_list` instead of a cold-start dead end.
+  field, an Ask's `title`) as a search fallback.
 
-Example: `memory d8591800 (wave-orchestration-pattern)` — resolvable id +
-name fallback — not the bare `memory d8591800` this skill produced before
-mt#2696, and not just `the wave-orchestration memory` (no id at all).
+Example: `mem#607 (wave-orchestration pattern)` — not just `the
+wave-orchestration memory` (no id at all).
 
 ## Origin
 

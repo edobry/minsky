@@ -1,4 +1,9 @@
-import { describe, test, expect, beforeEach } from "bun:test";
+/* eslint-disable custom/no-real-fs-in-tests -- the default command runner starts a real shell, and the file through which the test and that shell meet has to be real too; each test has its own mkdtemp folder. */
+import { afterEach, describe, test, expect, beforeEach } from "bun:test";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { clock, untilTrue } from "@minsky/shared/test-support/fake-clock";
 import {
   detectPackageManager,
   getInstallCommand,
@@ -8,6 +13,16 @@ import {
 } from "./package-manager";
 import type { PackageManagerDependencies } from "./package-manager";
 import { createPartialMock } from "../../../../src/utils/test-utils/mocking";
+
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    // intentional-swallow: signal 0 to a process that is gone throws, and that is the answer.
+    return false;
+  }
+}
 
 describe("Package Manager Utilities with Dependency Injection", () => {
   let mockDeps: PackageManagerDependencies;
@@ -289,23 +304,50 @@ describe("Package Manager Utilities with Dependency Injection", () => {
   describe("the default command runner (mt#5905)", () => {
     const { runCommand } = defaultPackageManagerDependencies.process;
     const options = { cwd: import.meta.dir, captureOutput: true, timeoutMs: 10_000 };
+    let folder = "";
+
+    beforeEach(() => {
+      folder = mkdtempSync(join(tmpdir(), "package-manager-"));
+    });
+    afterEach(() => {
+      clock.useRealTimers();
+      rmSync(folder, { recursive: true, force: true });
+    });
 
     test("leaves the event loop free while the command runs", async () => {
       // One long-lived server runs installs for every caller. A command that holds
       // the event loop stops every other call until it ends, so no timer fires.
-      let ticks = 0;
-      const timer = setInterval(() => ticks++, 10);
-      try {
-        await runCommand("sleep 0.3", options);
-      } finally {
-        clearInterval(timer);
-      }
+      // This one ends only when a timer has written the file.
+      const go = join(folder, "go");
+      const running = runCommand(
+        `while [ ! -e '${go}' ]; do sleep 0.02; done; echo released`,
+        options
+      );
+      setTimeout(() => writeFileSync(go, ""), 10);
 
-      expect(ticks).toBeGreaterThan(0);
+      expect(await running).toBe("released\n");
     });
 
     test("resolves with the captured standard output", async () => {
       expect(await runCommand("echo installed", options)).toBe("installed\n");
+    });
+
+    test("an install's variables reach the command, beside the caller's own environment", async () => {
+      const deps = createPartialMock<PackageManagerDependencies>({
+        ...mockDeps,
+        process: {
+          runCommand: (_command, given) =>
+            runCommand('echo "$MADE_UP_VARIABLE ${PATH:+with a path}"', given),
+        },
+      });
+
+      const result = await installDependencies(
+        import.meta.dir,
+        { packageManager: "bun", env: { MADE_UP_VARIABLE: "made-up" } },
+        deps
+      );
+
+      expect(result.output).toBe("made-up with a path\n");
     });
 
     test("rejects with both captured streams when the command fails", async () => {
@@ -330,17 +372,24 @@ describe("Package Manager Utilities with Dependency Injection", () => {
     });
 
     test("stops a command that runs too long, and keeps what it printed", async () => {
-      // Prints its own process id, then becomes a process that would outlive the test.
-      const failure = await runCommand("echo $$; exec sleep 60", {
+      // Prints its own process id, then becomes a process that would outlive the test. The limit
+      // runs on the test's clock and is reached only when the output is there.
+      clock.useFakeTimers();
+      const printed = join(folder, "printed");
+      const stopped = runCommand(`echo $$; : > '${printed}'; exec sleep 60`, {
         ...options,
         timeoutMs: 300,
       }).catch((error: unknown) => error);
+      await untilTrue(() => existsSync(printed));
+      // The output is in the pipe; these turns of the event loop take it out.
+      for (let turn = 0; turn < 10; turn++) await new Promise((done) => setImmediate(done));
+      clock.advanceTimersByTime(300);
+      const failure = await stopped;
 
       expect(formatInstallError(failure)).toContain("stopped after 0.3 s");
       const pid = Number((failure as { stdout?: string }).stdout);
       expect(pid).toBeGreaterThan(0);
-      await Bun.sleep(100);
-      expect(() => process.kill(pid, 0)).toThrow();
+      await untilTrue(() => !isRunning(pid));
     });
   });
 

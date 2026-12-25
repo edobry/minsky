@@ -1,12 +1,17 @@
 import { describe, test, expect } from "bun:test";
 import { createMockFilesystem } from "../../src/utils/test-utils/filesystem/mock-filesystem";
 import {
+  OWN_PRELOAD_TESTS,
   runFastRelatedTestGate,
   toBunTestPath,
   type BunTestRunResult,
 } from "../../scripts/run-related-tests";
 import type { BunRunReport } from "../../scripts/run-tests-gated";
 import type { FsLike } from "../../scripts/find-related-tests";
+import packageJson from "../../package.json" with { type: "json" };
+
+/** The preload of the general setup, which is not a test file's own. */
+const SETUP_PRELOAD = "./tests/setup.ts";
 
 // mt#2932: these tests exercise the ORCHESTRATION logic (related-test lookup
 // -> partitions -> evaluateReportedRun gating) with
@@ -219,6 +224,45 @@ describe("runFastRelatedTestGate (mt#2932)", () => {
       }),
     });
     expect(calls).toEqual([["./src/mcp/client.test.ts"]]);
+  });
+
+  test("a test with a preload of its own runs with that preload, apart from the others", async () => {
+    const evalsTest = "evals/feasibility/vercel/unit.test.ts";
+    const fs = createMockFilesystem({
+      [`${repoRoot}/${evalsTest}`]: 'test("sandbox", () => {});\n',
+      [`${repoRoot}/src/foo.ts`]: "export const foo = 1;\n",
+      [`${repoRoot}/src/foo.test.ts`]: 'import { foo } from "./foo";\ntest("foo", () => foo);\n',
+    }) as unknown as FsLike;
+    const calls: Array<{ files: string[]; preload?: string }> = [];
+    const result = await runFastRelatedTestGate([evalsTest, "src/foo.ts"], repoRoot, {
+      fs,
+      runBunTest: adapt((files, preload) => {
+        calls.push({ files, preload });
+        return { exitCode: 0, combined: [" 1 pass", " 0 fail", ranLine(1, 1)].join("\n") };
+      }),
+    });
+    expect(result.ok).toBe(true);
+    expect(calls).toEqual([
+      { files: ["./src/foo.test.ts"], preload: undefined },
+      { files: [`./${evalsTest}`], preload: OWN_PRELOAD_TESTS[evalsTest] },
+    ]);
+  });
+
+  test("the preloads of its own that the gate knows are the ones the package scripts name", () => {
+    // `OWN_PRELOAD_TESTS` repeats what `package.json` says. A preload renamed in one place only
+    // would stop every commit to that test file while CI, which runs the script, stays green.
+    const namedByScripts = Object.values(packageJson.scripts).flatMap((command) => {
+      const words = command.split(/\s+/);
+      const preload = words[words.indexOf("--preload") + 1];
+      const ownPreload =
+        command.startsWith("bun test ") && words.includes("--preload") && preload !== SETUP_PRELOAD;
+      return ownPreload
+        ? words
+            .filter((word) => word.startsWith("./") && word.includes(".test."))
+            .map((file) => [file.slice(2), preload])
+        : [];
+    });
+    expect(Object.fromEntries(namedByScripts)).toEqual({ ...OWN_PRELOAD_TESTS });
   });
 
   test("a related test under src/cockpit/web/ runs with the dom-setup preload (mt#2967)", async () => {

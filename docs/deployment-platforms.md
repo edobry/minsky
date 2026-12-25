@@ -348,11 +348,11 @@ v1 polls the `SERVICE_DEPLOYMENTS_QUERY` directly.
 
 ## Local adapter
 
-`platform: "local"` declares a service that runs as a process on an operator's
-machine, rather than deployed to a hosting platform. Two services use it: the
-reviewer, published through a tunnel, and `minsky-mcp`, which is the shared
-local daemon on `http://127.0.0.1:48765` (loopback only, so its `publicUrl` is
-that origin). The reviewer's declaration:
+`platform: "local"` declares a service that runs on an operator's machine,
+rather than deployed to a hosting platform. The reviewer (in a local Minikube
+cluster, published through a tunnel), `minsky-mcp` (the shared local daemon on
+`http://127.0.0.1:48765`, loopback only, so its `publicUrl` is that origin),
+`minsky-ops` and the cockpit use it. The reviewer's declaration:
 
 ```ts
 // services/reviewer/deploy.config.ts (abridged)
@@ -360,18 +360,19 @@ export default defineDeployment({
   platform: "local",
   healthUrl: "https://<node>.ts.net/health",
   local: {
-    // The tray app supervises the reviewer, so its restart is the tray's
-    // menu action rather than the script the tray runs.
-    startCommand: "the tray menu's Reviewer daemon → Restart",
-    workingDirectory: "services/reviewer",
-    port: 3000,
+    startCommand: "bun deploy.ts --service reviewer",
+    workingDirectory: "deploy/minikube",
+    port: 51284,
     publicUrl: "https://<node>.ts.net",
-    // The reviewer restarts itself once the checkout holds new code, so
-    // tools say "update the checkout and check again", not "restart it".
-    selfRestart: { how: "...", expectWithinSeconds: 120 },
-    // The name the tray app supervises it under, so its restart history can
-    // be read from the tray's log.
-    trayDaemon: "reviewer",
+    // Printed by the check and by the hint after a merge: the command that
+    // brings a new version in, and who runs it. `imageFiles` also concern it.
+    rollout: {
+      command: "deploy/minikube/deploy.ts --service reviewer",
+      runBy: "...",
+      imageFiles: ["..."],
+    },
+    // No `selfRestart` and no `trayDaemon`: a merge does not reach the
+    // cluster by itself, and the tray app does not supervise it.
   },
   // Optional and unread while platform is "local": kept so moving back to
   // Railway is a change of `platform` alone.
@@ -379,12 +380,16 @@ export default defineDeployment({
 });
 ```
 
-The cockpit tray app supervises the reviewer as its Reviewer daemon entry, so
-its `startCommand` names the tray's Restart rather than starting a second
-process, which would collide with the tray's respawn on the port. The tray's
-restart waits for in-flight reviews before stopping the process. Details are in
-the reviewer README's
-[Running it under the tray app](../services/reviewer/README.md#running-it-under-the-tray-app).
+**A merged reviewer change does not arrive by itself.** GitHub builds an image
+after the merge, and only `deploy/minikube/deploy.ts --service reviewer` brings
+it into the cluster ([how](../deploy/minikube/DEPLOY.md)). The Local production
+chat runs it. So `deployment_wait-for-latest` answers at once that the deploy is
+pending, with the running and the wanted commit, and succeeds once the running
+image contains the merge. The Ops in the same cluster gets a new version the
+same way (`--service ops`); the `minsky-ops` declaration is about the Mac's ops
+daemon, so this check does not see the cluster's one. The reviewer's native
+setup under the tray app is kept as a way back
+([how to go back](../deploy/minikube/MOVE.md)).
 
 The adapter's `getRestartCount` reads the tray app's log
 (`~/.local/state/minsky/logs/tray.log`) for the daemon `local.trayDaemon`
@@ -395,7 +400,7 @@ the log cannot be read. The cockpit's service cards are its consumer.
 
 There is no platform to ask what was deployed, so the service reports it on its
 health endpoint: `commit` (the commit the running code was built from) and
-`startedAt`, which both services emit; the reviewer also emits `host`. A field
+`startedAt`; the reviewer also emits `host`. A field
 the service cannot establish is omitted, never guessed. The adapter maps those
 onto a `DeploymentRecord`, with `createdAt` set to the process start.
 
@@ -424,7 +429,7 @@ onto a `DeploymentRecord`, with `createdAt` set to the process start.
     instance is unreachable at that point, its `CRASHED` record is returned.
   - Over MCP it never polls and answers at once. The MCP daemon hosts the
     call, and the daemon is itself a self-restarting local service: its
-    restart waits for the calls in flight and cuts them off after 30 seconds.
+    restart waits for the calls in flight, up to their own time limits.
     A poll for the daemon's own restart would hold that restart back and then
     be cut off with it. A poll for another service could be cut off by the
     daemon's own restart for the same merge. So the caller checks again after
@@ -440,25 +445,23 @@ onto a `DeploymentRecord`, with `createdAt` set to the process start.
   What the error asks for depends on whether the service declares
   `local.selfRestart`:
 
-  - The MCP daemon and the reviewer declare it, because each restarts itself once
-    its checkout holds new code. The MCP daemon exits on a tool call after its
-    checkout's HEAD moved and a server source file changed. The reviewer checks
-    its checkout once a minute and, when the new commits touch its deploy
-    surface, exits as soon as no review is in flight. The tray app respawns
-    either one. For these the error says to update the checkout if it is behind
+  - The MCP daemon and the ops daemon declare it, because each restarts itself
+    once its checkout holds new code. The MCP daemon exits on a tool call after
+    its checkout's HEAD moved and a file it loads changed. The ops daemon checks
+    its checkout once a minute. The tray app respawns either one. For these the
+    error says to update the checkout if it is behind
     and to run the check again after the declared delay, and says not to ask
     the operator for a restart.
-  - The two triggers differ in reach. The reviewer's is the same predicate
-    that decides a merge must be verified against the reviewer
-    (`findAffectedServices`), plus any workspace package source, so every
-    merge verified against it also restarts it. The MCP daemon's covers `src/`
-    and `packages/*/src/` only, so a merge verified against it that touches
-    nothing there (a manifest-only change, for example) does not restart it.
-    For that case, and for a restart that failed, the error says what a
-    service that has still not restarted after five times its declared delay
-    means, and names the command that forces a restart.
+  - Which files a service loads is worked out from its imports (see
+    [Which files restart a local service](#which-files-restart-a-local-service)).
+    The check after a merge names a local service by the same rule, so every
+    service it names restarts for that merge. For a restart that failed, the
+    error says what a service that has still not restarted after five times
+    its declared delay means, and names the command that forces a restart.
   - A local service that does not declare it is replaced only when someone
-    restarts it, so the error names the restart command and directory.
+    restarts it, so the error names the restart command and directory. One that
+    declares `local.rollout` (the reviewer) gets no restart advice: the error
+    says the deploy is pending and names the rollout command and who runs it.
 
 - `expectCommitSha` is judged by containment: a process started after later
   merges still runs the expected commit, so a running commit that contains it
@@ -478,8 +481,8 @@ onto a `DeploymentRecord`, with `createdAt` set to the process start.
 - The health URL is declared per platform in the service's config, so moving
   between `local` and `railway` switches the probed URL with the platform.
 - `deployment_logs` is not supported; the output goes wherever the process
-  writes it (for the reviewer under the tray app,
-  `~/.local/state/minsky/logs/reviewer-stderr.log`).
+  writes it (for the reviewer, the cluster's log; the command is under
+  [Deploy](../deploy/minikube/DEPLOY.md#deploy)).
 
 The scheduled post-deploy health monitor keeps probing a local service's
 health URL when that URL is reachable from elsewhere (the reviewer's tunnel
@@ -539,6 +542,11 @@ loop and while a tick is unsettled. The cockpit's ops daemon card reads both.
 stops the loops until it is started again, and a machine whose installed tray
 predates the Ops entry runs none. The cockpit daemon has no part in them.
 
+On the machine with the local cluster, the package lifecycle runs in the
+cluster's Ops instead. That one does not restart itself: a new version comes in
+through `deploy/minikube/deploy.ts --service ops`, run by the Local production
+chat.
+
 **A due loop is started by one process only.** The daemon keeps the loops'
 record in `~/.local/state/minsky/ops-loops.json`. Reading that record, deciding
 a loop is due and writing its start happen under a lock file beside it
@@ -557,9 +565,9 @@ unless `--state-file` names a record of its own.
 
 **The ops daemon restarts itself onto new code.** Once a minute it compares the
 checkout's HEAD with the commit it started on. When the commits in between
-touch code it loads (anything under `src/` or a workspace package's `src/`,
-other than tests and the cockpit's web frontend, plus `package.json` and
-`bun.lock`), it normally waits for an idle moment before shutting down. After
+touch a file it loads
+([Which files restart a local service](#which-files-restart-a-local-service)),
+it normally waits for an idle moment before shutting down. After
 45 minutes of waiting it begins shutdown even if a tick is still active. The
 tray respawns the daemon after a clean stale exit. Set
 `OPS_DISABLE_STALENESS_EXIT=1` to keep a hand-run daemon on old code.
@@ -607,7 +615,8 @@ These differ from the hosted service:
 - **Which loops are on is declared in code.** The tray spawns each daemon with a
   fixed environment, so `LOCAL_DEFAULT_ENABLED_PREFIXES` in
   `src/commands/ops/loop-host.ts` names the loops that run without any variable
-  set (the adoption sweeper and the package-lifecycle sweep). A
+  set (the adoption sweeper, the package-lifecycle sweep and the check of table
+  writes). A
   `<PREFIX>_ENABLED` variable in the daemon's environment overrides it. Each
   loop's `<PREFIX>_EXECUTE` flag has no default and is read from the
   environment only; unset means the loop logs its plan and writes nothing.
@@ -681,6 +690,41 @@ To add Vercel support:
 No agent-facing change is required. The three MCP tools route to the new adapter
 automatically once the service's `deploy.config.ts` declares `platform: "vercel"`.
 
+## Which files restart a local service
+
+The MCP daemon, the reviewer and the ops daemon restart for a merge only when it changes a file
+they load. `packages/domain/src/deployment/restart-rule.ts` is that one rule. The services decide
+with it, their status cards use it, and so does the check after a merge. The reviewer in the cluster
+does not restart itself, and for it the check also counts the files that only change its image
+(`local.rollout.imageFiles`).
+
+- **Code** counts when the service imports it, directly or not, statically or dynamically. The
+  imports are followed in the checkout each time its HEAD has moved (`loaded-files.ts`). A service
+  started through the CLI does not count the other command groups that `src/cli.ts` can load.
+- **Files a module reads** (migrations, rule texts, another service's `deploy.config.ts`, for the
+  reviewer the webhook secret in `infra/Pulumi.prod.yaml`) count when that module is loaded. They
+  are declared next to the module's name in `service-loads.ts`.
+- **Configuration read at the start** counts: `.minsky/config.yaml` and `bunfig.toml` for the MCP
+  daemon and the ops daemon.
+- **Manifests** count when Bun reads them for a loaded file: the nearest `package.json` and
+  `tsconfig.json`. `bun.lock` restarts the reviewer and the ops daemon. The repository's own
+  `package.json`, `tsconfig.json` and `bun.lock` do not restart the MCP daemon: a new dependency
+  reaches it only after an install, a source change that needs a new dependency or compiler option
+  restarts it anyway, and a restart interrupts every connected conversation.
+- **Documentation** and Dockerfiles do not count.
+- **Any other file** in the service's source trees counts, because nothing says it is not loaded.
+
+When the imports cannot be followed completely, every file in the source trees counts. That is the
+case when an import leads to no file, or when a module loads something by a computed path that
+`service-loads.ts` does not declare. `tests/architecture/loaded-files.test.ts` fails on both, so
+they do not reach main unnoticed. To fix such a failure, add the module to `COMPUTED_LOADS` with
+what it loads. The same test starts the MCP and ops commands and fails when they open a file of the
+repository that the rule does not know; such a file belongs in `alsoLoads`.
+
+The cockpit is restarted by the tray app, whose watcher is part of the installed binary and does not
+follow imports. It restarts the cockpit for any source file under `src/` or `packages/*/src/`, apart
+from tests and the web frontend.
+
 ## Deploy-surface detection (separate from the adapter framework above)
 
 `packages/domain/src/deployment/deploy-surface.ts` answers a different question
@@ -689,8 +733,8 @@ this changed file actually trigger a deploy at all, and for which service(s)".
 It backs both the pre-merge deploy-verification gate
 (`.minsky/hooks/require-deploy-verification-before-merge.ts`) and the
 post-merge deploy watch (`session.pr.drive`'s `postMerge` mode, which calls
-`deployment_wait-for-latest` above only for the services `findAffectedServices`
-resolves).
+`deployment_wait-for-latest` above only for the services `servicesToVerify`
+resolves: hosted ones by this surface, local ones by whether they restart).
 
 The pattern list (`DEPLOY_SURFACE_PATTERNS` / `DEPLOY_SURFACE_SERVICE_MAP`) is
 derived from — and drift-tested against — the `paths:` blocks of

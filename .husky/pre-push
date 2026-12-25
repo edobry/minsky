@@ -8,14 +8,16 @@ if [ "${MINSKY_SKIP_PREPUSH_TESTS:-}" = "1" ]; then
   exit 0
 fi
 
-echo "Running tests before push (truncation-safe, fail-closed)..."
+# mt#3881: this runs under `sh -e`, and an `echo` fails when nobody reads it any more, which is
+# so after the server that started the push has restarted. A message must not fail the push.
+echo "Running tests before push (truncation-safe, fail-closed)..." || true
 
 # mt#2716: this hook is the tier that runs the unit suite locally — pre-commit no
 # longer does, because a ~4.3-min per-commit gate is the documented "slow hook →
 # developers --no-verify it → worse than no hook" anti-pattern. It delegates to
 # scripts/run-tests-gated.ts, which runs the tests that the branch's diff selects
-# from the list CI runs whole (scripts/run-tests-main.ts), and gates them
-# FAIL-CLOSED on the run's own report. A run that ends early with exit 0 and no
+# and then the tests that look at whole folders, both from the list CI runs whole
+# (scripts/run-tests-main.ts), and gates them FAIL-CLOSED on each run's own report. A run that ends early with exit 0 and no
 # summary therefore fails here, as it does in CI; a plain `bun test` passed it
 # (mt#2665). CI remains the authoritative full-suite gate (it also runs
 # test:hooks).
@@ -25,4 +27,4 @@ if ! bun scripts/run-tests-gated.ts; then
   exit 1
 fi
 
-echo "✅ Tests passed! Proceeding with push."
+echo "✅ Tests passed! Proceeding with push." || true

@@ -2,15 +2,19 @@
  * Reviewer migration runner.
  *
  * Applies pending migrations from services/reviewer/migrations/pg/ at
- * startup using drizzle-orm/postgres-js/migrator. Called before the webhook
- * server starts listening.
+ * startup, through `applyMigrationsGuarded` (packages/domain, guarded-migrate.ts):
+ * the same run lock, limits and rule as `minsky persistence migrate`. On a live
+ * database a pending migration that needs the operator's yes and has none is
+ * refused, and the service does not start its new version. See
+ * docs/local-migration-workflow.md. Called before the webhook server starts
+ * listening.
  *
  * Sealed: no imports from src/.
  *
  * ## Why a dedicated migrationsTable (mt#1967)
  *
- * drizzle's postgres-js migrator uses a TIMESTAMP comparison to decide
- * whether a migration is pending:
+ * A migration is pending by a TIMESTAMP comparison, in drizzle's migrator
+ * and in the guarded run that replaced it here:
  *
  *     if (!lastDbMigration || Number(lastDbMigration.created_at) < migration.folderMillis) { apply }
  *
@@ -31,7 +35,7 @@
  *
  * ## Self-check
  *
- * After migrate() returns, walk the reviewer's expected table set and
+ * After the migration run returns, walk the reviewer's expected table set and
  * verify each exists. Fail-fast if any are missing — that signals either
  * a new instance of the silent-skip class on a freshly-introduced
  * cross-service collision, or a manual DROP TABLE that bypassed the
@@ -39,9 +43,11 @@
  */
 
 import { join } from "node:path";
-import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { readMigrationFiles, type MigrationMeta } from "drizzle-orm/migrator";
 import { sql, type SQL } from "drizzle-orm";
+import { applyMigrationsGuarded } from "@minsky/domain/persistence/guarded-migrate";
+import type { StatementKind } from "@minsky/domain/persistence/migration-rule";
+import { log } from "@minsky/shared/logger";
 import {
   refuseUnmergedMigrationsAtStart,
   type MigrationTree,
@@ -123,18 +129,33 @@ export function buildExpectedTablesQuery(
  * non-zero (fail-fast semantics). An unmerged migration on a live database is
  * such an error, and nothing has been changed when it is thrown (mt#5911).
  *
+ * So is a migration that needs the operator's yes on a live database and has
+ * none: the same rule and the same code as for Minsky's own migrations
+ * (`docs/local-migration-workflow.md`). The new version then does not start.
+ *
+ * What keeps serving meanwhile depends on how the service is rolled out. In the
+ * cluster the Reviewer's Deployment has the strategy `Recreate`
+ * (`deploy/minikube/deploy.ts`): its old version has ended by the time the new one
+ * calls this, so a failure here means no Reviewer until the old version is put back.
+ *
  * @param db - Drizzle DB instance to run migrations against
  * @param migrationsFolder - Where the migrations are; injected by tests
+ * @param approvalFreeKinds - For tests of another rule; production never passes it
  */
 export async function applyMigrations(
   db: ReviewerDb,
-  migrationsFolder: string = MIGRATIONS_FOLDER
+  migrationsFolder: string = MIGRATIONS_FOLDER,
+  approvalFreeKinds?: readonly StatementKind[]
 ): Promise<void> {
   await refuseUnmergedMigrationsAtStart(db.$client, migrationsFolder, REVIEWER_MIGRATIONS);
-  await migrate(db, {
+  const { host, port, database } = db.$client.options;
+  await applyMigrationsGuarded(db.$client, {
     migrationsFolder,
-    migrationsTable: REVIEWER_MIGRATIONS_TABLE,
-    migrationsSchema: REVIEWER_MIGRATIONS_SCHEMA,
+    tree: REVIEWER_MIGRATIONS,
+    target: `${host[0]}:${port[0]}/${database}`,
+    // Error output, like the guard above: it is shown in a one-shot command and in a pod.
+    say: (line) => log.cliError(`[reviewer migrate] ${line}`),
+    approvalFreeKinds,
   });
 
   // SC#4 — Post-migration self-check.
@@ -147,20 +168,33 @@ export async function applyMigrations(
 /** Env var selecting how startup treats migrations. Unset applies them (default). */
 export const REVIEWER_MIGRATIONS_ENV_VAR = "MINSKY_REVIEWER_MIGRATIONS";
 
-export type MigrationsMode = "apply" | "verify";
+/**
+ * `apply` changes the schema. `verify` refuses to start while a migration is pending. `report`
+ * only logs what is pending: it is for the trial start of a new version, which runs before
+ * the migrations are applied (`deploy/minikube/trial.ts`).
+ */
+export type MigrationsMode = "apply" | "verify" | "report";
 
 /**
  * Parse MINSKY_REVIEWER_MIGRATIONS. Only `undefined` (unset) and the exact
- * value `verify` are accepted; anything else, including the empty string,
- * throws so a typo cannot silently fall back to applying DDL.
+ * values `verify` and `report` are accepted; anything else, including the empty
+ * string, throws so a typo cannot silently fall back to applying DDL.
  */
 export function parseMigrationsMode(raw: string | undefined): MigrationsMode {
   if (raw === undefined) return "apply";
-  if (raw === "verify") return "verify";
+  if (raw === "verify" || raw === "report") return raw;
   throw new Error(
     `Invalid ${REVIEWER_MIGRATIONS_ENV_VAR} value (length ${raw.length}): ` +
-      `expected "verify" or unset.`
+      `expected "verify", "report" or unset.`
   );
+}
+
+/** How far the database and this build are apart. */
+export interface LedgerDifference {
+  /** Migrations of this build that the database lacks. */
+  pending: number;
+  /** Entries in the database from a newer build. */
+  newer: number;
 }
 
 /** Read the bundled migration journal (hash + timestamp per migration, in order). */
@@ -169,21 +203,24 @@ export function readBundledMigrations(): MigrationMeta[] {
 }
 
 /**
- * Verify, read-only, that the database was migrated out of band to exactly the
- * bundled journal. The tracking-table rows, in id order, must equal the bundled
- * migrations in order on both hash and timestamp: a shorter ledger is pending
- * work, a longer one holds migrations this build does not know, and any
- * differing pair is an inconsistent ledger. Only SELECTs are issued, so no
- * privileged credential is needed. Error text never includes driver messages
- * (which can echo connection strings).
+ * Verify, read-only, that the database was migrated out of band and has every
+ * bundled migration. The tracking-table rows, in id order, must start with the
+ * bundled migrations in order on both hash and timestamp: a shorter ledger is
+ * pending work, and any differing pair is an inconsistent ledger. More rows
+ * after them are accepted: they come from a newer version, and an older one has
+ * to start again when that version is taken back. The result counts both, for the
+ * caller to log. Only SELECTs are issued, so no privileged credential is needed.
+ * Error text never includes driver messages (which can echo connection strings).
  *
  * @param db - Drizzle DB instance
  * @param expected - Bundled journal; injected by tests
+ * @param whenPending - `accept` counts pending migrations instead of refusing them
  */
 export async function verifyMigrations(
   db: ReviewerDb,
-  expected: readonly MigrationMeta[] = readBundledMigrations()
-): Promise<void> {
+  expected: readonly MigrationMeta[] = readBundledMigrations(),
+  whenPending: "refuse" | "accept" = "refuse"
+): Promise<LedgerDifference> {
   if (expected.length === 0) throw new Error("Reviewer bundled migration journal is empty");
   let rows: { hash: string; created_at: string | number }[];
   try {
@@ -217,12 +254,12 @@ export async function verifyMigrations(
         `at position(s) ${mismatched.join(", ")} (hash or timestamp differs).`
     );
   }
-  if (rows.length > expected.length) {
-    throw new Error(
-      `Reviewer migration verification FAILED: ${rows.length - expected.length} unexpected ` +
-        `ledger row(s) beyond the ${expected.length} bundled migration(s).`
-    );
-  }
+  const difference = {
+    pending: Math.max(0, expected.length - rows.length),
+    newer: Math.max(0, rows.length - expected.length),
+  };
+  // Their tables do not exist yet, so the check at the end would refuse them.
+  if (difference.pending > 0 && whenPending === "accept") return difference;
   if (rows.length < expected.length) {
     throw new Error(
       `Reviewer migration verification FAILED: ${expected.length - rows.length} pending ` +
@@ -231,11 +268,13 @@ export async function verifyMigrations(
   }
 
   await verifyExpectedTables(db);
+  return difference;
 }
 
 export interface PrepareDatabaseDeps {
   applyMigrations: (db: ReviewerDb) => Promise<void>;
-  verifyMigrations: (db: ReviewerDb) => Promise<void>;
+  verifyMigrations: (db: ReviewerDb) => Promise<LedgerDifference>;
+  reportMigrations: (db: ReviewerDb) => Promise<LedgerDifference>;
 }
 
 /**
@@ -245,19 +284,23 @@ export interface PrepareDatabaseDeps {
 export async function prepareReviewerDatabase(
   db: ReviewerDb,
   rawMode: string | undefined,
-  deps: PrepareDatabaseDeps = { applyMigrations, verifyMigrations: (d) => verifyMigrations(d) },
+  deps: PrepareDatabaseDeps = {
+    applyMigrations,
+    verifyMigrations: (d) => verifyMigrations(d),
+    reportMigrations: (d) => verifyMigrations(d, undefined, "accept"),
+  },
   sharedAutoMigrate?: string
-): Promise<MigrationsMode> {
+): Promise<{ mode: MigrationsMode } & LedgerDifference> {
   const mode = parseMigrationsMode(rawMode);
-  if (mode === "verify") {
-    if (/^(true|1|yes|on)$/i.test(sharedAutoMigrate?.trim() ?? "")) {
-      throw new Error("MINSKY_AUTO_MIGRATE conflicts with Reviewer verify mode");
-    }
-    await deps.verifyMigrations(db);
-  } else {
+  if (mode === "apply") {
     await deps.applyMigrations(db);
+    return { mode, pending: 0, newer: 0 };
   }
-  return mode;
+  if (/^(true|1|yes|on)$/i.test(sharedAutoMigrate?.trim() ?? "")) {
+    throw new Error(`MINSKY_AUTO_MIGRATE conflicts with Reviewer ${mode} mode`);
+  }
+  const check = mode === "report" ? deps.reportMigrations : deps.verifyMigrations;
+  return { mode, ...(await check(db)) };
 }
 
 /**
@@ -281,11 +324,10 @@ export async function verifyExpectedTables(db: ReviewerDb): Promise<void> {
   if (missing.length > 0) {
     throw new Error(
       `Reviewer-service post-migration self-check FAILED: ${missing.length} expected ` +
-        `table(s) missing after migrate() returned: ${missing.join(", ")}. ` +
-        `This indicates either drizzle's silent-skip bug (the same class as mt#1967 — ` +
-        `latest row in ${REVIEWER_MIGRATIONS_SCHEMA}.${REVIEWER_MIGRATIONS_TABLE} has a ` +
-        `created_at greater than all expected migrations' folderMillis) or a manual ` +
-        `DROP TABLE that bypassed the tracking table. See services/reviewer/DEPLOY.md.`
+        `table(s) missing after the migrations were applied: ${missing.join(", ")}. ` +
+        `${REVIEWER_MIGRATIONS_SCHEMA}.${REVIEWER_MIGRATIONS_TABLE} says they were created, ` +
+        `so a table was dropped or the ledger was written without its migration running. ` +
+        `See services/reviewer/DEPLOY.md.`
     );
   }
 }

@@ -117,6 +117,7 @@ export async function commitImpl(
     // PR #1058 R1: extended workdir quoting per class-not-instance — same
     // shell-safety treatment for every interpolation in this template.
     ({ stdout, stderr } = await execAsync(
+      // eslint-disable-next-line custom/no-unquoted-git-argument -- `flags` are the two fixed flags chosen above, or nothing
       `git -C ${safeShellQuote(workdir)} commit ${flags} -m ${safeShellQuote(message)}`
     ));
   } catch (err: unknown) {
@@ -239,15 +240,37 @@ export async function fetchDefaultBranchImpl(
 }
 
 /**
- * Execute a command in a repository directory
+ * Refuse a command that does not start with `git` (mt#6040).
+ *
+ * `execInRepository` runs its command in a shell and adds nothing to it. A call
+ * that leaves out the word `git` ("status --porcelain") ends in "command not
+ * found", which callers that tolerate git failures read as a harmless answer.
+ * Only the first word is looked at: a later part of a compound command is not.
+ */
+export function assertGitCommand(command: string): void {
+  if (!/^\s*git(\s|$)/.test(command)) {
+    throw new MinskyError(
+      `execInRepository runs git commands only, and this one does not start with "git": ${command}`
+    );
+  }
+}
+
+/**
+ * Execute a git command in a repository directory
  */
 export async function execInRepositoryImpl(
   execAsync: ExecAsyncFn,
   workdir: string,
-  command: string
+  command: string,
+  options: { timeoutMs?: number } = {}
 ): Promise<string> {
+  // Outside the try: this is a mistake in the caller, not a failed git command.
+  assertGitCommand(command);
   try {
-    const { stdout } = await execAsync(command, { cwd: workdir });
+    const { stdout } = await execAsync(command, {
+      cwd: workdir,
+      ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }),
+    });
     return stdout;
   } catch (error) {
     log.debug("Command execution failed", {

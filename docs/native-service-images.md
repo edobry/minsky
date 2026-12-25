@@ -34,7 +34,8 @@ translated before using the native image.
   [Native CLI limitations](cli-native-distribution.md) also apply to tool calls
   that need project code, checkout scripts or external programs.
 - Reviewer runs `/app/reviewer` with the [usual service settings](../services/reviewer/DEPLOY.md).
-  It embeds its migration journal and SQL. Unset `MINSKY_REVIEWER_MIGRATIONS` to apply
+  It embeds its migration journal and SQL. Postgres' parser, which the migration rule
+  reads them with, is the file `/app/storage/libpg-query.wasm` beside it. Unset `MINSKY_REVIEWER_MIGRATIONS` to apply
   at startup, or set it to `verify` after migrating out of band. Use `/ready` for
   traffic admission. The Claude provider's file helper runs separately under Bun
   via `/app/reviewer-bun`. The image does not install a Claude CLI or supply logins.
@@ -61,7 +62,8 @@ Docker forces a kill, and a forced kill (exit 137) fails the check. Native MCP
 and Reviewer keep a 300-second allowance for Reviewer's drain budget. Keep the
 `exec` when changing the JS command, or Docker's stop signal stops at the shell.
 
-Read `bytes` as Docker's local image size and `ready_ms` as elapsed time from
+Read `bytes` as Docker's local image size. The workflow leaves the layers it builds
+uncompressed, so this is larger than the size of a pushed image. Read `ready_ms` as elapsed time from
 `docker start` to receipt of the first successful readiness signal. The Linux
 runner samples its uptime at both points (10 ms resolution), so this includes
 process, probe launch and signal delivery overhead. These single starts check

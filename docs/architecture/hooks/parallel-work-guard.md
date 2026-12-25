@@ -73,11 +73,11 @@ core both this sweep and the duplicate-child matcher use), which checks, in orde
      --scope mt#<id> --reason "<why the overlap is non-conflicting>"
    ```
 
-Any active override is **logged to session stdout** — the legacy env path keeps its
+Any active override is **logged to stderr** — the legacy env path keeps its
 original audit-line shape (`OVERRIDE active (MINSKY_FORCE_PARALLEL=1) — task=<id> ts=<iso>`);
 the unified-env and grant paths log `OVERRIDE active — task=<id> source=<env|grant>` with the
-grant's reason verbatim when present. The line is visible in the session transcript but is
-**not** written to a durable audit file — once the session log is rotated, the record is gone
+grant's reason verbatim when present. The line is hook log output: it does not reach
+the agent, and it is **not** written to a durable audit file — once that log is gone, so is the record
 (the grant FILE itself persists as the durable record for grant-sourced overrides). Use only
 when parallel work has been explicitly acknowledged — the grant's mandatory `--reason` is
 where the agent's overlap analysis (e.g. region-disjointness verified against the PR diff)
@@ -87,7 +87,7 @@ non-allowlisted files, and coordination-class agent overrides (the case this
 channel exists for).
 
 **When the hook warns but permits:** If the spec lacks a parseable `## Scope` → `**In scope:**`
-section, the hook emits a warning to stdout and allows the session_start to proceed.
+section, the hook emits a warning to stderr and allows the session_start to proceed.
 
 ### Duplicate-child matcher
 
@@ -158,7 +158,7 @@ unexpected exception is caught, logged to stderr, and fails OPEN (permit) — so
 guard can never silently block.
 
 **Override mechanism:** Set `MINSKY_FORCE_DUPLICATE_OK=1` in your environment before the
-`tasks_create` to bypass with an audit line on stdout naming the parent, title, and the
+`tasks_create` to bypass with an audit line on stderr naming the parent, title, and the
 would-be duplicate match. The override env var is registered in `HOOK_ONLY_ENV_VARS`
 (`packages/domain/src/configuration/sources/environment.ts`) per the
 `custom/no-unregistered-minsky-env-var` rule.

@@ -42,7 +42,10 @@ on:
 jobs:
   cockpit-tray-ci:
     name: cockpit-tray-ci
-    runs-on: macos-latest
+    # An Intel machine, because GitHub is short of Apple-chip ones: on 2026-12-22
+    # this job got none for hours on macos-latest. The tray is installed on a Mac with an Apple chip, so a
+    # pass proves the tests and the bundle step, but not the Apple-chip build.
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
 
@@ -52,7 +55,7 @@ jobs:
           bun-version: "1.5.0"
 
       # Pin an explicit stable toolchain so the build doesn't flake as the
-      # macos-latest image's default Rust drifts. Use rustup if present
+      # runner image's default Rust drifts. Use rustup if present
       # (it is on GitHub macOS runners); otherwise install it (official
       # rustup, pinned to stable+minimal — no third-party action).
       - name: Ensure Rust stable toolchain

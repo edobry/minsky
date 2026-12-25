@@ -11,7 +11,7 @@
 //
 // ## Scope
 //
-// Matches on `Bash` AND `mcp__minsky__session_exec` — same surface as `block-git-gh-cli.ts`
+// Matches every tool in `SHELL_COMMAND_TOOL_NAMES` — same surface as `block-git-gh-cli.ts`
 // per CLAUDE.md "§session_exec is not a git/gh escape hatch" (mt#1196).
 //
 // Only blocks `gh api -X PUT .../pulls/.../merge` (the raw REST bypass). Other `gh api`
@@ -28,7 +28,7 @@
 // the tool. The override is audit-logged to stdout (PR URL pattern, ISO timestamp).
 // Use only when `session_pr_merge` has failed and the bypass conditions per
 // `feedback_self_authored_pr_merge_constraints` are met (R>=1 review rounds +
-// reviewer convergence failure: CoT leakage, self-reversal, or webhook silence).
+// reviewer convergence failure: CoT leakage or self-reversal).
 //
 // @see mt#1869 — bypass-merge retirement task
 // @see mt#1671 — original subagent-only tracking task
@@ -36,7 +36,7 @@
 // @see CLAUDE.md §Hook Files §Subagent bypass-merge guard
 // @see block-git-gh-cli.ts — sibling hook (enforces merge_method; complementary, not redundant)
 
-import { isSubagentContext, readInput, writeOutput } from "./types";
+import { isSubagentContext, readInput, runsShellCommand, writeOutput } from "./types";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput } from "./types";
 import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
@@ -206,8 +206,8 @@ const MAIN_AGENT_DENIAL_MESSAGE =
   "the standard merge path. The bypass is retired as a default mechanism. " +
   "If `session_pr_merge` fails and the bypass conditions per " +
   "`feedback_self_authored_pr_merge_constraints` are met " +
-  "(R>=1 review rounds + reviewer convergence failure: CoT leakage, " +
-  "self-reversal, or webhook silence >5min), set " +
+  "(R>=1 review rounds + reviewer convergence failure: CoT leakage " +
+  "or self-reversal), set " +
   "`MINSKY_FORCE_BYPASS=1` in your environment and retry. " +
   "The override is audit-logged.";
 
@@ -232,8 +232,8 @@ export function decideBypassMerge(
   input: ToolHookInput,
   env: NodeJS.ProcessEnv = process.env
 ): BypassMergeDecision {
-  // Only act on Bash and session_exec — the two surfaces that accept a `command` string
-  if (input.tool_name !== "Bash" && input.tool_name !== "mcp__minsky__session_exec") {
+  // Only act on the tools that accept a shell `command` string
+  if (!runsShellCommand(input.tool_name)) {
     return { decision: "allow", why: "not-a-command-tool" };
   }
 

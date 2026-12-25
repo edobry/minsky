@@ -14,6 +14,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   chmodSync,
+  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -22,6 +23,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,9 +31,10 @@ import { dirname, join, resolve } from "node:path";
 import {
   REFRESH_DEADLINES,
   REFRESH_USAGE_ENV,
+  demandInterval,
 } from "../packages/domain/src/capacity/claude-refresh";
 import { CLAUDE_PLAN_FILE, claudePlanFor } from "../packages/domain/src/capacity/claude-plan";
-import { CLOCK_SHIFT_ENV_VAR, parseShiftMs } from "../tests/clock-shift";
+import { clockShiftSource } from "../tests/clock-shift";
 
 const REQUIRES_DIAGNOSIS = "requires-diagnosis";
 const UNEXPECTED = "unexpected-command" as const;
@@ -45,25 +48,32 @@ const OTHER = "abcdabcd-0000-4000-8000-00000000dddd";
 // The checker compares times this file writes with times that it and the fake client read, so all
 // three need one clock. A process started here does not load the preload, and the fake client gets
 // no variable from the checker, so the shift is written into the source each of them runs first.
-// Empty in a normal run.
-const SHIFT_CLOCK =
-  parseShiftMs(process.env) === null
-    ? ""
-    : `const { installClockShift } = await import(${JSON.stringify(
-        resolve(import.meta.dir, "../tests/clock-shift.ts")
-      )});
-installClockShift(${JSON.stringify({ [CLOCK_SHIFT_ENV_VAR]: process.env[CLOCK_SHIFT_ENV_VAR] })});
-`;
+const SHIFT_CLOCK = clockShiftSource();
 // How a child loads the checker from its source file. The import is dynamic so that the shift is
 // already installed when the checker's modules are evaluated.
 const LOAD_SOURCE = `const { runRefresh } = await import(${JSON.stringify(TOOL)});`;
 
 // The fake client: `auth status` signs in; usage behaves per the `mode` file.
 const FAKE = `
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 const h = process.env.HOME;
 appendFileSync(h + "/launches", "1\\n");
 const argv = process.argv.slice(2);
+// The version this program reports: the "version" file, or the lowest accepted one.
+if (argv[0] === "--version") {
+  let version = "2.1.353";
+  try { version = readFileSync(h + "/version", "utf8").trim(); } catch {}
+  let how = "";
+  try { how = readFileSync(h + "/mode", "utf8").trim(); } catch {}
+  // "version-slow": the first start of a new file takes longer than the read waits.
+  if (how === "version-slow") await Bun.sleep(30000);
+  // "version-crash": the program ends abnormally, as a half-written file can.
+  if (how === "version-crash") process.exit(7);
+  // "version-repoint": the install changes its link once more while the version is read.
+  if (how === "version-repoint") { rmSync(h + "/claude"); symlinkSync(h + "/client-next", h + "/claude"); }
+  console.log(version + " (Claude Code)");
+  process.exit(0);
+}
 // Optional synthetic plan tier reported by "auth status".
 let planTier;
 try { planTier = readFileSync(h + "/tier", "utf8").trim(); } catch {}
@@ -76,6 +86,8 @@ const otherClientWrites = (at) => {
   writeFileSync(path, JSON.stringify(next));
 };
 if (argv[0] === "auth") {
+  // "self-update": the install re-points its link at a newer program during the sign-in check.
+  if (mode === "self-update") { rmSync(h + "/claude"); symlinkSync(h + "/client-next", h + "/claude"); }
   if (mode === "interactive") otherClientWrites(Date.now());
   // Newer than the cache the check started from, but from before the check.
   if (mode === "interactive-before") otherClientWrites(Date.now() - 60_000);
@@ -105,8 +117,12 @@ const result = { type: "result", subtype: "success", is_error: false, num_turns:
   local_command: "usage", result: "${PRIVATE}", session_id: "${PRIVATE}" };
 if (mode === "drift") { delete result.local_command; result.localCommand = "usage"; }
 console.log(JSON.stringify(result));
-// "linger:<ms>": the result is complete, then the client is slow to exit.
-if (mode.startsWith("linger:")) await Bun.sleep(Number(mode.slice(7)));
+// "linger": the result is complete, then the client does not exit until it is let go. The end of
+// the wait is there only so that no client outlives a test that went wrong.
+if (mode === "linger") {
+  const giveUpAt = performance.now() + 30000;
+  while (!existsSync(h + "/let-go") && performance.now() < giveUpAt) await Bun.sleep(5);
+}
 process.exit(mode === "nonzero" ? 3 : 0);
 `;
 
@@ -173,11 +189,71 @@ interface RunOptions {
   usageMs?: number;
   exitGraceMs?: number;
   /**
+   * When the `usageMs` deadline passes: once the checker has taken the client's first output, or
+   * never. Left out, the real clock decides.
+   */
+  usageEnds?: "after-output" | "never";
+  /**
+   * When the `exitGraceMs` deadline passes: as soon as the grace begins, or never, and then the
+   * client is let go as the grace begins. Left out, the real clock decides.
+   */
+  graceEnds?: "at-once" | "never";
+  /**
    * Run as Ops does: from the source file, with the entry point's own default deadlines.
    * Every other run loads the built checker and injects its deadlines.
    */
   productionLimits?: boolean;
   env?: Record<string, string>;
+}
+/**
+ * For a child whose deadlines pass on an event: `armHeld` keeps a timer that is one of them from
+ * running by the clock, and says whether it did. A timer with any other delay stays real.
+ */
+function heldDeadlines(opts: RunOptions): string {
+  return `
+const usageEnds = ${JSON.stringify(opts.usageEnds ?? null)};
+const graceEnds = ${JSON.stringify(opts.graceEnds ?? null)};
+const realClearTimeout = globalThis.clearTimeout;
+const afterOutput = new Map();
+globalThis.clearTimeout = (handle) => {
+  afterOutput.delete(handle);
+  realClearTimeout(handle);
+};
+const placeholder = () => realSetTimeout(() => {}, 60_000);
+function armHeld(fn, ms) {
+  if (usageEnds !== null && ms === ${opts.usageMs}) {
+    const handle = placeholder();
+    if (usageEnds === "after-output") afterOutput.set(handle, fn);
+    return handle;
+  }
+  if (graceEnds !== null && ms === ${opts.exitGraceMs}) {
+    if (graceEnds === "at-once") return realSetTimeout(fn, 0);
+    writeFileSync(process.env.HOME + "/let-go", "");
+    return placeholder();
+  }
+  return null;
+}
+// The code after a yield runs when the checker asks for more, so it has taken the chunk by then.
+const realSpawn = Bun.spawn;
+Bun.spawn = (...args) => {
+  const child = realSpawn(...args);
+  const stdout = (async function* () {
+    for await (const chunk of child.stdout) {
+      yield chunk;
+      for (const [handle, fn] of [...afterOutput]) {
+        clearTimeout(handle);
+        fn();
+      }
+    }
+  })();
+  return new Proxy(child, {
+    get(target, key) {
+      if (key === "stdout") return stdout;
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+};`;
 }
 // The child that runs the imported entry point with an isolated HOME and an
 // injected login lookup and deadline. CAPACITY_OPS is set only for ticks.
@@ -199,13 +275,14 @@ const { runRefresh } = await import(
   // Every timer the helper arms is appended to HOME/timers before it runs as usual:
   // the client deadlines are the only timers it sets, so this observes the deadline
   // the command boundary actually used.
+  const held = opts.usageEnds !== undefined || opts.graceEnds !== undefined;
   const snippet = `
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 ${SHIFT_CLOCK}${load}
-const realSetTimeout = globalThis.setTimeout;
+const realSetTimeout = globalThis.setTimeout;${held ? heldDeadlines(opts) : ""}
 globalThis.setTimeout = ((fn, ms, ...rest) => {
   appendFileSync(process.env.HOME + "/timers", String(ms) + "\\n");
-  return realSetTimeout(fn, ms, ...rest);
+  return ${held ? "armHeld(fn, ms) ?? " : ""}realSetTimeout(fn, ms, ...rest);
 });
 const args = JSON.parse(process.argv[1]);
 await runRefresh(args, () => ({ success: true, stdout: Buffer.from("fixture\\n") })${limits});`;
@@ -316,9 +393,9 @@ function enterEnabledHome() {
   }
 }
 
-// Runs whose client waits on real time. Each has a HOME of its own and is started before the
-// first test, so these waits overlap the other tests instead of adding up. The clocks and
-// deadlines are real, and nothing depends on which test runs first.
+// Runs whose client waits. Each has a HOME of its own and is started before the first test, so
+// these waits overlap the other tests instead of adding up, and nothing depends on which test runs
+// first.
 interface Ahead {
   arrange: () => Promise<Run>;
   begun?: { home: string; result: Promise<Run> };
@@ -527,17 +604,11 @@ describe("--diagnose: one budgeted check while halted with unexpected-command", 
     expect(Number(ledger().observedAt)).toBeGreaterThanOrEqual(before);
   });
 
-  test("spacing and the per-day diagnosis limit are enforced before any launch", () => {
-    haltedAfterSuccess();
-    setMode("model");
-    expect(run(["--diagnose"]).json).toMatchObject({ result: "diagnosed" });
-    const again = run(["--diagnose"]);
-    expect(again.code).toBe(1);
-    expect(again.json).toMatchObject({ result: "waiting", reason: "spacing" });
-    expect(launches()).toBe(2);
+  // Hourly diagnoses, the newest an hour old, in both the log and the ledger.
+  function seedDiagnoses(count: number) {
     const now = Date.now();
-    const records = [3, 2, 1].map((h) => ({
-      at: now - h * 3_600_000,
+    const records = Array.from({ length: count }, (_, i) => ({
+      at: now - (count - i) * 3_600_000,
       source: "diagnosis",
       termination: "exit-0",
       output: "activity",
@@ -546,8 +617,28 @@ describe("--diagnose: one budgeted check while halted with unexpected-command", 
     }));
     writePrivate(diagPath, JSON.stringify({ records }));
     editLedger({ attempts: records.map((r) => r.at) });
+  }
+
+  test("spacing and the per-day diagnosis limit are enforced before any launch", () => {
+    haltedAfterSuccess();
+    setMode("model");
+    expect(run(["--diagnose"]).json).toMatchObject({ result: "diagnosed" });
+    const again = run(["--diagnose"]);
+    expect(again.code).toBe(1);
+    expect(again.json).toMatchObject({ result: "waiting", reason: "spacing" });
+    expect(launches()).toBe(2);
+    seedDiagnoses(8);
     const limited = run(["--diagnose"]);
     expect(limited.json).toMatchObject({ result: "waiting", reason: "diagnosis-limit" });
+    expect(launches()).toBe(2);
+  });
+
+  // A literal count on each side of the limit: the fourth and the eighth run, a ninth does not.
+  test.each([3, 7])("after %i diagnoses in a day, one more reaches the client", (count) => {
+    haltedAfterSuccess();
+    setMode("model");
+    seedDiagnoses(count);
+    expect(run(["--diagnose"]).json).toMatchObject({ result: "diagnosed" });
     expect(launches()).toBe(2);
   });
 
@@ -573,22 +664,16 @@ describe("--diagnose: one budgeted check while halted with unexpected-command", 
   });
 });
 
-// The usage deadline must leave room for the fake client to start and print while the other
-// early runs start too, under a loaded parallel suite. Measured on 16 cores, that took up to
-// 0.25 s with one copy of this file and 0.87 s with four; CI has four cores. Each linger starts
-// after the output and is still past that deadline, so the exit-grace phase is what decides
-// every case that uses these: the first ends inside the wide grace, the second after the narrow.
-const SLOW_USAGE_MS = 5_000;
-const LINGER_INSIDE_MS = 5_250;
-const WIDE_GRACE_MS = 6_000;
-const LINGER_PAST_MS = 9_000;
-const NARROW_GRACE_MS = 500;
-
-// Scaled stand-ins for the prior first-output cutoff and the derived one: the client's first
-// output arrives after the narrow deadline and inside the wide one.
-const FIRST_OUTPUT_DELAY_MS = 1_500;
-const NARROW_USAGE_MS = 500;
+// The deadlines of the cases below. How long the fake client takes to start and print depends on
+// the machine, so where a case needs the output before a deadline, the deadline passes on an event
+// (`usageEnds`, `graceEnds`) and these numbers only tell the two deadlines apart.
 const WIDE_USAGE_MS = 6_000;
+const EXIT_GRACE_MS = 7_000;
+
+// A stand-in for the prior first-output cutoff: the client's first output arrives after it.
+const FIRST_OUTPUT_DELAY_MS = 1_500;
+// For a client that never prints: any deadline passes before its output, on any machine.
+const NARROW_USAGE_MS = 500;
 
 describe("a client that is slow to produce its first output", () => {
   const outputInsideDeadline = ahead(() => {
@@ -597,7 +682,8 @@ describe("a client that is slow to produce its first output", () => {
     return start(["--tick", ...pinArgs()], {
       ops: true,
       usageMs: WIDE_USAGE_MS,
-      exitGraceMs: WIDE_GRACE_MS,
+      usageEnds: "never",
+      exitGraceMs: EXIT_GRACE_MS,
     });
   });
   test("output after a narrow cutoff but inside the usage deadline refreshes", async () => {
@@ -608,22 +694,80 @@ describe("a client that is slow to produce its first output", () => {
 
   const outputPastDeadline = ahead(() => {
     editLedger({ attempts: [], observedAt: 0 });
-    setMode(`delay:${FIRST_OUTPUT_DELAY_MS}`);
+    setMode("hang");
     return start(["--tick", ...pinArgs()], {
       ops: true,
       usageMs: NARROW_USAGE_MS,
-      exitGraceMs: WIDE_GRACE_MS,
+      exitGraceMs: EXIT_GRACE_MS,
     });
   });
-  test("the same delay past the usage deadline still halts as a timeout with no output", async () => {
+  test("no output by the usage deadline is a failed check, not a stopped checker", async () => {
     const tick = await outputPastDeadline();
+    expect(tick.code).toBe(0);
+    expect(ledger()).toMatchObject({
+      halted: null,
+      outcome: "unchanged",
+      failures: 1,
+      timeouts: 1,
+    });
+    expect(ledger()).not.toHaveProperty("clientPid");
+    // Recorded for a later look, though nothing is stopped.
+    expect(JSON.parse(readFileSync(diagPath, "utf8"))).toMatchObject({
+      records: [{ source: "check", termination: "timeout", output: "empty", cache: "unchanged" }],
+    });
+    // The normal backoff applies: the next tick starts no client.
+    const before = launches();
+    expect(run(["--tick", ...pinArgs()], { ops: true }).code).toBe(0);
+    expect(launches()).toBe(before);
+    expect(ledger()).toMatchObject({ halted: null, timeouts: 1 });
+  });
+
+  const thirdSilentTimeout = ahead(() => {
+    editLedger({ attempts: [], observedAt: 0, failures: 2, timeouts: 2 });
+    setMode("hang");
+    return start(["--tick", ...pinArgs()], {
+      ops: true,
+      usageMs: NARROW_USAGE_MS,
+      exitGraceMs: EXIT_GRACE_MS,
+    });
+  });
+  test("the third such timeout in a row stops the checker until a diagnosis", async () => {
+    const tick = await thirdSilentTimeout();
     expect(tick.code).toBe(1);
     expect(ledger()).toMatchObject({ halted: UNEXPECTED });
-    expect(ledger()).not.toHaveProperty("clientPid");
     expect(run(["--status"]).json).toMatchObject({
-      lastFailure: { source: "check", termination: "timeout", output: "empty", cache: "unchanged" },
+      lastFailure: { source: "check", termination: "timeout", output: "empty" },
       rearm: REQUIRES_DIAGNOSIS,
     });
+  });
+
+  const timeoutWithOutput = ahead(() => {
+    editLedger({ attempts: [], observedAt: 0 });
+    // The deadline passes when the checker has the result; the client still runs, with no grace.
+    setMode("linger");
+    return start(["--tick", ...pinArgs()], {
+      ops: true,
+      usageMs: WIDE_USAGE_MS,
+      usageEnds: "after-output",
+    });
+  });
+  test("a timeout after any output stops the checker at once", async () => {
+    const tick = await timeoutWithOutput();
+    expect(tick.code).toBe(1);
+    expect(ledger()).toMatchObject({ halted: UNEXPECTED });
+    expect(ledger()).not.toHaveProperty("timeouts");
+    expect(run(["--status"]).json).toMatchObject({
+      lastFailure: { source: "check", termination: "timeout" },
+      rearm: REQUIRES_DIAGNOSIS,
+    });
+  });
+
+  test("an attested answer ends the row of silent timeouts", () => {
+    editLedger({ attempts: [], observedAt: 0, failures: 1, timeouts: 1 });
+    const tick = run(["--tick", ...pinArgs()], { ops: true });
+    expect(tick.code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed", failures: 0 });
+    expect(ledger()).not.toHaveProperty("timeouts");
   });
 });
 
@@ -684,7 +828,8 @@ describe("the usage deadline at the command boundary", () => {
     return start(["--tick", ...pinArgs()], {
       ops: true,
       usageMs: WIDE_USAGE_MS,
-      exitGraceMs: WIDE_GRACE_MS,
+      usageEnds: "never",
+      exitGraceMs: EXIT_GRACE_MS,
       env: { [REFRESH_USAGE_ENV]: String(REFRESH_DEADLINES.usageMs) },
     });
   });
@@ -862,17 +1007,18 @@ describe("the requirement survives failed, interrupted and foreign diagnoses", (
   });
 });
 
-// Late in the file only so that these overlapped waits are over by now; any order passes.
-// Run alone or early they wait out the whole deadline, past Bun's default 5 s limit, so each
-// case sets its own.
+// In every case the usage deadline passes when the checker has the result, while the client still
+// runs. The first client is let go as the grace begins; the second never, and the grace ends.
 describe("a client that is slow to exit after its result", () => {
   const exitsInsideGrace = ahead(() => {
     editLedger({ attempts: [], observedAt: 0 });
-    setMode(`linger:${LINGER_INSIDE_MS}`);
+    setMode("linger");
     return start(["--tick", ...pinArgs()], {
       ops: true,
-      usageMs: SLOW_USAGE_MS,
-      exitGraceMs: WIDE_GRACE_MS,
+      usageMs: WIDE_USAGE_MS,
+      usageEnds: "after-output",
+      exitGraceMs: EXIT_GRACE_MS,
+      graceEnds: "never",
     });
   });
   test("an exit inside the grace counts: the scheduled check refreshes", async () => {
@@ -883,11 +1029,13 @@ describe("a client that is slow to exit after its result", () => {
 
   const exitsPastGrace = ahead(() => {
     editLedger({ attempts: [], observedAt: 0 });
-    setMode(`linger:${LINGER_PAST_MS}`);
+    setMode("linger");
     return start(["--tick", ...pinArgs()], {
       ops: true,
-      usageMs: SLOW_USAGE_MS,
-      exitGraceMs: NARROW_GRACE_MS,
+      usageMs: WIDE_USAGE_MS,
+      usageEnds: "after-output",
+      exitGraceMs: EXIT_GRACE_MS,
+      graceEnds: "at-once",
     });
   });
   test("no exit by the end of the grace halts as exit-delay, though the cache advanced", async () => {
@@ -903,8 +1051,13 @@ describe("a client that is slow to exit after its result", () => {
 
   const diagnosedInsideGrace = ahead(() => {
     haltedAfterSuccess();
-    setMode(`linger:${LINGER_INSIDE_MS}`);
-    return start(["--diagnose"], { usageMs: SLOW_USAGE_MS, exitGraceMs: WIDE_GRACE_MS });
+    setMode("linger");
+    return start(["--diagnose"], {
+      usageMs: WIDE_USAGE_MS,
+      usageEnds: "after-output",
+      exitGraceMs: EXIT_GRACE_MS,
+      graceEnds: "never",
+    });
   });
   test("a diagnosis that exits inside the grace is verified", async () => {
     const result = await diagnosedInsideGrace();
@@ -1113,5 +1266,442 @@ describe("plan evidence from the sign-in check (mt#5630)", () => {
     expect(check("max_20x", mode).code).toBe(1);
     expect(ledger()).toMatchObject({ halted: "account-changed" });
     expect(note()).toBeNull();
+  });
+});
+
+const LOWEST = "2.1.353";
+const NEWER = "2.1.357";
+const NEXT_MAJOR = "3.0.0";
+const UNSUPPORTED_HALT = "unsupported-version";
+const CLIENT_CHANGED = "client-changed";
+const REBIND = "--rebind";
+const EXECUTE = "--execute";
+const LINK = "claude";
+const RANGE = "2.1.353 or later, below 3.0.0";
+
+function opsPath(): string {
+  return join(state, "ops.json");
+}
+/** Point the Ops setting and the ledger at a link in this HOME, as a self-updating install is one. */
+type LinkedPin = [path: string, fingerprint: string, version: string];
+function useLinkedClient(): LinkedPin {
+  const link = join(root, LINK);
+  symlinkSync(join(dirname(root), FAKE_FILE), link);
+  const [, fingerprint, version] = pinArgs();
+  const pin: LinkedPin = [link, fingerprint as string, version as string];
+  writePrivate(opsPath(), JSON.stringify({ enabled: true, pin }));
+  editLedger({ pin, attempts: [], observedAt: 0 });
+  return pin;
+}
+/** Another program file in this HOME that reports `version`; the link is not touched. */
+function installClient(name: string, version: string, mode = 0o700) {
+  const next = join(root, name);
+  copyFileSync(join(dirname(root), FAKE_FILE), next);
+  chmodSync(next, mode);
+  writeFileSync(join(root, "version"), version);
+  return next;
+}
+/** The install updates itself: the link leads to another file, which reports `version`. */
+function updateClient(version: string, mode = 0o700) {
+  const next = installClient(`client-${version}`, version, mode);
+  const link = join(root, LINK);
+  if (existsSync(link)) rmSync(link);
+  symlinkSync(next, link);
+}
+function scheduled(pin: string[]): Run {
+  return run(["--tick", ...pin], { ops: true });
+}
+
+describe("the check follows the program at its path", () => {
+  test("an update to an accepted version is recorded by one pass and used by the next", () => {
+    const started = useLinkedClient();
+    updateClient(NEWER);
+    const first = scheduled(started);
+    expect(first.code).toBe(0);
+    // Only the version was read: no sign-in check and no usage command in this pass.
+    expect(launches()).toBe(1);
+    const pin = pinArgs();
+    expect(pin[0]).toBe(started[0]);
+    expect(pin[1]).not.toBe(started[1]);
+    expect(pin[2]).toBe(NEWER);
+    expect(ledger()).toMatchObject({ halted: null, pin, attempts: [] });
+    expect(ledger()).not.toHaveProperty("clientPid");
+    const status = run(["--status"]);
+    expect(status.json).toMatchObject({
+      checks: "enabled",
+      client: { version: NEWER, previousVersion: LOWEST },
+    });
+    expect(typeof (status.json.client as { changedAt?: unknown }).changedAt).toBe("number");
+    expect(status.json).not.toHaveProperty("unsupported");
+    noLeaks(status.out);
+    // Ops still passes what it read at its start. The check runs with the recorded program.
+    const second = scheduled(started);
+    expect(second.code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed", pin });
+    expect(launches()).toBe(3);
+  });
+
+  test("a version outside the range stops the checks, and status names it and what to do", () => {
+    const started = useLinkedClient();
+    updateClient(NEXT_MAJOR);
+    const tick = scheduled(started);
+    expect(tick.code).toBe(1);
+    expect(launches()).toBe(1);
+    // Neither record takes the unaccepted program.
+    expect(ledger()).toMatchObject({ halted: UNSUPPORTED_HALT, pin: started });
+    expect(pinArgs()).toEqual(started);
+    const status = run(["--status"]);
+    expect(status.json).toMatchObject({
+      checks: "stopped",
+      halted: UNSUPPORTED_HALT,
+      client: { version: LOWEST },
+      unsupported: { version: NEXT_MAJOR, accepted: RANGE },
+    });
+    const { guidance } = status.json.unsupported as { guidance: string };
+    expect(guidance).toContain(REBIND);
+    expect(guidance).toContain("--rearm");
+    noLeaks(status.out);
+    // Stopped means stopped: a later pass fails and starts nothing.
+    expect(scheduled(started).code).toBe(1);
+    expect(launches()).toBe(1);
+    // An accepted program at the same path is recorded by --rebind. The halt stays until --rearm.
+    updateClient("2.1.360");
+    const rebound = run([REBIND, started[0], EXECUTE]);
+    expect(rebound.json).toMatchObject({
+      result: "rebound",
+      client: { from: LOWEST, to: "2.1.360" },
+      path: "same",
+      halted: UNSUPPORTED_HALT,
+    });
+    expect(ledger()).toMatchObject({ halted: UNSUPPORTED_HALT, pin: pinArgs() });
+    expect(run(["--rearm"]).json).toMatchObject({
+      checks: "enabled",
+      client: { version: "2.1.360" },
+    });
+  });
+
+  test.each([
+    { name: "a file that group or others can write", mode: 0o720, version: NEWER, started: 0 },
+    { name: "a program that reports no version", mode: 0o700, version: "soon", started: 1 },
+  ])("$name stops the checks as before", ({ mode, version, started: expected }) => {
+    const started = useLinkedClient();
+    updateClient(version, mode);
+    expect(scheduled(started).code).toBe(1);
+    expect(launches()).toBe(expected);
+    expect(ledger()).toMatchObject({ halted: CLIENT_CHANGED, pin: started });
+    expect(pinArgs()).toEqual(started);
+  });
+
+  test("the path itself is never followed: a setting for another path stops the checks", () => {
+    const started = useLinkedClient();
+    const other: LinkedPin = [join(dirname(root), FAKE_FILE), started[1], started[2]];
+    writePrivate(opsPath(), JSON.stringify({ enabled: true, pin: other }));
+    for (const passed of [started, other]) {
+      editLedger({ halted: null });
+      expect(scheduled(passed).code).toBe(1);
+      expect(ledger()).toMatchObject({ halted: CLIENT_CHANGED, pin: started });
+    }
+    expect(launches()).toBe(0);
+  });
+
+  test("a setting that disagrees about an unchanged file stops the checks, with no launch", () => {
+    const started = useLinkedClient();
+    const edited: LinkedPin = [started[0], "1-2-3-4", started[2]];
+    writePrivate(opsPath(), JSON.stringify({ enabled: true, pin: edited }));
+    expect(scheduled(started).code).toBe(1);
+    expect(ledger()).toMatchObject({ halted: CLIENT_CHANGED, pin: started });
+    expect(pinArgs()).toEqual(edited);
+    expect(launches()).toBe(0);
+  });
+
+  test("an update during the sign-in check starts no usage command; the next pass follows", () => {
+    const started = useLinkedClient();
+    installClient("client-next", NEWER);
+    setMode("self-update");
+    const first = scheduled(started);
+    expect(first.code).toBe(0);
+    // The sign-in check ran with the program that was checked. Nothing ran with the new one.
+    expect(launches()).toBe(1);
+    expect(ledger()).toMatchObject({ halted: null, pin: started });
+    expect((ledger().attempts as number[]).length).toBe(1);
+    setMode("normal");
+    expect(scheduled(started).code).toBe(0);
+    expect(launches()).toBe(2);
+    expect(pinArgs()[2]).toBe(NEWER);
+    expect(ledger()).toMatchObject({ halted: null, pin: pinArgs() });
+  });
+});
+
+const UPDATED = "client-updated";
+const NEXT_FILE = "client-next";
+const LATER = "2.1.358";
+const SUFFIXED = "2.1.357-beta";
+const SLOW_VERSION = "version-slow";
+const SHORT_READ_MS = 500;
+/** A scheduled pass whose version read waits `SHORT_READ_MS` at most. */
+function shortPass(pin: string[]): Run {
+  return run(["--tick", ...pin], { ops: true, usageMs: SHORT_READ_MS });
+}
+/**
+ * How many clients the checker started in this HOME, by its own record: it arms one deadline for
+ * each start, in its own process and before it waits for that client. The `launches` file cannot
+ * count a pass that ends its client early, because the client writes that line itself and one
+ * that is slow to start is ended first.
+ *
+ * This counts every timer the checker's process arms. It is the number of starts while the
+ * deadline in `launch` is the checker's only timer (see `checker`), and only for runs without an
+ * exit grace, which can arm a second deadline for one client. A client started without that
+ * deadline is not counted here: the `launches` file shows it.
+ */
+function clientStarts(): number {
+  return timers().length;
+}
+
+describe("a changed program whose version read settles nothing", () => {
+  test.each([
+    // A client that gives no answer is ended by the checker, perhaps before it wrote its
+    // `launches` line: none of the three lines is certain.
+    { name: "no answer in time", mode: SLOW_VERSION, pass: shortPass, certainLines: 0 },
+    // A client that ends by itself needs no short wait. With the usual one each of the three
+    // runs and writes its line, so the abnormal end is what the checker met, not a wait cut short.
+    { name: "an abnormal end", mode: "version-crash", pass: scheduled, certainLines: 3 },
+  ])("$name ends the pass, and only the third in a row stops the checks", (row) => {
+    const started = useLinkedClient();
+    updateClient(NEWER);
+    setMode(row.mode);
+    for (const unsettled of [1, 2]) {
+      // The pass ends without a stop, and neither record takes the program.
+      expect(row.pass(started).code).toBe(0);
+      expect(ledger()).toMatchObject({ halted: null, pin: started, unsettled });
+      expect(ledger()).not.toHaveProperty("clientPid");
+      expect(pinArgs()).toEqual(started);
+    }
+    const status = run(["--status"]);
+    expect(status.json).toMatchObject({
+      checks: "enabled",
+      client: { version: LOWEST, unsettledReads: 2 },
+    });
+    noLeaks(status.out);
+    expect(row.pass(started).code).toBe(1);
+    // One version read in each of the three passes, counted where the checker starts them.
+    expect(clientStarts()).toBe(3);
+    // A client that the checker ended before it wrote its line is missing from `launches`. So
+    // that file shows that nothing ran besides those three, and that each client which was not
+    // ended early did run.
+    expect(launches()).toBeLessThanOrEqual(3);
+    expect(launches()).toBeGreaterThanOrEqual(row.certainLines);
+    expect(ledger()).toMatchObject({ halted: CLIENT_CHANGED, pin: started });
+    expect(ledger()).not.toHaveProperty("unsettled");
+    expect(pinArgs()).toEqual(started);
+  });
+
+  test("one slow start is no stop: the next pass reads the version and the checks go on", () => {
+    const started = useLinkedClient();
+    updateClient(NEWER);
+    setMode(SLOW_VERSION);
+    expect(shortPass(started).code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, pin: started, unsettled: 1 });
+    // The slow pass started one client and ended it. Whether that client had written its
+    // `launches` line by then depends on how fast it started, so the line count is taken here
+    // and only what the later passes add to it is exact.
+    expect(clientStarts()).toBe(1);
+    const ranInSlowPass = launches();
+    expect(ranInSlowPass).toBeLessThanOrEqual(1);
+    setMode("normal");
+    expect(scheduled(started).code).toBe(0);
+    expect(pinArgs()[2]).toBe(NEWER);
+    expect(ledger()).toMatchObject({ halted: null, pin: pinArgs() });
+    expect(ledger()).not.toHaveProperty("unsettled");
+    expect(scheduled(started).code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed" });
+    // Two version reads, then the sign-in check and the usage command.
+    expect(clientStarts()).toBe(4);
+    // The three clients after the slow read ran to their end, so each wrote its line.
+    expect(launches() - ranInSlowPass).toBe(3);
+  });
+
+  test("an install that changes again while its version is read is read again next pass", () => {
+    const started = useLinkedClient();
+    updateClient(NEWER);
+    installClient(NEXT_FILE, LATER);
+    setMode("version-repoint");
+    expect(scheduled(started).code).toBe(0);
+    expect(launches()).toBe(1);
+    // The answer came from a file that is no longer behind the path: nothing is recorded.
+    expect(ledger()).toMatchObject({ halted: null, pin: started, unsettled: 1 });
+    expect(pinArgs()).toEqual(started);
+    setMode("normal");
+    expect(scheduled(started).code).toBe(0);
+    expect(launches()).toBe(2);
+    expect(pinArgs()[2]).toBe(LATER);
+    expect(ledger()).toMatchObject({ halted: null, pin: pinArgs() });
+    expect(ledger()).not.toHaveProperty("unsettled");
+  });
+
+  test("the earlier file coming back ends the row of unsettled reads", () => {
+    const started = useLinkedClient();
+    editLedger({ unsettled: 2 });
+    expect(scheduled(started).code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, pin: started });
+    expect(ledger()).not.toHaveProperty("unsettled");
+  });
+
+  test("a version with a suffix stops the checks as unsupported, and status shows its text", () => {
+    const started = useLinkedClient();
+    updateClient(SUFFIXED);
+    expect(scheduled(started).code).toBe(1);
+    expect(launches()).toBe(1);
+    expect(ledger()).toMatchObject({ halted: UNSUPPORTED_HALT, pin: started });
+    expect(pinArgs()).toEqual(started);
+    const status = run(["--status"]);
+    expect(status.json).toMatchObject({
+      checks: "stopped",
+      unsupported: { version: SUFFIXED, accepted: RANGE },
+    });
+    expect((status.json.unsupported as { guidance: string }).guidance).toContain(REBIND);
+    noLeaks(status.out);
+  });
+});
+
+describe("a request that meets a changed program", () => {
+  test("the wait it reports counts the interval after the last attempt", () => {
+    useLinkedClient();
+    const attempt = Date.now() - 2 * 60_000;
+    editLedger({ attempts: [attempt] });
+    updateClient(NEWER);
+    const first = run(["--request"]);
+    expect(first.code).toBe(0);
+    expect(first.json).toMatchObject({
+      result: "waiting",
+      reason: UPDATED,
+      earliestAt: attempt + demandInterval,
+      attempts24h: 1,
+    });
+    expect(pinArgs()[2]).toBe(NEWER);
+    noLeaks(first.out);
+    // The next request is refused by that interval, and names the same time.
+    expect(run(["--request"]).json).toMatchObject({
+      result: "waiting",
+      reason: "interval",
+      earliestAt: attempt + demandInterval,
+    });
+    expect(launches()).toBe(1);
+  });
+
+  test("with no recent attempt the wait is over at once, and the next request runs", () => {
+    useLinkedClient();
+    updateClient(NEWER);
+    const before = Date.now();
+    const first = run(["--request"]);
+    expect(first.json).toMatchObject({ result: "waiting", reason: UPDATED });
+    expect(Number(first.json.earliestAt)).toBeGreaterThanOrEqual(before);
+    expect(Number(first.json.earliestAt)).toBeLessThanOrEqual(Date.now());
+    expect(run(["--request"]).json).toMatchObject({ result: "refreshed", outcome: "refreshed" });
+  });
+
+  test("an update during the sign-in check reports the interval after that attempt", () => {
+    useLinkedClient();
+    installClient(NEXT_FILE, NEWER);
+    setMode("self-update");
+    const request = run(["--request"]);
+    expect(request.code).toBe(0);
+    const attempts = ledger().attempts as number[];
+    expect(attempts).toHaveLength(1);
+    expect(request.json).toMatchObject({
+      result: "waiting",
+      reason: UPDATED,
+      earliestAt: Number(attempts[0]) + demandInterval,
+      attempts24h: 1,
+    });
+  });
+});
+
+describe("--rebind moves the check to another program and back", () => {
+  test("a preview writes nothing; --execute moves both records and keeps attempts and a halt", () => {
+    const started = pinArgs() as LinkedPin;
+    const attempts = [Date.now() - 3 * 60_000, Date.now() - 2 * 60_000];
+    editLedger({ attempts, halted: "auth", failures: 2 });
+    updateClient(NEWER);
+    const link = join(root, LINK);
+    const ledgerBefore = ledger();
+    const ledgerBytes = readFileSync(ledgerPath, "utf8");
+    const opsBytes = readFileSync(opsPath(), "utf8");
+    const preview = run([REBIND, link]);
+    expect(preview.code).toBe(0);
+    expect(preview.json).toMatchObject({
+      result: "preview",
+      client: { from: LOWEST, to: NEWER },
+      path: "changes",
+      ledger: "kept",
+      halted: "auth",
+      attempts24h: 2,
+    });
+    expect(readFileSync(ledgerPath, "utf8")).toBe(ledgerBytes);
+    expect(readFileSync(opsPath(), "utf8")).toBe(opsBytes);
+    expect(existsSync(join(state, "claude-client.json"))).toBe(false);
+    noLeaks(preview.out);
+
+    const moved = run([REBIND, link, EXECUTE]);
+    expect(moved.code).toBe(0);
+    expect(moved.json).toMatchObject({ result: "rebound", path: "changes", halted: "auth" });
+    const pin = pinArgs();
+    expect(pin[0]).toBe(link);
+    expect(pin[2]).toBe(NEWER);
+    // Only the program changed: owner, attempts, failures and the halt are as they were.
+    expect(ledger()).toEqual({ ...ledgerBefore, pin });
+    noLeaks(moved.out);
+
+    // The way back is the same command with the earlier path.
+    writeFileSync(join(root, "version"), LOWEST);
+    const back = run([REBIND, started[0], EXECUTE]);
+    expect(back.json).toMatchObject({ result: "rebound", client: { from: NEWER, to: LOWEST } });
+    expect(ledger()).toEqual(ledgerBefore);
+    expect(JSON.parse(readFileSync(opsPath(), "utf8"))).toEqual(JSON.parse(opsBytes));
+  });
+
+  test("until Ops restarts, a pass with the earlier path starts nothing and halts nothing", () => {
+    const started = pinArgs() as LinkedPin;
+    editLedger({ attempts: [], observedAt: 0 });
+    updateClient(NEWER);
+    expect(run([REBIND, join(root, LINK), EXECUTE]).code).toBe(0);
+    const afterRebind = launches();
+    expect(afterRebind).toBe(1);
+    const stale = scheduled(started);
+    expect(stale.code).toBe(1);
+    expect(launches()).toBe(afterRebind);
+    expect(ledger()).toMatchObject({ halted: null, pin: pinArgs() });
+    // A restarted Ops passes the setting it reads then, and the check runs.
+    expect(scheduled(pinArgs()).code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed" });
+  });
+
+  test("an unaccepted version, a missing program and a relative path change nothing", () => {
+    const ledgerBytes = readFileSync(ledgerPath, "utf8");
+    const opsBytes = readFileSync(opsPath(), "utf8");
+    updateClient(NEXT_MAJOR);
+    const refused = run([REBIND, join(root, LINK), EXECUTE]);
+    expect(refused.code).toBe(1);
+    expect(refused.json).toEqual({
+      result: "refused",
+      reason: UNSUPPORTED_HALT,
+      version: NEXT_MAJOR,
+      accepted: RANGE,
+    });
+    // A suffixed version is refused by name as well.
+    updateClient(SUFFIXED);
+    expect(run([REBIND, join(root, LINK), EXECUTE]).json).toEqual({
+      result: "refused",
+      reason: UNSUPPORTED_HALT,
+      version: SUFFIXED,
+      accepted: RANGE,
+    });
+    const missing = run([REBIND, join(root, "no-such-program"), EXECUTE]);
+    expect(missing.code).toBe(1);
+    expect(missing.json).toEqual({ result: "refused", reason: "client-unsafe" });
+    expect(run([REBIND, "claude", EXECUTE]).code).toBe(1);
+    expect(run([REBIND, join(root, LINK), "--force"]).code).toBe(1);
+    expect(readFileSync(ledgerPath, "utf8")).toBe(ledgerBytes);
+    expect(readFileSync(opsPath(), "utf8")).toBe(opsBytes);
+    noLeaks(refused.out + missing.out);
   });
 });

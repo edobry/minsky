@@ -20,9 +20,20 @@
 import { existsSync } from "fs";
 import { join, resolve } from "path";
 import { spawnSync as nodeSpawnSync } from "child_process";
+import { runBounded, type FinishedRun } from "../bounded-run";
+import {
+  CHECK_TIMEOUT_MS,
+  DISPLAY_NAME,
+  accountName,
+  unanswered,
+  unreadable,
+} from "../check-results";
 import type { CredentialProvider, CredentialCheckResult } from "../types";
 
 export const TELEGRAM_PULUMI_SECRET_KEY = "secrets:minsky-reviewer-telegram-bot-token";
+
+/** A normal read takes about 1.5 s. */
+const READ_LIMITS = { timeoutMs: 5_000, graceMs: 1_000 };
 
 /**
  * Resolve the infra/ directory (Pulumi project home) from the server's cwd.
@@ -59,15 +70,22 @@ function pulumiEnv(): Record<string, string | undefined> {
   };
 }
 
+/**
+ * Telegram takes the token only as part of the address, so nothing that holds an
+ * address (an error, a response body, a reason phrase) may reach a result.
+ */
+function callBotApi(token: string, method: "getMe" | "getUpdates"): Promise<Response> {
+  return fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+  });
+}
+
 async function callGetMe(token: string): Promise<CredentialCheckResult> {
   let response: Response;
   try {
-    response = await fetch(`https://api.telegram.org/bot${token}/getMe`);
+    response = await callBotApi(token, "getMe");
   } catch (error) {
-    return {
-      ok: false,
-      detail: `network error: ${error instanceof Error ? error.message : String(error)}`,
-    };
+    return unanswered(error);
   }
   if (response.status === 401) {
     return {
@@ -79,15 +97,17 @@ async function callGetMe(token: string): Promise<CredentialCheckResult> {
   let body: unknown;
   try {
     body = await response.json();
-  } catch {
-    return { ok: false, detail: `non-JSON response (HTTP ${response.status})` };
+  } catch (error) {
+    return unreadable(error, `non-JSON response (HTTP ${response.status})`);
   }
-  const data = body as { ok?: boolean; result?: { username?: string; first_name?: string } };
-  if (!response.ok || data.ok !== true) {
+  const data = body as { ok?: boolean; result?: { username?: unknown; first_name?: unknown } };
+  if (!response.ok || data?.ok !== true) {
     return { ok: false, detail: `Telegram getMe failed (HTTP ${response.status})` };
   }
-  const name = data.result?.username ?? data.result?.first_name ?? "bot";
-  const line = `telegram:@${name}`;
+  const name =
+    accountName(data.result?.username, DISPLAY_NAME, token) ??
+    accountName(data.result?.first_name, DISPLAY_NAME, token);
+  const line = name ? `telegram:@${name}` : "bot token accepted";
   // Already state-shaped and short — `status` repeats it (mt#5031).
   return { ok: true, detail: line, status: line };
 }
@@ -95,12 +115,9 @@ async function callGetMe(token: string): Promise<CredentialCheckResult> {
 async function callGetUpdatesSummary(token: string): Promise<CredentialCheckResult> {
   let response: Response;
   try {
-    response = await fetch(`https://api.telegram.org/bot${token}/getUpdates`);
+    response = await callBotApi(token, "getUpdates");
   } catch (error) {
-    return {
-      ok: false,
-      detail: `network error: ${error instanceof Error ? error.message : String(error)}`,
-    };
+    return unanswered(error);
   }
   if (response.status === 401) {
     return {
@@ -127,11 +144,11 @@ async function callGetUpdatesSummary(token: string): Promise<CredentialCheckResu
   let body: unknown;
   try {
     body = await response.json();
-  } catch {
-    return { ok: false, detail: `non-JSON response (HTTP ${response.status})` };
+  } catch (error) {
+    return unreadable(error, `non-JSON response (HTTP ${response.status})`);
   }
   const data = body as { ok?: boolean; result?: Array<{ message?: { chat?: { id?: unknown } } }> };
-  if (!response.ok || data.ok !== true) {
+  if (!response.ok || data?.ok !== true) {
     return { ok: false, detail: `Telegram getUpdates failed (HTTP ${response.status})` };
   }
   const chatCount = new Set(
@@ -166,9 +183,33 @@ async function callGetUpdatesSummary(token: string): Promise<CredentialCheckResu
   };
 }
 
+/** Run `pulumi` with `input` on its standard input. */
+export type PulumiWrite = (
+  args: readonly string[],
+  input: Buffer
+) => { status: number | null; signal?: string | null; error?: NodeJS.ErrnoException };
+
+/** Why the write failed, from how the process ended and never from what it printed. */
+function pulumiFailure({ status, signal, error }: ReturnType<PulumiWrite>): string {
+  if (error?.code === "ENOENT") return "pulumi was not found on PATH";
+  if (error?.code === "EACCES") return "pulumi is not executable";
+  if (error) return `pulumi could not be run (${error.code ?? "unknown error"})`;
+  return signal ? `stopped by ${signal}` : `exit ${status}`;
+}
+
+const spawnPulumiWrite: PulumiWrite = (args, input) =>
+  nodeSpawnSync("pulumi", [...args], {
+    input,
+    stdio: ["pipe", "pipe", "pipe"],
+    env: pulumiEnv(),
+  });
+
 /** Store the token into the Pulumi stack config (value via STDIN — never argv). */
-async function storeInPulumi(token: string): Promise<{ location: string }> {
-  const infraDir = resolveInfraDir();
+export async function storeTokenInPulumi(
+  token: string,
+  infraDir: string | null,
+  write: PulumiWrite = spawnPulumiWrite
+): Promise<{ location: string }> {
   if (!infraDir) {
     throw new Error(
       "Could not locate the Pulumi project (infra/Pulumi.yaml) from the server's working " +
@@ -193,40 +234,41 @@ async function storeInPulumi(token: string): Promise<{ location: string }> {
   // fully synchronous — identical semantics) and is already used elsewhere
   // in this codebase (see src/mcp/daemon-state.ts's execSync usage). See
   // mt#3088 spec for the full diagnosis.
-  const proc = nodeSpawnSync(
-    "pulumi",
+  const proc = write(
     ["-C", infraDir, "config", "set", "--secret", TELEGRAM_PULUMI_SECRET_KEY],
-    {
-      input: Buffer.from(`${token}\n`),
-      stdio: ["pipe", "pipe", "pipe"],
-      env: pulumiEnv(),
-    }
+    Buffer.from(`${token}\n`)
   );
   if (proc.status !== 0) {
-    const err = proc.stderr.toString().trim();
-    // The token rides stdin, so stderr cannot embed it; still, never echo stdout.
-    throw new Error(`pulumi config set failed: ${err || `exit ${proc.status}`}`);
+    // What `pulumi` printed is not repeated: it was handed the token.
+    throw new Error(`pulumi config set failed: ${pulumiFailure(proc)}`);
   }
   return { location: `pulumi stack config (${TELEGRAM_PULUMI_SECRET_KEY})` };
 }
+
+export type PulumiConfigRun = (infraDir: string, args: readonly string[]) => Promise<FinishedRun>;
+
+/**
+ * `pulumi config ...` for reading, with a deadline. Every read of the principal channel goes through
+ * here. It rejects when `pulumi` did not finish in time or could not start.
+ */
+export const runPulumiConfig: PulumiConfigRun = (infraDir, args) =>
+  runBounded(["pulumi", "-C", infraDir, "config", ...args], pulumiEnv(), READ_LIMITS);
 
 /**
  * Read the stored token back from the Pulumi stack config (PR #1672 R1) so
  * recheck/401-invalidation work for this provider-owned credential. The value
  * is captured and returned in-process — never printed.
+ *
+ * Null = not set. A read that was cut off rejects instead: it says nothing about
+ * the value, and the caller must be able to ask again.
  */
-async function readFromPulumi(): Promise<string | null> {
-  const infraDir = resolveInfraDir();
+export async function readTokenFromPulumi(
+  infraDir: string | null,
+  run: PulumiConfigRun
+): Promise<string | null> {
   if (!infraDir) return null;
-  // NOTE (mt#2729): shares the same un-timeout-bounded-subprocess gap as
-  // storeInPulumi above — out of scope for this task, follow-up note only.
-  const proc = Bun.spawnSync(
-    ["pulumi", "-C", infraDir, "config", "get", TELEGRAM_PULUMI_SECRET_KEY],
-    { stdout: "pipe", stderr: "pipe", env: pulumiEnv() }
-  );
-  if (proc.exitCode !== 0) return null;
-  const token = proc.stdout.toString().trim();
-  return token || null;
+  const { exitCode, stdout } = await run(infraDir, ["get", TELEGRAM_PULUMI_SECRET_KEY]);
+  return exitCode === 0 ? stdout.trim() || null : null;
 }
 
 /** Delete the token from the Pulumi stack config (PR #1672 R1). */
@@ -234,7 +276,7 @@ async function removeFromPulumi(): Promise<{ removed: boolean }> {
   const infraDir = resolveInfraDir();
   if (!infraDir) return { removed: false };
   // NOTE (mt#2729): shares the same un-timeout-bounded-subprocess gap as
-  // storeInPulumi above — out of scope for this task, follow-up note only.
+  // storeTokenInPulumi above — out of scope for this task, follow-up note only.
   const proc = Bun.spawnSync(
     ["pulumi", "-C", infraDir, "config", "rm", TELEGRAM_PULUMI_SECRET_KEY],
     { stdout: "pipe", stderr: "pipe", env: pulumiEnv() }
@@ -290,8 +332,8 @@ export const telegramProvider: CredentialProvider = {
     "Then send your new bot one message — chat-id discovery needs it.",
   validate: callGetMe,
   test: callGetUpdatesSummary,
-  store: storeInPulumi,
-  read: readFromPulumi,
+  store: (token) => storeTokenInPulumi(token, resolveInfraDir()),
+  read: () => readTokenFromPulumi(resolveInfraDir(), runPulumiConfig),
   remove: removeFromPulumi,
   isConfigured: isConfiguredInPulumi,
   // Deployment-specific provider (mt#2419): only surfaced where this

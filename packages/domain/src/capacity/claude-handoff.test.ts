@@ -14,9 +14,16 @@ import {
   resolveHandoffCaller,
   type ClaudeHandoffDeps,
   type ClaudeHandoffInput,
-  type HandoffDependencyOutcome,
   type HandoffSession,
+  type HandoffStartedSession,
 } from "./claude-handoff";
+import {
+  compileWarning,
+  MANUAL_COMPILE_COMMAND,
+  NOT_A_MINSKY_CHECKOUT,
+  skippedSourcesWarning,
+  type CheckoutCompileOutcome,
+} from "../compile/run-checkout-compile";
 
 const NOW = Date.UTC(2026, 11, 20, 12, 0, 0);
 const R_UNVERIFIED = "session-unverified";
@@ -62,10 +69,7 @@ function harness(
     dependenciesReady?: boolean;
     lastActivityMs?: number | null;
     activityError?: string;
-    startImpl?: (
-      taskId: string,
-      h: Harness
-    ) => Promise<{ sessionId: string; dependencies?: HandoffDependencyOutcome }>;
+    startImpl?: (taskId: string, h: Harness) => Promise<HandoffStartedSession>;
     env?: NodeJS.ProcessEnv;
   } = {}
 ): Harness {
@@ -222,6 +226,71 @@ describe("prepareClaudeHandoff — prepared handoff", () => {
     expect(result.launch.steps.join("\n")).toContain(SESSION_DIR);
     expect(result.launch.steps.join("\n")).toContain("claude --agent implementer");
     expect(result.launchAgent).toBe("implementer");
+  });
+
+  test("the prompt carries the direction lines the task serves, and is unchanged without them", async () => {
+    const line = 'D1 [decided] "paint every boat before it goes into the water" — Mar 2';
+    const asked: string[] = [];
+    const h = harness();
+    const withLines = await prepareClaudeHandoff(input(), {
+      ...h.deps,
+      directions: async (taskId) => {
+        asked.push(taskId);
+        return { home: "mt#100", lines: [line], more: 0 };
+      },
+    });
+    const without = await prepareClaudeHandoff(input(), harness().deps);
+    if (withLines.status !== "prepared" || without.status !== "prepared") {
+      throw new Error("unreachable");
+    }
+    expect(asked).toEqual([TASK]);
+    expect(withLines.prompt).toContain(`- ${line}`);
+    expect(without.prompt).not.toContain("Direction this serves");
+    const noHome = await prepareClaudeHandoff(input(), {
+      ...harness().deps,
+      directions: async () => undefined,
+    });
+    expect(noHome.status === "prepared" && noHome.prompt).toBe(without.prompt);
+  });
+
+  test("the answer carries the direction lines as a field, beside the prompt", async () => {
+    const shown = {
+      home: "mt#100",
+      lines: ['D1 [decided] "paint every boat before it goes into the water" — Mar 2'],
+      more: 2,
+      hint: "and 2 more: minsky tasks direction list mt#100",
+    };
+    const withLines = await prepareClaudeHandoff(input(), {
+      ...harness().deps,
+      directions: async () => shown,
+    });
+    if (withLines.status !== "prepared") throw new Error("unreachable");
+    // The supervisor that called reads the field; the worker reads the prompt.
+    expect(withLines.directions).toEqual(shown);
+
+    // A list that could not be read is said in the field too, not only inside the prompt.
+    const unread = {
+      home: "mt#100",
+      lines: [],
+      more: 0,
+      couldNotLook: "mt#100 holds a direction list that could not be read",
+    };
+    const couldNot = await prepareClaudeHandoff(input(), {
+      ...harness().deps,
+      directions: async () => unread,
+    });
+    if (couldNot.status !== "prepared") throw new Error("unreachable");
+    expect(couldNot.directions).toEqual(unread);
+    expect(couldNot.prompt).toContain("could not be read");
+
+    // A task that serves no recorded direction has no such field at all.
+    const without = await prepareClaudeHandoff(input(), harness().deps);
+    const noHome = await prepareClaudeHandoff(input(), {
+      ...harness().deps,
+      directions: async () => undefined,
+    });
+    expect("directions" in without).toBe(false);
+    expect("directions" in noHome).toBe(false);
   });
 
   test("never pretends native subagent support, starts a model or marks a worker running", async () => {
@@ -562,6 +631,77 @@ describe("prepareClaudeHandoff — partial success and clean machine output", ()
     // The whole result round-trips through JSON: clean machine output.
     expect(JSON.parse(JSON.stringify(result))).toEqual(result);
     expect(result.prompt).not.toContain("Installing dependencies");
+  });
+});
+
+describe("prepareClaudeHandoff — the compile of a freshly started workspace", () => {
+  function startedWith(compile: CheckoutCompileOutcome) {
+    return harness({
+      startImpl: async (taskId, hh) => {
+        hh.sessions.set(taskId, {
+          sessionId: SESSION_ID,
+          taskId,
+          status: SessionStatus.CREATED,
+        });
+        return { sessionId: SESSION_ID, compile };
+      },
+    });
+  }
+
+  test("a compile that failed in the start is a warning on a prepared handoff", async () => {
+    const compile: CheckoutCompileOutcome = {
+      status: "failed",
+      warning: compileWarning("exit code 1\nmade-up compiler error"),
+    };
+
+    const result = await prepareClaudeHandoff(input(), startedWith(compile).deps);
+
+    if (result.status !== "prepared") throw new Error("unreachable");
+    expect(result.compile).toEqual(compile);
+    expect(result.notes.join("\n")).toContain(MANUAL_COMPILE_COMMAND);
+    // The worker's prompt is the same whatever the compile did.
+    expect(result.prompt).not.toContain("made-up compiler error");
+  });
+
+  test("a compile that left out a source is carried and named in the notes", async () => {
+    const skippedSources = [
+      { kind: "rule" as const, name: "made-up-rule", reason: "made-up reason" },
+    ];
+    const compile: CheckoutCompileOutcome = {
+      status: "compiled",
+      changedFiles: ["CLAUDE.md"],
+      skippedSources,
+      warning: skippedSourcesWarning(skippedSources),
+    };
+
+    const result = await prepareClaudeHandoff(input(), startedWith(compile).deps);
+
+    if (result.status !== "prepared") throw new Error("unreachable");
+    expect(result.compile).toEqual(compile);
+    expect(result.notes.join("\n")).toContain("- rule made-up-rule: made-up reason");
+    // Only the warning is a note: the files a compile changed are not.
+    expect(result.notes.join("\n")).not.toContain("left uncommitted");
+  });
+
+  test("a skipped compile is carried with its reason and adds no note", async () => {
+    const compile: CheckoutCompileOutcome = { status: "skipped", reason: NOT_A_MINSKY_CHECKOUT };
+
+    const result = await prepareClaudeHandoff(input(), startedWith(compile).deps);
+
+    if (result.status !== "prepared") throw new Error("unreachable");
+    expect(result.compile).toEqual(compile);
+    expect(result.notes.join("\n")).not.toContain(MANUAL_COMPILE_COMMAND);
+  });
+
+  test("a reused session has no compile to report", async () => {
+    const h = harness({
+      sessions: [{ sessionId: SESSION_ID, taskId: TASK, status: SessionStatus.CREATED }],
+    });
+
+    const result = await prepareClaudeHandoff(input(), h.deps);
+
+    if (result.status !== "prepared") throw new Error("unreachable");
+    expect("compile" in result).toBe(false);
   });
 });
 

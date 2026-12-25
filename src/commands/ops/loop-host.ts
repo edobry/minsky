@@ -15,7 +15,8 @@
  * and minute 15 after its previous start, never at minute 16.
  *
  * A failed attempt counts as an attempt: the loop waits its full interval
- * before trying again, as it did under `ops start`.
+ * before trying again, as it did under `ops start`. The one exception is an
+ * attempt that the database took, see "While the database is away" below.
  *
  * A start is written before the tick runs, so a daemon restarted mid-tick
  * leaves a start with no finish. That start is not counted once the process
@@ -55,6 +56,27 @@
  * releases the loop at the same ceiling, so one stuck tick cannot stop the loop
  * for good.
  *
+ * ## While the database is away
+ *
+ * A loop that is due is not started while the database cannot be used, so nothing is
+ * recorded for it and it starts on the first check after the database is back.
+ *
+ * A tick that failed because of the database does not use up its turn: the record says
+ * so (`failedForDatabase`), and the loop is due again, also after a restart. The
+ * failure itself decides that: a connection error anywhere in the error's cause chain
+ * (`databaseWasTheReason` in `./database-wait.ts`), so an outage that is over before the
+ * tick ends counts too. A database that still does not answer when the tick has ended
+ * counts as well, whatever the error says. Any other failure waits its interval.
+ *
+ * A loop is started early at most {@link OPS_DATABASE_RETRY_LIMIT} times in a row. Then
+ * a failure counts as an ordinary one until the loop's regular turn, so a database that
+ * comes and goes cannot make a loop run every minute.
+ *
+ * Not covered: a tick that hangs and never ends. It is given up on after
+ * `tickTimeoutMs` and counted as an ordinary failure, because nothing has said yet why
+ * it hangs. If it does end later with a database error, it is owed again as above.
+ * See `./database-wait.ts` (mt#6042).
+ *
  * ## Which loops are on
  *
  * `./job-settings.ts` decides each loop's mode: environment variables first,
@@ -62,7 +84,13 @@
  * {@link LOCAL_DEFAULT_ENABLED_PREFIXES} in dry-run. The host passes the mode
  * to the tick.
  */
-import { createRequiredState, requiredOpsDigest, REQUIRED_LOOP } from "./required-state";
+import {
+  createRequiredState,
+  databaseMarks,
+  requiredOpsDigest,
+  REQUIRED_LOOP,
+} from "./required-state";
+import { databaseWasTheReason, type OpsDatabase } from "./database-wait";
 import { acquireLoopOwner, checkStateFile } from "./loop-host-owner";
 import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -91,12 +119,15 @@ export const OPS_SERVICE_NAME = "minsky-ops";
 /**
  * Loops that run on a developer machine without any environment variable: the
  * two the hosted ops service had switched on (`ADOPTION_SWEEPER_ENABLED` and
- * `PACKAGE_LIFECYCLE_ENABLED` in `infra/index.ts`). To switch one off locally,
- * set `ops.jobs.<job-name>` to `off` (see `./README.md`).
+ * `PACKAGE_LIFECYCLE_ENABLED` in `infra/index.ts`), and the daily checks of
+ * table writes and of stored chats, which only read. To switch one off locally, set
+ * `ops.jobs.<job-name>` to `off` (see `./README.md`).
  */
 export const LOCAL_DEFAULT_ENABLED_PREFIXES: readonly string[] = [
   "ADOPTION_SWEEPER",
   "PACKAGE_LIFECYCLE",
+  "TABLE_WRITES",
+  "TRANSCRIPT_CHECK",
 ];
 
 /** How often the scheduler checks whether a loop is due. */
@@ -114,6 +145,14 @@ const FIXED_MINUTE_CHECK_MS = 5_000;
  * run over 3,788 tasks), so the ceiling is far above either.
  */
 export const OPS_TICK_TIMEOUT_MS = 900_000;
+
+/**
+ * How many times in a row a loop is started early because the database took its last
+ * attempt. One would do for a single outage. Five lets a database that comes and goes
+ * (a Postgres that restarts twice, Docker waking up) take a few tries, and then the
+ * loop waits for its regular turn, so it is started at most six times per interval.
+ */
+export const OPS_DATABASE_RETRY_LIMIT = 5;
 
 const STATE_FILE_NAME = "ops-loops.json";
 
@@ -151,6 +190,8 @@ export interface HostedLoopDefinition {
   executeFlag?: string | null;
   /** False for a loop with an execute flag but no dry-run: it runs only when live. */
   hasDryRun?: boolean;
+  /** False for a loop that must run while the database is away. Default: true. */
+  needsDatabase?: boolean;
   tick: (container: AppContainerInterface, context?: LoopTickContext) => Promise<void>;
 }
 
@@ -193,10 +234,13 @@ export interface OpsLoopHealth {
    * health is read: one interval after the attempt it counts (a start left by
    * a process that died mid-tick is not counted), or when this process
    * started for a loop never attempted. A time in the past means the loop is
-   * due and has not started. Null for a disabled loop and while a tick is
-   * unsettled, here or in another live process.
+   * due and has not started. For a loop that is owed a turn because of the
+   * database it is the time of the failed attempt. Null for a disabled loop and
+   * while a tick is unsettled, here or in another live process.
    */
   dueAt: string | null;
+  /** Present while the loop is held back, or is owed a turn, because of the database. */
+  waitsForDatabase?: true;
 }
 
 export interface PersistedLoopState {
@@ -205,6 +249,10 @@ export interface PersistedLoopState {
   startedByPid?: number | null;
   lastRunAt: string | null;
   lastErrorAt: string | null;
+  /** Present when the last attempt failed because of the database and is owed again. */
+  failedForDatabase?: true;
+  /** Early starts in a row since the loop's last regular one. Absent when none. */
+  databaseRetries?: number;
 }
 
 export type PersistedState = Record<string, PersistedLoopState>;
@@ -220,6 +268,9 @@ interface LoopSlot {
   health: OpsLoopHealth;
   /** The process that recorded `health.lastStartedAt`, when known. */
   startedByPid: number | null;
+  failedForDatabase: boolean;
+  /** Early starts in a row since the last regular one. */
+  databaseRetries: number;
   inFlight: InFlightTick | null;
   stop: (() => void) | null;
 }
@@ -248,6 +299,8 @@ export interface OpsLoopHostOptions {
   pid?: number;
   /** Whether a process on this machine is running. Defaults to `isProcessAlive` in `src/cockpit/port-recovery.ts`. */
   isProcessAlive?: (pid: number) => boolean;
+  /** The database the ticks use. Without it no loop waits for one. */
+  database?: Pick<OpsDatabase, "away" | "answers">;
   /** Names this host in its log lines. Defaults to `"ops-daemon"`. */
   hostLabel?: string;
   /** Waits between tries for the state lock. Defaults to a timer. */
@@ -434,10 +487,14 @@ export function parsePersistedState(raw: string, strict = false): PersistedState
       throw new Error("Invalid ops loop record");
     }
     if (typeof value !== "object" || value === null) continue;
-    const { lastStartedAt, startedByPid, lastRunAt, lastErrorAt } = value as Record<
-      string,
-      unknown
-    >;
+    const {
+      lastStartedAt,
+      startedByPid,
+      lastRunAt,
+      lastErrorAt,
+      failedForDatabase,
+      databaseRetries,
+    } = value as Record<string, unknown>;
     if (strict) {
       const timestamps = [lastStartedAt, lastRunAt, lastErrorAt];
       if (
@@ -456,6 +513,7 @@ export function parsePersistedState(raw: string, strict = false): PersistedState
       startedByPid: typeof startedByPid === "number" ? startedByPid : null,
       lastRunAt: typeof lastRunAt === "string" ? lastRunAt : null,
       lastErrorAt: typeof lastErrorAt === "string" ? lastErrorAt : null,
+      ...databaseMarks(failedForDatabase, databaseRetries),
     };
   }
   return state;
@@ -694,6 +752,8 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     ) {
       health.lastStartedAt = recorded.lastStartedAt;
       slot.startedByPid = recorded.startedByPid ?? null;
+      slot.failedForDatabase = recorded.failedForDatabase === true;
+      slot.databaseRetries = recorded.databaseRetries ?? 0;
     }
     for (const field of ["lastRunAt", "lastErrorAt"] as const) {
       const theirs = recorded[field];
@@ -725,6 +785,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
         health.lastRunAt = latest.lastRunAt;
         health.lastErrorAt = latest.lastErrorAt;
         slot.startedByPid = latest.startedByPid ?? null;
+        slot.failedForDatabase = latest.failedForDatabase === true;
       }
       return;
     }
@@ -776,7 +837,23 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     startedByPid: slot.startedByPid,
     lastRunAt: slot.health.lastRunAt,
     lastErrorAt: slot.health.lastErrorAt,
+    ...databaseMarks(slot.failedForDatabase, slot.databaseRetries),
   });
+
+  const needsDatabase = (slot: LoopSlot): boolean => slot.definition.needsDatabase !== false;
+
+  /**
+   * True while the loop is owed a turn that the database took from it, or is due and
+   * held back because the database is away.
+   */
+  const waitsForDatabase = (slot: LoopSlot): boolean => {
+    const { health } = slot;
+    if (!health.enabled || health.isRunning || !needsDatabase(slot)) return false;
+    if (slot.failedForDatabase) return true;
+    if (!options.database?.away()) return false;
+    const dueAt = dueAtOf(slot);
+    return dueAt !== null && Date.parse(dueAt) <= now();
+  };
 
   const startProbe = (): StartProbe => ({
     nowMs: now(),
@@ -794,6 +871,8 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
   const dueAtOf = (slot: LoopSlot): string | null => {
     const { health } = slot;
     if (!health.enabled || health.isRunning) return null;
+    // Owed since the attempt the database took.
+    if (slot.failedForDatabase && health.lastErrorAt !== null) return health.lastErrorAt;
     const recorded = recordOf(slot);
     const probe = startProbe();
     if (classifyRecordedStart(recorded, probe) === "running") return null;
@@ -826,12 +905,18 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       if (classifyRecordedStart(recorded, probe) === "running") return null;
       // A start left behind by a process that died mid-tick does not count.
       const counted = withoutInterruptedStart(recorded, probe);
-      if (!isLoopDue(counted, health.intervalMs, now(), leadMs)) return null;
+      const regular = isLoopDue(counted, health.intervalMs, now(), leadMs);
+      // An attempt that the database took does not count either.
+      if (!regular && !slot.failedForDatabase) return null;
+      // Nothing is recorded, so the loop stays due for the next check.
+      if (needsDatabase(slot) && options.database?.away()) return null;
 
       const startedMs = now();
       const flight: InFlightTick = { startedMs, abandoned: false };
       health.lastStartedAt = new Date(startedMs).toISOString();
       slot.startedByPid = ownPid;
+      slot.failedForDatabase = false;
+      slot.databaseRetries = regular ? 0 : slot.databaseRetries + 1;
       // Recorded before the work so another process, or this daemon after a
       // restart mid-tick, sees the attempt.
       writeRecord(slot, recordOf(slot));
@@ -841,6 +926,34 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     } finally {
       stateStore.unlockState?.();
     }
+  };
+
+  /**
+   * Mark the loop as owed a turn when its failed attempt was the database's doing.
+   * Returns true when it marked it. The caller writes the record.
+   */
+  const markIfDatabaseTookIt = async (slot: LoopSlot, error: unknown): Promise<boolean> => {
+    if (!needsDatabase(slot) || !options.database) return false;
+    if (!databaseWasTheReason(error) && (await options.database.answers())) return false;
+    const loop = slot.health.name;
+    if (slot.databaseRetries >= OPS_DATABASE_RETRY_LIMIT) {
+      log.warn("ops_loop.database_retries_used_up", {
+        event: "ops_loop.database_retries_used_up",
+        loop,
+        host: hostLabel,
+        retries: slot.databaseRetries,
+        message: "The database took this attempt too. The loop waits for its regular turn.",
+      });
+      return false;
+    }
+    slot.failedForDatabase = true;
+    log.warn("ops_loop.waits_for_database", {
+      event: "ops_loop.waits_for_database",
+      loop,
+      host: hostLabel,
+      message: "The database took this attempt. The loop runs again when the database answers.",
+    });
+    return true;
   };
 
   let stopped = false;
@@ -937,9 +1050,18 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       return { ok: false };
     }
     if (flight.abandoned) {
-      slot.inFlight = null;
-      health.isRunning = false;
-      // Already counted as a failed attempt when it was abandoned.
+      // Already counted as a failed attempt when it was abandoned. Only now is it
+      // known why it failed.
+      try {
+        if (failure && (await markIfDatabaseTookIt(slot, failure.error))) {
+          await recordOutcome(slot);
+        }
+      } finally {
+        if (slot.inFlight === flight) {
+          slot.inFlight = null;
+          health.isRunning = false;
+        }
+      }
       log.warn("ops_loop.abandoned_tick_settled", {
         event: "ops_loop.abandoned_tick_settled",
         loop: name,
@@ -960,6 +1082,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       });
     } else {
       health.lastRunAt = new Date(now()).toISOString();
+      slot.databaseRetries = 0;
       log.info("ops_loop.tick_completed", {
         event: "ops_loop.tick_completed",
         loop: name,
@@ -970,6 +1093,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     // The loop stays held until its outcome is on disk, so nothing that waits
     // for an idle moment (a shutdown, a restart onto new code) cuts the write.
     try {
+      if (failure) await markIfDatabaseTookIt(slot, failure.error);
       await recordOutcome(slot);
     } finally {
       if (slot.inFlight === flight) {
@@ -1006,6 +1130,8 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
         dueAt: null,
       },
       startedByPid: prior?.startedByPid ?? null,
+      failedForDatabase: prior?.failedForDatabase === true,
+      databaseRetries: prior?.databaseRetries ?? 0,
       inFlight: null,
       stop: null,
     };
@@ -1046,7 +1172,12 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
 
   return {
     attempt,
-    health: () => [...slots.values()].map((slot) => ({ ...slot.health, dueAt: dueAtOf(slot) })),
+    health: () =>
+      [...slots.values()].map((slot) => ({
+        ...slot.health,
+        dueAt: dueAtOf(slot),
+        ...(waitsForDatabase(slot) ? { waitsForDatabase: true as const } : {}),
+      })),
     stop: () => {
       stopped = true;
       const cancellations = [...slots.values()].map((slot) => {

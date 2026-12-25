@@ -32,17 +32,11 @@
 //      10-fire count bar, so the mechanical sweep alone would never flag it.
 //
 // Re-warning is suppressed via a small persisted last-warned state file
-// (mirrors the skill-staleness-detector.ts `lastReported` pattern) so this
-// doesn't nag every single turn once a log is due — only when the fire count
-// grows further, or a cooldown period has elapsed while still unreviewed.
+// (mirrors the skill-staleness-detector.ts `lastReported` pattern): a log is
+// named at most once per COOLDOWN_MS, however much it grows in between.
 //
-// mt#2659 — ask-aware suppression + policy-coverage time-based re-warn.
-// Two follow-on gaps surfaced on 2026-07-07: (1) the policy-coverage log
-// fires once per TOOL CALL, so an orchestration session's own activity
-// re-crosses FIRES_THRESHOLD every few turns — the fire-count-growth re-warn
-// trigger effectively nags every turn for that log class. Fixed by making
-// `shouldReWarn` time-only (cooldown-gated, no fire-count trigger) for
-// `kind: "policy-coverage"` logs. (2) re-running /calibration-review while
+// mt#2659 — ask-aware suppression.
+// Re-running /calibration-review while
 // the PRIOR disposition ask (flip/tune/keep) is still open just reproduces
 // the same pending question — the nag demands work that is blocked on the
 // operator. Fixed by checking the watermark's `openAskId` (written by the
@@ -56,7 +50,7 @@
 // audit-log line to stdout.
 //
 // @see mt#2619 — this hook (Track-1 item of the mt#2607 tech-debt burndown).
-// @see mt#2659 — ask-aware suppression + policy-coverage time-based re-warn
+// @see mt#2659 — ask-aware suppression
 //      (this comment block and the code it documents).
 //      The mt#2619 task spec documents two constraints discovered during
 //      implementation: the mt#2304 hooks-compile-pipeline PR collision
@@ -99,7 +93,6 @@ import {
   deriveCalibrationLogEntries,
   STALE_DAYS_MS,
   NEVER_REVIEWED_DAYS,
-  type CalibrationLogEntry,
   type WatermarkStore,
   type ReviewDueLog,
 } from "../../src/domain/calibration/calibration-sweep";
@@ -160,8 +153,7 @@ export function resolveCalibrationStatePath(repoRoot: string, relPath: string): 
 
 /**
  * Re-warning cooldown: once a log is flagged review-due and the operator has
- * NOT acted (no new watermark advance), re-remind every COOLDOWN_MS even
- * without a fire-count change — so the warning doesn't evaporate into a
+ * NOT acted (no new watermark advance), re-remind every COOLDOWN_MS — so the warning doesn't evaporate into a
  * single easily-missed turn. 3 days matches the CLAUDE.md
  * `decision-defaults.mdc §Thresholds` calibration-window family (5-day budget
  * windows, 24h burst-detection) scaled down slightly since this is a repeat
@@ -196,42 +188,35 @@ export interface UserPromptSubmitInput extends ClaudeHookInput {
 
 /** Per-log last-warned record, keyed by log path. */
 export interface LastWarnedRecord {
+  /** When the note last named this log; empty when only the pending-ask line has. */
   lastWarnedAt: string;
   lastWarnedFireCount: number;
   /**
    * `session_id` that last received the "disposition pending on ask <id>"
-   * line for this log (mt#2659). Compared against the current turn's
-   * `session_id` to enforce "at most once per session" independent of the
-   * normal cooldown/fire-count re-warn logic.
+   * line for this log (mt#2659).
    */
   pendingAskWarnedSessionId?: string;
+  /**
+   * Every `session_id` that has received that line, newest last. The single id
+   * above is not enough: two chats taking turns each overwrite the other, and
+   * the line comes back on every prompt.
+   */
+  pendingAskWarnedSessionIds?: string[];
+  /** The ask those chats were told about. A later ask on the log starts the list over. */
+  pendingAskId?: string;
 }
 export type LastWarnedStore = Record<string, LastWarnedRecord>;
 
-/**
- * Log kinds whose fire count grows per TOOL CALL rather than per matched
- * pattern (mt#2659). For these, raw fire-count growth is not a meaningful
- * re-warn signal — an active session's own activity re-crosses
- * FIRES_THRESHOLD every few turns, defeating the cooldown entirely. Only
- * `policy-coverage` (mt#1575) fits this shape today; the set is a Set (not a
- * single string) so a future per-tool-call-volume log can be added without
- * touching `shouldReWarn`'s call site.
- */
-const PER_TOOL_CALL_VOLUME_KINDS: ReadonlySet<CalibrationLogEntry["kind"]> = new Set([
-  "policy-coverage",
-]);
+/** How many chats the pending-ask line remembers per log and ask; keeps the state file small. */
+const PENDING_ASK_SESSION_MEMORY = 500;
 
 /**
- * Should this due log be (re-)warned about this turn? True when never
- * warned before, when new fires have arrived since the last warning (for
- * ordinary detector-log kinds — see `PER_TOOL_CALL_VOLUME_KINDS` for the
- * mt#2659 exception), or when the cooldown has elapsed while still
- * unaddressed.
+ * Should this due log be (re-)named this turn? True when never named before,
+ * or when the cooldown has elapsed while still unaddressed. Growth of the log
+ * does not count: a busy log grows between any two prompts.
  *
- * NOTE: this function does NOT consult `due.openAskId` — that check happens
- * one layer up in `main()` (via `selectPendingAskLogs`), which routes
- * openAskId logs to the "disposition pending" line instead of ever reaching
- * this function.
+ * NOTE: this function does NOT consult `due.openAskId` — `planCadence` routes
+ * openAskId logs to the "disposition pending" line instead.
  */
 export function shouldReWarn(
   due: ReviewDueLog,
@@ -241,8 +226,6 @@ export function shouldReWarn(
 ): boolean {
   const prior = lastWarned[due.path];
   if (!prior) return true;
-  const fireGrowthTriggers = !PER_TOOL_CALL_VOLUME_KINDS.has(due.kind);
-  if (fireGrowthTriggers && due.totalFires > prior.lastWarnedFireCount) return true;
   const warnedMs = Date.parse(prior.lastWarnedAt);
   if (Number.isNaN(warnedMs)) return true;
   return nowMs - warnedMs >= cooldownMs;
@@ -256,9 +239,10 @@ export function shouldReWarn(
  * Returns the SUBSET of openAskId-bearing logs that should show the
  * "disposition pending" line THIS turn — i.e. `openAskId` is set AND no
  * prior turn in this same session already showed it (tracked via
- * `pendingAskWarnedSessionId`). A log with `openAskId` set whose pending
+ * `pendingAskWarnedSessionIds`). A log with `openAskId` set whose pending
  * line was already shown this session is fully suppressed (no line at all,
- * not even a repeat) until either the session changes or the ask resolves.
+ * not even a repeat) until either the session changes, the log's ask changes,
+ * or the ask resolves.
  */
 export function selectPendingAskLogs(
   due: ReviewDueLog[],
@@ -267,7 +251,10 @@ export function selectPendingAskLogs(
 ): ReviewDueLog[] {
   return due.filter((d) => {
     if (!d.openAskId) return false;
-    return lastWarned[d.path]?.pendingAskWarnedSessionId !== sessionId;
+    const prior = lastWarned[d.path];
+    if (prior?.pendingAskId && prior.pendingAskId !== d.openAskId) return true;
+    if (prior?.pendingAskWarnedSessionId === sessionId) return false;
+    return !prior?.pendingAskWarnedSessionIds?.includes(sessionId);
   });
 }
 
@@ -275,25 +262,23 @@ export function selectPendingAskLogs(
  * Build the `LastWarnedRecord` to persist when showing the "disposition
  * pending" line for a log this turn (mt#2659 review fix, non-blocking b).
  *
- * Deliberately does NOT bump `lastWarnedFireCount` to the log's current
- * `totalFires` — the pending line is not a full warning, and stamping the
- * (possibly much higher) current count as the new baseline would raise the
- * fire-growth bar `shouldReWarn` checks against once the ask resolves and
- * `openAskId` is cleared, silently absorbing fires that accrued while the ask
- * was pending — and therefore never actually reviewed — into that bar.
- * `lastWarnedFireCount` instead carries forward from whatever the last REAL
- * warning recorded (0 if this log has never been warned about before), so
- * normal cadence resumes correctly post-resolution.
+ * `lastWarnedAt` and `lastWarnedFireCount` carry forward from the last full
+ * note (empty and 0 if there never was one): the pending line is not a full
+ * note, so it neither starts a cooldown nor counts as having named the log.
  */
 export function buildPendingAskRecord(
   priorRecord: LastWarnedRecord | undefined,
   sessionId: string,
-  nowIso: string
+  askId: string | undefined
 ): LastWarnedRecord {
+  const sameAsk = !priorRecord?.pendingAskId || priorRecord.pendingAskId === askId;
+  const told = sameAsk ? (priorRecord?.pendingAskWarnedSessionIds ?? []) : [];
   return {
-    lastWarnedAt: nowIso,
+    lastWarnedAt: priorRecord?.lastWarnedAt ?? "",
     lastWarnedFireCount: priorRecord?.lastWarnedFireCount ?? 0,
     pendingAskWarnedSessionId: sessionId,
+    pendingAskWarnedSessionIds: [...told, sessionId].slice(-PENDING_ASK_SESSION_MEMORY),
+    pendingAskId: askId,
   };
 }
 
@@ -312,11 +297,11 @@ export function buildPendingAskRecord(
  * more than ADVISORY_BUDGET_CHARS regardless of how long a future registry
  * entry's name or reason clause gets, without anyone having to re-measure.
  */
-export function formatCadenceWarning(due: ReviewDueLog[]): string {
-  const header =
-    "[calibration-review-cadence-detector] Calibration log(s) are review-due (mt#2619):";
+export function fitCadenceWarning(due: ReviewDueLog[]): { text: string; named: ReviewDueLog[] } {
+  const header = "[calibration-review-cadence-detector] Calibration log(s) are review-due:";
   const action =
-    "Run /calibration-review to classify false positives and record a flip/tune/keep disposition.";
+    "Whoever maintains the detectors reviews these with /calibration-review; " +
+    "a chat busy with other work need not act.";
 
   const legLine = (d: ReviewDueLog): string => {
     // mt#4904 (PR #3572 R1): handled BEFORE the shared line below, not as
@@ -372,7 +357,7 @@ export function formatCadenceWarning(due: ReviewDueLog[]): string {
         : d.reason === "never-reviewed"
           ? `never reviewed; first fire >= ${d.reviewByDays ?? NEVER_REVIEWED_DAYS} days ago`
           : d.reason === "never-fired"
-            ? `alive but zero real fires >= ${d.reviewByDays ?? NEVER_REVIEWED_DAYS} days (mt#3078)`
+            ? `alive but zero real fires >= ${d.reviewByDays ?? NEVER_REVIEWED_DAYS} days`
             : `unreviewed for >= ${Math.floor(STALE_DAYS_MS / (24 * 60 * 60 * 1000))} days`;
     // mt#3197: quote the INJECTED count — the detections that actually
     // reached the operator. The positional count includes suppressed ones,
@@ -395,14 +380,84 @@ export function formatCadenceWarning(due: ReviewDueLog[]): string {
   // Greedily list legs while the FULL render (including a potential
   // "…and K more" line for the rest) stays within budget.
   const listed: string[] = [];
-  let considered = 0;
-  for (const d of due) {
-    considered += 1;
-    const candidate = [...listed, legLine(d)];
-    if (render(candidate, due.length - considered).length > ADVISORY_BUDGET_CHARS) break;
-    listed.push(legLine(d));
+  for (const [index, d] of due.entries()) {
+    const omitted = due.length - index - 1;
+    const fits = (line: string) =>
+      render([...listed, line], omitted).length <= ADVISORY_BUDGET_CHARS;
+    let line = legLine(d);
+    if (!fits(line)) {
+      // Every note names at least one log, so a long first line cannot leave a
+      // log unnamed and the note returning on every prompt.
+      if (listed.length > 0) break;
+      line = `  - ${d.name}`;
+    }
+    listed.push(line);
   }
-  return render(listed, due.length - listed.length);
+  return { text: render(listed, due.length - listed.length), named: due.slice(0, listed.length) };
+}
+
+/** The note's text alone. See {@link fitCadenceWarning}. */
+export function formatCadenceWarning(due: ReviewDueLog[]): string {
+  return fitCadenceWarning(due).text;
+}
+
+/**
+ * The records that still hold. A review ends the period a log was named for, so
+ * a log that was named before its last review counts as never named.
+ */
+function recordsSinceReview(
+  lastWarned: LastWarnedStore,
+  watermarks: WatermarkStore
+): LastWarnedStore {
+  return Object.fromEntries(
+    Object.entries(lastWarned).filter(([path, record]) => {
+      const reviewedMs = Date.parse(watermarks[path]?.lastReviewedAt ?? "");
+      return !(reviewedMs > Date.parse(record.lastWarnedAt));
+    })
+  );
+}
+
+/**
+ * Decide what this prompt says and what to remember about it. Pure.
+ *
+ * Only a log the note names is recorded. One that only counts toward
+ * "…and K more" stays as it was, so a later prompt names it. Logs that were
+ * never named go first, then the ones named longest ago.
+ */
+export function planCadence(
+  due: ReviewDueLog[],
+  lastWarned: LastWarnedStore,
+  sessionId: string,
+  nowMs: number,
+  watermarks: WatermarkStore = {}
+): { warning: string | null; pending: ReviewDueLog[]; updated: LastWarnedStore } {
+  const pending = selectPendingAskLogs(
+    due.filter((d) => d.openAskId),
+    lastWarned,
+    sessionId
+  );
+  const current = recordsSinceReview(lastWarned, watermarks);
+  const namedMs = (d: ReviewDueLog): number => Date.parse(current[d.path]?.lastWarnedAt ?? "") || 0;
+  const toWarn = due
+    .filter((d) => !d.openAskId && shouldReWarn(d, current, nowMs))
+    .sort((a, b) => namedMs(a) - namedMs(b));
+
+  const updated: LastWarnedStore = { ...lastWarned };
+  const nowIso = new Date(nowMs).toISOString();
+  for (const d of pending) {
+    updated[d.path] = buildPendingAskRecord(lastWarned[d.path], sessionId, d.openAskId);
+  }
+
+  if (toWarn.length === 0) return { warning: null, pending, updated };
+  const { text, named } = fitCadenceWarning(toWarn);
+  for (const d of named) {
+    updated[d.path] = {
+      ...lastWarned[d.path],
+      lastWarnedAt: nowIso,
+      lastWarnedFireCount: d.totalFires,
+    };
+  }
+  return { warning: text, pending, updated };
 }
 
 /**
@@ -623,8 +678,8 @@ export function formatPendingAskLines(
   // "no action needed" is only true when every referenced ask is genuinely still open.
   const allOpen = pending.every((d) => lookupFor(d).kind === "open");
   const header = allOpen
-    ? "[calibration-review-cadence-detector] Calibration disposition pending — no action needed (mt#2659):"
-    : "[calibration-review-cadence-detector] Calibration disposition status (mt#2659):";
+    ? "[calibration-review-cadence-detector] Calibration disposition pending — no action needed:"
+    : "[calibration-review-cadence-detector] Calibration disposition status:";
 
   const lines: string[] = [header, ""];
 
@@ -774,35 +829,27 @@ export async function run(
 
     const lastWarned = readJsonOrDefault<LastWarnedStore>(lastWarnedPath, {});
 
-    const pendingCandidates = due.filter((d) => d.openAskId);
-    const normalDue = due.filter((d) => !d.openAskId);
-
-    const pendingToShow = selectPendingAskLogs(pendingCandidates, lastWarned, input.session_id);
-    const normalToWarn = normalDue.filter((d) => shouldReWarn(d, lastWarned, now));
-
-    if (pendingToShow.length === 0 && normalToWarn.length === 0) return null;
-
-    const updated: LastWarnedStore = { ...lastWarned };
-    const nowIso = new Date(now).toISOString();
-    for (const d of pendingToShow) {
-      updated[d.path] = buildPendingAskRecord(lastWarned[d.path], input.session_id, nowIso);
-    }
-    for (const d of normalToWarn) {
-      updated[d.path] = { lastWarnedAt: nowIso, lastWarnedFireCount: d.totalFires };
-    }
+    const { warning, pending, updated } = planCadence(
+      due,
+      lastWarned,
+      input.session_id,
+      now,
+      watermarks
+    );
+    if (warning === null && pending.length === 0) return null;
     writeLastWarnedStore(lastWarnedPath, updated);
 
     const parts: string[] = [];
-    if (normalToWarn.length > 0) parts.push(formatCadenceWarning(normalToWarn));
-    if (pendingToShow.length > 0) {
+    if (warning !== null) parts.push(warning);
+    if (pending.length > 0) {
       // Gated on there being something to render, and now a local file read rather than a
       // database connection (mt#3744) — the ordinary turn touches neither.
       const askStates = resolveAskStates(
         readAskStateCache(),
-        [...new Set(pendingToShow.map((d) => d.openAskId as string))],
+        [...new Set(pending.map((d) => d.openAskId as string))],
         now
       );
-      parts.push(formatPendingAskLines(pendingToShow, askStates, isClaudeAppChat()));
+      parts.push(formatPendingAskLines(pending, askStates, isClaudeAppChat(process.env)));
     }
 
     return { additionalContext: parts.join("\n\n") };
@@ -868,42 +915,28 @@ export async function main(): Promise<void> {
 
     const lastWarned = readJsonOrDefault<LastWarnedStore>(lastWarnedPath, {});
 
-    // mt#2659: logs with a still-open disposition ask get the low-noise
-    // pending line (at most once per session_id) instead of the normal
-    // fire-count/cooldown-driven warning — they never reach `shouldReWarn`.
-    const pendingCandidates = due.filter((d) => d.openAskId);
-    const normalDue = due.filter((d) => !d.openAskId);
-
-    const pendingToShow = selectPendingAskLogs(pendingCandidates, lastWarned, input.session_id);
-    const normalToWarn = normalDue.filter((d) => shouldReWarn(d, lastWarned, now));
-
-    if (pendingToShow.length === 0 && normalToWarn.length === 0) process.exit(0);
-
-    const updated: LastWarnedStore = { ...lastWarned };
-    const nowIso = new Date(now).toISOString();
-    for (const d of pendingToShow) {
-      updated[d.path] = buildPendingAskRecord(lastWarned[d.path], input.session_id, nowIso);
-    }
-    for (const d of normalToWarn) {
-      updated[d.path] = {
-        lastWarnedAt: nowIso,
-        lastWarnedFireCount: d.totalFires,
-      };
-    }
+    const { warning, pending, updated } = planCadence(
+      due,
+      lastWarned,
+      input.session_id,
+      now,
+      watermarks
+    );
+    if (warning === null && pending.length === 0) process.exit(0);
     writeLastWarnedStore(lastWarnedPath, updated);
 
     const parts: string[] = [];
-    if (normalToWarn.length > 0) parts.push(formatCadenceWarning(normalToWarn));
-    if (pendingToShow.length > 0) {
+    if (warning !== null) parts.push(warning);
+    if (pending.length > 0) {
       // Same lookup as the dispatcher path in `run()` — both entrypoints render the same
       // surface, so both must resolve state. Leaving this one unresolved made every CLI-path
       // line read "ask store unreachable (no lookup performed)" (PR #2374 R1 BLOCKING).
       const askStates = resolveAskStates(
         readAskStateCache(),
-        [...new Set(pendingToShow.map((d) => d.openAskId as string))],
+        [...new Set(pending.map((d) => d.openAskId as string))],
         now
       );
-      parts.push(formatPendingAskLines(pendingToShow, askStates, isClaudeAppChat()));
+      parts.push(formatPendingAskLines(pending, askStates, isClaudeAppChat(process.env)));
     }
 
     const output: HookOutput = {

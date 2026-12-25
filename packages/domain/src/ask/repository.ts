@@ -27,7 +27,9 @@ import {
   sanitizeMetadata,
   BLOCKING_WAIT_KEY,
   CANCELLATION_METADATA_KEY,
+  REPLACED_RECEIPTS_METADATA_KEY,
 } from "./edit";
+import { sameReceiptScope, type ReceiptScope } from "./receipt-digest";
 import {
   and,
   count,
@@ -45,7 +47,15 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { asksTable } from "../storage/schemas/ask-schema";
 import { sanitizeForPostgresDeep } from "../storage/postgres-text-safety";
 import type { AskRecord, AskInsert } from "../storage/schemas/ask-schema";
-import type { Ask, AskState, AskKind, AgentId, AttentionCost } from "./types";
+import type {
+  AnswerPath,
+  Ask,
+  AskState,
+  AskKind,
+  AgentId,
+  AttentionCost,
+  InChatAnswer,
+} from "./types";
 import {
   guardTransition,
   isTerminal,
@@ -228,15 +238,46 @@ export function toInsert(input: CreateAskInput): AskInsert {
 
 /** Input for creating a new Ask. `id` and `createdAt` are auto-assigned. All Asks start in "detected". */
 // The blocking receipt is owned by the conditional claim. A stale metadata
-// snapshot from before that claim must never put the receipt back.
+// snapshot from before that claim must never put the receipt back. The same holds
+// for the list of receipts that an edit replaced: only the write of a receipt changes it.
+const RECEIPT_METADATA_KEYS = [BLOCKING_WAIT_KEY, REPLACED_RECEIPTS_METADATA_KEY] as const;
 function replaceEditableMetadata(metadata: Record<string, unknown>) {
   const editable = { ...metadata };
-  delete editable[BLOCKING_WAIT_KEY];
-  return sql`${JSON.stringify(editable)}::jsonb || CASE
-    WHEN ${asksTable.metadata} ? ${BLOCKING_WAIT_KEY}::text
-    THEN jsonb_build_object(${BLOCKING_WAIT_KEY}::text, ${asksTable.metadata} -> ${BLOCKING_WAIT_KEY}::text)
-    ELSE '{}'::jsonb END`;
+  for (const key of RECEIPT_METADATA_KEYS) delete editable[key];
+  const keptFromRow = RECEIPT_METADATA_KEYS.map(
+    (key) => sql`CASE
+    WHEN ${asksTable.metadata} ? ${key}::text
+    THEN jsonb_build_object(${key}::text, ${asksTable.metadata} -> ${key}::text)
+    ELSE '{}'::jsonb END`
+  );
+  return sql`${JSON.stringify(editable)}::jsonb || ${sql.join(keptFromRow, sql` || `)}`;
 }
+
+/** The in-memory form of {@link replaceEditableMetadata}. */
+function keepReceiptMetadata(
+  metadata: Record<string, unknown>,
+  row: Record<string, unknown>
+): Record<string, unknown> {
+  const kept = { ...metadata };
+  for (const key of RECEIPT_METADATA_KEYS) {
+    delete kept[key];
+    if (key in row) kept[key] = row[key];
+  }
+  return kept;
+}
+
+/** A receipt for a new wording, and what the Ask has to be for it to be written. */
+export interface NewReceipt {
+  /** The receipt the Ask holds now, as it is stored. */
+  expected: string;
+  /** The Ask as the caller read it. `next` was computed from it. */
+  scope: ReceiptScope;
+  /** The receipt to store. */
+  next: string;
+}
+
+/** An Ask in one of these states can no longer be given a receipt for a new wording. */
+const ANSWERED_OR_ENDED_ASK_STATES: AskState[] = [...TERMINAL_ASK_STATES, "responded"];
 
 function initialAskMetadata(input: CreateAskInput): Record<string, unknown> {
   const metadata = stripReservedProvenanceKeys(sanitizeMetadata(input.metadata ?? {}));
@@ -686,6 +727,23 @@ export interface AskRepository {
   updateContent(id: string, fields: EditAskFields): Promise<Ask>;
 
   /**
+   * {@link updateContent} and a new blocking receipt, in one statement.
+   *
+   * Writes only while the Ask has no answer, still holds the receipt `expected`, and still
+   * reads as `scope`, which is the Ask that `next` was computed from. So an answer that lands
+   * between the caller's read and this write can never be taken with `next`, two such edits
+   * cannot both be given a receipt, and `next` always fits the wording that is stored.
+   *
+   * @returns The updated Ask, or null when nothing was written: the Ask is gone, answered,
+   *          ended, holds another receipt than `expected`, or no longer reads as `scope`.
+   */
+  updateContentAndReceipt(
+    id: string,
+    fields: EditAskFields,
+    receipt: NewReceipt
+  ): Promise<Ask | null>;
+
+  /**
    * Persist repaired GRAPH fields on a non-terminal Ask (mt#4305).
    *
    * Same contract as {@link updateContent} in every respect that matters —
@@ -915,8 +973,16 @@ export class ConcurrentTransitionError extends Error {
 export interface RespondAndCloseAskParams {
   /** Primary key of the Ask to respond to and close. */
   id: string;
-  /** AgentId or `"operator"` identifier; defaults to `"operator"` when absent/blank. */
-  responder?: string;
+  /**
+   * Who answered: an AgentId or `"operator"`. The surface decides it, never the
+   * request it received. There is no default: a forgotten name used to become
+   * `"operator"`.
+   */
+  responder: string;
+  /** Which way the answer came in. */
+  answeredVia: AnswerPath;
+  /** For `answeredVia: "chat"`: the proof Minsky found, stored beside the payload. */
+  inChat?: InChatAnswer;
   /**
    * Kind-specific response payload. Deliberately `unknown` — callers own
    * their own payload shape (a plain `{ message }` wrapper for the CLI/MCP
@@ -978,16 +1044,23 @@ export async function respondAndCloseAsk(
 
   // Trim before constructing the payload so every caller (CLI/MCP/cockpit)
   // sees the same normalized responder identifier.
-  const responder = params.responder?.trim() || "operator";
+  const responder = params.responder.trim();
+  if (!responder) throw new Error("respondAndCloseAsk: responder must not be empty");
+  const { answeredVia } = params;
 
   // Two-stage response payload, matching the Ask.response contract in
   // types.ts: `attentionCost` is filled on close only.
+  const inChat = params.inChat ? { inChat: params.inChat } : {};
   const respondPayload = {
     responder,
+    answeredVia,
+    ...inChat,
     payload: params.payload,
   };
   const closePayload = {
     responder,
+    answeredVia,
+    ...inChat,
     payload: params.payload,
     attentionCost: params.attentionCost,
   };
@@ -1325,7 +1398,7 @@ export class DrizzleAskRepository implements AskRepository {
     // are one statement and no concurrent edit can be lost. COALESCE covers a
     // NULL metadata column, where `||` would otherwise yield NULL and erase the
     // record we are trying to write.
-    if (key === BLOCKING_WAIT_KEY) return false;
+    if ((RECEIPT_METADATA_KEYS as readonly string[]).includes(key)) return false;
     const merged = sanitizeForPostgresDeep({ [key]: value }).value;
     const rows = await this.db
       .update(asksTable)
@@ -1583,6 +1656,54 @@ export class DrizzleAskRepository implements AskRepository {
       throw new Error(`Ask updateContent returned no row: ${id}`);
     }
     return toAsk(row);
+  }
+
+  async updateContentAndReceipt(
+    id: string,
+    fields: EditAskFields,
+    receipt: NewReceipt
+  ): Promise<Ask | null> {
+    const { scope } = receipt;
+    // One jsonb comparison for the fields a receipt is bound to and an edit or a repair can
+    // change. jsonb equality ignores key order, and a missing value is null on both sides.
+    const asRead = JSON.stringify([
+      scope.title,
+      scope.question,
+      scope.parentTaskId ?? null,
+      scope.parentSessionId ?? null,
+      scope.options ?? null,
+      scope.contextRefs ?? null,
+    ]);
+    const editable = { ...fields.metadata };
+    delete editable[BLOCKING_WAIT_KEY];
+    const [row] = await this.db
+      .update(asksTable)
+      .set({
+        ...(fields.title !== undefined ? { title: fields.title } : {}),
+        ...(fields.question !== undefined ? { question: fields.question } : {}),
+        ...(fields.options !== undefined
+          ? { options: fields.options as AskInsert["options"] }
+          : {}),
+        ...(fields.contextRefs !== undefined
+          ? { contextRefs: fields.contextRefs as AskInsert["contextRefs"] }
+          : {}),
+        // Without `fields.metadata` the row keeps its own, and only the receipt changes.
+        metadata: sql`${
+          fields.metadata === undefined
+            ? sql`COALESCE(${asksTable.metadata}, '{}'::jsonb)`
+            : sql`${JSON.stringify(editable)}::jsonb`
+        } || jsonb_build_object(${BLOCKING_WAIT_KEY}::text, ${receipt.next}::text)`,
+      })
+      .where(
+        and(
+          eq(asksTable.id, id),
+          notInArray(asksTable.state, ANSWERED_OR_ENDED_ASK_STATES),
+          sql`${asksTable.metadata} ->> ${BLOCKING_WAIT_KEY}::text = ${receipt.expected}`,
+          sql`jsonb_build_array(${asksTable.title}, ${asksTable.question}, ${asksTable.parentTaskId}, ${asksTable.parentSessionId}, ${asksTable.options}, ${asksTable.contextRefs}) = ${asRead}::jsonb`
+        )
+      )
+      .returning();
+    return row ? toAsk(row) : null;
   }
 
   async repairGraphFields(id: string, fields: RepairAskGraphFields): Promise<Ask> {
@@ -1997,7 +2118,8 @@ export class FakeAskRepository implements AskRepository {
     const existing = this.store.get(id);
     // Mirrors the Drizzle `where`: non-terminal rows only, and a miss is a
     // `false` return rather than a throw.
-    if (!existing || isTerminal(existing.state) || key === BLOCKING_WAIT_KEY) return false;
+    if (!existing || isTerminal(existing.state)) return false;
+    if ((RECEIPT_METADATA_KEYS as readonly string[]).includes(key)) return false;
 
     // Reads and writes in one synchronous step, which is this fake's equivalent
     // of the jsonb `||` the Drizzle implementation uses — the merge cannot
@@ -2154,16 +2276,38 @@ export class FakeAskRepository implements AskRepository {
       touched = true;
     }
     if (fields.metadata !== undefined) {
-      updated.metadata = { ...fields.metadata };
-      delete updated.metadata[BLOCKING_WAIT_KEY];
-      if (BLOCKING_WAIT_KEY in existing.metadata)
-        updated.metadata[BLOCKING_WAIT_KEY] = existing.metadata[BLOCKING_WAIT_KEY];
+      updated.metadata = keepReceiptMetadata(fields.metadata, existing.metadata);
       touched = true;
     }
     if (!touched) {
       throw new Error(`Ask updateContent: no fields to update for ${id}`);
     }
 
+    this.store.set(id, updated);
+    return { ...updated };
+  }
+
+  async updateContentAndReceipt(
+    id: string,
+    fields: EditAskFields,
+    receipt: NewReceipt
+  ): Promise<Ask | null> {
+    const existing = this.store.get(id);
+    if (
+      !existing ||
+      ANSWERED_OR_ENDED_ASK_STATES.includes(existing.state) ||
+      existing.metadata[BLOCKING_WAIT_KEY] !== receipt.expected ||
+      !sameReceiptScope(existing, receipt.scope)
+    )
+      return null;
+    const updated: Ask = {
+      ...existing,
+      ...(fields.title !== undefined ? { title: fields.title } : {}),
+      ...(fields.question !== undefined ? { question: fields.question } : {}),
+      ...(fields.options !== undefined ? { options: fields.options } : {}),
+      ...(fields.contextRefs !== undefined ? { contextRefs: fields.contextRefs } : {}),
+      metadata: { ...(fields.metadata ?? existing.metadata), [BLOCKING_WAIT_KEY]: receipt.next },
+    };
     this.store.set(id, updated);
     return { ...updated };
   }
@@ -2193,10 +2337,7 @@ export class FakeAskRepository implements AskRepository {
       touched = true;
     }
     if (fields.metadata !== undefined) {
-      updated.metadata = { ...fields.metadata };
-      delete updated.metadata[BLOCKING_WAIT_KEY];
-      if (BLOCKING_WAIT_KEY in existing.metadata)
-        updated.metadata[BLOCKING_WAIT_KEY] = existing.metadata[BLOCKING_WAIT_KEY];
+      updated.metadata = keepReceiptMetadata(fields.metadata, existing.metadata);
       touched = true;
     }
     if (!touched) {

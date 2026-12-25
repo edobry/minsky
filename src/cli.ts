@@ -81,6 +81,7 @@ import { log } from "@minsky/shared/logger";
 import { exit } from "@minsky/shared/process";
 import { enableSynchronousStdout } from "@minsky/shared/stdout-sync";
 import { setupCommonCommandCustomizations, cliFactory } from "./adapters/cli/cli-command-factory";
+import { redactParserErrors } from "./adapters/shared/bridges/cli/parser-error-redaction";
 import { validateError } from "@minsky/domain/schemas/error";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import {
@@ -90,8 +91,13 @@ import {
 import {
   isMcpStartStdio,
   isCompletionInvocation,
+  isCapacityPaceInvocation,
+  isCapacityPlansInvocation,
   isCapacityPromotionInvocation,
   isCapacityRecommendInvocation,
+  isCapacityWaitInvocation,
+  isBehaviorsInvocation,
+  isCompileInvocation,
   isCockpitInvocation,
   isLongLivedServerInvocation,
 } from "./cli-discriminators";
@@ -197,6 +203,32 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
       profileCheckpoint("preaction_skipped_for_capacity_promotion");
       return;
     }
+    if (isCapacityPlansInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_capacity_plans");
+      return;
+    }
+    if (isCapacityPaceInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_capacity_pace");
+      return;
+    }
+    // Many chats run this at once, for hours, and it must not open a database connection.
+    if (isCapacityWaitInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_capacity_wait");
+      return;
+    }
+
+    // Compiling reads and writes files only. The commit hook runs it, and a commit must not wait
+    // for the database or be refused because it is unreachable.
+    if (isCompileInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_compile");
+      return;
+    }
+
+    // The behaviors commands read files of the project only, as compile does.
+    if (isBehaviorsInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_behaviors");
+      return;
+    }
 
     // mt#2699: the cockpit is a standalone Express server with no tsyringe
     // container (createCockpitCommand discards the parameter; cockpit data
@@ -299,11 +331,13 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
     const { createOpsCommand } = await import("./commands/ops/index");
     cli.addCommand(createOpsCommand(container));
   }
+  if (needsAll || requestedCommand === "behaviors") {
+    const { createBehaviorsCommand } = await import("./commands/behaviors/index");
+    cli.addCommand(createBehaviorsCommand());
+  }
 
-  // Set error handler
-  cli.configureOutput({
-    outputError: (str, write) => write(str),
-  });
+  // Set error handler: after every command is attached, so it reaches them all.
+  redactParserErrors(cli);
 
   // This allows this file to be imported without immediately running the CLI
   return cli;
@@ -326,8 +360,10 @@ async function main(): Promise<void> {
   await container.close();
 
   // Still need explicit exit until all resource leaks are fixed
-  // The improvements to workspace manager help, but there are other sources
-  exit(0);
+  // The improvements to workspace manager help, but there are other sources.
+  // A command that ended normally may still have set an exit code of its own: `capacity wait`
+  // tells its ends apart by it.
+  exit(typeof process.exitCode === "number" ? process.exitCode : 0);
 }
 
 // Run the CLI.

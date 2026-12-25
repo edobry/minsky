@@ -598,21 +598,66 @@ export function buildMatchExcerpt(
   return haystack.slice(start, start + MATCH_EXCERPT_CHARS);
 }
 
+/** The file reads `skillDescriptionAt` takes, so that a test can pass its own. */
+export interface SkillFileReads {
+  existsSync: (path: string) => boolean;
+  readFileSync: (path: string, encoding: "utf-8") => string;
+}
+
 /**
- * Read a loaded skill's compiled SKILL.md frontmatter description from disk.
- * Impure (fs read) — never throws; returns "" on any error (missing skill
- * dir, unreadable file, malformed frontmatter). Resolves relative to the
+ * A skill's description and the file it came from. "unknown": neither file gave one, so the
+ * description is "" because it could not be read, not because the skill has none.
+ */
+export interface SkillDescription {
+  description: string;
+  from: "compiled" | "source" | "unknown";
+}
+
+/**
+ * A skill's frontmatter description: from the compiled `.claude/skills/<name>/SKILL.md`, and
+ * where that is missing, unreadable or gives no description (a checkout that has not been
+ * compiled, a compile stopped half way), from the hand-written `.minsky/skills/<name>/SKILL.md`.
+ * A skill whose source is a `skill.ts` has no such file: its description is unknown until a
+ * compile has run. Nothing is generated here; a hook starts no compile. Never throws.
+ */
+export function skillDescriptionAt(
+  root: string,
+  skillName: string,
+  fs: SkillFileReads
+): SkillDescription {
+  const candidates = [
+    { from: "compiled", file: resolve(root, ".claude", "skills", skillName, "SKILL.md") },
+    { from: "source", file: resolve(root, ".minsky", "skills", skillName, "SKILL.md") },
+  ] as const;
+  for (const { from, file } of candidates) {
+    try {
+      if (!fs.existsSync(file)) continue;
+      const description = extractFrontmatterDescription(fs.readFileSync(file, "utf-8"));
+      if (description) return { description, from };
+    } catch {
+      // intentional-swallow: an unreadable file leaves the next candidate to answer
+    }
+  }
+  return { description: "", from: "unknown" };
+}
+
+/**
+ * Read a loaded skill's SKILL.md frontmatter description from disk, as
+ * `skillDescriptionAt` finds it. Impure (fs read) — never throws; `from` is
+ * "unknown" when no file gave one (no readable file, malformed frontmatter), and
+ * the callers record that instead of passing on a bare "". Resolves relative to the
  * repo root (`findRepoRoot(cwd)`), matching every sibling calibration log's
  * path-resolution convention.
  */
-function readSkillDescription(cwd: string, skillName: string): string {
+function readSkillDescription(cwd: string, skillName: string): SkillDescription {
   try {
-    const root = findRepoRoot(cwd);
-    const skillPath = resolve(root, ".claude", "skills", skillName, "SKILL.md");
-    if (!existsSync(skillPath)) return "";
-    return extractFrontmatterDescription(readFileSync(skillPath, "utf-8"));
+    return skillDescriptionAt(findRepoRoot(cwd), skillName, {
+      existsSync,
+      readFileSync: (path, encoding) => readFileSync(path, encoding),
+    });
   } catch {
-    return "";
+    // intentional-swallow: no repository root to read from is "unknown", not an error
+    return { description: "", from: "unknown" };
   }
 }
 
@@ -1161,13 +1206,35 @@ export function parseLoggedSessionState(text: string, sessionId: string): Logged
  * dropped the name-token keywords for exactly the unreadable-file case, a
  * false-negative path the rung-2-lite gate must not have (PR #2239 R1/R2).
  */
-function resolveSkillKeywords(cwd: string, loadedSkills: string[]): Map<string, string[]> {
-  const map = new Map<string, string[]>();
+function resolveSkillKeywords(cwd: string, loadedSkills: string[]): SkillKeywords {
+  return skillKeywordsFrom(loadedSkills, (skill) => readSkillDescription(cwd, skill));
+}
+
+/** The keyword map, and the loaded skills whose description could not be read from any file. */
+export interface SkillKeywords {
+  keywords: Map<string, string[]>;
+  /**
+   * Skills matched on their name tokens alone because no file gave a description (a skill
+   * written as `skill.ts` in a checkout that has not been compiled, an unreadable file). Goes
+   * into the calibration record, so that a weak match caused by a missing file can be told
+   * from one the description produced.
+   */
+  unknownDescriptions: string[];
+}
+
+/** `resolveSkillKeywords` over a given reader of descriptions (pure, exported for testing). */
+export function skillKeywordsFrom(
+  loadedSkills: string[],
+  describe: (skill: string) => SkillDescription
+): SkillKeywords {
+  const keywords = new Map<string, string[]>();
+  const unknownDescriptions: string[] = [];
   for (const skill of loadedSkills) {
-    const description = readSkillDescription(cwd, skill);
-    map.set(skill, extractSkillKeywords(skill, description));
+    const { description, from } = describe(skill);
+    if (from === "unknown") unknownDescriptions.push(skill);
+    keywords.set(skill, extractSkillKeywords(skill, description));
   }
-  return map;
+  return { keywords, unknownDescriptions };
 }
 
 // ---------------------------------------------------------------------------
@@ -1182,7 +1249,8 @@ function resolveSkillKeywords(cwd: string, loadedSkills: string[]): Map<string, 
  */
 export function buildCalibrationRecord(
   input: ClaudeHookInput,
-  detection: KnowledgeAcquisitionDetection
+  detection: KnowledgeAcquisitionDetection,
+  unknownSkillDescriptions: readonly string[] = []
 ): Record<string, unknown> {
   return {
     timestamp: new Date().toISOString(),
@@ -1190,6 +1258,12 @@ export function buildCalibrationRecord(
     detectionRung: detection.result.detectionRung,
     researchTools: detection.result.researchTools,
     loadedSkills: detection.result.loadedSkills,
+    // The loaded skills whose description no file gave: these were matched on name tokens
+    // alone and left out of the embedding exemplars. Present only when there is one, so a
+    // record without the field says every description was read.
+    ...(unknownSkillDescriptions.length > 0
+      ? { unknownSkillDescriptions: [...unknownSkillDescriptions] }
+      : {}),
     hadPropagation: detection.result.hadPropagation,
     matchedSkill: detection.result.matchedSkill,
     matchedKeyword: detection.result.matchedKeyword,
@@ -1336,8 +1410,9 @@ export function createSkillNominator(cwd: string): SkillNominator {
 
     const exemplarSets: ExemplarSet[] = [];
     for (const skill of loadedSkills) {
-      const description = readSkillDescription(cwd, skill);
-      // A skill with no readable description contributes no exemplar. Unlike
+      const { description } = readSkillDescription(cwd, skill);
+      // A skill with no readable description contributes no exemplar (the calibration record
+      // names it under `unknownSkillDescriptions`). Unlike
       // the lexical path — which falls back to name tokens — there is nothing
       // meaningful to embed for it, and embedding the bare name would score
       // every research turn against a single word.
@@ -1401,11 +1476,14 @@ export async function run(
   if (findRealPromptIndices(lines).length < 2) return null;
 
   let detection: KnowledgeAcquisitionDetection | null;
+  let unknownDescriptions: string[] = [];
   try {
     const loadedSkills = [...new Set(extractSkillInvocationsWholeSession(lines))];
     if (loadedSkills.length === 0) return null;
 
-    const skillKeywordsByName = resolveSkillKeywords(input.cwd, loadedSkills);
+    const skills = resolveSkillKeywords(input.cwd, loadedSkills);
+    const skillKeywordsByName = skills.keywords;
+    unknownDescriptions = skills.unknownDescriptions;
     const loggedState = loadLoggedSessionState(input.cwd, input.session_id);
     detection = await detectKnowledgeAcquisition(
       lines,
@@ -1425,7 +1503,9 @@ export async function run(
 
   if (!detection) return null;
 
-  const outcome: GuardOutcome = { calibration: buildCalibrationRecord(input, detection) };
+  const outcome: GuardOutcome = {
+    calibration: buildCalibrationRecord(input, detection, unknownDescriptions),
+  };
   if (INJECTION_ENABLED && detection.suppressionReasons.length === 0) {
     outcome.additionalContext = buildInjectionReminder(detection.result);
   }
@@ -1477,11 +1557,14 @@ export async function main(): Promise<void> {
   if (findRealPromptIndices(lines).length < 2) process.exit(0);
 
   let detection: KnowledgeAcquisitionDetection | null;
+  let unknownDescriptions: string[] = [];
   try {
     const loadedSkills = [...new Set(extractSkillInvocationsWholeSession(lines))];
     if (loadedSkills.length === 0) process.exit(0);
 
-    const skillKeywordsByName = resolveSkillKeywords(input.cwd, loadedSkills);
+    const skills = resolveSkillKeywords(input.cwd, loadedSkills);
+    const skillKeywordsByName = skills.keywords;
+    unknownDescriptions = skills.unknownDescriptions;
     const loggedState = loadLoggedSessionState(input.cwd, input.session_id);
     detection = await detectKnowledgeAcquisition(
       lines,
@@ -1502,7 +1585,10 @@ export async function main(): Promise<void> {
   if (!detection) process.exit(0);
 
   if (Date.now() < overallDeadline) {
-    appendCalibrationRecord(input.cwd, buildCalibrationRecord(input, detection));
+    appendCalibrationRecord(
+      input.cwd,
+      buildCalibrationRecord(input, detection, unknownDescriptions)
+    );
   }
 
   // mt#3207: a suppressed detection records but never injects (mirrors `run()`).

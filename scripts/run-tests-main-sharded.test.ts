@@ -28,6 +28,7 @@ import {
   resolveShardCount,
   resolveShardProfile,
   resolveShardTimeoutMs,
+  runShardedSuite,
   runShardsConcurrently,
   saveShardTimings,
   SLOWEST_SHOWN,
@@ -931,6 +932,96 @@ describe("cross-shard file-targeting: the real src/composition/container.test.ts
   }, 30000);
 });
 
+describe("runShardedSuite", () => {
+  it.each([["--changed"], ["--changed=origin/main"], ["--shard=1/2"]])(
+    "refuses %s before it runs anything, because a shard must run all its files",
+    async (...args) => {
+      const file = "packages/domain/src/tasks/task-id.test.ts";
+      let ran = false;
+
+      const exitCode = await runShardedSuite({
+        script: "test",
+        shardCountOption: "TEST_SHARD_COUNT",
+        files: [file],
+        shards: [[file]],
+        testArgs: [...BUN_TEST_PRELOAD_ARGS, ...args],
+        onReports: () => {
+          ran = true;
+        },
+      });
+
+      expect({ exitCode, ran }).toEqual({ exitCode: 1, ran: false });
+    },
+    30000
+  );
+
+  const TWO_SHARDS = [
+    ["packages/domain/src/tasks/task-id.test.ts"],
+    ["scripts/run-tests-sharded-prototype.test.ts"],
+  ];
+  const runTwoShards = async (args: string[]) => {
+    const reports: string[][] = [];
+    const exitCode = await runShardedSuite({
+      script: "test",
+      shardCountOption: "TEST_SHARD_COUNT",
+      files: TWO_SHARDS.flat(),
+      shards: TWO_SHARDS,
+      testArgs: [...BUN_TEST_PRELOAD_ARGS, ...args],
+      onReports: (paths) => reports.push(paths.map((path) => path.split("/").pop() ?? "")),
+    });
+    return { exitCode, reports };
+  };
+
+  it("runs in a random order: both shards pass only because bun printed the seed they got", async () => {
+    expect(await runTwoShards(["--seed=31"])).toEqual({
+      exitCode: 0,
+      reports: [["shard-0.xml", "shard-1.xml"]],
+    });
+  }, 60000);
+
+  it("--only-shard starts the one process of that number, with the split of the whole run", async () => {
+    expect(await runTwoShards(["--seed=31", "--only-shard=1"])).toEqual({
+      exitCode: 0,
+      reports: [["shard-1.xml"]],
+    });
+  }, 60000);
+
+  it.each([[["--only-shard=2"]], [["--seed=first"]], [["--seed=1", "--seed=2"]]])(
+    "refuses %p before it runs anything",
+    async (args) => {
+      expect(await runTwoShards(args)).toEqual({ exitCode: 1, reports: [] });
+    },
+    30000
+  );
+});
+
+describe("verifyShard: the random order", () => {
+  const shard = (stderr: string): ShardOutcome => ({
+    label: "shard-0",
+    stdout: "",
+    stderr,
+    exitCode: 0,
+    timedOut: false,
+    report: reportOf(5, 2),
+    expectedSeed: 31,
+  });
+  const counts = " 5 pass\n 0 fail\nRan 5 tests across 2 files. [12.00ms]\n";
+
+  it("passes a shard in whose output bun names the seed it was given", () => {
+    expect(verifyShard(shard(` --seed=31\n${counts}`)).passed).toBe(true);
+  });
+
+  it("fails a shard that passed every test in the order given: bun printed no seed", () => {
+    const verdict = verifyShard(shard(counts));
+    expect(verdict.passed).toBe(false);
+    expect(verdict.reason).toContain("did not print that seed");
+  });
+
+  it("fails a shard whose only seed line is another run's", () => {
+    expect(verifyShard(shard(` --seed=310\n${counts}`)).passed).toBe(false);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Slow cases and files
 // ---------------------------------------------------------------------------
@@ -976,6 +1067,20 @@ describe("ownTimeoutsOf", () => {
       expect(limitOf(name)).toBeUndefined();
     }
   });
+
+  it("reads a .ts file as TypeScript without JSX, and a .tsx file with it", () => {
+    const ONLY_IN_TS = `
+      const same = <T>(value: T) => value;
+      const text = <string>same("x");
+      test("after", () => {}, 4000);
+    `;
+    const ONLY_IN_TSX = `
+      const view = <p>it's</p>;
+      test("after", () => {}, 4000);
+    `;
+    expect(ownTimeoutsOf(ONLY_IN_TS, "scripts/a.test.ts")("after")).toBe(4000);
+    expect(ownTimeoutsOf(ONLY_IN_TSX, "src/a.test.tsx")("after")).toBe(4000);
+  });
 });
 
 describe("formatSlowReport", () => {
@@ -1011,6 +1116,16 @@ describe("formatSlowReport", () => {
     );
     // Files are ranked by their summed case time.
     expect(report).toContain("   245.00s  a.test.ts\n     5.00s  b.test.ts");
+  });
+
+  it("reads the limit of a case that follows a generic arrow function in a .ts file", () => {
+    const report = formatSlowReport(
+      "shard-0",
+      [caseOf("tight", 3)],
+      100_000,
+      () => `const same = <T>(value: T) => value;\ntest("tight", () => {}, 5000);`
+    );
+    expect(report).toContain("!    3.00s of 5s (own)  a.test.ts > tight");
   });
 
   it("reads a source only for the cases shown and for others that take a tenth of a second", () => {
@@ -1072,7 +1187,8 @@ describe("printSlowReports", () => {
     writeFileSync(
       suite,
       `import { test } from "bun:test";\n` +
-        `test("waits", async () => { await Bun.sleep(300); }, 500);\n` +
+        // Its limit is only read back by the report below; the case ends by itself.
+        `test("waits", async () => { await Bun.sleep(300); }, 25_000);\n` +
         `test("returns", () => {});\n`
     );
     try {
@@ -1095,7 +1211,7 @@ describe("printSlowReports", () => {
         /name="waits"[^>]*? time="([^"]+)"/.exec(readTextFileSync(reportPath))?.[1]
       );
       expect(recorded).toBeGreaterThanOrEqual(0.29);
-      expect(printed[0]).toContain(`${recorded.toFixed(2)}s of`);
+      expect(printed[0]).toContain(`${recorded.toFixed(2)}s of 25s (own)`);
       expect(printed[1]).toContain("shard-1: no case timings (");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -1123,6 +1239,7 @@ describe("fault-injection acceptance test: truncated shard vs a REAL suite file"
             "test",
             ...BUN_TEST_PRELOAD_ARGS,
             ...bunReportArgs(reportPath),
+            "--seed=31",
             `./${realFile}`,
           ],
         },
@@ -1137,9 +1254,14 @@ describe("fault-injection acceptance test: truncated shard vs a REAL suite file"
       ],
       60_000
     );
+    // With `expectedSeed`, the real shard passes only in the order of the seed it was started
+    // with: a seed that bun draws anew each time would make this test's result one that the seed
+    // of the run around it does not repeat.
     const result = aggregateShardResults(
       outcomes.map((o) =>
-        o.label === "real-shard" ? attachShardReport(o, [realFile], reportPath) : o
+        o.label === "real-shard"
+          ? { ...attachShardReport(o, [realFile], reportPath), expectedSeed: 31 }
+          : o
       )
     );
     rmSync(dir, { recursive: true, force: true });

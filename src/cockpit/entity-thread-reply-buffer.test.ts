@@ -17,7 +17,8 @@
  * a blind retry unsafe.
  */
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import {
   EntityThreadReplyBuffer,
   MAX_PENDING_AGE_MS,
@@ -443,17 +444,23 @@ describe("aging under an unreachable store (mt#4066)", () => {
  *
  * `schedulePendingDrain` is armed only by a failed append and re-armed only by
  * its own `.finally`, so "the chain is wedged" and "the chain is not running"
- * are indistinguishable from outside. This exercises the real timer rather
- * than asserting on the module's internal handle: what matters is that arming
+ * are indistinguishable from outside. This lets the module's own timer fire
+ * rather than asserting on its internal handle: what matters is that arming
  * it drains the queue, not which variable holds the timeout.
  */
 describe("drain scheduling (mt#4066)", () => {
+  beforeEach(() => clock.useFakeTimers());
+  afterEach(() => {
+    stopPendingDrain();
+    clock.useRealTimers();
+  });
+
   test("SC2: arming the chain drains a queued reply once the store recovers", async () => {
     const store = new FakeStore();
     const buffer = bufferOver(store);
 
     store.reachable = false;
-    // Real clock: the scheduled pass reads `Date.now()` for its age check.
+    // The scheduled pass reads `Date.now()` for its age check.
     buffer.buffer(LOCAL_ID, "Both filed.", Date.now());
     store.reachable = true;
 
@@ -461,11 +468,13 @@ describe("drain scheduling (mt#4066)", () => {
     schedulePendingDrain({} as never, buffer);
     // Idempotent — a second arm must not stack a second chain.
     schedulePendingDrain({} as never, buffer);
+    expect(clock.getTimerCount()).toBe(1);
 
-    await new Promise((resolve) => setTimeout(resolve, (DRAIN_BACKOFF_MS[0] ?? 2_000) + 750));
+    await pass(DRAIN_BACKOFF_MS[0] - 1);
+    expect(store.turns).toEqual([]);
+    await pass(1);
 
     expect(store.turns.map((t) => t.content)).toEqual(["Both filed."]);
     expect(buffer.totalPending()).toBe(0);
-    stopPendingDrain();
   });
 });

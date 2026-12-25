@@ -1,26 +1,21 @@
 /**
  * Widget-behavior tests for interceptor-aggregates (mt#4009).
  *
- * The catalog path reads only the in-process snapshot (seeded/reset via the
- * cache module's test seams); the detail path resolves a real DB, which the
- * mt#3254 test-environment guard refuses under `bun test` — the widget must
- * surface that as a DEGRADED result, not throw.
+ * The catalog path gets its snapshot from the function it is built with; the
+ * detail path resolves a real DB, which the mt#3254 test-environment guard
+ * refuses under `bun test` — the widget must surface that as a DEGRADED
+ * result, not throw.
  */
-import { afterEach, describe, expect, test } from "bun:test";
-import { interceptorAggregatesWidget } from "./interceptor-aggregates";
+import { describe, expect, test } from "bun:test";
 import {
-  resetInterceptorAggregatesCacheForTests,
-  setInterceptorAggregatesCacheForTests,
-} from "../interceptor-aggregates-cache";
+  createInterceptorAggregatesWidget,
+  interceptorAggregatesWidget,
+} from "./interceptor-aggregates";
 import type { InterceptorAggregatesSnapshot } from "@minsky/domain/guard-events/aggregates";
 import { SNAPSHOT_SOURCES } from "@minsky/domain/guard-events/aggregates";
 
 const WIDGET_ID = "interceptor-aggregates";
 const SAMPLE_GUARD = "wall-of-text-detector";
-
-afterEach(() => {
-  resetInterceptorAggregatesCacheForTests();
-});
 
 function snapshotFixture(): InterceptorAggregatesSnapshot {
   return {
@@ -55,18 +50,18 @@ function snapshotFixture(): InterceptorAggregatesSnapshot {
 }
 
 describe("interceptorAggregatesWidget", () => {
-  test("catalog path reports pending before the first refresh completes", async () => {
-    resetInterceptorAggregatesCacheForTests();
-    const result = await interceptorAggregatesWidget.fetch({ id: WIDGET_ID });
+  test("catalog path reports pending while there is no snapshot", async () => {
+    const widget = createInterceptorAggregatesWidget(async () => null);
+    const result = await widget.fetch({ id: WIDGET_ID });
     expect(result.state).toBe("ok");
     const payload = (result as { payload: { status: string; snapshot: unknown } }).payload;
     expect(payload.status).toBe("pending");
     expect(payload.snapshot).toBeNull();
   });
 
-  test("catalog path serves the seeded snapshot without querying anything", async () => {
-    setInterceptorAggregatesCacheForTests(snapshotFixture());
-    const result = await interceptorAggregatesWidget.fetch({ id: WIDGET_ID });
+  test("catalog path serves the snapshot", async () => {
+    const widget = createInterceptorAggregatesWidget(async () => snapshotFixture());
+    const result = await widget.fetch({ id: WIDGET_ID });
     expect(result.state).toBe("ok");
     const payload = (
       result as { payload: { status: string; snapshot: InterceptorAggregatesSnapshot } }

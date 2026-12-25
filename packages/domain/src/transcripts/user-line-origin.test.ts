@@ -12,10 +12,13 @@ import { describe, expect, test } from "bun:test";
 import {
   classifyUserLineOrigin,
   isOperatorAuthored,
+  readWorkerLaunch,
+  withWorkerLaunch,
   COMPACT_SUMMARY_ORIGIN,
   DISPATCH_BRIEF_ORIGIN,
   HARNESS_META_ORIGIN,
   OPERATOR_ORIGIN,
+  OTHER_CHAT_ORIGIN,
 } from "./user-line-origin";
 
 /**
@@ -275,6 +278,35 @@ describe("classifyUserLineOrigin — precedence", () => {
   });
 });
 
+describe("classifyUserLineOrigin — a message another chat sent through the app", () => {
+  // Field sets as observed in the desktop app's transcripts on 2026-12-22; texts are made up.
+  const sentByAnotherChat = {
+    type: "user",
+    origin: { kind: "human" },
+    promptSource: "sdk",
+    turnOrigin: "human",
+    fromConnector: true,
+    textNotTyped: true,
+    mayNotBeTyped: true,
+    message: { role: "user", content: "The owner asks: is the garden shed painted yet?" },
+  };
+
+  test("is not the operator, although the app files it as origin human", () => {
+    expect(classifyUserLineOrigin(sentByAnotherChat)).toBe(OTHER_CHAT_ORIGIN);
+    expect(isOperatorAuthored(sentByAnotherChat)).toBe(false);
+  });
+
+  test("text he inserted without typing it (dictated, pasted, a button) is still his", () => {
+    const { fromConnector: _fromConnector, ...inserted } = sentByAnotherChat;
+    expect(classifyUserLineOrigin(inserted)).toBe(OPERATOR_ORIGIN);
+  });
+
+  test("a message he typed on another device is still his", () => {
+    const { textNotTyped: _textNotTyped, ...typedOnPhone } = sentByAnotherChat;
+    expect(classifyUserLineOrigin(typedOnPhone)).toBe(OPERATOR_ORIGIN);
+  });
+});
+
 describe("classifyUserLineOrigin — fail-open", () => {
   test("a line carrying no markers at all is human", () => {
     // Pre-`origin` history is the real population here: mis-marking operator
@@ -418,6 +450,31 @@ describe("classifyUserLineOrigin — dispatch_brief (mt#4401)", () => {
     expect(classifyUserLineOrigin(arrayContent)).toBe(DISPATCH_BRIEF_ORIGIN);
   });
 
+  test("a stored launch marks the worker's opening line, without any marker in the text", () => {
+    const launch = { parentAgentSessionId: "p", parentToolUseId: "toolu_1" };
+    const typed = (content: string) => ({ type: "user", isSidechain: true, message: { content } });
+    const chat = [
+      { type: "assistant", message: { content: [] } },
+      typed("Find the parser."),
+      typed("Stop."),
+    ];
+
+    const marked = withWorkerLaunch(chat, launch);
+
+    expect(marked.map((l) => readWorkerLaunch(l))).toEqual([undefined, launch, undefined]);
+    expect(classifyUserLineOrigin(marked[1])).toBe(DISPATCH_BRIEF_ORIGIN);
+    expect(classifyUserLineOrigin(marked[2])).toBe(OPERATOR_ORIGIN);
+    // The stored lines themselves are never altered.
+    expect(classifyUserLineOrigin(chat[1])).toBe(OPERATOR_ORIGIN);
+    expect(withWorkerLaunch(chat, null)).toEqual(chat);
+  });
+
+  test("a harness verdict still outranks a stored launch", () => {
+    const launch = { parentAgentSessionId: "p", parentToolUseId: "toolu_1" };
+    const meta = { type: "user", isMeta: true, message: { content: "skill body" } };
+    expect(classifyUserLineOrigin(withWorkerLaunch([meta], launch)[0])).toBe(HARNESS_META_ORIGIN);
+  });
+
   test("isSidechain is NOT the discriminator", () => {
     // The tempting structural field, and wrong in both directions: it labels by
     // LOCATION rather than authorship. An operator message inside a sidechain is
@@ -485,6 +542,16 @@ describe("classifyUserLineOrigin — the marker is not a prefix heuristic (mt#44
     };
     expect(classifyUserLineOrigin(markerOnly)).toBe(OPERATOR_ORIGIN);
     expect(classifyUserLineOrigin(sidechainOnly)).toBe(OPERATOR_ORIGIN);
+  });
+
+  test("outside a sidechain, only a nonblank agentId corroborates the marker", () => {
+    const withAgentId = (agentId: string) => ({
+      type: "user",
+      agentId,
+      message: { role: "user", content: "do the work\n<!-- minsky:prompt:v1 -->" },
+    });
+    expect(classifyUserLineOrigin(withAgentId(" "))).toBe(OPERATOR_ORIGIN);
+    expect(classifyUserLineOrigin(withAgentId("a"))).toBe(DISPATCH_BRIEF_ORIGIN);
   });
 
   test("TASK_PROMPT_WATERMARK is NOT a dispatch marker", () => {

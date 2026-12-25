@@ -19,6 +19,7 @@ import { parseGitHubOwnerRepo } from "../../uri-utils";
 import { findPRNumberForBranch, createOctokit } from "../../repository/github-pr-operations";
 import { FallbackTokenProvider, type TokenProvider } from "../../auth";
 import { projectPrState } from "../session-update-operations";
+import { safeShellQuote } from "@minsky/shared/exec";
 
 export interface SessionRepairParameters {
   sessionId?: string;
@@ -251,7 +252,10 @@ export async function analyzePRStateIssues(
     try {
       const workdir = await sessionDB.getSessionWorkdir(sessionRecord.sessionId);
       const branchExists = await gitService
-        .execInRepository(workdir, `git rev-parse --verify ${sessionRecord.prState.branchName}`)
+        .execInRepository(
+          workdir,
+          `git rev-parse --verify ${safeShellQuote(sessionRecord.prState.branchName)}`
+        )
         .then(() => true)
         .catch(() => false);
 

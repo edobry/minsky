@@ -131,6 +131,8 @@ const window = (
   verdict: "fits",
   reasons: [],
   usedPercent: 100 - headroomPercent,
+  plannedUsedPercent: 100 - headroomPercent,
+  lastReading: null,
   headroomPercent,
   demandPercent: demand === null ? null : { low: 1, median: 2, high: demand },
   demandBasis: "manual",
@@ -225,6 +227,65 @@ describe("runningWorkView", () => {
       NINETY
     );
     expect(view.sharedDraw.map((d) => d.allowance.scope)).toEqual(["all", "model:fable"]);
+  });
+
+  test("the draw stops at the renewal, which the sentence says", () => {
+    // 20 points left, renewing in 10 minutes, at 20 points an hour, under a 90-minute job.
+    const renewing = { ...window("all", 300, 20, 20), remainingMs: 10 * 60_000 };
+    const view = runningWorkView(FIVE, [{ windows: [renewing] }], NINETY);
+    expect(view.summary).toEndWith(
+      "; at the recent pace all use together would draw 3.3 points of the all 300-minute " +
+        "allowance in the 10 minutes before it renews, beside 0.6 of the 5 stated for this " +
+        "job, the part before it renews, with 20 left."
+    );
+    expect(view.sharedDraw[0]?.drawPercent).toBeCloseTo(10 / 3, 10);
+  });
+
+  test("an allowance about to renew does not hide the one that is the constraint", () => {
+    const renewing = { ...SESSION, remainingMs: 10 * 60_000 };
+    const view = runningWorkView(FIVE, [{ windows: [renewing, WEEK] }], NINETY);
+    expect(view.summary).toContain("of the all 10080-minute allowance in 90 minutes");
+  });
+
+  const renewingIn = (minutes: number, headroom: number, demand: number) => ({
+    ...window("all", 300, headroom, 10, demand),
+    remainingMs: minutes * 60_000,
+  });
+  const TWO_HOURS = { durationMinutes: 120, bound: "high" } as const;
+
+  test("only the stated demand that falls before the renewal is charged", () => {
+    const view = runningWorkView(FIVE, [{ windows: [renewingIn(30, 40, 8)] }], TWO_HOURS);
+    expect(view.summary).toContain("beside 2 of the 8 stated for this job, the part before");
+    expect(view.sharedDraw[0]).toMatchObject({
+      statedDemandPercent: 8,
+      statedBeforeRenewalPercent: 2,
+    });
+  });
+
+  test("a job that fits what is left before the renewal is not shown as short", () => {
+    // 5 drawn and all 8 stated would pass the 10 left; 5 and 2 do not.
+    const view = runningWorkView(FIVE, [{ windows: [renewingIn(30, 10, 8)] }], TWO_HOURS);
+    expect(view.summary).toEndWith(
+      "would draw 5 points of the all 300-minute allowance in the 30 minutes before it renews, " +
+        "beside 2 of the 8 stated for this job, the part before it renews, with 10 left."
+    );
+  });
+
+  test.each([
+    [1, "in the 1 minute before it renews"],
+    [1.04, "in the 1 minute before it renews"],
+    [0.4, "in less than a minute before it renews"],
+    [0.01, "in less than a minute before it renews"],
+  ])("a renewal %p minutes away is worded as one", (minutes, said) => {
+    const view = runningWorkView(FIVE, [{ windows: [renewingIn(minutes, 40, 8)] }], TWO_HOURS);
+    expect(view.summary).toContain(said);
+  });
+
+  test("a renewal after the job ends changes nothing", () => {
+    const later = { ...SESSION, remainingMs: 91 * 60_000 };
+    const view = runningWorkView(FIVE, [{ windows: [later] }], NINETY);
+    expect(view.summary).toContain("would draw 30 points");
+    expect(view.summary).toContain("in 90 minutes");
   });
 
   test("unknown running work names the cause, gives no count and keeps the pace", () => {

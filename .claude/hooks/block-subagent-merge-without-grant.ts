@@ -20,7 +20,7 @@
 //
 // - **Default (no grant): deny.** A subagent (`agent_id` present) calling
 //   `session_pr_merge` with no matching, unexpired capability grant is
-//   denied. This makes the already-documented policy (`/implement-task` §9
+//   denied. This makes the already-documented policy (`/implement-task` §8
 //   "Subagent carve-out": subagents stop at PR creation; the main agent
 //   drives convergence) a STRUCTURAL guarantee instead of an instruction
 //   the subagent has to remember to honor.
@@ -124,9 +124,10 @@ export function buildDenialMessage(taskId: string | null): string {
   const taskRef = taskId ?? "this task (could not be resolved)";
   return (
     `Subagent merge denied (ADR-028 D5): no valid capability grant for ${taskRef}. ` +
-    "Subagents stop at PR creation and report the PR URL + reviewer-bot status to the " +
-    'parent (per /implement-task §9 "Subagent carve-out"); the main agent (or an ' +
-    "orchestrating parent) drives the PR to convergence and merges. If this dispatch was " +
+    "Subagents stop at PR creation and report the PR URL + head commit to the parent, " +
+    'without waiting for the review (per /implement-task §8 "Subagent carve-out"); the ' +
+    "main agent (or an orchestrating parent) drives the PR to convergence and merges. " +
+    "If this dispatch was " +
     "explicitly authorized to merge, the orchestrator must issue a capability grant BEFORE " +
     "this call: `bun scripts/grant-subagent-merge.ts --task <id> --ttl-minutes <n>` " +
     '(see .minsky/rules/hook-files.mdc §"Subagent Merge Capability Guard"). ' +
@@ -189,8 +190,9 @@ if (import.meta.main) {
   const agentId = input.agent_id as string;
 
   if (isOverrideActive()) {
-    // Audit line to STDOUT per the sibling-hook convention (non-JSON, so
-    // Claude Code's hook-output parser ignores it) and this header's contract.
+    // Audit line to STDOUT per this header's contract. It is alone there: the guard exits right
+    // after, so no answer can follow it. Where one could, stdout must hold only that JSON
+    // object (mt#3625, mt#6007).
     process.stdout.write(
       `[block-subagent-merge-without-grant] ${MERGE_GRANT_OVERRIDE_ENV} override active — ` +
         `allowing subagent merge. agent_id=${agentId} timestamp=${new Date().toISOString()}\n`

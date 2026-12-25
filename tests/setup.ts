@@ -16,7 +16,12 @@ import { dotenvVariables, machineSettings } from "../src/utils/test-utils/machin
 import { mockLogger } from "../src/utils/test-utils/mock-logger";
 import { TEST_LOGGER_SILENCED_FLAG } from "@minsky/shared/logger";
 import { enableSynchronousStdout } from "@minsky/shared/stdout-sync";
+import { recordTempFolders } from "../scripts/lib/temp-leftovers";
 import { installClockShift } from "./clock-shift";
+import {
+  TRANSPILER_CACHE_OFF,
+  TRANSPILER_CACHE_VARIABLE,
+} from "../src/utils/test-utils/private-home";
 
 // Bun loads `.env` before any preload runs, so its values are already here (mt#5865). They are taken
 // out before anything below reads a variable. Both the checkout and the working folder count: a
@@ -50,6 +55,9 @@ if (clockShift.active) {
   // before it starts the suite (SC6) — but a human reading a failure needs the horizon here.
   process.stdout.write(`🕐 ${clockShift.summary} (mt#4726 clock-shifted run)\n`);
 }
+
+// Before the first folder of this process is made, so that the runner hears of that one as well.
+recordTempFolders();
 
 // State-dir isolation (mt#2872): any code path that resolves the Minsky state
 // dir (guard-health log, disconnect log, caches) must NEVER touch the
@@ -114,6 +122,14 @@ const withoutLocalFiles = {
 };
 Object.assign(process.env, withoutLocalFiles);
 
+// The homes of a run are new: the one made above, and any that a test makes for a child. A Bun
+// child would fill a transpiler cache there (about 10 MB once it loads the CLI) that nothing reads
+// again. And a child that outlives the run writes it after the root was removed, which makes the
+// root again and leaves it in the temp folder for good. So the children of a run keep no cache,
+// unless the caller or the test names a folder for it.
+process.env[TRANSPILER_CACHE_VARIABLE] ||= TRANSPILER_CACHE_OFF;
+const transpilerCache = { [TRANSPILER_CACHE_VARIABLE]: process.env[TRANSPILER_CACHE_VARIABLE] };
+
 // Two parts of Bun keep using the environment that this process was STARTED with, whatever happens
 // to `process.env` later:
 // - `os.homedir()`;
@@ -130,11 +146,14 @@ const startEnvironment = { ...process.env };
 type SpawnOptions = Record<string, unknown>;
 type AnySpawn = (command: unknown, options?: SpawnOptions) => unknown;
 const withStartEnvironment = (start: AnySpawn): AnySpawn => {
-  // An environment that a test builds itself keeps the two files out as well, unless it sets these
-  // variables too. `node:child_process` is included: Bun runs it on top of these two functions.
+  // An environment that a test builds itself keeps the two files out as well, and keeps no
+  // transpiler cache, unless it sets these variables too. `node:child_process` is included: Bun
+  // runs it on top of these two functions.
   const complete = (options?: SpawnOptions): SpawnOptions => ({
     ...options,
-    env: options?.env ? { ...withoutLocalFiles, ...options.env } : startEnvironment,
+    env: options?.env
+      ? { ...withoutLocalFiles, ...transpilerCache, ...options.env }
+      : startEnvironment,
   });
   // `Bun.spawn(["ls"], options)` or `Bun.spawn({ cmd: ["ls"], ...options })`
   return (command, options) =>

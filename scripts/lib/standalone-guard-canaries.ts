@@ -70,6 +70,57 @@ export const STANDALONE_GUARD_CANARIES: StandaloneGuardCanary[] = [
     },
   },
   {
+    guardName: "pr-wait-by-timer",
+    effects: [advisoryEffect(), recorderEffect()],
+    expects: "calibration",
+    calibrationLog: "pr-wait-by-timer",
+    check: async () => {
+      const { run } = await import("../../.minsky/hooks/pr-wait-by-timer");
+      // A drive with a 5 second review timeout that ran out. No fs: every reader is injected.
+      const rows: unknown[] = [];
+      const told = run(
+        {
+          tool_name: "mcp__minsky__session_pr_drive",
+          tool_input: { reviewTimeoutSeconds: 5 },
+          tool_result: { success: true, state: "REVIEW_TIMEOUT" },
+          transcript_path: "/canary.jsonl",
+          session_id: "canary",
+        } as never,
+        {
+          env: {},
+          parseTranscriptFn: () => [],
+          candidatesFn: () => ["/canary.jsonl"],
+          readLogFn: () => undefined,
+          writeRecordFn: (row) => rows.push(row),
+        }
+      );
+      return told !== null && rows.length === 1;
+    },
+  },
+  {
+    // Injection observer: `warn` is the additionalContext-shaped expectation.
+    guardName: "new-repository-branch-protection",
+    effects: [advisoryEffect()],
+    expects: "warn",
+    check: async () => {
+      const { run, PROTECT_COMMAND } = await import(
+        "../../.minsky/hooks/new-repository-branch-protection"
+      );
+      // A GitHub MCP create call whose result names the new repository. Empty env so an
+      // override in the ambient environment cannot silence the canary. No fs, no network.
+      const told = run(
+        {
+          tool_name: "mcp__github__create_repository",
+          tool_input: { name: "canary" },
+          tool_response: { html_url: "https://github.com/canary-owner/canary" },
+          session_id: "canary",
+        } as never,
+        { env: {} }
+      );
+      return told !== null && told.includes(`${PROTECT_COMMAND} canary-owner/canary`);
+    },
+  },
+  {
     guardName: "block-git-gh-cli",
     effects: [enforcementEffect()],
     expects: "deny",

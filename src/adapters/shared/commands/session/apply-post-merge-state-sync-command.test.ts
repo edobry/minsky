@@ -18,6 +18,7 @@ import {
   createApplyPostMergeStateSyncCommand,
   resolveSessionIdFromParams,
   buildPostMergeStateSyncParams,
+  buildPostMergeStateSyncReply,
 } from "./apply-post-merge-state-sync-command";
 
 // ---------------------------------------------------------------------------
@@ -139,5 +140,32 @@ describe("buildPostMergeStateSyncParams", () => {
     expect(result.mergeSha).toBeUndefined();
     expect(result.mergedAt).toBeUndefined();
     expect(result.cleanupSession).toBeUndefined();
+  });
+});
+
+describe("buildPostMergeStateSyncReply", () => {
+  const base = {
+    sessionId: "s1",
+    taskId: "mt#42",
+    taskStatusUpdated: false,
+    sessionStatusUpdated: false,
+    pullRequestRecordUpdated: false,
+    partialFailure: false,
+  };
+
+  it("passes the open boxes and the reason a note was not written on to the caller", () => {
+    const openBoxes = [{ id: "a1b2", text: "The oven log shows every batch of the day." }];
+    const reply = buildPostMergeStateSyncReply({
+      ...base,
+      openBoxes,
+      openBoxesNoteError: "database is away",
+    });
+    expect(reply.success).toBe(true);
+    expect(reply.openBoxes).toEqual(openBoxes);
+    expect(reply.openBoxesNoteError).toBe("database is away");
+  });
+
+  it("carries the task id of the caller into the sync, for a record that is already gone", () => {
+    expect(buildPostMergeStateSyncParams("s1", { task: "mt#42" }).taskId).toBe("mt#42");
   });
 });

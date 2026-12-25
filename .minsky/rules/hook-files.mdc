@@ -14,7 +14,8 @@ detectors/injectors/trackers) are NOT in this file and are not always-loaded:
 `CLAUDE.md`, `AGENTS.md`, `.claude/{rules,agents,hooks}/`, skill files marked Generated, and `.cursor/rules/*.mdc` are generated: edit the source under `.minsky/` and compile, never the output.
 Source `.minsky/hooks/`; `.claude/hooks/*` GENERATED — pre-commit auto-regens+restages when hooks
 sources staged. Execute permission required. `.codex/hooks/*` is a second copy, built only if
-`.codex/` exists; scripts only, Codex enforces none: `docs/architecture/hooks/codex-hook-copy.md`.
+`.codex/` exists. Codex runs only what the generated `.codex/hooks.json` names:
+`docs/architecture/hooks/codex-hook-list.md`.
 Override: `MINSKY_HOOK_OVERRIDE=<guard>[,...]|all` — **the canonical form.
 The per-guard `MINSKY_*` names listed below are LEGACY and being retired into it** (ADR-028 D3 +
 Phase 7; mt#4428 owns the migration). They still work today, and **use what the denial message
@@ -26,8 +27,9 @@ evidence, deploy, growth, branch-freshness, spec-read, bypass-merge and out-of-b
 `<name>`, in parentheses after the guard, is the page name, not always the override name
 (parallel work: `parallel-work-open-pr`).
 **Adding a hook module? Read `.minsky/rules/hook-module-registries.mdc` first.** Scoped rules
-(it and `hook-observers`) load by themselves only on a native read or edit in the checkout the
-session started in; workers in another workspace read them by path.
+(it and `hook-observers`) come with Minsky's file tools (`hook-observers`, being long, only as a
+pointer) and with Claude's own in the start checkout; else, and with Codex's own tools, read them by
+path.
 
 - **Parallel-work** (`parallel-work-guard`) — PR/dup overlap. `MINSKY_FORCE_PARALLEL`/`_DUPLICATE_OK`.
 - **Bypass-merge** (`bypass-merge-guard`) — `gh api PUT .../merge`. `MINSKY_FORCE_BYPASS`.
@@ -42,7 +44,7 @@ session started in; workers in another workspace read them by path.
 - **Required-checks** (`required-checks-bypass-merge-gate`) — bypass w/o checks pass. `MINSKY_SKIP_REQUIRED_CHECKS`.
 - **Merge-review REQUEST_CHANGES override** (`require-review-request-changes-override`) — false-positive review finding; operator-approved D8 grant (`grant-guard-override.ts --guard require-review-before-merge --ask`), no env skip.
 - **Execution-evidence** (`execution-evidence-merge-gate`) — new tests/scripts w/o evid (BLOCKS),
-  `.test.tsx`/`.spec.tsx` included. `[unverified-tests]`. Five log-only surfaces ride along:
+  `.test.tsx`/`.spec.tsx` included. `[unverified-tests]`. Five warn-only surfaces ride along:
   per-AT `MINSKY_SKIP_AT_COVERAGE`; per-criterion `MINSKY_SKIP_SC_COVERAGE`; test-first
   `MINSKY_SKIP_TEST_FIRST_EVIDENCE` (a bugfix PR MODIFYING a test records it observed FAILING
   pre-fix); render-path `MINSKY_SKIP_RENDER_PATH_EVIDENCE` (a render change carries a URL or
@@ -62,13 +64,15 @@ session started in; workers in another workspace read them by path.
   limit needs a line `Limit raised: <cause, or the task that looks for it>`.
 - **Guessed-session-path** (`guessed-session-path-guard`) — nonexistent session paths. `MINSKY_SKIP_SESSION_PATH_CHECK`.
 - **Secret-file-read** (`block-secret-file-read`) — denies a command that would print a secret:
-  (1) an emitting reader on a secret-bearing file (`config.yaml`, `.env*`, `*.pem`, `.mcp.json`, …;
-  naming the path alone is fine); (2) running a secret-emitting script
-  (`scripts/drizzle-config-loader.ts`); (3) a process listing with argv (`ps` with no `-o` or
-  `-o command/args/cmd`, `top -c`, `pgrep -a`); (4) `railway variable`/`variables`, any form. For
-  (3) and (4) a pipeline ending in `grep -c`/`grep -q`/`wc -l` passes; for (4) so does
-  `jq -r 'keys[]'`. Do NOT answer it with a redaction filter
-  (`terminal-command-best-practices.mdc`). `MINSKY_ALLOW_SECRET_FILE_READ` covers all four checks.
+  (1) printing, `Read`, content `Grep` or a Minsky file read or search of a secret file
+  (`~/.config/minsky/**`, `.env*`, `*.pem`, `.mcp.json`, …; naming the path is fine); (2) running
+  a secret-emitting script (`scripts/drizzle-config-loader.ts`); (3) a process listing with argv
+  (`ps` with no `-o` or `-o command/args/cmd`, `top -c`, `pgrep -a` or `-fl`); (4)
+  `railway variable`/`variables`, any form; (5) `env`/`printenv` dump, or `printenv` of a
+  credential-named variable. For (3), (4) and (5) a pipeline ending in
+  `grep -c`/`grep -q`/`wc -l` passes; for (4) so does `jq -r 'keys[]'`. Do NOT answer it with a
+  redaction filter (`terminal-command-best-practices.mdc`). `MINSKY_ALLOW_SECRET_FILE_READ` covers
+  all five checks.
 - **Concurrent bulk-mutation** (`block-concurrent-bulk-mutation`) — running a `scripts/*.ts` with
   `--execute`/`--apply` while another process is already running that same script.
   `MINSKY_ALLOW_CONCURRENT_BULK_MUTATION`.
@@ -76,6 +80,7 @@ session started in; workers in another workspace read them by path.
   naming an interactive process class. Look for a non-destructive move first: a capability ruled
   out on ONE probed channel is not one that does not exist. The operator-deferral detector covers the
   prose half. `MINSKY_ALLOW_BULK_PROCESS_KILL`.
+- **Live cluster** (`block-live-cluster-deletion`) — a command that deletes `local-minsky`, its backup or old database containers, or prunes docker. `MINSKY_HOOK_OVERRIDE=block-live-cluster-deletion`.
 - **Duplicate-check record** (`require-duplicate-check-record`) — `tasks_create` whose spec carries
   no `Duplicate check:` line (named candidates + reconciliation, or the literal
   `Duplicate check: no candidates found.`). `MINSKY_SKIP_DUPLICATE_RECORD`.

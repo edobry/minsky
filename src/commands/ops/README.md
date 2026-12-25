@@ -21,6 +21,8 @@ file when it starts, so restart Ops after a change. No tray rebuild is needed.
 | `package-lifecycle` | `dry-run`                               | yes     | `PACKAGE_LIFECYCLE` |
 | `remainder-expiry`  | `off`                                   | yes     | `REMAINDER_EXPIRY`  |
 | `toil-miner`        | `off`                                   | no      | `TOIL_MINER`        |
+| `table-writes`      | `dry-run`                               | yes     | `TABLE_WRITES`      |
+| `transcript-check`  | `dry-run`                               | yes     | `TRANSCRIPT_CHECK`  |
 
 Plain `ops start`, which hosted deployments use, has every job `off` by default.
 
@@ -56,12 +58,112 @@ parsed contributes nothing.
 The Conductor jobs (`capacity-*`) are switched by their own enrollment and ignore
 this setting.
 
+### While the database is away
+
+Under `--local-daemon` a job that needs the database is not started while the database
+cannot be used. It starts as soon as the database answers again, without a restart of
+Ops. `GET /health` then has two more fields, and only then:
+
+- `database: { "reachable": false, "reason": ..., "waitingJobs": [...] }` at the top,
+  with the names of the jobs that are due and held back, or owed a turn. `reachable:
+false` stands for every database that cannot be used, also one that answers. `reason`
+  tells them apart:
+  - `not-set-up`: Ops has not been able to set up its database since it started. Either
+    nothing accepts the connection, which ends by itself when the database is up, or the
+    database answers but cannot be used as it is, for example because the `vector`
+    extension is missing. That does not end by itself: the jobs wait until somebody
+    repairs the database, and the start of the Ops log says what was wrong. Ops tries
+    again at each check either way.
+  - `no-answer`: the database was set up, and a test query now fails or takes more than
+    five seconds.
+- `waitsForDatabase: true` on each of those jobs. A job that is owed a turn keeps it
+  until it has started again, also when the database is back, and its `dueAt` is then
+  the time of the failed attempt.
+
+`status` stays `ok` and the answer stays 200, so nothing restarts Ops because of it.
+
+A job whose attempt failed because of the database is owed a turn: it runs again as soon
+as the database answers, not at its next regular time. That is decided by the error (a
+connection that was refused, timed out or lost, or Postgres saying that it is stopping or
+starting), or by a database that still does not answer when the attempt has ended. A job
+that fails for another reason waits for its regular turn. A job is started early at most
+five times in a row, then it waits for its regular turn, so a database that comes and
+goes cannot make it run every minute.
+
+Not handled yet: an attempt that hangs and never ends is given up on after 15 minutes
+and counts as an ordinary failure.
+
+The capacity sampler, notices and refresh jobs are never held back. Plain `ops start`
+does none of this: there a failed attempt waits its interval. One thing did change there
+too: when the adoption sweeper cannot list the tasks, its run now counts as failed
+(`errorCount`, `lastErrorAt`), where it used to count as finished.
+
+## The `table-writes` job
+
+Once a day it compares how many rows Postgres inserted and updated per table with the reading
+of the day before. The reading is `ops-table-writes.json` beside the daemon's `--state-file`, or
+in the state folder without one. It names the database it came from, and a reading of another
+database is not compared. It names a table with more
+than 50,000 updates a day and more than ten updates per new row. Tables that are updated on
+purpose have their own limit and a reason in
+`packages/domain/src/storage/table-writes.ts`.
+
+In dry-run a finding is the warning `table_writes.rewritten_tables` in the log. Live, it also
+becomes a task with the tag `table-writes`, unless one is open. When nothing is wrong it files
+nothing.
+
+It covers any repeated job that writes unchanged rows, whatever the code looks like. It does
+not cover slow or repeated reads, unused indexes, waste below the limits, or the time before a
+crash or restore of the database, which resets the counters.
+
+## The `transcript-check` job
+
+Once a day it says whether chats were stored late or with lines missing. It needs the chat
+files (`~/.claude/projects`), so it works only in Ops on the machine that has them; the
+cluster has it switched off.
+
+It judges two things:
+
+- **Late.** The Cockpit measures every five seconds how long the oldest line of a chat file
+  has waited for the database (`transcriptSaving` on its `/api/health`) and keeps the totals
+  in `transcript-save-delay.json` in the state folder. The job compares them with those of
+  its last run (`ops-transcript-check.json`). More than five minutes with a line over 30
+  seconds late is a finding.
+- **Missing.** It reads up to twelve chat files that changed in the last day (four that are
+  written now, three large, five quiet) and compares them with the database: lines missing
+  in `transcript_lines`, lines left out of the readable chat, and turns that differ.
+
+In dry-run a finding is the warning `transcript_check.findings` in the log. Live, it also
+becomes a task with the tag `transcript-check`, unless one is open. When nothing is wrong it
+files nothing. A part that could not run (no totals from the Cockpit, no chat folder, a
+database that fails during the run) is a finding too, and the run fails. Under
+`--local-daemon` the job is not started at all while the database is known to be away:
+then there is no run and no finding, and `/health` names the job as waiting (see "While
+the database is away").
+
+Not noticed: chats outside the sample, a delay under five seconds, lines from before
+23 December 2026, turns of chats begun before that day or larger than 32 MB, a stored line
+whose content differs from the file's, and lines of chats whose last ingest failed (the
+event `transcript_check.tick_finished` names those chats with the number of lines, as
+`ingestFailed`; they are no finding). A meter that ran only for a part of the day is not
+judged either: the same event gives the share as `measuredShare`.
+
+Every run writes its time to `ops-transcript-check.json`, in dry-run too. If the job stops
+(Ops down, the job switched off, no database), the Cockpit shows it: `transcriptSaving` on
+its `/api/health` gives `dailyCheckLastRanAt`, and its `status` is `daily-check-overdue`
+when the last run is more than two days old or there was none. Nothing pushes that to
+anybody; it is seen where the Cockpit's health is looked at.
+
 # Ops schedule handoff
 
 Use this procedure only for an inactive, dry-run transfer of the
 `package-lifecycle` schedule. Leave `OPS_REQUIRED_STATE_SHA256` **unset**
 for native operation and disposable synthetic staging. An empty value
 fails startup.
+
+The first transfer into the cluster is done. The pod there no longer sets the
+variable, because it runs a second job and the variable admits only this one
+(`deploy/minikube/chart.ts`). What follows describes a new transfer.
 
 ## First transfer
 
@@ -75,8 +177,10 @@ fails startup.
    must be null or earlier than that start.
 3. Use `ops start --local-daemon --state-file /state/ops/loops.json` with
    `OPS_EXCLUSIVE_STATE=true`. Enable only `PACKAGE_LIFECYCLE_ENABLED=true`,
-   set `PACKAGE_LIFECYCLE_EXECUTE=false` and disable the default adoption
-   sweeper with `ADOPTION_SWEEPER_ENABLED=false`. Retain the source interval.
+   set `PACKAGE_LIFECYCLE_EXECUTE=false` and disable the other default jobs
+   with `ADOPTION_SWEEPER_ENABLED=false`, `TABLE_WRITES_ENABLED=false` and
+   `TRANSCRIPT_CHECK_ENABLED=false`.
+   Retain the source interval.
 4. On **every launch**, the launcher must export `OPS_REQUIRED_STATE_SHA256`
    as the 64 lowercase hexadecimal digits of SHA-256 over the exact file bytes
    it checked, including any trailing newline. Never pin the digest in the

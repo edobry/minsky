@@ -21,6 +21,7 @@
  * Reference: docs/architecture/adr-008-attention-allocation-subsystem.md
  */
 
+import { askDownsideLine } from "@minsky/shared/ask-downside";
 import { log } from "@minsky/shared/logger";
 import type { AttentionCost, AskKind, AgentId } from "../types";
 import { assertNever } from "../types";
@@ -196,6 +197,7 @@ export async function dispatchToElicitation(
   // Accept — write response, transition to "responded", then "closed".
   const responsePayload = {
     responder: "operator" as const,
+    answeredVia: "client-dialog" as const,
     payload: (result.content ?? {}) as Record<string, unknown>,
     attentionCost: buildAttentionCost(),
   };
@@ -349,6 +351,11 @@ function buildRequestedSchema(kind: AskKind, ask: RoutedAsk): Record<string, unk
 function buildPrompt(ask: RoutedAsk): string {
   const parts: string[] = [ask.question];
 
+  // mt#6154: what the author said goes wrong if the yes is a mistake. The
+  // person who decides reads it with the question, not only the author.
+  const downside = askDownsideLine(ask.metadata);
+  if (downside !== undefined) parts.push(`\n${downside}`);
+
   if (ask.contextRefs && ask.contextRefs.length > 0) {
     parts.push("\nContext:");
     for (const ref of ask.contextRefs) {
@@ -403,6 +410,7 @@ function buildAcceptedClose(
     closedAt: now,
     response: {
       responder: "operator",
+      answeredVia: "client-dialog",
       payload: content ?? {},
       attentionCost,
     },

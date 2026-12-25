@@ -9,7 +9,8 @@
  * bun:test files and would poison other suites). __resetSharedPersistenceForTests
  * clears the module-level singleton between tests.
  */
-import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import { describe, test, expect, beforeEach, afterEach, setSystemTime } from "bun:test";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import type { PersistenceService } from "@minsky/domain/persistence/service";
 import {
   getSharedPersistenceService,
@@ -32,6 +33,7 @@ import {
   __setRecycleThresholdsForTests,
   RECYCLE_AFTER_DEGRADED_MS,
   RECYCLE_CLOSE_TIMEOUT_MS,
+  DB_REACHABILITY_MIN_INTERVAL_MS,
   RECYCLE_MIN_INTERVAL_MS,
   type PersistenceServiceFactory,
 } from "./shared-persistence";
@@ -626,6 +628,35 @@ describe("recycle close outcome counters (mt#4549)", () => {
     expect(r.closesForceTerminated).toBe(0);
   });
 
+  test("a close that ends after a reset is counted nowhere", async () => {
+    // The order that broke CI: an earlier test leaves a close pending, its outcome
+    // (up to the 5s deadline later) arrives in a later test and raises that test's counter.
+    const pending: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
+    const factory: PersistenceServiceFactory = async () =>
+      ({
+        initialize: async () => {},
+        close: () =>
+          new Promise<void>((resolve, reject) => {
+            pending.push({ resolve, reject });
+          }),
+        getProvider: () => ({}),
+      }) as unknown as PersistenceService;
+
+    for (const cause of ["ends late", "rejects late"]) {
+      await getSharedPersistenceService(1_000, factory);
+      recycleSharedPersistence(cause);
+    }
+    __resetSharedPersistenceForTests();
+    pending[0]?.resolve();
+    pending[1]?.reject(new Error("teardown blew up"));
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(pending).toHaveLength(2);
+    const r = getDbRecycle();
+    expect(r.closesDrained).toBe(0);
+    expect(r.closesFailed).toBe(0);
+  });
+
   test("counters reset between tests, so a reading never depends on test order", () => {
     // Guards the mt#3575 hazard directly: these are module-level `let`s in a file
     // whose module state is already a known order-dependence cluster. If the reset
@@ -747,10 +778,11 @@ describe("recycleSharedPersistence (mt#3638)", () => {
     const { factory } = makeCloseTrackingFactory(() => new Promise<void>(() => {}));
     await getSharedPersistenceService(1_000, factory);
 
-    const beforeMs = performance.now();
+    const epochBefore = getPersistenceEpoch();
     recycleSharedPersistence("wedged close");
-    // Synchronous state reset — no await on the hung close.
-    expect(performance.now() - beforeMs).toBeLessThan(100);
+    // Synchronous state reset: it is done when the call returns, while the close still hangs.
+    expect(getPersistenceEpoch()).toBe(epochBefore + 1);
+    expect(getDbStatus()).toBe("degraded");
 
     const fresh = await getSharedPersistenceService(1_000, factory);
     expect(fresh).toBeDefined();
@@ -789,6 +821,10 @@ describe("recycleSharedPersistence (mt#3638)", () => {
 });
 
 describe("refreshDbReachability recycle trigger (mt#3638)", () => {
+  // How long the pool has been degraded is measured on a clock only the test moves.
+  beforeEach(() => clock.useFakeTimers());
+  afterEach(() => clock.useRealTimers());
+
   test("sustained degraded observations recycle the pool in place — including the never-settle wedge shape", async () => {
     __setRecycleThresholdsForTests(20, 0);
     let closeCalls = 0;
@@ -808,21 +844,26 @@ describe("refreshDbReachability recycle trigger (mt#3638)", () => {
     const hungProbe = () => new Promise<unknown>(() => {});
 
     // First call issues the probe; the 5ms deadline expires -> degraded run starts.
-    await refreshDbReachability(hungProbe, 5);
+    const firstPoll = refreshDbReachability(hungProbe, 5);
+    await pass(5);
+    await firstPoll;
     expect(getDbStatus()).toBe("degraded");
     expect(getDbRecycle().recycleCount).toBe(0);
 
-    // Let the degraded run exceed the (shrunk) threshold, then poll again.
-    // This poll takes the outstanding-probe branch — the probe never settled —
-    // which is exactly the branch that had to count toward the trigger.
-    await new Promise((r) => setTimeout(r, 30));
+    // Let the degraded run reach the (shrunk) threshold, polling just before and
+    // at it. These polls take the outstanding-probe branch — the probe never
+    // settled — which is exactly the branch that had to count toward the trigger.
+    await pass(19);
+    await refreshDbReachability(hungProbe, 5);
+    expect(getDbRecycle().recycleCount).toBe(0);
+    await pass(1);
     await refreshDbReachability(hungProbe, 5);
 
     expect(getDbRecycle().recycleCount).toBe(1);
     // The next caller rebuilds a fresh service (the in-place recovery).
     await getSharedPersistenceService(1_000, factory);
     expect(factoryCalls).toBe(2);
-    await new Promise((r) => setTimeout(r, 10));
+    await pass(10);
     expect(closeCalls).toBe(1);
   });
 
@@ -839,13 +880,16 @@ describe("refreshDbReachability recycle trigger (mt#3638)", () => {
     await refreshDbReachability(() => Promise.reject(new Error("blip")), 5);
     expect(getDbStatus()).toBe("degraded");
     // ...then recovery before the threshold elapses.
+    await pass(19);
     await refreshDbReachability(() => Promise.resolve("ok"), 5);
     expect(getDbStatus()).toBe("ok");
 
     // Degradation resumes but its clock started FRESH — older-than-threshold
-    // history from the first blip must not count.
-    await new Promise((r) => setTimeout(r, 30));
+    // history from the first blip must not count. A healthy pool is probed again
+    // only after the floor: sooner, the second blip would not be looked at.
+    await pass(DB_REACHABILITY_MIN_INTERVAL_MS);
     await refreshDbReachability(() => Promise.reject(new Error("blip 2")), 5);
+    expect(getDbStatus()).toBe("degraded");
     expect(getDbRecycle().recycleCount).toBe(0);
   });
 });
@@ -1196,5 +1240,153 @@ describe("test-only surface guards (PR #2586 R1)", () => {
     } finally {
       process.env.NODE_ENV = prev;
     }
+  });
+});
+
+describe("a probe issued before a reset (mt#5746)", () => {
+  beforeEach(() => __resetSharedPersistenceForTests());
+  afterEach(() => {
+    setSystemTime();
+    __resetSharedPersistenceForTests();
+  });
+
+  const succeeds = () => Promise.resolve("ok");
+  const fails = () => Promise.reject(new Error("fresh failure"));
+
+  /** A probe whose outcome the test decides. */
+  function pendingProbe() {
+    let resolve: (value: unknown) => void = () => {};
+    let reject: (err: unknown) => void = () => {};
+    const issued = new Promise<unknown>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { probe: () => issued, resolve, reject };
+  }
+
+  const published = () => ({ status: getDbStatus(), check: getDbCheck(), health: getDbHealth() });
+
+  test("its late failure does not overwrite the next success", async () => {
+    const old = pendingProbe();
+    const oldRefresh = refreshDbReachability(old.probe);
+    __resetSharedPersistenceForTests();
+    await refreshDbReachability(succeeds);
+    const fresh = published();
+    expect(fresh.health.mode).toBe("connected");
+    expect(typeof fresh.health.lastSuccessAt).toBe("string");
+
+    old.reject(new Error("stale failure"));
+    await oldRefresh;
+
+    expect(published()).toEqual(fresh);
+  });
+
+  test("its late success does not replace the next failure or date a success", async () => {
+    const old = pendingProbe();
+    const oldRefresh = refreshDbReachability(old.probe);
+    __resetSharedPersistenceForTests();
+    await refreshDbReachability(fails);
+    const fresh = published();
+    expect(fresh.health.mode).toBe("unavailable");
+    expect(fresh.health.lastSuccessAt).toBeUndefined();
+
+    old.resolve("ok");
+    await oldRefresh;
+
+    expect(published()).toEqual(fresh);
+  });
+
+  test("its rejection after its own deadline records no failure", async () => {
+    const old = pendingProbe();
+    await refreshDbReachability(old.probe, 5);
+    __resetSharedPersistenceForTests();
+    await refreshDbReachability(succeeds);
+    const fresh = published();
+
+    old.reject(new Error("stale late rejection"));
+    await old.probe().catch(() => {});
+
+    expect(published()).toEqual(fresh);
+  });
+
+  test("its completion does not push out the next healthy-state floor", async () => {
+    const freshAt = new Date("2026-01-01T00:00:00.000Z").getTime();
+    const old = pendingProbe();
+    const oldRefresh = refreshDbReachability(old.probe);
+    __resetSharedPersistenceForTests();
+    setSystemTime(freshAt);
+    await refreshDbReachability(succeeds, 1000, 2_000);
+    setSystemTime(freshAt + 10_000);
+    old.resolve("ok");
+    await oldRefresh;
+
+    let probes = 0;
+    await refreshDbReachability(
+      () => {
+        probes++;
+        return Promise.resolve("ok");
+      },
+      1000,
+      2_000
+    );
+
+    expect(probes).toBe(1);
+  });
+
+  /** An init whose outcome the test decides, started through the factory seam. */
+  function pendingInit() {
+    let resolve: () => void = () => {};
+    let reject: (err: unknown) => void = () => {};
+    let closes = 0;
+    const gate = new Promise<void>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    const service = {
+      initialize: () => gate,
+      close: async () => {
+        closes++;
+      },
+    } as unknown as PersistenceService;
+    const started = getSharedPersistenceService(5_000, async () => service);
+    return { started, resolve, reject, closes: () => closes };
+  }
+
+  test("an init that fails late does not overwrite the next success", async () => {
+    const old = pendingInit();
+    __resetSharedPersistenceForTests();
+    await refreshDbReachability(succeeds);
+    const fresh = published();
+
+    old.reject(new Error("stale init failure"));
+    await old.started.catch(() => {});
+
+    expect(published()).toEqual(fresh);
+  });
+
+  test("an init that succeeds late does not replace the next failure, and is closed", async () => {
+    const old = pendingInit();
+    __resetSharedPersistenceForTests();
+    await refreshDbReachability(fails);
+    const fresh = published();
+
+    old.resolve();
+    await old.started;
+
+    expect(published()).toEqual(fresh);
+    expect(old.closes()).toBe(1);
+  });
+
+  test("an init that fails late leaves the next init in place", async () => {
+    const old = pendingInit();
+    __resetSharedPersistenceForTests();
+    const next = pendingInit();
+
+    old.reject(new Error("stale init failure"));
+    await old.started.catch(() => {});
+
+    const joined = getSharedPersistenceService(5_000, () => Promise.reject(new Error("not asked")));
+    next.resolve();
+    expect(await joined).toBe(await next.started);
   });
 });

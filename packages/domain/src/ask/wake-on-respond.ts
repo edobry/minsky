@@ -45,13 +45,19 @@ export interface WakeSignalPayload {
    * - `"pr.watch"` — a PR-watch predicate matched and the watch fired
    *   (mt#1725 extension).
    *
+   * - `"goal.standstill"` — a chat's main goal stood still (mt#6195). No ask is behind
+   *   it: the row is the message, written by `watch/standing-goals-store.ts`.
+   *
    * Absent in legacy rows (pre-mt#1725); treat as `"ask.review"` when absent.
    */
-  kind?: "ask.review" | "pr.watch" | "ask.answered";
+  kind?: "ask.review" | "pr.watch" | "ask.answered" | "goal.standstill";
   /**
    * For `"ask.review"`: primary key of the Ask that just responded.
    * For `"pr.watch"`: primary key of the PrWatch that fired.
    * For `"ask.answered"`: primary key of the Ask an operator just answered.
+   * For `"goal.standstill"`: no ask id. The key of the standstill,
+   *   `main-goal:<task>:<since>:<conversation>`, by which a second message for it to the
+   *   same chat is refused.
    */
   askId: string;
   /**

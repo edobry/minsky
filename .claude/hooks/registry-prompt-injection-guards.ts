@@ -34,8 +34,19 @@
 // See `registry-task-create-guards.ts`'s header for the `max-lines` history
 // this split resolves (mt#4115).
 
-import { advisoryEffect } from "./registry-effects";
+import { ACTION_REQUEST_PRIORITY, advisoryEffect } from "./registry-effects";
 import type { GuardRegistration } from "./registry";
+
+/**
+ * The skill-staleness guard keeps its baseline in `~/.claude/skill-staleness/<encoded cwd>/`. Its
+ * canary's cwd is new every time, so each run would add a folder there.
+ */
+async function removeSkillBaseline(cwd: string, sessionId: string): Promise<void> {
+  const { rmSync } = await import("node:fs");
+  const { dirname } = await import("node:path");
+  const { resolveBaselinePath } = await import("./skill-staleness-detector");
+  rmSync(dirname(resolveBaselinePath(cwd, sessionId)), { recursive: true, force: true });
+}
 
 export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
   {
@@ -49,23 +60,30 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     // mt#2889: scalar sessionTitle output — no denial-message concept, no options.
     attentionCost: { denialMessageSizeChars: 0, optionCount: 0 },
     canary: {
-      input: { session_id: "mt2889-canary-autotitle" },
+      input: {}, // session_id populated by setup below
       expects: "sessionTitle",
       // Seed the trigger file this guard's run() consumes+deletes (mirrors
-      // session_start's real write path) — /tmp/claude-session-label-<sid>.json.
-      // Also clear the applied-title marker: the guard titles a conversation
-      // at most once (mt#5289), and this canary reuses a fixed session id.
+      // session_start's real write path). The files carry the process id, so two
+      // processes running this canary do not take each other's (mt#5859). Also
+      // clear the applied-title marker: the guard titles a conversation at most
+      // once (mt#5289), and a canary repeated in one process reuses the id.
       setup: async () => {
         const { rmSync, writeFileSync } = await import("node:fs");
-        rmSync("/tmp/claude-session-title-applied-mt2889-canary-autotitle", { force: true });
+        const { sessionLabelPath, titleAppliedMarkerPath } = await import("./auto-session-title");
+        const sessionId = `mt2889-canary-autotitle-${process.pid}`;
+        rmSync(titleAppliedMarkerPath(sessionId), { force: true });
         writeFileSync(
-          "/tmp/claude-session-label-mt2889-canary-autotitle.json",
+          sessionLabelPath(sessionId),
           JSON.stringify({ taskId: "mt#123", title: "Test task" })
         );
+        return { session_id: sessionId };
       },
-      cleanup: async () => {
+      // The label is still there if the guard did not take it.
+      cleanup: async ({ session_id }) => {
         const { rmSync } = await import("node:fs");
-        rmSync("/tmp/claude-session-title-applied-mt2889-canary-autotitle", { force: true });
+        const { sessionLabelPath, titleAppliedMarkerPath } = await import("./auto-session-title");
+        rmSync(sessionLabelPath(session_id), { force: true });
+        rmSync(titleAppliedMarkerPath(session_id), { force: true });
       },
     },
   },
@@ -77,7 +95,8 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     module: () => import("./inject-current-time").then((m) => ({ run: m.run })),
     timeoutMs: 5000,
     denyCapable: false,
-    // mt#3394: state injectors outrank advisory reminders in the merged block.
+    // mt#3394, mt#6046: a state note ranks below every note that asks for an
+    // action, and above the informing notes that state no priority.
     // Dropping this one does not cost a nudge, it costs a FACT — the agent then
     // dates its own claims from a stale in-context timestamp. Cheap to keep
     // (90 chars) and everything else in the turn is written against it.
@@ -141,6 +160,7 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     // agent to "treat this as ground truth for prod-state claims this turn (do
     // not assert a different prod state from memory)" — so if it is dropped,
     // the fallback is exactly the memory-sourced assertion it exists to prevent.
+    // mt#6046: its severely-stale branch asks for an ask and raises its own place.
     contextPriority: 10,
     attentionCost: { denialMessageSizeChars: 250, optionCount: 0 },
     // mt#2889: no cache file present in the canary runner's isolated
@@ -157,8 +177,8 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     denyCapable: false,
     // mt#3997: fires only when a process has actually crossed a resident-memory
     // watermark — rare by construction (nothing since 2026-08-08), and when it
-    // does fire it carries the evidence mt#3885 is blocked on. High priority
-    // because being dropped returns it to the state this hook exists to end:
+    // does fire it carries the evidence mt#3885 is blocked on. 10, with the state
+    // notes, because being dropped returns it to the state this hook exists to end:
     // an artifact on disk that nobody is told about.
     contextPriority: 10,
     // MEASURED, not estimated (PR #2881 R1). The first declaration said 400
@@ -186,6 +206,7 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     module: () => import("./inject-dispatch-watchdog").then((m) => ({ run: m.run })),
     timeoutMs: 5000,
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     // mt#3485: 1800 -> 1550, and unlike every other annotation in this file
     // this one is a genuine WORST-CASE BOUND rather than a canary sample. The
     // banner caps enumerated dispatches at MAX_ENUMERATED_FLAGS (5, with a
@@ -251,12 +272,10 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     module: () => import("./inject-ask-responses").then((m) => ({ run: m.run })),
     timeoutMs: 5000,
     denyCapable: false,
-    // mt#3564: a state injector, not a reminder — the same class as inject-prod-state
-    // and for the same reason. Dropping it does not cost a nudge, it costs a FACT (an
-    // ask this conversation filed has been answered), and the fallback is precisely the
-    // failure the hook exists to end: the agent reporting the ask as open from memory
-    // of having filed it.
-    contextPriority: 10,
+    // mt#6046: asks ("read the response before continuing"). mt#3564: it carries a
+    // FACT too (an ask this conversation filed has been answered), and without it the
+    // agent reports the ask as open from memory of having filed it.
+    contextPriority: ACTION_REQUEST_PRIORITY,
     // STRUCTURAL BOUND, not a canary sample — the distinction mt#4234 was written to
     // enforce after a sampled annotation moved the shared budget. Every field in the
     // render is individually capped BY THE HOOK ITSELF (MAX_ENUMERATED_ASKS 2,
@@ -322,6 +341,46 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     },
   },
   {
+    name: "inject-turn-starter",
+    effects: [advisoryEffect()],
+    tuningOwnership: "advisory",
+    event: "UserPromptSubmit",
+    module: () => import("./inject-turn-starter").then((m) => ({ run: m.run })),
+    timeoutMs: 5000,
+    denyCapable: false,
+    // mt#5930: ranks above the state injectors (10). Both notes change how the
+    // whole turn is written, so neither should be the one dropped for space.
+    contextPriority: 11,
+    // Measured with a three-digit hour count and a three-digit message count:
+    // the away note renders 422 chars, the return note 296.
+    attentionCost: { denialMessageSizeChars: 450, optionCount: 0 },
+    canary: {
+      input: { session_id: "mt5930-canary-conversation", prompt: "<task-notification>x" },
+      expects: "warn",
+      // Seed a transcript in which three closing messages wait for Eugene.
+      setup: async (_mod, _ctx, tempDir) => {
+        const { writeFileSync } = await import("node:fs");
+        const { join } = await import("node:path");
+        // A run without a person is silent by design; the runner restores this.
+        delete process.env["CLAUDE_CODE_ENTRYPOINT"];
+        const transcriptPath = join(tempDir, "mt5930-turn-starter-canary.jsonl");
+        const typed = {
+          type: "user",
+          timestamp: new Date(Date.now() - 3_600_000).toISOString(),
+          origin: { kind: "human" },
+          message: { role: "user", content: "canary" },
+        };
+        const closing = (id: string) => ({
+          type: "assistant",
+          message: { id, stop_reason: "end_turn", content: [{ type: "text", text: "done" }] },
+        });
+        const lines = [typed, closing("a"), closing("b"), closing("c")];
+        writeFileSync(transcriptPath, lines.map((l) => JSON.stringify(l)).join("\n"));
+        return { transcript_path: transcriptPath };
+      },
+    },
+  },
+  {
     name: "memory-search",
     effects: [advisoryEffect()],
     tuningOwnership: "advisory",
@@ -329,6 +388,7 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     module: () => import("./memory-search").then((m) => ({ run: m.run })),
     timeoutMs: 10000,
     denyCapable: false,
+    // mt#6046: informs only, so no `contextPriority`: below every note that asks.
     attentionCost: { denialMessageSizeChars: 550, optionCount: 1 },
     // mt#3004 (closes the mt#2889 KNOWN GAP): the live `minsky memory search`
     // subprocess is not hermetically canary-able, so the guard exposes a
@@ -386,6 +446,7 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     module: () => import("./skill-staleness-detector").then((m) => ({ run: m.run })),
     timeoutMs: 5000,
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     attentionCost: { denialMessageSizeChars: 450, optionCount: 2 },
     canary: {
       input: {}, // cwd/session_id populated dynamically by setup below
@@ -410,19 +471,18 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
           tool_name: "",
           tool_input: {},
         };
-        await mod.run(primeInput, ctx); // baseline established; no warning expected yet
-        const future = new Date(Date.now() + 5000);
-        utimesSync(skillFile, future, future);
+        try {
+          await mod.run(primeInput, ctx); // baseline established; no warning expected yet
+          const future = new Date(Date.now() + 5000);
+          utimesSync(skillFile, future, future);
+        } catch (err) {
+          // `cleanup` does not run for a setup that threw, and the baseline may be there already.
+          await removeSkillBaseline(cwd, sessionId);
+          throw err;
+        }
         return { session_id: sessionId, cwd };
       },
-      // The guard keeps its baseline in `~/.claude/skill-staleness/<encoded cwd>/`.
-      // This canary's cwd is new every time, so each run added a folder there.
-      cleanup: async ({ cwd, session_id }) => {
-        const { rmSync } = await import("node:fs");
-        const { dirname } = await import("node:path");
-        const { resolveBaselinePath } = await import("./skill-staleness-detector");
-        rmSync(dirname(resolveBaselinePath(cwd, session_id)), { recursive: true, force: true });
-      },
+      cleanup: async ({ cwd, session_id }) => removeSkillBaseline(cwd, session_id),
     },
   },
   {
@@ -433,6 +493,8 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     module: () => import("./mcp-daemon-staleness-detector").then((m) => ({ run: m.run })),
     timeoutMs: 5000,
     denyCapable: false,
+    // mt#6046: its one note tells the agent what to do about the next call.
+    contextPriority: ACTION_REQUEST_PRIORITY,
     attentionCost: { denialMessageSizeChars: 550, optionCount: 1 },
     // mt#3004 (closes the mt#2889 KNOWN GAP): the "scratch git-repo fixture"
     // this gap deferred now follows the inject-git-state canary's precedent —

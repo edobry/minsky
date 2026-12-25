@@ -155,6 +155,8 @@ export interface ConversationTurn {
    * assistant turns and on user turns whose content is entirely `tool_result`.
    */
   userOrigin?: string;
+  /** The `Agent` call that launched this worker, on its opening prompt only (mt#5792). */
+  workerLaunch?: SessionContextSnapshotBlock["workerLaunch"];
   /**
    * The assistant message's model, when recorded. `"<synthetic>"` marks a
    * harness-generated retry turn rather than a real model response (mt#3260).
@@ -370,6 +372,7 @@ export function snapshotBlockToConversationTurn(
     isCompactSummary: block.isCompactSummary,
     isMeta: block.isMeta,
     userOrigin: block.userOrigin,
+    ...(block.workerLaunch ? { workerLaunch: block.workerLaunch } : {}),
     model: block.model,
   };
 }

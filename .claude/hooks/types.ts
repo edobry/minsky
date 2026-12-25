@@ -53,7 +53,8 @@ export interface ToolHookInput extends ClaudeHookInput {
    * guard must degrade rather than throw if a build stops sending it. Note the
    * asymmetry that motivates the mt#2292 stamp: this is present at PreToolUse
    * and ABSENT at SubagentStop, while `agent_id` is the reverse — so nothing in
-   * either payload alone joins a dispatch to its close.
+   * either payload alone joins a dispatch to its close. PostToolUse on `Agent`
+   * has both (mt#5792).
    */
   tool_use_id?: string;
   /**
@@ -82,8 +83,9 @@ export interface StopHookInput extends ClaudeHookInput {
    *
    * Observed on a real SubagentStop payload 2026-08-05 (mt#2292 Finding 3).
    * Load-bearing for the dispatch↔close join: the payload carries `agent_id`
-   * but NOT `tool_use_id`, so this file is where the Stop side recovers the
-   * dispatch key `record-agent-dispatch.ts` stamped into the prompt.
+   * but NOT `tool_use_id`. For a worker launched before mt#5792 this file is
+   * where the Stop side recovers the dispatch key from the stamped prompt; since
+   * then the key comes from `agent-launch-join.ts`.
    *
    * Optional because the payload's shape is the harness's, not ours — a build
    * that stops sending it must degrade the join, not throw.
@@ -254,6 +256,8 @@ export interface ExecInjection {
 export interface ExecOptions extends ExecInjection {
   cwd?: string;
   timeout?: number;
+  /** Return stdout as printed. Set it for output that is read by column, such as `status`. */
+  rawStdout?: boolean;
 }
 
 const realSpawnSync: SpawnSyncImpl = (cmd, options) => Bun.spawnSync(cmd, options);
@@ -287,7 +291,7 @@ function execInjection(options?: ExecInjection): ExecInjection {
  */
 function safeSpawnSync(
   cmd: string[],
-  options: { cwd?: string; timeout?: number; env?: SpawnEnv } & ExecInjection
+  options: { cwd?: string; timeout?: number; rawStdout?: boolean; env?: SpawnEnv } & ExecInjection
 ): ExecResult {
   const spawnSyncImpl = options.spawnSyncImpl ?? realSpawnSync;
   const onDegraded = options.onDegraded ?? ((message: string) => console.error(message));
@@ -307,9 +311,10 @@ function safeSpawnSync(
     // false`) for any of those other signals. `exitCode === null` alone is
     // the reliable "did not exit normally" signal.
     const timedOut = result.exitCode === null;
+    const stdout = result.stdout.toString();
     return {
       exitCode: result.exitCode ?? 1,
-      stdout: result.stdout.toString().trim(),
+      stdout: options.rawStdout ? stdout : stdout.trim(),
       stderr: result.stderr.toString().trim(),
       timedOut,
     };
@@ -324,8 +329,8 @@ function safeSpawnSync(
     onDegraded(
       `[hook-exec] DEGRADED: failed to spawn \`${cmd.join(" ")}\` — ${message}. ` +
         `Returning a synthetic failed result instead of crashing; any gate check ` +
-        `depending on this call will fail-open with that result (see the gate's own ` +
-        `fail-open warning, if any, for which check was skipped).`
+        `depending on this call gets that result, and the gate decides what follows ` +
+        `(see its own warning or refusal for which check did not run).`
     );
     return {
       exitCode: 127, // conventional shell "command not found" exit code
@@ -482,6 +487,7 @@ export function execSync(cmd: string[], options?: ExecOptions): ExecResult {
   return safeSpawnSync(resolveGitCommand(cmd), {
     cwd: options?.cwd,
     timeout: options?.timeout,
+    rawStdout: options?.rawStdout,
     ...execInjection(options),
   });
 }
@@ -526,6 +532,7 @@ export function execWithPath(cmd: string[], options?: ExecOptions): ExecResult {
     // FALLBACK, not a forced cap, and has been this helper's default since before this
     // refactor. `execSync` deliberately has no default — it is the plain wrapper.
     timeout: options?.timeout ?? 10000,
+    rawStdout: options?.rawStdout,
     env: {
       MINSKY_PERSISTENCE_POSTGRES_CONNECT_TIMEOUT: HOOK_MINSKY_CLI_PG_CONNECT_TIMEOUT_SEC,
       ...process.env,
@@ -547,7 +554,8 @@ asks_cancel asks_create asks_edit asks_get asks_list asks_reconcile asks_repair 
 asks_wait-for-response
 attention_report
 authorship_get authorship_recompute
-capacity_assess capacity_promotion capacity_promotions capacity_recommend
+capacity_assess capacity_pace capacity_pace-plan capacity_plans capacity_promotion
+capacity_promotions capacity_recommend capacity_reset-offers capacity_wait
 changeset_get changeset_info changeset_list changeset_search
 compile
 config_credentials_add config_credentials_list config_credentials_recheck config_credentials_remove
@@ -561,8 +569,8 @@ forge_branch_protection_get forge_branch_protection_set forge_check_runs_list fo
 forge_ci_run_rerun forge_ci_run_view_log forge_label_create forge_label_delete forge_label_list
 forge_label_update
 git_blame git_branch git_checkout git_clone git_commit git_conflicts git_diff git_log git_merge
-git_pull git_push git_rebase git_repair_lock git_repair_refs git_reset git_restore git_search
-git_stash git_stash_drop git_stash_list git_stash_pop git_stats git_status
+git_pull git_push git_repair_lock git_repair_refs git_reset git_restore git_search git_stash
+git_stash_drop git_stash_list git_stash_pop git_stats git_status
 guard-events_ingest
 init
 knowledge_fetch knowledge_search knowledge_sources knowledge_sync
@@ -573,13 +581,14 @@ observability_calibration-review observability_reviewer-cost observability_revie
 observability_smoke-test
 persistence_check persistence_migrate
 pr_watch_cancel pr_watch_create pr_watch_list pr_watch_run
-principal_corpus_index-embeddings principal_corpus_search principal_corpus_similar principal_notify
+principal_compose principal_corpus_index-embeddings principal_corpus_search principal_corpus_similar
+principal_notify
 provenance_get provenance_recompute
 refs_status
 repo_list_directory repo_read_file repo_search
 reviewer_retrigger reviewer_watch_run reviewer_watch_start
-rules_compile rules_config rules_create rules_disable rules_enable rules_get rules_index-embeddings
-rules_list rules_migrate rules_presets rules_search rules_update
+rules_compile rules_config rules_create rules_disable rules_enable rules_get rules_list
+rules_migrate rules_presets rules_search rules_update
 security_check-credentials
 session_apply_post_merge_state_sync session_attached session_bindings_refresh session_cleanup
 session_commit session_conflicts session_create_directory session_delete session_delete_file
@@ -595,14 +604,16 @@ session_start session_status session_update session_write_file
 setup setup_db setup_github-app setup_local-http
 tasks_analyze tasks_available tasks_bulk-edit tasks_children tasks_claim tasks_claims_list
 tasks_claims_release tasks_create tasks_decompose tasks_delete tasks_deps_add tasks_deps_graph
-tasks_deps_list tasks_deps_rm tasks_deps_tree tasks_dispatch tasks_dispatch-recover tasks_edit
-tasks_embeddings-repair tasks_embeddings-status tasks_estimate tasks_expire-remainder tasks_get
-tasks_index-embeddings tasks_list tasks_migrate-backend tasks_orchestrate tasks_package_succeed
-tasks_packages_refresh-transfers tasks_packages_sweep tasks_parent tasks_pointings_archive
-tasks_pointings_candidates tasks_pointings_declare tasks_pointings_list tasks_prepare-claude-handoff
-tasks_release tasks_release-conversation tasks_reparent tasks_route tasks_search tasks_similar
-tasks_spec_freshness tasks_spec_get tasks_spec_patch tasks_spec_search_replace tasks_status_get
-tasks_status_set tasks_supervise tasks_supervise-stop tasks_supervision-status
+tasks_deps_list tasks_deps_rm tasks_deps_tree tasks_direction_lines tasks_direction_list
+tasks_dispatch tasks_dispatch-recover tasks_edit tasks_embeddings-repair tasks_embeddings-status
+tasks_estimate tasks_expire-remainder tasks_get tasks_index-embeddings tasks_list
+tasks_main-goal_clear tasks_main-goal_list tasks_main-goal_set tasks_migrate-backend
+tasks_orchestrate tasks_package_succeed tasks_packages_refresh-transfers tasks_packages_sweep
+tasks_parent tasks_pointings_archive tasks_pointings_candidates tasks_pointings_declare
+tasks_pointings_list tasks_prepare-claude-handoff tasks_release tasks_release-conversation
+tasks_reparent tasks_route tasks_search tasks_similar tasks_spec_freshness tasks_spec_get
+tasks_spec_patch tasks_spec_search_replace tasks_status_get tasks_status_set tasks_supervise
+tasks_supervise-stop tasks_supervision-status
 tools_index-embeddings tools_search tools_similar
 transcripts_get transcripts_index-embeddings transcripts_ingest transcripts_list transcripts_search
 transcripts_search-text transcripts_similar transcripts_spawns-extract
@@ -1575,7 +1586,7 @@ export function resolveGitDir(repoDir: string, fs: MergeDetectFs = DEFAULT_FS): 
  * consumer runs against a pseudo-root). Invalid candidates are skipped and
  * the walk continues upward.
  */
-function isRepoRootCandidate(dir: string, fs: MergeDetectFs): boolean {
+export function isRepoRootCandidate(dir: string, fs: MergeDetectFs = DEFAULT_FS): boolean {
   const dotGit = join(dir, ".git");
   if (!fs.existsSync(dotGit)) {
     return false;
@@ -1721,8 +1732,54 @@ export function collectStrings(toolInput: Record<string, unknown>): string[] {
   return out;
 }
 
-/** Tools whose `command` input is a shell command string. */
+/**
+ * Tools whose `command` input is a shell command string, as the transcript readers count them:
+ * their results hold what the command printed. A guard that decides BEFORE a command runs wants
+ * {@link SHELL_COMMAND_TOOL_NAMES} instead.
+ */
 export const COMMAND_TOOL_NAMES = ["Bash", "mcp__minsky__session_exec"] as const;
+
+/** The Claude app's terminal tool: it types `command` into a terminal tab. */
+export const TERMINAL_COMMAND_TOOL = "mcp__terminal__run_in_terminal";
+
+/** Claude Code's watcher: it runs `command`, or opens a socket (`ws`) and has no command. */
+export const MONITOR_TOOL = "Monitor";
+
+/**
+ * Every tool that can run a shell command line, each giving it in `tool_input.command` (mt#6357).
+ * A guard that reads a command registers for all of them; `command-tool-coverage.test.ts` fails on
+ * one that leaves any out. A new such tool is added here.
+ */
+export const SHELL_COMMAND_TOOL_NAMES = [
+  ...COMMAND_TOOL_NAMES,
+  TERMINAL_COMMAND_TOOL,
+  MONITOR_TOOL,
+] as const;
+
+export function runsShellCommand(toolName: string): boolean {
+  return (SHELL_COMMAND_TOOL_NAMES as readonly string[]).includes(toolName);
+}
+
+/**
+ * Whether the harness's folder says nothing about where this tool's command runs: a terminal tab
+ * stands where it was left, and `Monitor` is judged the same way. A guard must not allow, excuse
+ * or pick a repository from the harness's folder for these two.
+ */
+export function ignoresHarnessFolder(toolName: string): boolean {
+  return toolName === TERMINAL_COMMAND_TOOL || toolName === MONITOR_TOOL;
+}
+
+/**
+ * The folder a shell command starts in, or undefined when the call does not say. `Bash` runs
+ * where the harness's shell stands. The terminal tool says it only when it opens a tab in an
+ * absolute `cwd`. `session_exec` runs in a workspace.
+ */
+export function commandStartDirectory(input: ToolHookInput): string | undefined {
+  if (input.tool_name === "Bash") return input.cwd;
+  if (input.tool_name !== TERMINAL_COMMAND_TOOL) return undefined;
+  const cwd = input.tool_input?.["cwd"];
+  return typeof cwd === "string" && cwd.startsWith("/") ? cwd : undefined;
+}
 
 /** The line of `content` containing `token` (case-insensitive), capped at 200 chars; "" when absent. */
 export function excerptAround(content: string, token: string): string {

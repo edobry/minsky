@@ -2,6 +2,7 @@ import { z } from "zod";
 import { log } from "@minsky/shared/logger";
 import type { ProjectContext } from "../types/project";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { convertBooleanText, findBooleanParams, type BooleanTextLog } from "./boolean-text";
 import type { MinskyMCPServer, ToolDefinition, ToolProgressReporter } from "./server";
 import type { ClientCapabilityRegistry } from "@minsky/domain/client-capabilities";
 
@@ -69,16 +70,31 @@ function unwrapToObjectShape(schema: unknown, depth = 0): Record<string, unknown
 }
 
 /**
- * Derive the declared parameter names from a tool's Zod schema (mt#2778).
- *
- * Returns undefined — meaning "cannot enforce; skip" — when the schema is
- * absent, is a plain-object legacy schema (mt#1200: no `safeParse`), or
- * yields no object shape even after wrapper traversal. The last case logs a
- * registration-time warning so the fail-open is visible, not silent (PR
- * #1911 R1). Duck-typed rather than `instanceof z.ZodObject` for the
- * duplicate-zod-instance reasons documented in shared-command-integration.ts
- * (monorepo/pnpm dedupe).
+ * Put each parameter's text on its property of an advertised JSON Schema
+ * (mt#6191). A property with a text of its own at the top level, from
+ * `.describe()` at the type, keeps it. A text on one branch of an `anyOf` says
+ * what that branch is, so the parameter's text is still added.
+ * Pure, like {@link omitAdvertisedParams}.
  */
+export function withParamDescriptions(
+  jsonSchema: Record<string, unknown>,
+  descriptions: Readonly<Record<string, string>> | undefined
+): Record<string, unknown> {
+  const properties = jsonSchema.properties;
+  if (!descriptions || properties == null || typeof properties !== "object") return jsonSchema;
+
+  const described = Object.entries(properties as Record<string, Record<string, unknown>>).map(
+    ([key, property]) => {
+      const text = descriptions[key];
+      return [
+        key,
+        text && property.description === undefined ? { ...property, description: text } : property,
+      ];
+    }
+  );
+  return { ...jsonSchema, properties: Object.fromEntries(described) };
+}
+
 /**
  * Remove server-injected parameters from an ADVERTISED JSON Schema (mt#4579).
  *
@@ -119,6 +135,17 @@ export function omitAdvertisedParams(
   return next;
 }
 
+/**
+ * Derive the declared parameter names from a tool's Zod schema (mt#2778).
+ *
+ * Returns undefined — meaning "cannot enforce; skip" — when the schema is
+ * absent, is a plain-object legacy schema (mt#1200: no `safeParse`), or
+ * yields no object shape even after wrapper traversal. The last case logs a
+ * registration-time warning so the fail-open is visible, not silent (PR
+ * #1911 R1). Duck-typed rather than `instanceof z.ZodObject` for the
+ * duplicate-zod-instance reasons documented in shared-command-integration.ts
+ * (monorepo/pnpm dedupe).
+ */
 function getDeclaredParamKeys(
   schema: z.ZodType | undefined,
   toolName: string
@@ -138,6 +165,19 @@ function getDeclaredParamKeys(
   }
   return new Set(Object.keys(shape));
 }
+
+/**
+ * Removed parameters that a caller may still send, with what to do instead.
+ * These are refused even under MINSKY_MCP_ALLOW_UNKNOWN_PARAMS, so that an old
+ * call is never silently accepted.
+ */
+const RETIRED_PARAMS: Record<string, Record<string, string>> = {
+  "session.pr.merge": {
+    acceptStaleReviewerSilence:
+      "was removed (mt#5972): a silent reviewer is not waived. Leave the pull request open and " +
+      "report it.",
+  },
+};
 
 /**
  * Reject undeclared tool params at the MCP dispatch boundary (mt#2778).
@@ -168,6 +208,12 @@ export function enforceDeclaredParams(
   );
   if (unknownKeys.length === 0) return;
 
+  const retiredHere = RETIRED_PARAMS[toolName] ?? {};
+  const retired = unknownKeys.find((key) => Object.hasOwn(retiredHere, key));
+  if (retired) {
+    throw new Error(`Parameter "${retired}" of "${toolName}" ${retiredHere[retired]}`);
+  }
+
   const knownKeys = [...declaredKeys].sort();
   if (process.env.MINSKY_MCP_ALLOW_UNKNOWN_PARAMS === "1") {
     log.warn("mcp.unknown_param_dropped", {
@@ -186,6 +232,21 @@ export function enforceDeclaredParams(
       `Undeclared parameters are rejected at the MCP boundary (mt#2778); ` +
       `set MINSKY_MCP_ALLOW_UNKNOWN_PARAMS=1 to temporarily downgrade this to a warning.`
   );
+}
+
+/**
+ * The parameters `addCommand` converts boolean text for. Exported so a test can
+ * compare them with what a shared command declares.
+ */
+export function booleanParamsOf(command: {
+  parameters?: z.ZodType;
+  unadvertisedParamSchemas?: Record<string, unknown>;
+}): ReadonlyMap<string, z.ZodType> {
+  const shape =
+    typeof command.parameters?.safeParse === "function"
+      ? unwrapToObjectShape(command.parameters)
+      : undefined;
+  return findBooleanParams({ ...shape, ...command.unadvertisedParamSchemas });
 }
 
 /**
@@ -314,7 +375,8 @@ export class CommandMapper {
       args: Record<string, unknown>,
       context?: ProjectContext,
       progress?: ToolProgressReporter,
-      callerCapabilities?: ClientCapabilityRegistry
+      callerCapabilities?: ClientCapabilityRegistry,
+      callSignal?: AbortSignal
     ) => Promise<string | Record<string, unknown>>;
     /**
      * mt#1792: lazy handler thunk. When provided (without `handler`), the tool
@@ -327,7 +389,8 @@ export class CommandMapper {
         args: Record<string, unknown>,
         context?: ProjectContext,
         progress?: ToolProgressReporter,
-        callerCapabilities?: ClientCapabilityRegistry
+        callerCapabilities?: ClientCapabilityRegistry,
+        callSignal?: AbortSignal
       ) => Promise<string | Record<string, unknown>>
     >;
     /**
@@ -368,6 +431,26 @@ export class CommandMapper {
      * on the parameter map and is gone by the time a `z.ZodType` arrives here.
      */
     mcpHiddenParamKeys?: readonly string[];
+    /** The text of each parameter, shown in `tools/list` (mt#6191). */
+    paramDescriptions?: Readonly<Record<string, string>>;
+    /**
+     * True when callers through the claude.ai connector get `paramDescriptions`
+     * too. Otherwise their list has only the texts set with `.describe()`.
+     */
+    connectorGetsParamTexts?: boolean;
+    /**
+     * True when the handler validates parameter values itself, as the shared
+     * command bridge does. The mapper then converts boolean text but leaves
+     * other text for the handler to refuse with its own message (mt#6139).
+     */
+    validatesParamValues?: boolean;
+    /**
+     * Schemas of parameters the handler reads that `parameters` leaves out,
+     * such as a shared command's `json`, so their text is converted too.
+     */
+    unadvertisedParamSchemas?: Record<string, unknown>;
+    /** Sink for the record of a converted boolean (mt#5783). Defaults to the logger. */
+    booleanTextLog?: BooleanTextLog;
   }): void {
     // Normalize the method name for JSON-RPC compatibility
     const normalizedName = this.normalizeMethodName(command.name);
@@ -384,6 +467,12 @@ export class CommandMapper {
       inputSchema = omitAdvertisedParams(inputSchema, command.mcpHiddenParamKeys);
     }
 
+    // mt#6191: whether the connector loads the whole list at once is unknown
+    // (mt#5989), so it keeps the list without the parameters' texts.
+    const describedSchema = withParamDescriptions(inputSchema, command.paramDescriptions);
+    const connectorInputSchema = command.connectorGetsParamTexts ? undefined : inputSchema;
+    inputSchema = describedSchema;
+
     // Track registered method names for debugging
     this.registeredMethodNames.push(normalizedName);
 
@@ -391,6 +480,17 @@ export class CommandMapper {
     // once at registration. undefined (no schema / plain-object legacy schema /
     // no derivable object shape) means the check is skipped for this tool.
     const declaredParamKeys = getDeclaredParamKeys(command.parameters, normalizedName);
+
+    // mt#6139: a boolean sent as text is converted here, for every tool.
+    const booleanParams = booleanParamsOf(command);
+    const readArgs = (args: Record<string, unknown> | undefined): Record<string, unknown> => {
+      // mt#2778: reject undeclared params before the handler runs.
+      enforceDeclaredParams(normalizedName, args || {}, declaredParamKeys);
+      return convertBooleanText(normalizedName, args || {}, booleanParams, {
+        refuseOtherText: !command.validatesParamValues,
+        onConverted: command.booleanTextLog,
+      });
+    };
 
     // Build the tool definition — eager or lazy path.
     let toolDefinition: ToolDefinition;
@@ -403,10 +503,11 @@ export class CommandMapper {
         name: normalizedName,
         description: command.description,
         inputSchema,
+        connectorInputSchema,
         mutating: command.mutating,
         readsPresence: command.readsPresence,
         requiresInit: command.requiresInit,
-        handler: async (args, progress, callerCapabilities) => {
+        handler: async (args, progress, callerCapabilities, callSignal) => {
           try {
             log.debug("Executing MCP command", {
               methodName: normalizedName,
@@ -414,17 +515,15 @@ export class CommandMapper {
               hasProjectContext: !!capturedContext,
             });
 
-            // mt#2778: reject undeclared params before the handler runs.
-            enforceDeclaredParams(normalizedName, args || {}, declaredParamKeys);
-
             // mt#4451: `callerCapabilities` rides the same request-scoped path
             // as `progress` — forwarded, never captured at registration time,
             // because it describes THIS call's connection.
             const result = await eagerHandler(
-              args || {},
+              readArgs(args),
               capturedContext,
               progress,
-              callerCapabilities
+              callerCapabilities,
+              callSignal
             );
 
             log.debug("MCP command executed successfully", {
@@ -455,6 +554,7 @@ export class CommandMapper {
         name: normalizedName,
         description: command.description,
         inputSchema,
+        connectorInputSchema,
         mutating: command.mutating,
         readsPresence: command.readsPresence,
         requiresInit: command.requiresInit,
@@ -465,7 +565,8 @@ export class CommandMapper {
           return async (
             args: Record<string, unknown>,
             progress?: ToolProgressReporter,
-            callerCapabilities?: ClientCapabilityRegistry
+            callerCapabilities?: ClientCapabilityRegistry,
+            callSignal?: AbortSignal
           ) => {
             try {
               log.debug("Executing MCP command (lazy-resolved)", {
@@ -473,14 +574,13 @@ export class CommandMapper {
                 args: args || {},
                 hasProjectContext: !!capturedContext,
               });
-              // mt#2778: reject undeclared params before the handler runs.
-              enforceDeclaredParams(normalizedName, args || {}, declaredParamKeys);
               // mt#4451: same request-scoped forwarding as the eager path above.
               const result = await resolvedFn(
-                args || {},
+                readArgs(args),
                 capturedContext,
                 progress,
-                callerCapabilities
+                callerCapabilities,
+                callSignal
               );
               log.debug("MCP command executed successfully (lazy-resolved)", {
                 methodName: normalizedName,

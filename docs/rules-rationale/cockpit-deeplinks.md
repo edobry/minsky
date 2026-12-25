@@ -41,9 +41,14 @@ An agent cannot tell which device a chat will be read on, so the rule covers eve
 link is the `link` field on Minsky tool results, built from `mcp.entityLinks.cockpitUrl`. Prefer the
 Cockpit's HTTPS address there. On a tailnet-only Cockpit the reading device must be on the tailnet.
 
-The display hook is not the fix. It does run for chats in the desktop app, but it changes only the displayed
-text and leaves the stored message alone. Whether a phone reading the same chat sees its output has not been
-checked, so the link has to be in the message itself.
+In the desktop app on the Mac that runs the Cockpit, clicking such a web link opens the item in the Cockpit
+app. The app's browser pane names itself `Claude/<version>`, and for that name, from the Mac's own
+Tailscale address, the Cockpit hands the item to macOS and answers with a short page. Any other browser gets
+the normal web page.
+
+The display hook writes web links in Claude app chats, for the refs it linkifies. That is not a substitute for writing the link: it changes only the displayed text and leaves the
+stored message alone. Whether a phone reading the same chat sees its output has not been checked, so the
+link has to be in the message itself.
 
 To re-check after a Claude app update: tap a `minsky://` link in a chat on the phone. If it opens the
 Cockpit, this exception can go.
@@ -128,8 +133,9 @@ narrow the event is; the installed binary's own embedded schema (2.1.226) shows 
 completed lines while the message streams** — input `{turn_id, message_id, index, final, delta}`,
 dispatched with `forceSyncExecution` — not once per finished message. Three consequences:
 
-- The hook sits in the display hot path, so it loads no domain code and touches no DB or network.
-  Measured cost is ~22ms per invocation (20 runs of the compiled hook against a representative
+- The hook sits in the display hot path, so in a terminal it loads no domain code and touches no
+  DB or network. In a Claude app chat it also needs the web link address: it loads configuration
+  (domain code) for that and caches the address for 10 minutes. Measured cost in a terminal is ~22ms per invocation (20 runs of the compiled hook against a representative
   delta), which is process startup plus one small state-file read.
 - Fenced-code elision needs state the delta cannot carry: a ```fence opens in one delta and
 closes in a later one. Hence a single`message_id`-keyed state file, reset when a new message

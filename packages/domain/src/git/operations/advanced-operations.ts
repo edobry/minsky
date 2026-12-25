@@ -1,7 +1,7 @@
 /**
  * Git Advanced Operations
  *
- * Operations for advanced git functionality (merge, checkout, rebase).
+ * Operations for advanced git functionality (merge, checkout).
  * Extracted from git.ts as part of modularization effort.
  */
 import {
@@ -10,6 +10,8 @@ import {
   type BaseGitOperationParams,
 } from "./base-git-operation";
 import { type GitServiceInterface, type EnhancedMergeResult } from "../types";
+import { safeShellQuote } from "@minsky/shared/exec";
+import { ValidationError } from "../../errors/index";
 
 /**
  * Parameters for merge operation
@@ -43,32 +45,6 @@ interface CheckoutResult {
   warning?: {
     wouldLoseChanges: boolean;
     recommendedAction: string;
-  };
-}
-
-/**
- * Parameters for rebase operation
- */
-interface RebaseParams extends BaseGitOperationParams {
-  baseBranch: string;
-  featureBranch?: string;
-  preview?: boolean;
-  autoResolve?: boolean;
-  conflictStrategy?: string;
-}
-
-/**
- * Result of a rebase operation
- */
-interface RebaseResult {
-  workdir: string;
-  rebased: boolean;
-  conflicts: boolean;
-  conflictDetails?: string;
-  prediction?: {
-    canAutoResolve: boolean;
-    recommendations: string[];
-    overallComplexity: string;
   };
 }
 
@@ -113,6 +89,24 @@ export class MergeOperation extends BaseGitOperation<MergeParams, EnhancedMergeR
 }
 
 /**
+ * The repository to act on. Without `repo` or `session` the fallback path is the
+ * folder holding all workspaces, where git would search the parent folders and
+ * act on whatever repository it finds there.
+ */
+function requireRepoPath(params: BaseGitOperationParams, gitService: GitServiceInterface): string {
+  if (params.repo) return params.repo;
+  if (params.session) return gitService.getSessionWorkdir(params.session);
+  throw new ValidationError("Name the repository to act on: pass --repo or --session.");
+}
+
+/** Refuse a branch name that git would read as an option (`-f` discards changes). */
+function assertNotOption(ref: string): void {
+  if (ref.startsWith("-")) {
+    throw new ValidationError(`Not a branch name: ${ref}`);
+  }
+}
+
+/**
  * Checkout/switch branches operation with conflict detection
  */
 export class CheckoutOperation extends BaseGitOperation<CheckoutParams, CheckoutResult> {
@@ -124,7 +118,8 @@ export class CheckoutOperation extends BaseGitOperation<CheckoutParams, Checkout
     params: CheckoutParams,
     gitService: GitServiceInterface
   ): Promise<CheckoutResult> {
-    const repoPath = params.repo || gitService.getSessionWorkdir(params.session || "");
+    const repoPath = requireRepoPath(params, gitService);
+    assertNotOption(params.branch);
 
     // Use ConflictDetectionService to check for branch switch conflicts
     const { ConflictDetectionService } = await import("../conflict-detection");
@@ -150,7 +145,9 @@ export class CheckoutOperation extends BaseGitOperation<CheckoutParams, Checkout
     }
 
     // Perform actual checkout
-    await gitService.execInRepository(repoPath, `checkout ${params.branch}`);
+    // The trailing `--` makes git read the name as a branch or commit only.
+    // Without it `git checkout .` or a file name throws that file's changes away.
+    await gitService.execInRepository(repoPath, `git checkout ${safeShellQuote(params.branch)} --`);
 
     return {
       workdir: repoPath,
@@ -170,85 +167,6 @@ export class CheckoutOperation extends BaseGitOperation<CheckoutParams, Checkout
 }
 
 /**
- * Rebase branches operation with conflict detection
- */
-export class RebaseOperation extends BaseGitOperation<RebaseParams, RebaseResult> {
-  getOperationName(): string {
-    return "rebase branch";
-  }
-
-  async executeOperation(
-    params: RebaseParams,
-    gitService: GitServiceInterface
-  ): Promise<RebaseResult> {
-    const repoPath = params.repo || gitService.getSessionWorkdir(params.session || "");
-    const featureBranch = params.featureBranch || "HEAD";
-
-    // Use ConflictDetectionService to predict rebase conflicts
-    const { ConflictDetectionService } = await import("../conflict-detection");
-
-    const prediction = await ConflictDetectionService.predictRebaseConflicts(
-      repoPath,
-      params.baseBranch,
-      featureBranch
-    );
-
-    if (params.preview) {
-      // Just preview the operation
-      return {
-        workdir: repoPath,
-        rebased: false,
-        conflicts: !prediction.canAutoResolve,
-        conflictDetails: prediction.recommendations.join("\n"),
-        prediction: {
-          canAutoResolve: prediction.canAutoResolve,
-          recommendations: prediction.recommendations,
-          overallComplexity: prediction.overallComplexity,
-        },
-      };
-    }
-
-    // Perform actual rebase if no conflicts or auto-resolve enabled
-    if (prediction.canAutoResolve || params.autoResolve) {
-      await gitService.execInRepository(repoPath, `rebase ${params.baseBranch}`);
-      return {
-        workdir: repoPath,
-        rebased: true,
-        conflicts: false,
-        prediction: {
-          canAutoResolve: prediction.canAutoResolve,
-          recommendations: prediction.recommendations,
-          overallComplexity: prediction.overallComplexity,
-        },
-      };
-    } else {
-      return {
-        workdir: repoPath,
-        rebased: false,
-        conflicts: true,
-        conflictDetails:
-          "Rebase would create conflicts. Use --preview to see details or --auto-resolve to attempt automatic resolution.",
-        prediction: {
-          canAutoResolve: prediction.canAutoResolve,
-          recommendations: prediction.recommendations,
-          overallComplexity: prediction.overallComplexity,
-        },
-      };
-    }
-  }
-
-  protected getAdditionalLogContext(params: RebaseParams): Record<string, unknown> {
-    return {
-      baseBranch: params.baseBranch,
-      featureBranch: params.featureBranch,
-      preview: params.preview,
-      autoResolve: params.autoResolve,
-      conflictStrategy: params.conflictStrategy,
-    };
-  }
-}
-
-/**
  * Factory functions for creating advanced operations
  */
 export const createMergeOperation = (deps?: GitOperationDependencies) => {
@@ -259,9 +177,4 @@ export const createMergeOperation = (deps?: GitOperationDependencies) => {
 export const createCheckoutOperation = (deps?: GitOperationDependencies) => {
   if (!deps) throw new Error("GitOperationDependencies required for createCheckoutOperation");
   return new CheckoutOperation(deps);
-};
-
-export const createRebaseOperation = (deps?: GitOperationDependencies) => {
-  if (!deps) throw new Error("GitOperationDependencies required for createRebaseOperation");
-  return new RebaseOperation(deps);
 };

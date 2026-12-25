@@ -17,7 +17,7 @@ PreToolUse hook.
 
 The full unit suite (~8300 tests, ~4.3 min) runs in CI, not in pre-commit;
 `.husky/pre-push` (`scripts/run-tests-gated.ts`) runs the part the branch's diff
-selects. A per-commit gate that slow
+selects, and the tests that look at whole folders. A per-commit gate that slow
 is the documented "slow hook → developers `--no-verify` it → worse than no hook"
 anti-pattern. Without a related-test gate, keeping the full suite out of
 pre-commit would leave **zero automated test signal at commit time**. The

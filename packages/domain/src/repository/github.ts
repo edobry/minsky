@@ -2,7 +2,7 @@ import { join } from "path";
 import { HTTP_OK } from "@minsky/shared/constants";
 import { mkdir } from "fs/promises";
 import type { SessionProviderInterface } from "../session";
-import { execAsync } from "@minsky/shared/exec";
+import { safeShellQuote, execAsync } from "@minsky/shared/exec";
 import { normalizeRepositoryURI } from "../repository-uri";
 import { parseGitHubOwnerRepo } from "../uri-utils";
 import { GitService } from "../git";
@@ -34,6 +34,7 @@ import {
   createPullRequest as createPR,
   updatePullRequest as updatePR,
   closePullRequest as closePR,
+  getMergeTarget,
   mergePullRequest as mergePR,
   getPullRequestDetails as getPRDetails,
   getPullRequestDiff as getPRDiff,
@@ -298,7 +299,9 @@ Repository: https://github.com/${this.owner}/${this.repo}
 
     try {
       // Create branch using direct Git command since GitService doesn't have createBranch
-      await execGitWithTimeout("github-create-branch", `checkout -b ${branch}`, { workdir });
+      await execGitWithTimeout("github-create-branch", `checkout -b ${safeShellQuote(branch)}`, {
+        workdir,
+      });
 
       return {
         workdir,
@@ -332,7 +335,7 @@ Repository: https://github.com/${this.owner}/${this.repo}
 
       // Get additional information directly
       const { stdout: branchOutput } = await execAsync(
-        `git -C ${workdir} rev-parse --abbrev-ref HEAD`
+        `git -C ${safeShellQuote(workdir)} rev-parse --abbrev-ref HEAD`
       );
       const branch = branchOutput.trim();
 
@@ -341,7 +344,7 @@ Repository: https://github.com/${this.owner}/${this.repo}
       let behind = 0;
       try {
         const { stdout: revListOutput } = await execAsync(
-          `git -C ${workdir} rev-list --left-right --count @{upstream}...HEAD`
+          `git -C ${safeShellQuote(workdir)} rev-list --left-right --count @{upstream}...HEAD`
         );
         const counts = revListOutput.trim().split(/\s+/);
         if (counts && counts.length === 2) {
@@ -457,7 +460,7 @@ Repository: https://github.com/${this.owner}/${this.repo}
 
       // If owner/repo are provided, validate them
       if (this.owner && this.repo) {
-        const _command = `curl -s -o /dev/null -w "%{http_code}" https://api.github.com/repos/${this.owner}/${this.repo}`;
+        const _command = `curl -s -o /dev/null -w "%{http_code}" ${safeShellQuote(`https://api.github.com/repos/${this.owner}/${this.repo}`)}`;
 
         const { stdout } = await execAsync(_command);
         const statusCode = parseInt(stdout.trim(), 10);
@@ -618,7 +621,9 @@ Repository: https://github.com/${this.owner}/${this.repo}
       const sessionId = repoSession.sessionId;
       const workdir = this.getSessionWorkdir(sessionId);
 
-      await execGitWithTimeout("github-checkout-branch", `checkout ${branch}`, { workdir });
+      await execGitWithTimeout("github-checkout-branch", `checkout ${safeShellQuote(branch)} --`, {
+        workdir,
+      });
     } catch (error) {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
       throw new Error(`Failed to checkout branch: ${normalizedError.message}`);
@@ -726,9 +731,14 @@ Repository: https://github.com/${this.owner}/${this.repo}
           options?.mergeTrailers,
           options?.tokenOverride,
           options?.bypassAuditMessage,
-          options?.reviewPrecondition
+          options?.reviewPrecondition,
+          undefined,
+          undefined,
+          options?.headSha
         );
       },
+
+      getMergeTarget: (prNumber: number) => getMergeTarget(this.requireGitHubContext(), prNumber),
 
       get: async (options: { prIdentifier?: string | number; session?: string }) => {
         const gh = this.requireGitHubContext();
@@ -790,11 +800,7 @@ Repository: https://github.com/${this.owner}/${this.repo}
             pull_number: prNumber,
           });
 
-          // mt#5791: a PR's readiness also depends on workflow runs that have
-          // no check runs yet. `getChecksForRef` deliberately stays check-only.
-          return await getCheckRunsForRef(gh, pr.head.sha, octokit, {
-            includeWorkflowRuns: true,
-          });
+          return await getCheckRunsForRef(gh, pr.head.sha, octokit);
         } catch (error) {
           handleOctokitError(error, {
             operation: "fetch check runs",

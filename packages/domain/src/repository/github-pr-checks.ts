@@ -42,11 +42,21 @@ export interface PendingWorkflowRun {
   url: string;
 }
 
+/** A workflow run that completed without passing (mt#5852). */
+export interface FailedWorkflowRun {
+  id: number;
+  name: string;
+  conclusion: string;
+  url: string;
+}
+
 export interface ChecksResult {
   /** True when every check has passed (or been skipped/neutralised). */
   allPassed: boolean;
   /** Set to true only when returned from a wait-loop that exceeded its deadline. */
   timedOut?: boolean;
+  /** Set only by a wait that ended early because its server restarts (`utils/server-restart.ts`). */
+  notFinished?: string;
   /**
    * Why the observed checks cannot be read as merge-readiness, when they
    * cannot (mt#4182). Set by {@link applyMergeStateToChecks} at the
@@ -74,23 +84,28 @@ export interface ChecksResult {
    */
   pendingWorkflowRuns?: PendingWorkflowRun[];
   /**
+   * Workflow runs that completed without passing (mt#5852), including one whose
+   * failure a listed job already shows and so has no entry of its own in
+   * `checks`. A consumer that cares about one job reads its run's verdict here.
+   */
+  failedWorkflowRuns?: FailedWorkflowRun[];
+  /**
    * Set when the commit's workflow runs could not be read, so whether one is
    * still waiting is unknown. `allPassed` is false whenever this is present.
    */
   workflowRunsUnreadable?: string;
-}
-
-export interface GetCheckRunsOptions {
   /**
-   * Also read the commit's workflow runs (mt#5791). A run that has not created
-   * its jobs has no check runs, so check runs alone can read as all passed.
+   * Set when not every check run or commit status could be read (mt#5852), so
+   * one that was not read may have failed. `allPassed` is false whenever this
+   * is present.
    */
-  includeWorkflowRuns?: boolean;
+  checkRunsIncomplete?: string;
 }
 
 // ── Internal GitHub API shapes ───────────────────────────────────────────
 
 interface RawCheckRun {
+  id?: number;
   name: string;
   status: string;
   conclusion: string | null;
@@ -108,11 +123,62 @@ interface RawCommitStatus {
 
 // ── Helpers ──────────────────────────────────────────────────────────────
 
+const PAGE_SIZE = 100;
+/** 1000 check runs. GitHub itself lists only those of the 1000 newest check suites. */
+const CHECK_RUNS_MAX_PAGES = 10;
+
+/**
+ * Read every check run of a commit, one request per 100 (mt#5852).
+ *
+ * Rejects when the first page cannot be read. A later page that cannot be read
+ * keeps what was listed and says the list is incomplete.
+ */
+async function listAllCheckRuns(
+  gh: GitHubRepoRef,
+  headSha: string,
+  octokit: Octokit
+): Promise<{ runs: RawCheckRun[]; incomplete?: string }> {
+  const readPage = async (page: number) => {
+    const { data } = await octokit.rest.checks.listForRef({
+      owner: gh.owner,
+      repo: gh.repo,
+      ref: headSha,
+      per_page: PAGE_SIZE,
+      page,
+    });
+    return data;
+  };
+
+  const first = await readPage(1);
+  const runs: RawCheckRun[] = [...(first.check_runs as RawCheckRun[])];
+  const total = first.total_count;
+  let failure = "";
+
+  for (let page = 2; page <= CHECK_RUNS_MAX_PAGES && runs.length < total; page++) {
+    try {
+      const { check_runs } = await readPage(page);
+      if (check_runs.length === 0) break;
+      runs.push(...(check_runs as RawCheckRun[]));
+    } catch (error) {
+      failure = `: ${getErrorMessage(error)}`;
+      log.debug("Failed to fetch a later page of check runs", { error, page });
+      break;
+    }
+  }
+
+  // A list that gained a row between two page reads repeats one and drops
+  // another, so only distinct rows count towards the total.
+  const distinct = [...new Map(runs.map((run, i) => [run.id ?? `row ${i}`, run])).values()];
+  return distinct.length < total
+    ? {
+        runs: distinct,
+        incomplete: `Only ${distinct.length} of ${total} check runs could be read${failure}`,
+      }
+    : { runs: distinct };
+}
+
 /** Conclusions that are considered a non-blocking pass. */
 const PASSING_CONCLUSIONS = new Set(["success", "neutral", "skipped"]);
-
-/** A run that ends this way with no job deliberately ran nothing. */
-const PASSING_NO_JOB_CONCLUSIONS = new Set(["neutral", "skipped"]);
 
 function classifyCheckRun(run: RawCheckRun): "passed" | "failed" | "pending" {
   if (run.status !== "completed") return "pending";
@@ -144,15 +210,20 @@ function newestRunPerWorkflow(runs: CommitWorkflowRun[]): CommitWorkflowRun[] {
  *
  * @param jobsBySuite check runs grouped by check-suite id.
  * @param jobListIsComplete false when the check-run list is missing or
- *   partial, so it cannot show that a completed run had no job.
+ *   partial, so it cannot show that a successful run had no job.
  */
 function reconcileWorkflowRuns(
   runs: CommitWorkflowRun[],
   jobsBySuite: Map<number, RawCheckRun[]>,
   jobListIsComplete: boolean
-): { extraChecks: CheckRunResult[]; pendingRuns: PendingWorkflowRun[] } {
+): {
+  extraChecks: CheckRunResult[];
+  pendingRuns: PendingWorkflowRun[];
+  failedRuns: FailedWorkflowRun[];
+} {
   const extraChecks: CheckRunResult[] = [];
   const pendingRuns: PendingWorkflowRun[] = [];
+  const failedRuns: FailedWorkflowRun[] = [];
 
   for (const run of newestRunPerWorkflow(runs)) {
     const name = run.name || `workflow ${run.workflowId}`;
@@ -166,17 +237,25 @@ function reconcileWorkflowRuns(
       if (!jobs?.some((job) => classifyCheckRun(job) === "pending")) {
         extraChecks.push({ ...entry, status, conclusion: null });
       }
-    } else if (
-      jobListIsComplete &&
-      !jobs &&
-      !PASSING_NO_JOB_CONCLUSIONS.has(run.conclusion ?? "")
-    ) {
-      // Completed without creating a job, e.g. `startup_failure`.
-      extraChecks.push({ ...entry, status: "completed", conclusion: run.conclusion ?? "failure" });
+    } else if (!PASSING_CONCLUSIONS.has(run.conclusion ?? "")) {
+      const conclusion = run.conclusion ?? "failure";
+      failedRuns.push({ id: run.id, name, conclusion, url: run.html_url });
+      // The listed jobs need not show why the run failed: it may have failed to start, or the
+      // job is on a page that was not read, or its rerun has already passed. A job that did not
+      // pass, or is being rerun, already keeps the result from being all passed.
+      if (!jobs?.some((job) => classifyCheckRun(job) !== "passed")) {
+        extraChecks.push({
+          ...entry,
+          status: "completed",
+          conclusion,
+        });
+      }
+    } else if (run.conclusion === "success" && jobListIsComplete && !jobs) {
+      extraChecks.push({ ...entry, status: "completed", conclusion: run.conclusion });
     }
   }
 
-  return { extraChecks, pendingRuns };
+  return { extraChecks, pendingRuns, failedRuns };
 }
 
 // ── Public API ───────────────────────────────────────────────────────────
@@ -188,14 +267,15 @@ function reconcileWorkflowRuns(
  * Legacy commit statuses (submitted via the Statuses API rather than the
  * Checks API) are included so that older CI integrations are not missed.
  *
- * With `includeWorkflowRuns`, unfinished workflow runs count as pending, and a
- * failed read of the runs prevents `allPassed` (mt#5791).
+ * The commit's workflow runs are read too: a run that has not created its jobs
+ * has no check runs. Unfinished runs count as pending, a run that failed counts
+ * as failed even if every listed job passed, and a failed read of the runs or
+ * an incomplete check list prevents `allPassed` (mt#5791, mt#6059, mt#5852).
  */
 export async function getCheckRunsForRef(
   gh: GitHubRepoRef,
   headSha: string,
-  octokit: Octokit,
-  options: GetCheckRunsOptions = {}
+  octokit: Octokit
 ): Promise<ChecksResult> {
   const { owner, repo } = gh;
 
@@ -203,19 +283,17 @@ export async function getCheckRunsForRef(
   // its jobs by the time the check runs are listed.
   let workflowRuns: CommitWorkflowRun[] = [];
   let workflowRunsUnreadable: string | undefined;
-  if (options.includeWorkflowRuns) {
-    try {
-      workflowRuns = await listWorkflowRunsForCommit(gh, headSha, octokit);
-    } catch (error) {
-      workflowRunsUnreadable = `Could not read the workflow runs of this commit: ${getErrorMessage(error)}`;
-      log.debug("Failed to fetch workflow runs", { error });
-    }
+  try {
+    workflowRuns = await listWorkflowRunsForCommit(gh, headSha, octokit);
+  } catch (error) {
+    workflowRunsUnreadable = `Could not read the workflow runs of this commit: ${getErrorMessage(error)}`;
+    log.debug("Failed to fetch workflow runs", { error });
   }
 
   // Fetch check-runs and combined status in parallel.
   const [checkRunsResp, combinedStatusResp] = await Promise.allSettled([
-    octokit.rest.checks.listForRef({ owner, repo, ref: headSha, per_page: 100 }),
-    octokit.rest.repos.getCombinedStatusForRef({ owner, repo, ref: headSha }),
+    listAllCheckRuns(gh, headSha, octokit),
+    octokit.rest.repos.getCombinedStatusForRef({ owner, repo, ref: headSha, per_page: PAGE_SIZE }),
   ]);
 
   // mt#2888 / mt#1553 coordination: when BOTH underlying fetches fail (e.g.
@@ -235,12 +313,13 @@ export async function getCheckRunsForRef(
   // Check runs by check suite, to tie them to workflow runs.
   const jobsBySuite = new Map<number, RawCheckRun[]>();
   let jobListIsComplete = false;
+  let checkRunsIncomplete: string | undefined;
 
   // --- Checks API results ---
   if (checkRunsResp.status === "fulfilled") {
-    const rawRuns = checkRunsResp.value.data.check_runs as RawCheckRun[];
-    jobListIsComplete = !(checkRunsResp.value.data.total_count > rawRuns.length);
-    for (const run of rawRuns) {
+    checkRunsIncomplete = checkRunsResp.value.incomplete;
+    jobListIsComplete = !checkRunsIncomplete;
+    for (const run of checkRunsResp.value.runs) {
       if (run.check_suite) {
         jobsBySuite.set(run.check_suite.id, [...(jobsBySuite.get(run.check_suite.id) ?? []), run]);
       }
@@ -252,6 +331,7 @@ export async function getCheckRunsForRef(
       });
     }
   } else {
+    checkRunsIncomplete = `Could not read the check runs of this commit: ${getErrorMessage(checkRunsResp.reason)}`;
     log.debug("Failed to fetch check runs", { error: checkRunsResp.reason });
   }
 
@@ -272,12 +352,16 @@ export async function getCheckRunsForRef(
         url: s.target_url || null,
       });
     }
+    const total = combinedStatusResp.value.data.total_count;
+    if (total > statuses.length) {
+      checkRunsIncomplete ??= `Only ${statuses.length} of ${total} commit statuses could be read`;
+    }
   } else {
     log.debug("Failed to fetch combined status", { error: combinedStatusResp.reason });
   }
 
   // --- Workflow runs that the check runs do not show (mt#5791) ---
-  const { extraChecks, pendingRuns } = reconcileWorkflowRuns(
+  const { extraChecks, pendingRuns, failedRuns } = reconcileWorkflowRuns(
     workflowRuns,
     jobsBySuite,
     jobListIsComplete
@@ -302,13 +386,19 @@ export async function getCheckRunsForRef(
   }
 
   const allPassed =
-    allChecks.length > 0 && failed === 0 && pending === 0 && !workflowRunsUnreadable;
+    allChecks.length > 0 &&
+    failed === 0 &&
+    pending === 0 &&
+    !workflowRunsUnreadable &&
+    !checkRunsIncomplete;
 
   return {
     allPassed,
     summary: { total: allChecks.length, passed, failed, pending },
     checks: allChecks,
     ...(pendingRuns.length > 0 ? { pendingWorkflowRuns: pendingRuns } : {}),
+    ...(failedRuns.length > 0 ? { failedWorkflowRuns: failedRuns } : {}),
     ...(workflowRunsUnreadable ? { workflowRunsUnreadable } : {}),
+    ...(checkRunsIncomplete ? { checkRunsIncomplete } : {}),
   };
 }

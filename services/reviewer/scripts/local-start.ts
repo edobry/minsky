@@ -35,6 +35,10 @@ import { fileURLToPath } from "node:url";
 import { createAppAuth } from "@octokit/auth-app";
 import { loadConfiguration } from "@minsky/domain/configuration/loader";
 import {
+  declareDatabaseService,
+  LOCAL_CLI_ROLE,
+} from "@minsky/domain/configuration/local-cli-selection";
+import {
   describeDbTarget,
   minskyConfigDir,
   resolveRetriggerToken,
@@ -125,6 +129,9 @@ function resolveWebhookSecret(): void {
 }
 
 async function resolveDatabaseUrl(): Promise<void> {
+  // A database given in the environment makes this the running service, which a maintenance
+  // hold does not stop. Without one this is a program like any other.
+  if (isSet("MINSKY_PERSISTENCE_POSTGRES_URL")) declareDatabaseService();
   if (!isSet("MINSKY_PERSISTENCE_POSTGRES_URL")) {
     // Use the same database the rest of Minsky is configured for, so the
     // reviewer shares it the way the hosted deployment shared Supabase.
@@ -133,6 +140,12 @@ async function resolveDatabaseUrl(): Promise<void> {
     if (!url) {
       fail(
         "no database: set MINSKY_PERSISTENCE_POSTGRES_URL or persistence.postgres.connectionString in the Minsky config"
+      );
+    }
+    if (URL.parse(url)?.username === LOCAL_CLI_ROLE) {
+      fail(
+        "the managed local database is selected, and the reviewer has a login of its own there: " +
+          "start it through the tray, which supplies it"
       );
     }
     env["MINSKY_PERSISTENCE_POSTGRES_URL"] = url;
@@ -233,6 +246,9 @@ async function startCommand(args: string[]): Promise<void> {
   if (!isSet("REVIEWER_PROVIDER")) {
     fail("REVIEWER_PROVIDER is unset — copy .env.local.example to .env.local first");
   }
+  // After SIGTERM: 30 minutes for the running reviews, as long as one Claude run may take, and then
+  // the usual drain of 280 seconds. The tray reads the sum from /health and waits that long.
+  if (!isSet("REVIEWER_STOP_LIMIT_SECONDS")) env["REVIEWER_STOP_LIMIT_SECONDS"] = "2080";
   const port = env["PORT"] || "3000";
   env["PORT"] = port;
   if (args.includes("--funnel")) startFunnel(port);

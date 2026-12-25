@@ -28,6 +28,11 @@ import { ProjectConfigReader } from "@minsky/domain/project/config-reader";
 // Type-only: the VALUE is loaded lazily in `monolithicOwnershipForCheck` below,
 // so this adds nothing to the hook's runtime import graph.
 import type { MonolithicOwnership } from "@minsky/domain/compile/monolithic-ownership";
+import {
+  readDeclaredCompileTargets,
+  selectDeclaredTargets,
+} from "@minsky/domain/compile/declared-targets";
+import { getErrorMessage } from "@minsky/domain/errors/index";
 import { log } from "@minsky/shared/logger";
 import { escapeRegExp } from "@minsky/shared/escape-regexp";
 import {
@@ -97,6 +102,8 @@ import {
   FORMATTER_TIMEOUT_MS,
 } from "./pre-commit-subprocess-failure";
 import { runTypecheckTargets, selectTypecheckTargets } from "./pre-commit-typecheck";
+import { machineTypecheckPlaces, type MachinePlaces } from "../utils/machine-slots";
+import { allTargetsUpToDate, commitCanChangeOutputs } from "./compile-check-scope";
 
 /**
  * Env var that, when truthy (`1`, `true`, `yes`), skips a size-budget-exceeded
@@ -230,6 +237,9 @@ export function runInstrumentedStep(
 // 38.49s at 9% CPU. Allow roughly 50% headroom within the 10-minute commit phase.
 const MANIFEST_TIMEOUT_MS = 60_000;
 
+/** For one `compile --check` process, whether it checks one target or all of them. */
+const COMPILE_CHECK_TIMEOUT_MS = 30_000;
+
 export interface HookResult {
   success: boolean;
   message: string;
@@ -273,7 +283,15 @@ export class PreCommitHook {
      * repo with no `node_modules` would otherwise short-circuit every subprocess-shape test
      * on that step into "checker missing" and assert nothing about the shape under test.
      */
-    private resolveChecker: typeof resolveTsgoBinary = resolveTsgoBinary
+    private resolveChecker: typeof resolveTsgoBinary = resolveTsgoBinary,
+    /**
+     * The places for type checks that this machine shares over all workspaces. Absent in tests
+     * and on CI, where only the limit within one commit holds; the entry point passes the real
+     * ones.
+     */
+    private typecheckPlaces?: MachinePlaces,
+    /** Test seam: every step of `run()` goes through this, by name, so a test can pick outcomes. */
+    private runStep: typeof runInstrumentedStep = runInstrumentedStep
   ) {}
 
   /**
@@ -288,7 +306,7 @@ export class PreCommitHook {
     fn: () => Promise<HookResult>,
     overrideEnvVar?: string
   ): Promise<HookResult> {
-    return runInstrumentedStep(guardName, fn, overrideEnvVar);
+    return this.runStep(guardName, fn, overrideEnvVar);
   }
 
   /**
@@ -1462,12 +1480,17 @@ export class PreCommitHook {
    * sibling targets (SC#4).
    */
   private async runClaudeHooksCompileRegen(): Promise<HookResult> {
-    return regenerateStagedClaudeHooks({
+    const regenerated = await regenerateStagedClaudeHooks({
       projectRoot: this.projectRoot,
       runGit: (args) => this.runGitArgv(args),
       logLine: (line) => log.cli(line),
       exec: execAsync,
     });
+    if (!regenerated.success) return regenerated;
+    // The generated hooks of this commit's sources exist only now. Where `.claude/hooks/` is not
+    // tracked they are never staged, so the check of staged files at the start cannot see them.
+    const permission = await this.runHookPermissionCheck("generated");
+    return permission.success ? regenerated : permission;
   }
 
   private async runMigrationJournalCheck(): Promise<HookResult> {
@@ -1935,7 +1958,8 @@ export class PreCommitHook {
       targets,
       resolution.binaryPath,
       this.projectRoot,
-      this.exec
+      this.exec,
+      this.typecheckPlaces && { places: this.typecheckPlaces }
     );
 
     for (const { label, output } of failures) {
@@ -1967,9 +1991,16 @@ export class PreCommitHook {
   /**
    * Check that all shebang-bearing entry points staged for commit have execute permission.
    * Covers .claude/hooks/*.ts (hook files) and scripts/cli-entry.ts (CLI binary entry).
+   *
+   * `generated` looks instead at the generated file of every staged hook source, on disk. It runs
+   * after the step that regenerates those files, so it sees what this commit generated; it says
+   * nothing unless it refuses.
    */
-  private async runHookPermissionCheck(): Promise<HookResult> {
-    log.cli("🔐 Checking hook file permissions...");
+  private async runHookPermissionCheck(
+    scope: "staged" | "generated" = "staged"
+  ): Promise<HookResult> {
+    const say = (line: string) => (scope === "staged" ? log.cli(line) : undefined);
+    say("🔐 Checking hook file permissions...");
 
     try {
       const result = await execGitWithTimeout(
@@ -1979,44 +2010,38 @@ export class PreCommitHook {
       );
 
       const stagedFiles = result.stdout.toString().trim().split("\n").filter(Boolean);
-      const executableEntryPoints = stagedFiles.filter(
-        (f) => (f.startsWith(".claude/hooks/") && f.endsWith(".ts")) || f === "scripts/cli-entry.ts"
-      );
+      const executableEntryPoints =
+        scope === "staged"
+          ? stagedEntryPointsOf(stagedFiles)
+          : generatedHooksOfStagedSources(stagedFiles);
 
       if (executableEntryPoints.length === 0) {
-        log.cli("✅ No executable entry points staged.");
+        say("✅ No executable entry points staged.");
         return { success: true, message: "No executable entry points to check", exitCode: 0 };
       }
 
-      const nonExecutable: string[] = [];
-      for (const file of executableEntryPoints) {
-        // Use fs.stat programmatically instead of `execAsync("test -x \"${file}\" ...")`
-        // (mt#1829): file paths from `git diff --cached --name-only` are
-        // git-controlled and may contain shell metacharacters. Programmatic
-        // stat avoids /bin/sh entirely. mode & 0o100 checks the owner-execute
-        // bit, which matches `test -x` for files the developer owns.
-        //
-        // PR #1122 R1: paths from `git diff` are repository-relative, so resolve
-        // them against projectRoot before stat. The prior execAsync call used
-        // `cwd: this.projectRoot` which made the shell resolve relative paths;
-        // fs.stat resolves against process.cwd() so we must join explicitly.
-        let mode: number | undefined;
+      // Use fs.stat programmatically instead of `execAsync("test -x \"${file}\" ...")`
+      // (mt#1829): file paths from `git diff --cached --name-only` are
+      // git-controlled and may contain shell metacharacters. Programmatic
+      // stat avoids /bin/sh entirely. mode & 0o100 checks the owner-execute
+      // bit, which matches `test -x` for files the developer owns.
+      //
+      // PR #1122 R1: paths from `git diff` are repository-relative, so resolve
+      // them against projectRoot before stat. The prior execAsync call used
+      // `cwd: this.projectRoot` which made the shell resolve relative paths;
+      // fs.stat resolves against process.cwd() so we must join explicitly.
+      const nonExecutable = await findNonExecutable(executableEntryPoints, async (file) => {
         try {
-          const st = await stat(join(this.projectRoot, file));
-          mode = st.mode;
+          return (await stat(join(this.projectRoot, file))).mode;
         } catch (err) {
           // ENOENT = file staged-then-deleted in the working tree between
-          // diff and stat. Treat as "no check needed"; the git index will
-          // commit whatever permission is recorded there.
-          if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
-            continue;
-          }
+          // diff and stat, or a hook source whose generated file is not there.
+          // Treat as "no check needed"; the git index will commit whatever
+          // permission is recorded there.
+          if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
           throw err;
         }
-        if ((mode & 0o100) === 0) {
-          nonExecutable.push(file);
-        }
-      }
+      });
 
       if (nonExecutable.length > 0) {
         log.cli("❌ Executable entry points missing execute permission! Commit blocked.");
@@ -2028,7 +2053,7 @@ export class PreCommitHook {
         };
       }
 
-      log.cli("✅ All executable entry points have execute permission.");
+      say("✅ All executable entry points have execute permission.");
       return { success: true, message: "Execute permission check passed", exitCode: 0 };
     } catch (error) {
       const errorMsg = error instanceof Error ? error.message : String(error);
@@ -2203,6 +2228,11 @@ export class PreCommitHook {
    *   tracking task mt#1654 ("Reconcile agent source-of-truth split").
    */
   private async runCompileCheck(): Promise<HookResult> {
+    if (!(await commitCanChangeOutputs((args) => this.runGitArgv(args)))) {
+      log.cli("✅ No compile source, output or compiler code staged — skipping compile check.");
+      return { success: true, message: "Compile check inputs not staged", exitCode: 0 };
+    }
+
     log.cli(
       "📋 Checking compile outputs are up-to-date (claude-skills, cursor-rules-ts, claude-agents, claude-hooks, claude.md, agents.md, claude-rules)..."
     );
@@ -2216,40 +2246,52 @@ export class PreCommitHook {
         return false;
       }
     };
-    const { targets: targetsToCheck, gatedOut } = compileCheckTargetsWithGateReport({
-      skills: await dirExists(`${this.projectRoot}/.minsky/skills`),
-      rules: await dirExists(`${this.projectRoot}/.minsky/rules`),
-      agents: await dirExists(`${this.projectRoot}/.minsky/agents`),
-      // claude-hooks is auto-regenerated + re-staged by Step 3f
-      // (runClaudeHooksCompileRegen, mt#2977) when hooks SOURCES are staged;
-      // this block-on-drift check is RETAINED as the safety net for output
-      // drift when sources are NOT staged — e.g. a hand-edited output (PR #2223
-      // review). For a hooks-source commit Step 3f already regenerated the
-      // output, so this check then passes on the fresh output.
-      hooks: await dirExists(`${this.projectRoot}/.minsky/hooks`),
-      // mt#3854: the OUTPUT tree, not a source dir — this asks whether the
-      // workspace has opted in to the Codex harness, so a clone that never
-      // adopted it is never asked to keep a `.codex/` fresh.
-      codex: await dirExists(`${this.projectRoot}/.codex`),
-      // mt#4866 SC3 — mirrors probeMinskyCompileTargets so this check verifies
-      // exactly the targets a bare `minsky compile` would regenerate. In this
-      // repository both outputs exist, so nothing changes here.
-      harness: await readRecordedHarnessForCheck(this.projectRoot),
-      existingOutputs: {
-        cursorRules: await dirExists(`${this.projectRoot}/.cursor/rules`),
-        agentsMd: await dirExists(`${this.projectRoot}/AGENTS.md`),
-      },
-      // mt#4986 SC3 / mt#5003 — mirrors the probe's ownership read for the same
-      // lockstep reason the harness gate above is mirrored: a target the compile
-      // will not write must not be a target this check demands be fresh, or a
-      // project with its own CLAUDE.md is told it is stale forever with no
-      // invocation able to refresh it. No-op in Minsky's own repository, whose
-      // CLAUDE.md and AGENTS.md both carry the banner.
-      ownership: {
-        claudeMd: await monolithicOwnershipForCheck(`${this.projectRoot}/CLAUDE.md`),
-        agentsMd: await monolithicOwnershipForCheck(`${this.projectRoot}/AGENTS.md`),
-      },
-    });
+    const selectTargets = async () =>
+      compileCheckTargetsWithGateReport({
+        declared: await readDeclaredCompileTargets(this.projectRoot),
+        skills: await dirExists(`${this.projectRoot}/.minsky/skills`),
+        rules: await dirExists(`${this.projectRoot}/.minsky/rules`),
+        agents: await dirExists(`${this.projectRoot}/.minsky/agents`),
+        // claude-hooks is auto-regenerated + re-staged by Step 3f
+        // (runClaudeHooksCompileRegen, mt#2977) when hooks SOURCES are staged;
+        // this block-on-drift check is RETAINED as the safety net for output
+        // drift when sources are NOT staged — e.g. a hand-edited output (PR #2223
+        // review). For a hooks-source commit Step 3f already regenerated the
+        // output, so this check then passes on the fresh output.
+        hooks: await dirExists(`${this.projectRoot}/.minsky/hooks`),
+        // mt#3854: the OUTPUT tree, not a source dir — this asks whether the
+        // workspace has opted in to the Codex harness, so a clone that never
+        // adopted it is never asked to keep a `.codex/` fresh.
+        codex: await dirExists(`${this.projectRoot}/.codex`),
+        // mt#4866 SC3 — mirrors probeMinskyCompileTargets so this check verifies
+        // exactly the targets a bare `minsky compile` would regenerate. In this
+        // repository both outputs exist, so nothing changes here.
+        harness: await readRecordedHarnessForCheck(this.projectRoot),
+        existingOutputs: {
+          cursorRules: await dirExists(`${this.projectRoot}/.cursor/rules`),
+          agentsMd: await dirExists(`${this.projectRoot}/AGENTS.md`),
+        },
+        // mt#4986 SC3 / mt#5003 — mirrors the probe's ownership read for the same
+        // lockstep reason the harness gate above is mirrored: a target the compile
+        // will not write must not be a target this check demands be fresh, or a
+        // project with its own CLAUDE.md is told it is stale forever with no
+        // invocation able to refresh it. No-op in Minsky's own repository, whose
+        // CLAUDE.md and AGENTS.md both carry the banner.
+        ownership: {
+          claudeMd: await monolithicOwnershipForCheck(`${this.projectRoot}/CLAUDE.md`),
+          agentsMd: await monolithicOwnershipForCheck(`${this.projectRoot}/AGENTS.md`),
+        },
+      });
+
+    let selection: Awaited<ReturnType<typeof selectTargets>>;
+    try {
+      selection = await selectTargets();
+    } catch (error) {
+      const message = getErrorMessage(error);
+      log.cli(`❌ ${message}`);
+      return { success: false, message, exitCode: 1 };
+    }
+    const { targets: targetsToCheck, gatedOut } = selection;
 
     // PR #3623 R1: say so when the gate narrowed the set. Without this a
     // gated-out target is indistinguishable from one that was never applicable,
@@ -2276,6 +2318,21 @@ export class PreCommitHook {
       return { success: true, message: "No compile targets to check", exitCode: 0 };
     }
 
+    // One process for all targets (mt#5934). Every process loads the whole CLI, which is most
+    // of the cost. A refusal is never decided here: the loop below repeats the check target by
+    // target, so the messages, the per-rule scoping and the override stay as they were.
+    if (
+      await allTargetsUpToDate(
+        targetsToCheck,
+        this.projectRoot,
+        this.exec,
+        COMPILE_CHECK_TIMEOUT_MS
+      )
+    ) {
+      log.cli(`✅ All compile outputs are up-to-date (${targetsToCheck.join(", ")}).`);
+      return { success: true, message: "Compile check passed", exitCode: 0 };
+    }
+
     // mt#3058: the size-budget-bearing targets (claude.md/agents.md) moved onto
     // this check at cutover, so MINSKY_SKIP_SIZE_BUDGET must be honored HERE now,
     // exactly as it was on the legacy check mt#2993 deleted. Tracks whether THIS
@@ -2291,9 +2348,9 @@ export class PreCommitHook {
         // "agents.md", and "claude-rules". Bounded enum, no shell
         // metacharacters — no safeShellQuote needed (mirrors
         // the legacy check / mt#1829).
-        await execAsync(`bun run src/cli.ts compile --check --target ${target}`, {
+        await this.exec(`bun run src/cli.ts compile --check --target ${target}`, {
           cwd: this.projectRoot,
-          timeout: 30000,
+          timeout: COMPILE_CHECK_TIMEOUT_MS,
         });
       } catch (error) {
         const result = classifyCompileCheckError(error, target);
@@ -2522,6 +2579,8 @@ export function compileCheckTargets(present: {
   existingOutputs?: { cursorRules: boolean; agentsMd: boolean };
   /** Who owns each monolithic output on disk (mt#4986 SC3, mt#5003). */
   ownership?: { claudeMd: MonolithicOwnership; agentsMd: MonolithicOwnership };
+  /** The project's `compile.targets` list (mt#6290). */
+  declared?: readonly string[];
 }): string[] {
   return compileCheckTargetsWithGateReport(present).targets;
 }
@@ -2574,7 +2633,15 @@ export function compileCheckTargetsWithGateReport(present: {
   existingOutputs?: { cursorRules: boolean; agentsMd: boolean };
   /** Who owns each monolithic output on disk (mt#4986 SC3, mt#5003). */
   ownership?: { claudeMd: MonolithicOwnership; agentsMd: MonolithicOwnership };
+  /** The project's `compile.targets` list (mt#6290). */
+  declared?: readonly string[];
 }): { targets: string[]; gatedOut: string[] } {
+  // Shared with the compile rather than mirrored: the module is light enough to load here.
+  if (present.declared) {
+    const selected = selectDeclaredTargets(present.declared, present, present.ownership);
+    return { targets: selected.targets, gatedOut: selected.foreign.map((f) => f.target) };
+  }
+
   const claudeCodeOnly = present.harness === "claude-code";
   const cursorRulesExists = present.existingOutputs?.cursorRules ?? false;
   const agentsMdExists = present.existingOutputs?.agentsMd ?? false;
@@ -2789,6 +2856,20 @@ export function classifyCompileCheckError(
   const staleLineRe = new RegExp(`\\[${cmd} --check\\] Target "${escapedTarget}" is STALE`, "m");
   const isGenuinelyStale = staleLineRe.test(stdout);
 
+  // mt#6318. A rule source that cannot be read makes the target stale with the source named
+  // in place of a file. Regenerating does not help until the source is repaired, so that line
+  // is shown as it is and the usual hint is not.
+  const unreadableSource = stdout.match(/^\s*Stale file: (rule source .* cannot be read\..*)$/m);
+  if (isGenuinelyStale && unreadableSource?.[1]) {
+    return {
+      logLines: [
+        `❌ Compile output for target "${target}" cannot be generated: ${unreadableSource[1]}`,
+      ],
+      message: `Compile output for target "${target}" is stale`,
+      errorKind: "stale",
+    };
+  }
+
   if (isGenuinelyStale) {
     return {
       logLines: [
@@ -2900,9 +2981,61 @@ export function classifyCompileCheckError(
   };
 }
 
+const GENERATED_HOOKS_DIR = ".claude/hooks/";
+const HOOK_SOURCES_DIR = ".minsky/hooks/";
+const CLI_ENTRY_POINT = "scripts/cli-entry.ts";
+
+/**
+ * The staged files whose execute permission is checked: a generated hook and the CLI entry.
+ */
+export function stagedEntryPointsOf(stagedFiles: readonly string[]): string[] {
+  return stagedFiles.filter(
+    (file) =>
+      file === CLI_ENTRY_POINT || (file.startsWith(GENERATED_HOOKS_DIR) && file.endsWith(".ts"))
+  );
+}
+
+/**
+ * The generated file of every staged hook source. This is what keeps the check when
+ * `.claude/hooks/` is not tracked: a generated hook is then never staged, so the file on disk is
+ * looked at for the source that is, after the step that regenerates it. The compile copies each
+ * `.minsky/hooks/<name>.ts` that is no test to `.claude/hooks/<name>.ts`.
+ */
+export function generatedHooksOfStagedSources(stagedFiles: readonly string[]): string[] {
+  const files = new Set<string>();
+  for (const file of stagedFiles) {
+    const name = file.startsWith(HOOK_SOURCES_DIR) ? file.slice(HOOK_SOURCES_DIR.length) : "";
+    if (name.endsWith(".ts") && !name.endsWith(".test.ts") && !name.includes("/")) {
+      files.add(`${GENERATED_HOOKS_DIR}${name}`);
+    }
+  }
+  return [...files];
+}
+
+/**
+ * The files that are there without the owner's execute permission. `modeOf` gives a file's mode,
+ * or `undefined` for a file that is not there, which is not checked.
+ */
+export async function findNonExecutable(
+  files: readonly string[],
+  modeOf: (file: string) => Promise<number | undefined>
+): Promise<string[]> {
+  const nonExecutable: string[] = [];
+  for (const file of files) {
+    const mode = await modeOf(file);
+    if (mode !== undefined && (mode & 0o100) === 0) nonExecutable.push(file);
+  }
+  return nonExecutable;
+}
+
 // CLI entry point
 if (import.meta.main) {
-  const hook = new PreCommitHook();
+  const hook = new PreCommitHook(
+    process.cwd(),
+    execAsync,
+    resolveTsgoBinary,
+    machineTypecheckPlaces()
+  );
   hook
     .run()
     .then((result) => {

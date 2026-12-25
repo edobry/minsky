@@ -15,10 +15,18 @@ This document describes all environment variables that affect test behavior, con
 
 ### `MINSKY_LOG_LEVEL`
 
-- **Purpose**: Controls minimum log level for output
+- **Purpose**: A configuration setting (`logger.level`)
 - **Test Value**: `"error"`
 - **Set By**: Global test setup (`tests/setup.ts`)
-- **Impact**: Reduces log noise by only showing errors and above
+- **Impact**: Code that reads the configuration sees `error`. It does not change what the logger
+  writes, which `LOGLEVEL` does
+
+### `LOGLEVEL`
+
+- **Purpose**: The minimum level that the shared logger writes
+- **Values**: `debug`, `info` (default), `warn`, `error`
+- **Set By**: The caller. The preload leaves it as it is
+- **Impact**: With `DEBUG_TESTS=1`, `LOGLEVEL=debug` also shows `log.debug` output
 
 ### `MINSKY_LOG_MODE`
 
@@ -35,7 +43,8 @@ This document describes all environment variables that affect test behavior, con
 - **Values**: `"1"` (enabled) or unset (disabled)
 - **Usage**: `DEBUG_TESTS=1 bun test [file]`
 - **Impact**:
-  - When set: Console output visible, logger mocking bypassed
+  - When set: `console.*` output and the shared logger's `info`, `warn` and `error` lines are
+    visible. `log.debug` needs `LOGLEVEL=debug` as well
   - When unset: Clean test output, all console calls mocked
 
 ### `DEBUG`
@@ -77,7 +86,7 @@ This document describes all environment variables that affect test behavior, con
 bun run test           # Unit tests only
 bun run test:unit      # Unit tests only
 bun run test:integration  # Integration tests (RUN_INTEGRATION_TESTS=1)
-bun run test:all       # Pre-push gate: tests selected by the branch's diff
+bun run test:all       # Pre-push gate: the diff's tests and the whole-folder tests
 ```
 
 ### Debug Commands
@@ -118,16 +127,13 @@ DEBUG_TESTS=1 bun test src/domain/task-service.test.ts
 
 # Run integration test with debug
 DEBUG_TESTS=1 RUN_INTEGRATION_TESTS=1 bun test tests/integration/
-
-# Test with custom log level
-MINSKY_LOG_LEVEL=debug bun test src/utils/logger.test.ts
 ```
 
 ### Multiple Variables
 
 ```bash
 # Maximum visibility for debugging
-DEBUG_TESTS=1 MINSKY_LOG_LEVEL=debug MINSKY_LOG_MODE=HUMAN bun test [file]
+DEBUG_TESTS=1 LOGLEVEL=debug bun test [file]
 
 # CI-like strict mode
 AGENT=1 CI=true bun test --timeout=10000 --bail
@@ -135,13 +141,13 @@ AGENT=1 CI=true bun test --timeout=10000 --bail
 
 ## Test Behavior Matrix
 
-| Environment             | Console Mocking | Logger Mocking | Integration Tests | Log Level |
-| ----------------------- | --------------- | -------------- | ----------------- | --------- |
-| Default                 | ✅ Enabled      | ✅ Enabled     | ❌ Excluded       | error     |
-| DEBUG_TESTS=1           | ❌ Disabled     | ❌ Disabled    | ❌ Excluded       | error     |
-| RUN_INTEGRATION_TESTS=1 | ✅ Enabled      | ✅ Enabled     | ✅ Included       | error     |
-| CI=true                 | ✅ Enabled      | ✅ Enabled     | ❌ Excluded       | error     |
-| AGENT=1                 | ✅ Enabled      | ✅ Enabled     | ❌ Excluded       | error     |
+| Environment             | `console.*` and shared logger output | Integration Tests |
+| ----------------------- | ------------------------------------ | ----------------- |
+| Default                 | Silenced                             | Excluded          |
+| DEBUG_TESTS=1           | Visible                              | Excluded          |
+| RUN_INTEGRATION_TESTS=1 | Silenced                             | Included          |
+| CI=true                 | Silenced                             | Excluded          |
+| AGENT=1                 | Silenced                             | Excluded          |
 
 ## Debug Scenarios
 
@@ -152,17 +158,7 @@ AGENT=1 CI=true bun test --timeout=10000 --bail
 DEBUG_TESTS=1 bun test failing-test.test.ts
 
 # See only specific test with maximum verbosity
-DEBUG_TESTS=1 MINSKY_LOG_LEVEL=debug bun test failing-test.test.ts --timeout=60000
-```
-
-### Debugging Logger Behavior
-
-```bash
-# Test logger with real console output
-DEBUG_TESTS=1 MINSKY_LOG_MODE=HUMAN bun test logger.test.ts
-
-# Test structured logging behavior
-DEBUG_TESTS=1 MINSKY_LOG_MODE=STRUCTURED bun test logger.test.ts
+DEBUG_TESTS=1 LOGLEVEL=debug bun test failing-test.test.ts --timeout=60000
 ```
 
 ### Debugging Integration Tests
@@ -200,17 +196,10 @@ bun test specific-test.test.ts
 
 ```bash
 # Everything visible - console, logs, test output
-DEBUG_TESTS=1 MINSKY_LOG_LEVEL=debug bun test specific-test.test.ts
+DEBUG_TESTS=1 LOGLEVEL=debug bun test specific-test.test.ts
 ```
 
-### Pattern 3: Production-like Test
-
-```bash
-# Mimic production environment
-NODE_ENV=production MINSKY_LOG_LEVEL=warn MINSKY_LOG_MODE=STRUCTURED bun test
-```
-
-### Pattern 4: CI Simulation
+### Pattern 3: CI Simulation
 
 ```bash
 # Test as CI would run
@@ -236,8 +225,8 @@ DEBUG_TESTS=1 bun test your-test.test.ts
 **Solution**: Check environment variables:
 
 ```bash
-# For real logger output
-DEBUG_TESTS=1 MINSKY_LOG_LEVEL=debug bun test your-test.test.ts
+# For real logger output, debug lines included
+DEBUG_TESTS=1 LOGLEVEL=debug bun test your-test.test.ts
 
 # For mock logger verification
 import { wasMessageLogged } from './tests/setup';
@@ -296,10 +285,18 @@ bunx eslint --fix .
 
 ## Environment Variable Precedence
 
-1. **Direct shell export**: `export DEBUG_TESTS=1`
-2. **Command prefix**: `DEBUG_TESTS=1 bun test`
-3. **Package.json script**: Pre-configured in npm scripts
-4. **Test setup defaults**: Set in `tests/setup.ts`
+A value that the caller sets does not always reach a test. `tests/setup.ts` decides:
+
+- **Always set by the preload**, whatever the caller set: `NODE_ENV=test`, `MINSKY_LOG_LEVEL=error`,
+  `MINSKY_LOG_MODE=STRUCTURED`.
+- **Always replaced**: `HOME` and `XDG_CONFIG_HOME`, with empty folders.
+- **Removed**, even when the caller set them: variables that configure this machine (settings,
+  databases, transcript folders, credentials), and every variable that a `.env` file in the checkout
+  or the working folder defines. The preload prints the names of the latter.
+- **Kept if the caller set them**: `MINSKY_STATE_DIR` and `XDG_STATE_HOME`.
+- **Passed through**: the variables that steer a run, such as `DEBUG_TESTS`, `RUN_INTEGRATION_TESTS`
+  and `MINSKY_ALLOW_TEST_DB`, and the test database variables `INTEGRATION_POSTGRES_URL`,
+  `SUPABASE_INTEGRATION_BRANCH_URL` and `TEST_DATABASE_URL`.
 
 ## Integration with Tools
 

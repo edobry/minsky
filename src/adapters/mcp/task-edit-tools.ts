@@ -173,6 +173,15 @@ export function assertNoSuspiciousSpecCollapse(
 // ========================
 
 /**
+ * The one parameter that answers a refused edit. Shared wording, so the three
+ * commands that change a task's text describe it alike.
+ */
+export const ACCOUNTING_DESCRIPTION =
+  "Only after a refusal: an edit that loses an open criterion, or adds a block that overrules the criteria or parks the task, is refused and lists each line with a short id. " +
+  'Send the same call again with one entry per id, e.g. {"a1b2": "dropped: <why>"}. ' +
+  'Entries: "delivered: <where>", "moved: <open task id>", "dropped: <why>", "reworded: <new line>", and "kept" for a block. They are written into the task under "Removed from the plan".';
+
+/**
  * Base schema for task operations
  */
 const TaskIdentifierSchema = z.object({
@@ -181,7 +190,24 @@ const TaskIdentifierSchema = z.object({
   workspace: z.string().optional().describe("Workspace path"),
   session: z.string().optional().describe("Session identifier"),
   backend: z.string().optional().describe("Backend type"),
+  accounting: z
+    .union([z.record(z.string(), z.string()), z.array(z.string())])
+    .optional()
+    .describe(ACCOUNTING_DESCRIPTION),
 });
+
+/** What a successful text write adds to its reply: rewordings and new entries. */
+function planNotes(outcome: {
+  reworded: Array<{ from: string; to: string }>;
+  excusedByNote: Array<{ line: string; note: string }>;
+  removedFromPlan: string[];
+}): Record<string, unknown> {
+  return {
+    ...(outcome.reworded.length > 0 ? { reworded: outcome.reworded } : {}),
+    ...(outcome.excusedByNote.length > 0 ? { excusedByNote: outcome.excusedByNote } : {}),
+    ...(outcome.removedFromPlan.length > 0 ? { removedFromPlan: outcome.removedFromPlan } : {}),
+  };
+}
 
 /**
  * Schema for task edit operations
@@ -262,6 +288,8 @@ Make all edits to a task spec in a single call instead of multiple calls to the 
 
 FAIL-CLOSED (mt#2400): patching an EXISTING spec with content that has NO // ... existing code ... marker is REFUSED, because it would silently replace the entire spec. For an intentional full replacement, use tasks_edit with specContent.
 
+PROVIDER UNAVAILABLE: if the model provider refuses or lacks its key, only the append, prepend and anchored-addition shapes below work; use tasks_spec_search_replace to change existing lines. The principal can enter the key, hidden, in the cockpit credentials form or with \`minsky config credentials add morph\` in a terminal.
+
 COLLAPSE-GUARD (mt#3674): the marker check above validates the MARKER, not the rest of the payload, and the merge is performed by a fast-apply model. A merge result dramatically smaller than the original spec is REFUSED — that is the signature of the model mis-resolving a marker (e.g. because stray text was prefixed before the intended patch body). Re-issue with tighter marker regions, or pass allowShrink=true for an intentional large deletion. Task specs have no version history, so this refusal is the last line before unrecoverable content loss.
 
 APPENDING TO A LONG SPEC (mt#4181): there is no separate append tool or mode — this tool handles it, and on ANY spec size. Three marker shapes are resolved by direct string splice with no model involved, so they cannot collapse and the guard above cannot fire on them:
@@ -272,11 +300,24 @@ APPENDING TO A LONG SPEC (mt#4181): there is no separate append tool or mode —
 
 Anything else — a segment whose opening anchor appears more than once, or new content in a position the tool cannot locate — falls back to the fast-apply model and behaves exactly as before. Every splice is additionally checked to retain every original line in order; a candidate that would drop content falls back rather than being written. Note the consequence: an edit that intentionally DELETES content is not a splice shape, so it goes to the model and is subject to the collapse guard.
 
-Before mt#4181 every patch went to the model, which past roughly 500 lines returned a fraction of the document (measured: 588->86, 1172->36, 1956->67, 2130->63 lines) — the guard correctly refused, and there was no append path for long specs at all. If you are appending, prefer the APPEND shape: it is unambiguous by construction.`;
+Before mt#4181 every patch went to the model, which past roughly 500 lines returned a fraction of the document (measured: 588->86, 1172->36, 1956->67, 2130->63 lines) — the guard correctly refused, and there was no append path for long specs at all. If you are appending, prefer the APPEND shape: it is unambiguous by construction.
+
+LOST CRITERIA: an edit that loses an open criterion, or adds a block that overrules the criteria or parks the task, is REFUSED with nothing saved. The refusal lists each line with a short id; repeat the call with 'accounting', one entry per id.`;
 
 export function registerTaskEditTools(
   commandMapper: CommandMapper,
-  container?: import("@minsky/domain/composition/types").AppContainerInterface
+  container?: import("@minsky/domain/composition/types").AppContainerInterface,
+  /** `now` is the clock of the draft rule and of the dates in the entries; tests set it. */
+  options?: {
+    now?: () => Date;
+    /** Stands in for the apply model in a test (mt#6139). */
+    applyEdit?: (original: string, edit: string, instructions?: string) => Promise<string>;
+    /** Configuration and AI SDK of the real apply path, for a test (mt#6316). */
+    editDependencies?: {
+      config?: import("@minsky/domain/configuration/schemas/index").Configuration;
+      completion?: Partial<import("@minsky/domain/ai/completion-service").AICompletionServiceDeps>;
+    };
+  }
 ): void {
   // Marker-based spec patching — lazy handler (mt#1792)
   commandMapper.addCommand({
@@ -286,7 +327,7 @@ export function registerTaskEditTools(
     getHandler: async () => {
       // mt#1792: defer heavy domain imports until first call.
       const [
-        { getTaskSpecContentFromParams, updateTaskFromParams },
+        { getTaskSpecContentFromParams, updateTaskSpecFromParams },
         { applyEditPattern },
         { hasExistingCodeMarkers, detectSuspiciousCollapse },
         { autoIndexTaskEmbedding },
@@ -310,6 +351,12 @@ export function registerTaskEditTools(
         }
         return {};
       }
+
+      const applySpecEdit = (original: string, edit: string, instructions?: string) =>
+        applyEditPattern(original, edit, instructions, {
+          ...options?.editDependencies,
+          surface: "spec-patch",
+        });
 
       return async (args: Record<string, unknown>): Promise<Record<string, unknown>> => {
         const typedArgs = args as TaskEditArgs;
@@ -417,7 +464,7 @@ export function registerTaskEditTools(
                 reason: deterministic.reason,
               });
               // Apply the edit pattern using fast-apply providers, passing optional instruction
-              finalContent = await applyEditPattern(
+              finalContent = await (options?.applyEdit ?? applySpecEdit)(
                 originalContent,
                 typedArgs.content,
                 typedArgs.instructions
@@ -463,11 +510,36 @@ export function registerTaskEditTools(
               newLines: finalContent.split("\n").length,
             };
 
+            // The preview must not show as fine a patch that the real call
+            // refuses: the gate is asked, with nothing saved.
+            let wouldBeRefused: string | undefined;
+            try {
+              await updateTaskSpecFromParams(
+                {
+                  taskId: typedArgs.taskId,
+                  spec: finalContent,
+                  accounting: typedArgs.accounting,
+                  dryRun: true,
+                  repo: typedArgs.repo,
+                  workspace: typedArgs.workspace,
+                  session: typedArgs.session,
+                  backend: typedArgs.backend,
+                },
+                { ...getTaskDeps(container), now: options?.now }
+              );
+            } catch (error) {
+              if (!(error instanceof Error) || error.name !== "PlanLossError") throw error;
+              wouldBeRefused = error.message;
+            }
+
             // PR #1103 R1 BLOCKING: use the standardized response envelope.
             return createSuccessResponse({
               dryRun: true,
               taskId: typedArgs.taskId,
-              message: `Dry-run: Would update task ${typedArgs.taskId} specification`,
+              message: wouldBeRefused
+                ? `Dry-run: the real call would be refused for task ${typedArgs.taskId}`
+                : `Dry-run: Would update task ${typedArgs.taskId} specification`,
+              ...(wouldBeRefused ? { wouldBeRefused } : {}),
               changes: {
                 linesAdded: Math.max(0, stats.newLines - stats.originalLines),
                 linesRemoved: Math.max(0, stats.originalLines - stats.newLines),
@@ -478,16 +550,22 @@ export function registerTaskEditTools(
           }
 
           // Apply the changes by updating the task
-          await updateTaskFromParams(
+          // Through the gate: a text that loses part of the plan is refused
+          // here, with nothing written, unless `accounting` says where it went.
+          const written = await updateTaskSpecFromParams(
             {
               taskId: typedArgs.taskId,
               spec: finalContent,
+              accounting: typedArgs.accounting,
+              // A patch is merged into the text read above. If that text has
+              // changed since, the write is refused and nothing is saved.
+              basedOn: specExists ? originalContent : undefined,
               repo: typedArgs.repo,
               workspace: typedArgs.workspace,
               session: typedArgs.session,
               backend: typedArgs.backend,
             },
-            getTaskDeps(container)
+            { ...getTaskDeps(container), now: options?.now }
           );
 
           // Fire-and-forget embedding re-index after spec update
@@ -505,6 +583,7 @@ export function registerTaskEditTools(
             taskId: typedArgs.taskId,
             message: `Successfully updated task ${typedArgs.taskId} specification`,
             instructions: typedArgs.instructions,
+            ...planNotes(written),
           });
         } catch (error) {
           log.error("Task spec.patch operation failed", { taskId: typedArgs.taskId, error });
@@ -521,12 +600,12 @@ export function registerTaskEditTools(
   commandMapper.addCommand({
     name: "tasks.spec.search_replace",
     description:
-      "Replace a single occurrence of text in a task specification. Task specs are stored in the database, not the filesystem.",
+      "Replace a single occurrence of text in a task specification. Task specs are stored in the database, not the filesystem. An edit that loses an open criterion is refused until `accounting` says where it went.",
     parameters: TaskSearchReplaceSchema,
     getHandler: async () => {
       // mt#1792: defer heavy domain imports until first call.
       const [
-        { getTaskSpecContentFromParams, updateTaskFromParams },
+        { getTaskSpecContentFromParams, updateTaskSpecFromParams },
         { autoIndexTaskEmbedding },
         { createSuccessResponse, createErrorResponse },
       ] = await Promise.all([
@@ -592,37 +671,43 @@ export function registerTaskEditTools(
 
           const content = specResult.content;
 
-          // Count occurrences
-          const occurrences = countOccurrences(content, typedArgs.search);
-
-          if (occurrences === 0) {
-            throw new Error(
-              `Search text not found in task ${typedArgs.taskId}: "${typedArgs.search}"`
-            );
-          }
-
-          if (occurrences > 1) {
-            throw new Error(
-              `Search text found ${occurrences} times in task ${typedArgs.taskId}. Please provide more context to make it unique.`
-            );
-          }
-
-          // Perform replacement using function-replacer overload to avoid special $-pattern
-          // substitutions (e.g. dollar-backtick, dollar-ampersand) in the replace string.
+          // The one replacement, as a function of the text it is made on: the
+          // gate calls it again if the text has changed by the time of the write.
+          const search = typedArgs.search;
           const replaceValue = typedArgs.replace;
-          const newContent = content.replace(typedArgs.search, () => replaceValue);
+          const replaceOnce = (current: string): string => {
+            const occurrences = countOccurrences(current, search);
+            if (occurrences === 0) {
+              throw new Error(`Search text not found in task ${typedArgs.taskId}: "${search}"`);
+            }
+            if (occurrences > 1) {
+              throw new Error(
+                `Search text found ${occurrences} times in task ${typedArgs.taskId}. Please provide more context to make it unique.`
+              );
+            }
+            // Function-replacer overload: no special $-pattern substitutions
+            // (dollar-backtick, dollar-ampersand) in the replace string.
+            return current.replace(search, () => replaceValue);
+          };
+          const newContent = replaceOnce(content);
 
           // Apply the changes by updating the task
-          await updateTaskFromParams(
+          // Through the gate, as in tasks.spec.patch above.
+          const written = await updateTaskSpecFromParams(
             {
               taskId: typedArgs.taskId,
               spec: newContent,
+              accounting: typedArgs.accounting,
+              // If the text changed since it was read above, the one
+              // replacement is made again on the text that is there now.
+              basedOn: content,
+              rebuild: replaceOnce,
               repo: typedArgs.repo,
               workspace: typedArgs.workspace,
               session: typedArgs.session,
               backend: typedArgs.backend,
             },
-            getTaskDeps(container)
+            { ...getTaskDeps(container), now: options?.now }
           );
 
           // Fire-and-forget embedding re-index after spec update
@@ -645,6 +730,7 @@ export function registerTaskEditTools(
             message: `Successfully replaced text in task ${typedArgs.taskId} specification`,
             search: typedArgs.search,
             replace: typedArgs.replace,
+            ...planNotes(written),
           });
         } catch (error) {
           log.error("Task search_replace operation failed", {

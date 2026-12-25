@@ -67,11 +67,12 @@
  * the unit-tested state machine.
  *
  * Env prereqs: none beyond what any Minsky dev checkout already has —
- * `bun` and `git` on PATH. No database, no network, no secrets. The script
- * creates and tears down its own scratch git repos and scratch
- * `MINSKY_STATE_DIR`s under the OS tmpdir; it never touches the real
- * `~/.local/state/minsky/mcp-disconnect-log.json` or this repo's own git
- * history/HEAD.
+ * `bun` and `git` on PATH. No database, no network, no secrets: the servers
+ * start through `createIsolatedServices`, so they cannot see this machine's
+ * configuration (mt#5971). The script creates and tears down its own scratch
+ * git repos and scratch `MINSKY_STATE_DIR`s under the OS tmpdir; it never
+ * touches the real `~/.local/state/minsky/mcp-disconnect-log.json` or this
+ * repo's own git history/HEAD.
  *
  * CI wiring: intentionally NOT wired into CI (see `scripts/README.md`'s
  * "Manual live-verification" section — this script is listed there, not
@@ -90,12 +91,12 @@
  *   1 = a Phase A assertion failed, or the harness itself errored
  */
 
-import { spawn, type ChildProcessByStdio } from "child_process";
-import { execSync } from "child_process";
+import { execSync, type ChildProcessByStdio } from "child_process";
 import fs from "fs";
 import path from "path";
 import type { Writable, Readable } from "stream";
 import os from "os";
+import { createIsolatedServices } from "../src/utils/test-utils/isolated-services";
 
 // ---------------------------------------------------------------------------
 // Config
@@ -107,6 +108,9 @@ const CLI_ENTRY = path.join(REPO_ROOT, "src/cli.ts");
 const RESPAWN_WAIT_TIMEOUT_MS = 15_000;
 const RESPAWN_POLL_INTERVAL_MS = 300;
 const REQUEST_TIMEOUT_MS = 8_000;
+const START_TIMEOUT_MS = 60_000;
+
+const services = createIsolatedServices();
 
 let passed = 0;
 let failed = 0;
@@ -211,16 +215,22 @@ class RawClient {
     }
   }
 
-  send(toolName: string, args: Record<string, unknown> = {}): number {
+  private request(method: string, params: Record<string, unknown>): number {
     const id = this.nextId++;
-    const req = {
-      jsonrpc: "2.0",
-      id,
-      method: "tools/call",
-      params: { name: toolName, arguments: args },
-    };
-    this.child.stdin.write(`${JSON.stringify(req)}\n`);
+    this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     return id;
+  }
+
+  send(toolName: string, args: Record<string, unknown> = {}): number {
+    return this.request("tools/call", { name: toolName, arguments: args });
+  }
+
+  /**
+   * Resolves once the server answers, however long this machine takes to start it. It asks for the
+   * list of tools, because a tool call would spend the staleness check that the test needs.
+   */
+  async ready(): Promise<void> {
+    await this.awaitResponse(this.request("tools/list", {}), START_TIMEOUT_MS);
   }
 
   awaitResponse(id: number, timeoutMs: number = REQUEST_TIMEOUT_MS): Promise<JsonRpcMsg> {
@@ -250,6 +260,17 @@ class RawClient {
   }
 }
 
+/** Start `minsky <args>` with its records in `stateDir`, and wait until it answers. */
+async function startServer(args: string[], stateDir: string) {
+  const child = services.start(args, {
+    env: { MINSKY_STATE_DIR: stateDir },
+    stdio: ["pipe", "pipe", "inherit"],
+  }) as DrainedChild;
+  const client = new RawClient(child);
+  await client.ready();
+  return { child, client };
+}
+
 function readDisconnectLog(stateDir: string): Array<Record<string, unknown>> {
   const logPath = path.join(stateDir, "mcp-disconnect-log.json");
   if (!fs.existsSync(logPath)) return [];
@@ -277,21 +298,16 @@ async function phaseA(): Promise<void> {
   const scratchRepo = makeScratchRepo("mt2830-phaseA");
   const scratchState = fs.mkdtempSync(path.join(os.tmpdir(), "mt2830-phaseA-state-"));
 
-  const child = spawn("bun", ["run", CLI_ENTRY, "mcp", "start", "--repo", scratchRepo], {
-    cwd: REPO_ROOT,
-    env: { ...process.env, MINSKY_STATE_DIR: scratchState },
-    stdio: ["pipe", "pipe", "inherit"],
-  });
-
-  const client = new RawClient(child);
+  const { child, client } = await startServer(
+    ["mcp", "start", "--repo", scratchRepo],
+    scratchState
+  );
   let exitInfo: { code: number | null; signal: NodeJS.Signals | null } | null = null;
   child.on("exit", (code, signal) => {
     exitInfo = { code, signal };
   });
 
   try {
-    await new Promise((r) => setTimeout(r, 1200)); // let DI-free readiness settle
-
     // Bump BEFORE any tool call — see the module doc for why this matters
     // (StalenessDetector.lastCheckTime starts at 0; the first check is free).
     bumpScratchRepo(scratchRepo);
@@ -341,14 +357,11 @@ async function phaseA(): Promise<void> {
 
     console.log("\nStep A4: a FRESH process against the same (now up-to-date) repo is not stale");
     const freshState = fs.mkdtempSync(path.join(os.tmpdir(), "mt2830-phaseA-fresh-state-"));
-    const freshChild = spawn("bun", ["run", CLI_ENTRY, "mcp", "start", "--repo", scratchRepo], {
-      cwd: REPO_ROOT,
-      env: { ...process.env, MINSKY_STATE_DIR: freshState },
-      stdio: ["pipe", "pipe", "inherit"],
-    });
-    const freshClient = new RawClient(freshChild);
+    const { child: freshChild, client: freshClient } = await startServer(
+      ["mcp", "start", "--repo", scratchRepo],
+      freshState
+    );
     try {
-      await new Promise((r) => setTimeout(r, 1200));
       const freshResp = await freshClient.call("debug.echo", { message: "post-exit-freshness" });
       assert(!freshResp.error, "fresh post-exit process serves calls normally");
       assert(
@@ -381,20 +394,12 @@ async function phaseB(): Promise<void> {
   const scratchState = fs.mkdtempSync(path.join(os.tmpdir(), "mt2830-phaseB-state-"));
   const childArgs = JSON.stringify(["run", CLI_ENTRY, "mcp", "start", "--repo", scratchRepo]);
 
-  const proxy = spawn(
-    "bun",
-    ["run", CLI_ENTRY, "mcp", "proxy", "--child-command", "bun", "--child-args", childArgs],
-    {
-      cwd: REPO_ROOT,
-      env: { ...process.env, MINSKY_STATE_DIR: scratchState },
-      stdio: ["pipe", "pipe", "inherit"],
-    }
+  const { child: proxy, client } = await startServer(
+    ["mcp", "proxy", "--child-command", "bun", "--child-args", childArgs],
+    scratchState
   );
 
-  const client = new RawClient(proxy);
-
   try {
-    await new Promise((r) => setTimeout(r, 1500));
     bumpScratchRepo(scratchRepo);
 
     const idA = client.send("debug.echo", { message: "phaseB-a" });
@@ -454,12 +459,16 @@ async function phaseB(): Promise<void> {
 // ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
-  await phaseA();
   try {
-    await phaseB();
-  } catch (err) {
-    console.log(`  INFO  Phase B harness error (non-blocking): ${(err as Error).message}`);
-    infoNotes++;
+    await phaseA();
+    try {
+      await phaseB();
+    } catch (err) {
+      console.log(`  INFO  Phase B harness error (non-blocking): ${(err as Error).message}`);
+      infoNotes++;
+    }
+  } finally {
+    await services.stop();
   }
 
   console.log(`\n${"-".repeat(60)}`);

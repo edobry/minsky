@@ -551,6 +551,28 @@ export class MinskyTaskBackend implements TaskBackend {
     }
   }
 
+  /**
+   * Replace the text only if it still is `expected`: one UPDATE whose WHERE
+   * names the old content. `.returning()` says whether a row was written, so
+   * the caller (`spec-write-gate.ts`) can tell "written" from "somebody else
+   * changed it first" and compare again with the text that is really there.
+   */
+  async replaceTaskSpec(
+    id: string,
+    expected: string,
+    next: string
+  ): Promise<{ replaced: boolean }> {
+    const updated = await this.db
+      .update(taskSpecsTable)
+      .set({ content: specSafeForStorage(id, next), updatedAt: new Date() })
+      .where(and(eq(taskSpecsTable.taskId, id), eq(taskSpecsTable.content, expected)))
+      .returning({ taskId: taskSpecsTable.taskId });
+    if (updated.length === 0) return { replaced: false };
+    // As setTaskMetadata does: a changed text also marks the task as changed.
+    await this.db.update(tasksTable).set({ updatedAt: new Date() }).where(eq(tasksTable.id, id));
+    return { replaced: true };
+  }
+
   async getTaskSpecContent(taskId: string, section?: string): Promise<TaskSpecContentResult> {
     // Get the task first
     const task = await this.getTask(taskId);
@@ -595,6 +617,16 @@ export class MinskyTaskBackend implements TaskBackend {
       specCreatedAt: specRow?.createdAt ?? undefined,
       section,
     };
+  }
+
+  /** The texts of several tasks in one query. An id without a text is absent. */
+  async getTaskSpecTexts(ids: string[]): Promise<Record<string, string>> {
+    if (ids.length === 0) return {};
+    const rows = (await this.db
+      .select({ taskId: taskSpecsTable.taskId, content: taskSpecsTable.content })
+      .from(taskSpecsTable)
+      .where(inArray(taskSpecsTable.taskId, ids))) as Array<{ taskId: string; content: string }>;
+    return Object.fromEntries(rows.map((row) => [row.taskId, row.content ?? ""]));
   }
 
   // ---- Private Helper Methods ----

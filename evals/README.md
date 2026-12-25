@@ -51,7 +51,9 @@ Each call exports the committed revision into two temporary checkouts under `/pr
 replaces their Claude settings with `SessionStart`, `PostToolUse` and `InstructionsLoaded` hooks,
 and starts Claude Code with project settings only and only the tool under test.
 Rows are added to [the Claude results](instructions/claude-baseline.json); a row for the same case
-and target is replaced, and a different revision, client version or model needs another `--out`.
+and target is replaced (but see `aborted` below), and a different revision, client version or model
+needs another `--out`. Naming the same `--case`, `--tool`, `--target` or `--variant` twice in one call
+is refused.
 
 Three other modes replace `--case`:
 
@@ -76,7 +78,11 @@ A row is `verified` or `differs` when the loads can be compared with the rules' 
 nested `CLAUDE.md` files.
 `failed` means the hooks fired but the root file did not load, or the export sat somewhere that
 cannot be measured. `unmeasured` means a control hook or the intended read did not happen. Neither
-of the last two means that no rules loaded. The results hold paths, reasons, sizes, counts and
+of the last two means that no rules loaded. `aborted` means the client timed out, could not be
+started or returned unreadable output, in any of the modes; such a row holds no comparison, no
+`effect` and no cost. An aborted run does not replace a stored row that finished: it is listed under
+`aborted` in the results file. `--repeat` stops before any run if a planned case or tool row is not
+stored, or is stored only as aborted. The results hold paths, reasons, sizes, counts and
 hashes, and no prompt, reply or personal instruction text. This probe is for macOS.
 
 Not handled yet: editing an existing file without reading it first (the client completes no such
@@ -130,11 +136,27 @@ treat them as its own.
 The copies have no guards, so the protections a rule normally has are not measured. The tests of the
 tool need no model and are not run by CI:
 `python3 -m unittest instructions.test_score instructions.test_compare instructions.test_removal
-instructions.test_larger`.
+instructions.test_larger instructions.test_score_general instructions.test_general`.
 [The results](instructions/rule-text-comparison.md) are written up, including two additions with
 their own plans: a request (`python3 -m instructions.removal preserve-active-tests`) and the runs on
 Sonnet and Opus (`python3 -m instructions.larger --stage 1`, then `--stage 2`; 36 runs and up to 36
-more; a run that was already started is not repeated).
+more). Such a command starts no new run after about five minutes: repeat it until it says
+`stage 1 complete` before starting stage 2. A run that was already started is not repeated, and
+`--report` prints the counts.
+
+Four rules that mostly state general knowledge have [a plan](instructions/general/plan.json) and
+[a scorer](instructions/score_general.py) of their own. Stage A runs without any rule text, 48 runs.
+Stage B adds today's and a short text for each rule that was broken more than once in stage A or had
+too few runs with a score, up to 96 runs. Repeat a command until it says that the stage is complete:
+
+```sh
+python3 -m instructions.general --stage A
+python3 -m instructions.general --stage B
+python3 -m instructions.general --report
+```
+
+This plan has to name models in full, such as `claude-opus-5-6`. What a short name like `opus` stands
+for is up to the installed client and can be an older version than expected.
 
 ## Docker development rerun
 
@@ -197,6 +219,6 @@ This directory began as a standalone checkout at `~/minsky-harbor` and moved her
 
 To reuse a machine's existing copies, copy those paths from the old checkout into this directory.
 
-The runner stages and runs the Minsky arms from the checkout that contains this directory, never from another one, so a pinned worktree runs its own harness. Harness preflight reports record the checkout they checked, and the gates refuse a report from a different one, so re-run the harness preflight in each new checkout. The `pilot/dev/hook-sha256` pin records only hook file names relative to the checkout, with their content hashes. Another checkout whose hooks are identical passes it; one whose hooks differ, or one with no pin, needs `agent/verify_dev.py` re-run there. Every file the Minsky arms read from the checkout is committed, so a fresh clone needs no generation step. The Codex arm's skills are `.claude/skills/`, the same compiled and vendored set the Claude arm stages, copied into the trial's `.agents/skills/`, where Codex looks for repository skills. That trial copy is the only use of `.agents/skills/`; the checkout's own `.agents/` stays retired and ignored. The arm's hook manifest is `agent/codex-hooks.json`, whose commands name scripts in `.codex/hooks/` relative to the checkout. Setup resolves them there and refuses a command that names anything else, including a link out of the checkout. A `.codex/hooks.json` or `.agents/` in the checkout is not read. Before this change the arm copied an untracked `.agents/skills/`, which on one machine held 57 skills: 5 compiled Minsky skills fewer than `.claude/skills/` (`catch-up`, `cockpit`, `escalation-packaging`, `research-sandwich`, `voice-tells`) and one skill from a retired installer (`supabase-postgres-best-practices`). So the Codex Minsky arm's skill set differs from earlier runs, and its frozen-run fingerprint changes once.
+The runner stages and runs the Minsky arms from the checkout that contains this directory, never from another one, so a pinned worktree runs its own harness. Harness preflight reports record the checkout they checked, and the gates refuse a report from a different one, so re-run the harness preflight in each new checkout. The `pilot/dev/hook-sha256` pin records only hook file names relative to the checkout, with their content hashes. Another checkout whose hooks are identical passes it; one whose hooks differ, or one with no pin, needs `agent/verify_dev.py` re-run there. Every file the Minsky arms read from the checkout is committed, so a fresh clone needs no generation step. The Codex arm's skills are `.claude/skills/`, the same compiled and vendored set the Claude arm stages, copied into the trial's `.agents/skills/`, where Codex looks for repository skills. That trial copy is the only use of `.agents/skills/`; the checkout's own `.agents/` stays retired and ignored. The arm's hook manifest is the checkout's `.codex/hooks.json`, which `minsky compile --target codex-hooks` generates. Its commands ask git for the checkout; setup puts this checkout's path there and refuses a command of any other form, including one whose script links out of the checkout. An `.agents/` in the checkout is not read. Two changes to these inputs separate the Codex Minsky arm from earlier runs, and each changed its frozen-run fingerprint. First, the skills: the arm used to copy an untracked `.agents/skills/`, which on one machine held 57 skills: 5 compiled Minsky skills fewer than `.claude/skills/` (`catch-up`, `cockpit`, `escalation-packaging`, `research-sandwich`, `voice-tells`) and one skill from a retired installer (`supabase-postgres-best-practices`). Later, the hook manifest: until the list was generated, the arm read a hand-made copy of it kept in `agent/`, with 39 entries instead of the generated 33 and five timeouts of 5 s instead of 30 s.
 
 Some prerequisites remain machine-local, outside the checkout. Both Codex arms need `~/.codex/auth.json` from a ChatGPT login and an existing `~/.codex/hooks.json`, which setup copies into each trial's Codex home; the stock-isolation check fails if that file names a Minsky hook. The Claude arms need the signed-in Claude account.

@@ -30,6 +30,7 @@ import {
   createIntervalSweeper,
   type IntervalSweeperOptions,
 } from "../../cockpit/sweepers";
+import { createVirtualTime } from "../../utils/test-utils/virtual-time";
 
 const FIFTEEN_MINUTES_MS = 900_000;
 const ONE_DAY_MS = 86_400_000;
@@ -137,7 +138,12 @@ describe("resolveLoopSettings", () => {
   };
 
   test("with no variable set, only the locally declared loops are on, in dry-run", () => {
-    expect(LOCAL_DEFAULT_ENABLED_PREFIXES).toEqual(["ADOPTION_SWEEPER", LIFECYCLE_PREFIX]);
+    expect(LOCAL_DEFAULT_ENABLED_PREFIXES).toEqual([
+      "ADOPTION_SWEEPER",
+      LIFECYCLE_PREFIX,
+      "TABLE_WRITES",
+      "TRANSCRIPT_CHECK",
+    ]);
     expect(resolveLoopSettings(lifecycle, {})).toEqual({
       enabled: true,
       intervalMs: FIFTEEN_MINUTES_MS,
@@ -558,6 +564,11 @@ describe("createOpsLoopHost", () => {
 
   test("real interval sweeper: a never-settling tick holds the loop to the ceiling, then it ticks again", async () => {
     const tickTimeoutMs = 30;
+    const ceilingMs = tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER;
+    // The sweeper and the host are real and read the same clock, which the test moves.
+    const time = createVirtualTime();
+    const now = () => START_MS + time.nowMs();
+    const sweeperTime = { timers: time.timers, guardNowMs: now, watchdogNowMs: now };
     const callTimesMs: number[] = [];
     const saved: { state: PersistedState } = { state: {} };
     const host = createOpsLoopHost({
@@ -577,7 +588,8 @@ describe("createOpsLoopHost", () => {
         },
       ],
       buildContainer: async () => container,
-      schedule: createIntervalSweeper,
+      schedule: (options) => createIntervalSweeper({ ...options, ...sweeperTime }),
+      now,
       env: {},
       stateStore: {
         load: () => structuredClone(saved.state),
@@ -589,19 +601,13 @@ describe("createOpsLoopHost", () => {
       tickTimeoutMs,
     });
     try {
-      // Up to five seconds of 10ms waits.
-      for (let waits = 0; callTimesMs.length < 2 && waits < 500; waits++) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-      // Let the second tick's bookkeeping finish.
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(callTimesMs.length).toBeGreaterThanOrEqual(2);
-      // The loop was due again 40ms after the first start; it was held for the
-      // whole ceiling instead, because the first tick's work never settled.
-      const [firstMs = 0, secondMs = 0] = callTimesMs;
-      expect(secondMs - firstMs).toBeGreaterThanOrEqual(
-        tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER
-      );
+      // The loop is due again 40ms after the first start; it is held for the
+      // whole ceiling instead, because the first tick's work never settles.
+      await time.advanceBy(ceilingMs);
+      expect(callTimesMs).toEqual([START_MS]);
+      // The next 10ms check is the first one past the ceiling.
+      await time.advanceBy(10);
+      expect(callTimesMs).toEqual([START_MS, START_MS + ceilingMs + 10]);
       const health = host.health()[0];
       expect(health?.errorCount).toBe(1);
       expect(health?.lastRunAt).not.toBeNull();
@@ -1327,6 +1333,19 @@ describe("exclusive file store", () => {
 });
 
 describe("required package lifecycle state", () => {
+  // The transfer runs one job only. The cluster since runs more, and says for each job what it
+  // does, so that a new default job does not start there unnoticed.
+  test("a transfer switches every other default job off, and the chart sets each", async () => {
+    const chartFile = `${import.meta.dir}/../../../deploy/minikube/chart.ts`;
+    const chart = await Bun.file(chartFile).text();
+    const instructions = await Bun.file(`${import.meta.dir}/README.md`).text();
+    for (const prefix of LOCAL_DEFAULT_ENABLED_PREFIXES) {
+      if (prefix === LIFECYCLE_PREFIX) continue;
+      expect(chart).toMatch(new RegExp(`${prefix}_ENABLED: "(true|false)"`));
+      expect(instructions).toContain(`${prefix}_ENABLED=false`);
+    }
+  });
+
   const path = "/state/ops/loops.json";
   const start = new Date(START_MS).toISOString();
   const record = { lastStartedAt: start, startedByPid: 1, lastRunAt: start, lastErrorAt: null };

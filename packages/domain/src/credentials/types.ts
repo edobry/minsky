@@ -89,6 +89,16 @@ export interface CredentialProvider {
   readonly displayName: string;
   /** Dotted config-key path where the token persists (e.g., "supabase.accessToken"). */
   readonly configPath: string;
+  /**
+   * Settings besides `configPath` that supply this provider's key, such as a key
+   * file. Removing the credential unsets them too.
+   */
+  readonly otherKeySettings?: readonly string[];
+  /**
+   * Settings that look like a key source and that nothing reads. They supply no
+   * key; removing the credential leaves them as they are and says so.
+   */
+  readonly unreadKeySettings?: readonly string[];
   /** URL the operator should open to generate the token. */
   readonly acquireUrl: string;
   /** Scope / permission guidance shown alongside the acquire URL. */
@@ -107,6 +117,13 @@ export interface CredentialProvider {
    * token has been invalidated.
    */
   test(token: string): Promise<CredentialCheckResult>;
+
+  /**
+   * For a credential in the user config that can come from more than
+   * `configPath` (a key file): the value the given config yields, or null.
+   * The listing and the recheck use it in place of reading `configPath`.
+   */
+  resolveStored?(userConfig: Record<string, unknown>): string | null;
 
   /**
    * Optional provider-owned persistence (mt#2419). When present,

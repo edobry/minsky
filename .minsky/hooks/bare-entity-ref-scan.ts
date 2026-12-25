@@ -18,6 +18,9 @@
 //                        wearing a short-id prefix (`ask#…86ac1dbe`). A real
 //                        short id is `#` followed by decimal digits only, so
 //                        this is wrong by construction too.
+//   4. refused-link    — a minsky:// link in a Claude app chat, where a tap on
+//                        it opens nothing (mt#6067). It links nothing there, so
+//                        class 2 is not checked for it as well.
 //
 // TWO LINK FORMS COUNT (mt#5919): `minsky://<type>/<id>`, and the web address a
 // Minsky tool returns for the entity, which is what a Claude app chat must write
@@ -88,6 +91,7 @@ import { UUID_RE } from "@minsky/shared/constants";
 import { elideMarkdownContexts } from "./pre-narration-detector";
 import { safeDecode } from "./types";
 import {
+  isClaudeAppChat,
   resolveShortId,
   shortIdPrefixToKind,
   type ShortIdKind,
@@ -95,10 +99,7 @@ import {
 } from "./entity-linkify";
 import { parseEntityLink, type EntityLinkBases } from "../../src/adapters/shared/entity-links";
 
-/** Whether this chat is in the Claude app, which refuses `minsky://` (mt#5901). */
-export function isClaudeAppChat(env: Record<string, string | undefined> = process.env): boolean {
-  return env["CLAUDE_CODE_ENTRYPOINT"] === "claude-desktop";
-}
+export { isClaudeAppChat };
 
 /**
  * Classes that produce advisory text.
@@ -108,7 +109,7 @@ export function isClaudeAppChat(env: Record<string, string | undefined> = proces
  * UUID it would have to look up; the two malformed-link classes it cannot,
  * because a link that is present but wrong is not a missing link at all.
  */
-export type FlaggedKind = "bare-short-id" | "malformed-target" | "raw-uuid-label";
+export type FlaggedKind = "bare-short-id" | "malformed-target" | "raw-uuid-label" | "refused-link";
 
 /**
  * Classes recorded for calibration and never rendered.
@@ -225,6 +226,8 @@ export interface ScanOptions {
    * known, and a web link is matched on its path shape alone.
    */
   linkBases?: EntityLinkBases;
+  /** The message is shown in a Claude app chat, which refuses minsky:// links. */
+  claudeApp?: boolean;
 }
 
 /**
@@ -236,9 +239,29 @@ export interface ScanOptions {
  */
 export function scanMessage(text: string, options: ScanOptions = {}): ScanResult {
   const elided = elideMarkdownContexts(text);
-  const links = collectLinks(elided, options.linkBases);
+  const written = collectLinks(elided, options.linkBases);
+  const refused = options.claudeApp ? written.filter((l) => /^minsky:/i.test(l.url)) : [];
+  const links = written.filter((l) => !refused.includes(l));
   const flagged: ScanFinding[] = [];
   const logged: ScanFinding[] = [];
+
+  // --- class 4: minsky:// links in a Claude app chat (mt#6067) --------------
+  const refusedRefs = new Set<string>();
+  /** Ids named in a refused link's label: that finding covers them. */
+  const refusedIds = new Set<string>();
+  for (const link of refused) {
+    const ref = link.label.trim() || link.url;
+    for (const id of link.label.matchAll(/\b(?:(?:ask|mem|ws|mt)#|PR #)\d+\b/gi)) {
+      refusedIds.add(id[0].toLowerCase());
+    }
+    if (refusedRefs.has(ref.toLowerCase())) continue;
+    refusedRefs.add(ref.toLowerCase());
+    flagged.push({
+      kind: "refused-link",
+      ref,
+      reason: "the Claude app does not open minsky:// links",
+    });
+  }
 
   // --- class 2: malformed ask/memory/session targets (ADR-029) -------------
   for (const link of links) {
@@ -266,7 +289,7 @@ export function scanMessage(text: string, options: ScanOptions = {}): ScanResult
   // an exemption after a broader pattern already matched (PR #2717 R1). A
   // pattern whose correctness depends on a later `continue` is one edit away
   // from silently over-flagging every large short id.
-  for (const link of links) {
+  for (const link of written) {
     const label = link.label.trim();
     const tail = /^(?:ask|mem|ws)#(.+)$/i.exec(label)?.[1];
     if (tail === undefined) continue;
@@ -312,7 +335,7 @@ export function scanMessage(text: string, options: ScanOptions = {}): ScanResult
     const num = m[1];
     if (!num || seenTask.has(num)) continue;
     seenTask.add(num);
-    if (!linkedTaskIds.has(num)) {
+    if (!linkedTaskIds.has(num) && !refusedIds.has(`mt#${num}`)) {
       // Recorded, not flagged (mt#3897): `entity-linkify.ts` rewrites this into
       // a deeplink at display time, so the reader can already click it.
       logged.push({
@@ -330,7 +353,7 @@ export function scanMessage(text: string, options: ScanOptions = {}): ScanResult
     const num = m[1];
     if (!num || seenPr.has(num)) continue;
     seenPr.add(num);
-    if (!linkedChangesetIds.has(num)) {
+    if (!linkedChangesetIds.has(num) && !refusedIds.has(`pr #${num}`)) {
       // Recorded, not flagged (mt#3897) — same reason as the task case above.
       logged.push({
         kind: "bare-ref",
@@ -369,7 +392,7 @@ export function scanMessage(text: string, options: ScanOptions = {}): ScanResult
   const seenShort = new Set<string>();
   for (const { whole, entityType, num } of shortIdMatches) {
     const key = whole.toLowerCase();
-    if (seenShort.has(key) || linkedShortIds.has(key)) continue;
+    if (seenShort.has(key) || linkedShortIds.has(key) || refusedIds.has(key)) continue;
     seenShort.add(key);
     // mt#3960: the display path resolves this id, so the reader gets a link and
     // there is nothing for the author to fix. Recorded rather than dropped —
@@ -390,7 +413,9 @@ export function scanMessage(text: string, options: ScanOptions = {}): ScanResult
       // why THIS id is unresolvable when a sibling in the same message may not
       // be — "nothing downstream can link it" stopped being true of the class
       // when mt#3914 shipped.
-      reason: `bare ${entityType} short id the display map cannot resolve — link it yourself; nothing downstream will`,
+      reason: options.claudeApp
+        ? `bare ${entityType} short id — link it yourself; the display does not reach every message`
+        : `bare ${entityType} short id the display map cannot resolve — link it yourself; nothing downstream will`,
     });
   }
 

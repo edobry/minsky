@@ -173,10 +173,17 @@ export interface GuardOutcome {
   deny?: { reason: string };
   /**
    * Set to contribute an `additionalContext` fragment. The dispatcher
-   * concatenates every matched guard's fragment (registry order, one
-   * paragraph per guard) into a single consolidated `HookOutput` (D1).
+   * concatenates every matched guard's fragment (by `contextPriority`, then
+   * registry order; one paragraph per guard) into a single consolidated
+   * `HookOutput` (D1).
    */
   additionalContext?: string;
+  /**
+   * The place of THIS result's note, in place of the registration's
+   * `contextPriority`. For a guard that usually informs and in one branch asks
+   * for an action: that branch sets `ACTION_REQUEST_PRIORITY` (mt#6046).
+   */
+  contextPriority?: number;
   /**
    * Raw non-JSON line(s) the guard wants written verbatim to STDERR — e.g.
    * its own legacy per-guard override audit line (the "legacy vars remain
@@ -204,6 +211,14 @@ export interface GuardOutcome {
    * silently ignored otherwise.
    */
   calibration?: Record<string, unknown>;
+  /**
+   * More records for the same log, written after `calibration`, each as its own
+   * line. For a guard with more than one side, where each side reached its own
+   * outcome on the same call: one side may have spoken while the other passed,
+   * and one merged record could carry only one of the two outcomes (mt#6190).
+   * Same requirement as `calibration`: silently ignored without a `calibrationLog`.
+   */
+  extraCalibration?: Record<string, unknown>[];
   /**
    * UserPromptSubmit-only: sets the session's display title. Added for
    * `auto-session-title.ts` (ADR-028 Phase 2b, mt#2687) — the one guard in
@@ -370,10 +385,17 @@ export interface GuardRegistration {
    * still evaluated in registry order, because first-deny-wins
    * short-circuiting depends on that order and must not shift.
    *
-   * Omit for the common case. Fragments at equal priority keep registry order,
-   * so an unannotated registry emits exactly the block it emits today. Populate
-   * it only where dropping a fragment would cost something specific, and say
-   * what in a comment at the registration.
+   * For a `UserPromptSubmit` guard, decide from what its note says (mt#6046):
+   *
+   * - It ASKS the agent to do something: set `ACTION_REQUEST_PRIORITY`
+   *   (`registry-effects.ts`). Omitting it puts the note below every state
+   *   note, where it is among the first dropped.
+   * - It only INFORMS: stay below `ACTION_REQUEST_PRIORITY`. Use 10 where
+   *   dropping it would cost a fact the turn's claims rest on, else omit.
+   *
+   * A guard that asks in one branch only sets `GuardOutcome.contextPriority`
+   * for that branch. Fragments at equal priority keep registry order. Other
+   * events' guards are not classed this way.
    *
    * Applies to `additionalContext` ONLY (PR #2476 R1). It has no effect on
    * `sessionTitle`, which is a scalar the dispatcher last-write-wins rather
@@ -457,15 +479,14 @@ export interface GuardRegistration {
    * `"calibration"` (outcome.calibration set — a calibration-first detector
    * like `causal-premise-detector` with `INJECTION_ENABLED=false`), or
    * `"sessionTitle"` (outcome.sessionTitle set — `auto-session-title`'s
-   * scalar-output shape), or `"updatedInput"` (outcome.updatedInput set —
-   * `record-agent-dispatch`'s argument-rewrite shape, mt#2292).
+   * scalar-output shape), or `"updatedInput"` (outcome.updatedInput set — a
+   * guard that rewrites the tool call's arguments).
    *
-   * `"updatedInput"` was added because a guard whose PRIMARY output is the
-   * rewrite would otherwise be canaried on a secondary field:
-   * `record-agent-dispatch` emits both a rewrite and a calibration record, so a
-   * `"calibration"` canary would keep passing after the rewrite stopped being
-   * emitted — exactly the broken-vs-dormant blindness this mechanism exists to
-   * remove.
+   * `"updatedInput"` exists because a guard whose PRIMARY output is the rewrite
+   * would otherwise be canaried on a secondary field, and that canary would
+   * keep passing after the rewrite stopped being emitted. No guard rewrites a
+   * call today: `record-agent-dispatch` did until mt#5792. Before adding one,
+   * note that Claude Code's auto mode voids its review of a rewritten call.
    */
   canary?: GuardCanary;
 
@@ -644,14 +665,9 @@ export interface EffectFailurePosture {
  * declares ONE of these per distinguishable output it can produce — most
  * guards (a pure denier, a pure injector) have exactly one; a MIXED-PURITY
  * guard declares one per effect because the posture genuinely differs
- * between them. The canonical case is `record-agent-dispatch`: its
- * `updatedInput` stamp must never be lost (that guard's own header comment:
- * "The stamp is computed from the payload alone and returned even when the
- * DB write fails or times out ... The cheap, irreversible half must not be
- * gated on the expensive, recoverable one"), while its DB-row write is
- * separately recoverable via a Stop-side reconciliation — two effects, two
- * postures, neither gated on the other. See that guard's registration below
- * for the worked declaration.
+ * between them: a rewrite computed from the payload alone must not be lost
+ * because the same guard's database write, which can be recovered later,
+ * failed.
  */
 export interface GuardEffectDeclaration {
   /** Which `GuardOutcome` field (or named out-of-band write) this declares. */
@@ -751,14 +767,14 @@ export {
  * omitted for all) — none reads `transcript_path`/`ctx.transcriptLines`,
  * unlike the Phase 2a detector family above.
  */
-// Registry order for UserPromptSubmit entries below is LOAD-BEARING (Success
-// Criterion 3): it must byte-preserve the pre-migration `.claude/settings.json`
-// block's relative order — auto-session-title .. mcp-daemon-staleness-detector
+// Registry order for UserPromptSubmit entries below was made byte-preserving at
+// migration (Success Criterion 3): it follows the pre-migration
+// `.claude/settings.json` block — auto-session-title .. mcp-daemon-staleness-detector
 // (Phase 2b's 8), THEN the Phase 2a dispatcher's original slot (the six
 // guidance detectors, which took `substrate-bypass-detector`'s position when
-// Phase 2a folded them in). `runDispatcher` concatenates `additionalContext`
-// fragments in registry-array order, so resorting this array resorts what
-// operators see. mt#2812 x mt#2824 merge (2026-07-16): guard-health-
+// Phase 2a folded them in). The merged block is ordered by `contextPriority`
+// (mt#3394, mt#6046); array order decides only between notes at the same
+// priority. mt#2812 x mt#2824 merge (2026-07-16): guard-health-
 // escalation-detector (mt#2812) and silent-stretch-detector (mt#2824) were
 // each independently authored to land right after calibration-review-
 // cadence-detector; both are appended here, BEFORE calibration-review-
@@ -826,6 +842,10 @@ export const GUARD_REGISTRY: GuardRegistration[] = [
     module: () => import("./calibration-review-cadence-detector").then((m) => ({ run: m.run })),
     timeoutMs: 10000,
     denyCapable: false,
+    // The note informs: a busy chat need not act. 10 rather than none, because
+    // the guard records a log as named before the block is composed, so a note
+    // dropped for budget stays unsaid for a whole cooldown.
+    contextPriority: 10,
     // 450, unchanged (mt#3824 R2): the OLD 450 was a moving target because the
     // render was uncapped — a due-log count driven by real activity AND by
     // wall-clock (`liveSinceDate + reviewByDays` window closures) scaled the

@@ -185,8 +185,10 @@ protocol differs from both existing ones.
 
 ## Hooks: stock and Minsky arms on a remote edit
 
-`hooks_probe.py` ran both CLIs against a disposable local repo with the real hook manifests
-(`.claude/settings.json`, `evals/agent/codex-hooks.json`). Every command was swapped for a recorder, so a hook
+`hooks_probe.py` ran both CLIs against a disposable local repo with the real hook manifests: Claude's
+`.claude/settings.json` and, for Codex, a hand-made list that has since been removed. The probe now reads the
+generated `.codex/hooks.json`, which has no SessionEnd hook, so a new run will not repeat the Codex numbers
+below. Every command was swapped for a recorder, so a hook
 counts only if the CLI itself dispatched it on the actual `task_write_file` call. Setup and custom markers don't
 count.
 

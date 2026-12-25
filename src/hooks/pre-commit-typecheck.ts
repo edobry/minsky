@@ -3,7 +3,8 @@
  *
  * - **Every commit** that reaches the step checks the root project and `src/cockpit/web`.
  * - **A commit that stages code of another project** (TypeScript, JavaScript, JSON or `bun.lock`
- *   in its folders, deletions and renames included) checks that project too. The projects are
+ *   in its folders, or its own tsconfig; deletions and renames included) checks that project too.
+ *   The root `tsconfig.json` and `bun.lock` belong to all of them. The projects are
  *   those of `listTypecheckProjects`, the list `validate.typecheck` uses and that comes from the
  *   `typecheck:*` scripts CI runs; their folders are in `OWN_FOLDERS`.
  *
@@ -20,6 +21,12 @@ import {
   listTypecheckProjects,
   type WorkspaceFs,
 } from "../utils/typecheck-projects";
+import {
+  describeSlotWait,
+  takeMachineSlot,
+  type MachinePlaces,
+  type SlotClock,
+} from "../utils/machine-slots";
 import { describeSubprocessFailure, TYPECHECK_TIMEOUT_MS } from "./pre-commit-subprocess-failure";
 
 /**
@@ -27,6 +34,40 @@ import { describeSubprocessFailure, TYPECHECK_TIMEOUT_MS } from "./pre-commit-su
  * 16-core Mac once took 279 s, far past the per-check timeout.
  */
 export const TYPECHECK_CONCURRENCY = 3;
+
+/**
+ * How long the checks of one commit wait for a place on this machine (`../utils/machine-slots`),
+ * counted once from the start of the step for all of them together. After it nobody waits: a
+ * check without a place runs anyway and says so.
+ *
+ * The limits above this step, and why the wait fits:
+ *
+ * - **Each check:** `TYPECHECK_TIMEOUT_MS`, 60 s. It starts with the check, after the wait, so
+ *   waiting is never reported as a check that timed out.
+ * - **This step:** after 120 s nobody waits, and what is left then is at most six targets (two on
+ *   every commit, four with folders of their own) for three lanes of at most 60 s each. So the
+ *   step ends within 120 + 2 x 60 = 240 s, where it was 120 s without the wait.
+ * - **The commit phase of `session_commit`:** `DEFAULT_COMMIT_PHASE_TIMEOUT_MS`
+ *   (`packages/domain/src/session/session-commands.ts`) was 10 minutes and is 12: raised by
+ *   exactly this wait, so the room the other steps had is the same as before. A test holds the two
+ *   numbers together.
+ * - **The MCP call around it:** the shim cuts a call after 1920 s of silence
+ *   (`REQUEST_TIMEOUT_MS`, `src/mcp/shim/client.ts`), and the client's own limit is longer. 12
+ *   minutes for the commit phase and 15 for the push phase are below it.
+ * - **The hook runner** (`.husky/pre-commit` starting `bun`) and a `git commit` typed at a
+ *   terminal have no limit.
+ */
+export const TYPECHECK_PLACE_WAIT_MS = 120_000;
+
+/** The places of this machine that the checks of a commit share with every other workspace. */
+export interface TypecheckPlaces {
+  places: MachinePlaces;
+  /** Defaults to {@link TYPECHECK_PLACE_WAIT_MS}. */
+  waitMs?: number;
+  clock?: SlotClock;
+  /** Where a line about waiting goes. Defaults to the hook's own output. */
+  report?: (line: string) => void;
+}
 
 /**
  * Trees the hook leaves to CI: the services have their own checkers and installs, and `infra`
@@ -44,13 +85,15 @@ export const OWN_FOLDERS: Record<string, string[]> = {
     "scripts/",
     "vite.config.ts",
     "tailwind.config.ts",
-    "drizzle.config.ts",
     "drizzle.pg.config.ts",
   ],
   "tsconfig.hooks.json": [".minsky/hooks/", ".minsky/skills/", ".minsky/agents/"],
   "packages/domain/tsconfig.json": ["packages/domain/"],
   "packages/shared/tsconfig.json": ["packages/shared/"],
 };
+
+/** Every project extends the root tsconfig, and gets its dependencies from the root lockfile. */
+const SHARED_INPUTS = new Set(["tsconfig.json", "bun.lock"]);
 
 /** Checked on every commit, whether or not the repo declares them. */
 const ALWAYS_CHECKED: TypecheckTarget[] = [
@@ -85,6 +128,7 @@ export async function selectTypecheckTargets(
 ): Promise<TypecheckTarget[]> {
   const code = stagedFiles?.filter(isTypecheckInput) ?? null;
   if (code?.length === 0) return [...ALWAYS_CHECKED];
+  const everyProject = code === null || code.some((file) => SHARED_INPUTS.has(file));
 
   await assertPackageJsonParses(root, fsImpl);
   const { projects } = await listTypecheckProjects(root, fsImpl);
@@ -94,8 +138,9 @@ export async function selectTypecheckTargets(
     .filter((p) => !already.has(p.tsconfig))
     .filter((p) => !EXCLUDED_PREFIXES.some((prefix) => p.tsconfig.startsWith(prefix)))
     .filter((p) => {
-      const folders = OWN_FOLDERS[p.tsconfig] ?? [""];
-      return code === null || code.some((file) => folders.some((f) => file.startsWith(f)));
+      if (everyProject) return true;
+      const own = [p.tsconfig, ...(OWN_FOLDERS[p.tsconfig] ?? [""])];
+      return code.some((file) => own.some((f) => file.startsWith(f)));
     });
   return [...ALWAYS_CHECKED, ...added];
 }
@@ -119,20 +164,33 @@ export interface TypecheckFailure {
 /**
  * Run the targets, at most {@link TYPECHECK_CONCURRENCY} at once. Every target runs even after
  * one fails, so a single commit attempt reports every error. Failures come back in target order.
+ *
+ * @param machine The places of the whole machine. Each checker process takes one, not each
+ *                commit. Without it only the limit of this commit holds, as on CI.
  */
 export async function runTypecheckTargets(
   targets: TypecheckTarget[],
   checker: string,
   root: string,
-  exec: typeof execAsync
+  exec: typeof execAsync,
+  machine?: TypecheckPlaces
 ): Promise<TypecheckFailure[]> {
   const failures: Array<TypecheckFailure | undefined> = [];
   let next = 0;
+  const now = () => (machine?.clock ? machine.clock.now() : performance.now());
+  const waitUntil = now() + (machine?.waitMs ?? TYPECHECK_PLACE_WAIT_MS);
+  const report = machine?.report ?? ((line: string) => log.cli(line));
 
   const worker = async () => {
     for (let i = next++; i < targets.length; i = next++) {
       const { label, tsconfig } = targets[i] as TypecheckTarget;
       const project = tsconfig ? ` -p ${safeShellQuote(tsconfig)}` : "";
+      const hold = machine
+        ? await takeMachineSlot({ ...machine.places, waitUntil, clock: machine.clock })
+        : undefined;
+      const waited = hold && describeSlotWait(hold);
+      if (waited) report(`   ${label}: ${waited}`);
+      // The time limit of the check starts here, after the wait.
       const started = Date.now();
       try {
         await exec(`${checker} --noEmit${project}`, { cwd: root, timeout: TYPECHECK_TIMEOUT_MS });
@@ -156,6 +214,8 @@ export async function runTypecheckTargets(
           }),
           output,
         };
+      } finally {
+        hold?.release();
       }
     }
   };

@@ -60,8 +60,13 @@ export const ATTESTATION_FIELDS = [
 ] as const;
 type AttestationField = (typeof ATTESTATION_FIELDS)[number];
 
-/** Diagnoses allowed per rolling day, on top of (and counted in) the shared cap. */
-export const DIAGNOSIS_LIMIT = 3;
+/**
+ * Diagnoses allowed per rolling day. A diagnosis makes the same request as a
+ * scheduled check, both count against the same cap of 150 attempts per rolling
+ * day, and a diagnosis still waits `DIAGNOSIS_SPACING_MS` (15 minutes) after the
+ * latest attempt.
+ */
+export const DIAGNOSIS_LIMIT = 8;
 /** Minimum time after the latest attempt of any kind before a diagnosis. */
 export const DIAGNOSIS_SPACING_MS = 15 * 60_000;
 const MAX_RECORDS = 16;

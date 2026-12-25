@@ -128,12 +128,24 @@ The tray app is the **canonical owner/supervisor** of the cockpit daemon:
   actual running daemon. A listener on `:3737` that does _not_ answer our health
   endpoint is treated as a conflict (the app won't spawn over it or claim it).
 - **Supervise** — a daemon the app spawned is respawned if it exits unexpectedly,
-  throttled to once per 5s (mirrors launchd `KeepAlive` + `ThrottleInterval`).
+  throttled to once per 5s (mirrors launchd `KeepAlive` + `ThrottleInterval`). If
+  another process of the same service has the port, the app adopts that one instead.
+  It decides this from a health check made after the exit and from the process that
+  holds the port, so the last answer of the exiting daemon does not count.
+- **Take over** — when an adopted daemon stops answering and its port is free, the
+  app starts its own after 45 seconds. The wait leaves room for a person who is
+  restarting the daemon by hand. While something still holds the port, the app
+  starts nothing.
 - **Tear down** — quitting the app stops the daemon it spawned. An _adopted_
   (externally started) daemon is left running.
 - **Login Item** — release builds register the app as a macOS Login Item so it
   (and thus the daemon) auto-starts at login. Remove it via System Settings →
-  General → Login Items, or `osascript`/the autostart API.
+  General → Login Items, or `osascript`/the autostart API. The entry is
+  `~/Library/LaunchAgents/Minsky Cockpit.plist`. The autostart plugin writes it
+  again at every start, and the app then sets `ProcessType` to `Interactive` in it.
+  Without that key macOS gives the app, every service it starts and every command
+  those run a low priority. `ps -axo pid,pri,comm` shows it: 20 is low, 31 and above
+  is normal. macOS reads the entry at login, so a change applies from the next login.
 
 The launchd path (`minsky cockpit install`) and the app honor a single invariant:
 **one daemon owns `:3737` at a time** — whichever binds first wins; the other adopts
@@ -196,7 +208,10 @@ keeps the daemon current:
   same source restarts the daemon on any relevant backend module change
   (`.ts`/`.mts`/`.cts`/`.json`). `web/**` is excluded (the bundle rebuild path owns
   it), so a frontend edit rebuilds the bundle without bouncing the daemon, and a
-  backend edit restarts the daemon without a build.
+  backend edit restarts the daemon without a build. The debounce is per file, so one
+  merge can arrive as several groups. They make one restart: a group joins a restart
+  that is still waiting, and a group that did not change after the running daemon was
+  started is dropped.
 - **Why the roots are trees, not a list.** The daemon is
   `bun run src/cli.ts`, so its import closure is `src/**` plus `packages/**`. The
   watcher therefore covers the whole `src/` tree and each package's
@@ -255,19 +270,12 @@ described below, since a running tray retains its startup selection. Leave
 `MINSKY_REVIEWER_HEALTH_URL` unset for this check. An explicit override still
 probes just that URL and bypasses ownership selection.
 
-With a local deployment and external Reviewer, verify **Bridge readiness**
-and, when configured, **Public URL** before admitting traffic. Each route must
-return 200 with the plain body `ready` at `/ready`. A different 200 response
-can indicate a wrong listener or tunnel destination. Disconnecting the target in a rehearsal should leave
-`/health` at 200 and turn `/ready` and the card unavailable. If only the public
-probe fails, check the tunnel destination. If the local route fails, check the
-bridge and the selected pod while keeping the native Reviewer stopped. A ready
-route cannot confirm delivery of a future webhook.
-
-The bridge reports no pod identity, commit, startup time, schema, in-flight
-count, provider, model or tier setting. Cockpit omits native restart history
-for that route. After the offline rollback below, verify the native **Health
-check** and, when configured, public `/health` again.
+With a local deployment and external Reviewer, Cockpit checks `/health` on the
+cluster's port (51284) and at the public address, and leaves out the tray's restart
+history. If only the public check fails, check the tunnel's destination. If the local
+check fails, check the Reviewer in the cluster while keeping the native one stopped.
+The commands that move the public address are in
+[The Reviewer's public address](../docs/reviewer-address.md).
 
 An unreadable, linked, malformed or unsupported record, or a relative state
 path, shows a repair notice, omits Reviewer and disables package lifecycle on
@@ -366,14 +374,14 @@ The **Ops daemon** entry runs the background loops of the `minsky-ops` service
   its first check after the start.
 - **External package lifecycle** adds only `PACKAGE_LIFECYCLE_ENABLED=false`
   on each spawn. The tray leaves all execute flags and other loop settings alone.
-- **If another program holds its port, it is not started, and the row does
-  not keep saying why.** When the tray refuses to start it, the row reads
-  `Ops daemon: :48767 held by pid <N> (not started by tray)` until the next
-  poll, five seconds later, and `Ops daemon: stopped` from then on. What lasts
-  is one `not spawning Ops daemon: port 48767 is held by pid <N>` line in the
-  tray log, and a notification about a minute later that the daemon's health
-  endpoint is unreachable, repeated every fifteen minutes. No loop runs while
-  the port is held. The port is fixed in code (`OPS_PORT` here,
+- **If another program holds its port, it is not started, and the row says
+  which.** The row reads
+  `Ops daemon: :48767 held by pid <N> (not started by tray)` for as long as the
+  port is held. The tray log gets one
+  `not spawning Ops daemon: port 48767 is held by pid <N>` line, and a
+  notification about a minute later says that the daemon's health endpoint is
+  unreachable, repeated every fifteen minutes. No loop runs while the port is
+  held. The port is fixed in code (`OPS_PORT` here,
   `OPS_LOCAL_DAEMON_PORT` in `src/commands/ops/local-daemon.ts`, and the port
   in `services/minsky-ops/deploy.config.ts`), so the remedy is to free the
   port or change all three.
@@ -524,6 +532,7 @@ log should filter on `event` and read those fields, not match `msg`, which may b
 | `daemon.exit`             | a supervised daemon process ended                          | `daemon`, `exitClass`, `exitCode`, `cause`, `operator` |
 | `daemon.spawn`            | the tray started a daemon process                          | `daemon`, `pid`, `cause`, `operator`                   |
 | `daemon.external-restart` | a daemon the tray did not spawn came back as a new process | `daemon`, `previousStartedAtMs`, `startedAtMs`         |
+| `daemon.source-change`    | the tray restarts a daemon because its source changed      | `daemon`, `commit`, `fileCount`, `files`               |
 | `tray.start`              | the tray launched                                          | `pid`, `version`, `schema`                             |
 
 - `daemon` is `cockpit`, `mcp`, `reviewer` or `ops`.
@@ -536,6 +545,8 @@ log should filter on `event` and read those fields, not match `msg`, which may b
   `source-change`, `watchdog-not-ready`, `stale-adoption`, `shutdown`. On a spawn: `boot`,
   `operator-start`, `operator-restart`, `respawn`, `source-change`, `watchdog-not-ready`,
   `stale-adoption`, `takeover`.
+- `daemon.source-change` comes right before the exit and the start it causes. `commit` is the one
+  the checkout was on, or `null` when git did not say. `files` holds the first five of `fileCount`.
 - `operator` is `true` only when a tray-menu action is behind it. When a menu Start or Restart
   finds an out-of-date daemon and replaces it, the exit is `cause: "stale-adoption"` with
   `operator: true`, and the spawn carries the menu action as its cause.
@@ -613,6 +624,28 @@ operator verifies by hand:
 - [ ] Menu renders and items function (status line, open cockpit, quit)
 - [ ] Clicking a `minsky://` link opens the cockpit window
 - [ ] Killing the daemon (`kill <pid>` of the `cockpit start` process) triggers supervisor respawn
+
+### Manual checks: a port held by another program
+
+The tests cover the supervisor's decisions, but not the menu clicks, the status
+line or the notification. These steps stop the real Cockpit daemon for a few
+minutes, so run them only when nobody depends on it. They assume Cockpit's port
+is 3737.
+
+1. Choose **Stop** for the Cockpit daemon. The status line reads
+   `Cockpit daemon: stopped`, and within ten seconds
+   `lsof -nP -iTCP:3737 -sTCP:LISTEN` shows nothing.
+2. In a terminal, take the port: `python3 -m http.server 3737 --bind 127.0.0.1`.
+3. Choose **Restart** for the Cockpit daemon. A notification says it could not be
+   restarted, and the status line reads
+   `Cockpit daemon: :3737 held by pid <N> (not started by tray)`, where `<N>` is
+   the Python process.
+4. Wait 30 seconds. The status line still names that process, and nothing else
+   was started.
+5. Choose **Stop**. The Python server is still running, and the status line says
+   the stop failed because the port is still held.
+6. End the Python server with Ctrl-C, then choose **Start**. The status line
+   reaches `Cockpit daemon: running`.
 
 ## Architecture
 

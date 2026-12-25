@@ -19,7 +19,7 @@ export function createContextCommand(): Command {
       "after",
       `
 Context Management:
-  suggest-rules    Get AI-powered rule suggestions for your current task
+  suggest-rules    Suggest rules for your current task
   generate         Generate AI context using modular components with optional analysis and visualization
 
 Examples:

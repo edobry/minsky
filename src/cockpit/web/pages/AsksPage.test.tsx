@@ -11,7 +11,8 @@
  * Run via: bun run test:components
  */
 import { jsonResponse } from "../test-utils/query-client";
-import { describe, test, expect, afterEach, mock } from "bun:test";
+import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
+import { describe, test, expect, afterEach, beforeEach, mock } from "bun:test";
 import { render, cleanup, waitFor, screen, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -38,6 +39,7 @@ const ROW_EXPAND_SELECTOR = 'button[aria-label^="Expand question"]';
 
 afterEach(() => {
   cleanup();
+  stopFakeClock();
   global.fetch = originalFetch;
 });
 
@@ -260,8 +262,8 @@ describe("AsksPage resolved view (mt#4092)", () => {
     switchTo("Resolved");
 
     await waitFor(() => expect(screen.getByText("already decided")).toBeDefined());
-    expect(screen.queryByRole("button", { name: "Defer" })).toBeNull();
-    expect(screen.queryByRole("radio", { name: "Ship it" })).toBeNull();
+    expect(screen.queryAllByRole("radio")).toEqual([]);
+    expect(querySendButton()).toBeNull();
   });
 
   test("the resolved view does not poison the shared cache the home band reads", async () => {
@@ -315,13 +317,37 @@ function renderAsksPage(asks: AskItem[]) {
   );
 }
 
+describe("AsksPage offers no Defer (mt#6158)", () => {
+  const QUESTIONS: [string, Partial<AskItem>][] = [
+    ["with options", {}],
+    // Updating test expectation (mt#6344): a direction.decide question without
+    // options is now answered in words; only an approval or a review keeps two
+    // lettered answers. Before: the default kind was expected to show them.
+    ["without options", { kind: "authorization.approve", options: undefined }],
+    ["of kind quality.review", { kind: "quality.review", options: undefined }],
+  ];
+
+  test.each(QUESTIONS)("a question %s shows its answers and no Defer", async (_, overrides) => {
+    renderAsksPage([{ ...askWithLongOptions(), ...overrides }]);
+
+    expect((await screen.findAllByRole("radio")).length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByRole("button", { name: /defer/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /escalate/i })).toBeNull();
+    // The hover text of the open control named Escalate as a reason to open.
+    const open = screen.getByRole("button", { name: "Open ask ask#3346" });
+    expect(open.getAttribute("title")).not.toMatch(/defer|escalat/i);
+  });
+});
+
 describe("AsksPage row layout — long option labels stay in-bounds (mt#3246)", () => {
-  test("every inline action renders, including Defer, for a 3-long-option ask", async () => {
+  // Updating test expectation (mt#6158): Defer is gone, so the three answers
+  // are the whole set. Before, a Defer button was expected after them.
+  test("every inline answer renders for a 3-long-option ask", async () => {
     renderAsksPage([askWithLongOptions()]);
     for (const label of LONG_OPTION_LABELS) {
       await waitFor(() => expect(screen.getByRole("radio", { name: label })).toBeDefined());
     }
-    expect(screen.getByRole("button", { name: "Defer" })).toBeDefined();
+    expect(screen.getAllByRole("radio").length).toBe(LONG_OPTION_LABELS.length);
   });
 
   test("the action bar is a wrapping band, NOT an unshrinkable cell on the title line", async () => {
@@ -333,8 +359,8 @@ describe("AsksPage row layout — long option labels stay in-bounds (mt#3246)", 
 
     // The bar wraps its own buttons rather than forcing one long line...
     expect(bar.className).toContain("flex-wrap");
-    // ...and never pins itself at natural width, which is what pushed Defer
-    // and the open-detail affordance off-screen.
+    // ...and never pins itself at natural width, which is what pushed
+    // the open-detail affordance off-screen.
     expect(bar.className).not.toContain("flex-shrink-0");
 
     // It is a sibling band below the title line, not a cell inside it.
@@ -845,10 +871,7 @@ describe("AsksPage rows on narrow lists (mt#5659)", () => {
       screen.getByRole("button", { name: `Expand question: ${ask.title}` })
     );
 
-    const answers = [
-      ...LONG_OPTION_LABELS.map((name) => screen.getByRole("radio", { name })),
-      screen.getByRole("button", { name: "Defer" }),
-    ];
+    const answers = LONG_OPTION_LABELS.map((name) => screen.getByRole("radio", { name }));
     for (const answer of answers) {
       expect(expand.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     }
@@ -864,10 +887,15 @@ describe("AsksPage rows on narrow lists (mt#5659)", () => {
 // Choosing an answer and sending it are two actions (mt#5804)
 // ---------------------------------------------------------------------------
 
-/** Long enough for a mutation started by a click to reach `fetch`. */
-const settleRequests = () => new Promise((r) => setTimeout(r, 50));
+/**
+ * Lets a mutation started by a click reach `fetch`, and its answer reach the page. On the clock that
+ * the test moves, so nothing can be late.
+ */
+const settleRequests = () => passTime(50);
 
 describe("AsksPage choose, then send (mt#5804)", () => {
+  beforeEach(startFakeClock);
+
   type Sent = { url: string; body: unknown };
 
   /** The inbox over a mutable list, recording every non-GET request. */
@@ -1008,16 +1036,24 @@ describe("AsksPage choose, then send (mt#5804)", () => {
     expect(querySendButton()).toBeNull();
   });
 
-  test("Approve and Deny take the same two steps; Defer is one tap", async () => {
-    const ask = { ...askWithLongOptions(), options: undefined };
+  // Updating test expectation (mt#6158): the second half sent a one-tap Defer
+  // (`/defer`), which is gone. It now sends the chosen answer (`/resolve`).
+  test("Approve and Deny take the same two steps", async () => {
+    // Updating test expectation (mt#6344): Approve and Deny belong to an
+    // approval. Before: the fixture was a direction.decide question.
+    const ask: AskItem = {
+      ...askWithLongOptions(),
+      kind: "authorization.approve",
+      options: undefined,
+    };
     const { sent } = renderInbox([ask], ok);
     fireEvent.click(await waitFor(() => screen.getByRole("radio", { name: "Deny" })));
     await settleRequests();
     expect(sent).toEqual([]);
 
-    fireEvent.click(screen.getByRole("button", { name: "Defer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send: Deny" }));
     await settleRequests();
-    expect(sent.map((s) => s.url)).toEqual([`/api/asks/${ask.id}/defer`]);
+    expect(sent.map((s) => s.url)).toEqual([`/api/asks/${ask.id}/resolve`]);
   });
 
   test("all options look alike until one is chosen", async () => {
@@ -1061,5 +1097,145 @@ describe("AsksPage choose, then send (mt#5804)", () => {
 
     expect(screen.getByTestId("inline-ask-error").textContent).toContain("500");
     expect(radio(0).checked).toBe(true);
+  });
+});
+
+describe("AsksPage says what failed, or that it is not known (mt#6051)", () => {
+  /** A stand-in server; a POST is answered by `act`, which may record it or throw. */
+  function renderStandIn(act: (record: () => void) => Response) {
+    let recorded = false;
+    const reads = { failing: false };
+    global.fetch = mock(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        return act(() => {
+          recorded = true;
+        });
+      }
+      if (url.startsWith("/api/asks")) {
+        if (reads.failing) throw new TypeError("Failed to fetch");
+        const asks = recorded ? [] : [askWithLongOptions()];
+        return jsonResponse({ asks, total: asks.length });
+      }
+      return fallback();
+    }) as unknown as typeof fetch;
+    stubProjectsRoute();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ProjectProvider>
+            <AsksPage />
+          </ProjectProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    return { client, reads };
+  }
+
+  const refused = () =>
+    new Response(JSON.stringify({ error: "boom" }), {
+      status: 503,
+      headers: { "Content-Type": "application/json" },
+    });
+  const drop = (): never => {
+    throw new TypeError("Failed to fetch");
+  };
+  const chooseFirst = async () => {
+    fireEvent.click(await screen.findByRole("radio", { name: LONG_OPTION_LABELS[0] as string }));
+    fireEvent.click(sendButton());
+  };
+  const rowError = async () => (await screen.findByTestId("inline-ask-error")).textContent;
+
+  // Updating test expectations (mt#6158): these two covered a failed Defer
+  // ("The question was not deferred") beside a failed answer. Defer is gone,
+  // so the refused and the lost answer are what is left to tell apart.
+  test("a refused answer reads as not saved, and its error may wrap", async () => {
+    renderStandIn(refused);
+    await chooseFirst();
+
+    expect(await rowError()).toContain("Your response was not saved");
+    expect(screen.getByRole("alert").className).toContain("[overflow-wrap:anywhere]");
+  });
+
+  test("an answer with no reply says it is not known", async () => {
+    renderStandIn(drop);
+    await chooseFirst();
+
+    expect(await rowError()).toContain("It is not known whether your response was saved");
+  });
+
+  test.each([
+    ["a lost reply", drop],
+    [
+      "a 409",
+      () =>
+        new Response(JSON.stringify({ error: 'Ask is in "closed" state' }), {
+          status: 409,
+          headers: { "Content-Type": "application/json" },
+        }),
+    ],
+  ])("an answer recorded before %s is pointed to when its row leaves", async (_, reply) => {
+    renderStandIn((record) => {
+      record();
+      return reply();
+    });
+    await chooseFirst();
+
+    const notice = await screen.findByTestId("ask-left-pending");
+    expect(notice.textContent).toContain(askWithLongOptions().title);
+    expect(notice.querySelector("a")?.getAttribute("href")).toBe(`/ask/${askWithLongOptions().id}`);
+  });
+
+  test("a failed refresh keeps the rows on screen", async () => {
+    const { client, reads } = renderStandIn(refused);
+    const firstAnswer = { name: LONG_OPTION_LABELS[0] as string };
+    await screen.findByRole("radio", firstAnswer);
+
+    reads.failing = true;
+    await client.refetchQueries({ queryKey: ["asks"] });
+
+    await waitFor(() => expect(screen.getByText(/Failed to load asks/)).toBeDefined());
+    expect(screen.getByRole("radio", firstAnswer)).toBeDefined();
+  });
+});
+
+describe("AsksPage offers the answers the question's page offers (mt#6344)", () => {
+  const ask = (overrides: Partial<AskItem>): AskItem => ({
+    ...askWithLongOptions(),
+    options: undefined,
+    ...overrides,
+  });
+
+  test("a question answered in words has no Approve or Deny, and a link to its page", async () => {
+    const question = ask({ kind: "direction.decide" });
+    renderAsksPage([question]);
+
+    const link = await screen.findByRole("link", { name: "Answer in words" });
+    expect(link.getAttribute("href")).toBe(`/ask/${question.id}`);
+    expect(screen.queryAllByRole("radio")).toEqual([]);
+  });
+
+  test("an authorization question without options keeps Approve and Deny", async () => {
+    renderAsksPage([ask({ kind: "authorization.approve" })]);
+
+    expect((await screen.findAllByRole("radio")).length).toBe(2);
+    expect(screen.getByRole("radio", { name: "Approve" })).toBeDefined();
+    expect(screen.getByRole("radio", { name: "Deny" })).toBeDefined();
+    expect(screen.queryByRole("link", { name: "Answer in words" })).toBeNull();
+  });
+
+  test("a credential request offers Decline and its page, never Approve", async () => {
+    renderAsksPage([
+      ask({
+        kind: "authorization.approve",
+        metadata: { credentialRequest: { provider: "example-provider" } },
+      }),
+    ]);
+
+    expect((await screen.findAllByRole("radio")).length).toBe(1);
+    expect(screen.getByRole("radio", { name: "Decline" })).toBeDefined();
+    expect(screen.getByRole("link", { name: "Answer on its page" })).toBeDefined();
   });
 });

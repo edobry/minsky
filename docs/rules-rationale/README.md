@@ -13,6 +13,7 @@ carries what an agent has to do; the page is read when someone wants to know why
 - [Implement task](implement-task.md) (the `/implement-task` skill)
 - [Memory usage](memory-usage.md)
 - [Operational safety: dry-run first](operational-safety-dry-run-first.md)
+- [Plan task](plan-task.md) (the `/plan-task` skill)
 - [Principal context](principal-context.md)
 - [Subagent routing](subagent-routing.md)
 - [Terminal command best practices](terminal-command-best-practices.md)

@@ -44,8 +44,22 @@ import { existsSync, readdirSync, readFileSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
 import { findPendingClaims as gateFromSource } from "../.minsky/hooks/turn-end-stale-state-assertion-scan";
-import { findPendingClaims as gateFromGenerated } from "../.claude/hooks/turn-end-stale-state-assertion-scan";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { ensureGenerated } from "./lib/ensure-generated";
+
+type GateModule = typeof import("../.minsky/hooks/turn-end-stale-state-assertion-scan");
+
+/**
+ * The generated copy, loaded at run time and typed as its source, so that this script typechecks
+ * where no compile has written it.
+ */
+async function loadGeneratedGate(): Promise<GateModule["findPendingClaims"]> {
+  const root = join(import.meta.dir, "..");
+  const copy = ".claude/hooks/turn-end-stale-state-assertion-scan.ts";
+  ensureGenerated(root, [copy]);
+  const compiled: GateModule = await import(join(root, copy));
+  return compiled.findPendingClaims;
+}
 
 interface Options {
   limit: number;
@@ -114,8 +128,9 @@ function closingMessagesOf(lines: string[]): string[] {
   return out;
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
+  const gateFromGenerated = await loadGeneratedGate();
   const repoRoot = process.cwd();
   const corpusDir = corpusDirFor(opts.projectsDir, repoRoot);
 
@@ -198,4 +213,4 @@ function main(): void {
   if (parityMismatches > 0) process.exit(1);
 }
 
-main();
+await main();

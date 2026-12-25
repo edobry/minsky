@@ -165,6 +165,18 @@ jobs:
         timeout-minutes: 15
         run: bun install --frozen-lockfile --no-progress
 
+      # The install above has written the files compiled from `.minsky/` (CLAUDE.md,
+      # AGENTS.md, `.claude/`, `.cursor/rules/`): its `prepare` script runs the
+      # compile, in every job that installs at the root, and with `CI` set a failed
+      # compile fails the install. That compile writes, and a compile that writes
+      # never fails on size: it warns. `--check` is the one that fails, so it runs
+      # here once, on the files just written: when CLAUDE.md or AGENTS.md is over
+      # its size budget, when one always-loaded rule is over the per-rule ceiling,
+      # and when a source cannot be read (the writing compile leaves it out and
+      # still exits 0). It cannot find the files out of date: they are seconds old.
+      - name: Generated files within their size budget
+        run: bun run src/cli.ts compile --check
+
       # bun run typecheck covers the root tsconfig AND src/cockpit/web/tsconfig.json
       # (mt#2424) — the cockpit frontend has its own dedicated typecheck project since
       # the root tsconfig excludes it (browser-only lib/DOM settings) and `vite build`
@@ -177,30 +189,34 @@ jobs:
       - name: Skill listing description budget
         run: bun run skills:budget:check
 
-      # The compiler checks the full project graph and invalidates dependents.
-      # Give each project its own state. Only successful main pushes save it.
-      - name: Compute typecheck cache prefix
-        run: echo "TYPES_CACHE_PREFIX=types-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock', 'tsconfig*.json', 'src/cockpit/web/tsconfig*.json', 'services/reviewer/tsconfig*.json') }}" >> "$GITHUB_ENV"
-
-      - name: Restore incremental typecheck state
-        id: ts-state
-        uses: actions/cache/restore@v4
-        with:
-          path: node_modules/.cache/ci-types
-          key: ${{ env.TYPES_CACHE_PREFIX }}-${{ github.run_id }}
-          restore-keys: |
-            ${{ env.TYPES_CACHE_PREFIX }}-
-
+      # mt#5913: every type check here runs in FULL, with no saved `--incremental`
+      # state. `tsgo` (7.0.0-dev.20260419.1) does not recheck the users of a global
+      # when only its declaration changes, so a check that started from an earlier
+      # run's state passed code that a full check rejects. Do not add the state
+      # back without showing that such a change fails. One project after another:
+      # side by side was no faster on the hosted runner (24s against 23.5s).
       - name: Type check
         run: |
-          bun run typecheck:root --incremental --tsBuildInfoFile node_modules/.cache/ci-types/root.tsbuildinfo
-          bun run typecheck:cockpit-web --incremental --tsBuildInfoFile node_modules/.cache/ci-types/cockpit.tsbuildinfo
+          echo "Type checks in this job run in full. No saved state is used."
+          bun run typecheck
 
       - name: Type check (hooks)
-        run: bun run typecheck:hooks --incremental --tsBuildInfoFile node_modules/.cache/ci-types/hooks.tsbuildinfo
+        run: bun run typecheck:hooks
+
+      # mt#6326: the type errors of `bun run build:aot`, without building. The
+      # native compile checks everything the executable takes in, hook sources
+      # among them, with Bun's checker, which rejects code the `tsgo` steps here
+      # accept. No other pull-request job runs that checker over a full checkout:
+      # the image build (docker-build-smoke.yml) compiles with `--aot` from a
+      # narrowed copy, and release.yml compiles without `--aot`, which checks no
+      # types.
+      - name: Type check (native compile)
+        if: ${{ !cancelled() }}
+        run: bun run check:native-types
 
       - name: Type check (scripts)
-        run: bun run typecheck:scripts --incremental --tsBuildInfoFile node_modules/.cache/ci-types/scripts.tsbuildinfo
+        if: ${{ !cancelled() }}
+        run: bun run typecheck:scripts
 
       # mt#3102: `packages/**` test files were in NO tsconfig program — the root
       # `include` omits `packages`, and package SOURCE only entered a program via
@@ -252,7 +268,7 @@ jobs:
         working-directory: services/reviewer
         run: |
           bun install --frozen-lockfile --no-progress
-          bun run typecheck --incremental --tsBuildInfoFile ../../node_modules/.cache/ci-types/reviewer.tsbuildinfo
+          bun run typecheck
 
       # mt#3817: services/site shipped a tsconfig but no `typecheck` script and
       # no CI step, so five .ts files (astro.config, the Bun static server and
@@ -276,13 +292,6 @@ jobs:
       - name: Smoke (reviewer image module resolution)
         if: ${{ !cancelled() }}
         run: bun services/reviewer/scripts/smoke-image-module-resolution.ts
-
-      - name: Save incremental typecheck state
-        if: github.event_name == 'push'
-        uses: actions/cache/save@v4
-        with:
-          path: node_modules/.cache/ci-types
-          key: ${{ steps.ts-state.outputs.cache-primary-key }}
 
   # Format check + ESLint, split out of `static-checks` (mt#5330). Both legs
   # ran serially on one runner, and with lint at 30-51s and the typecheck steps
@@ -1059,11 +1068,25 @@ jobs:
           second=$!
 
           # Wait for both children even on failure. Keep each suite's output together.
-          status=0
-          wait "$first" || status=$?
+          first_status=0
+          wait "$first" || first_status=$?
           cat "$RUNNER_TEMP/hooks.log"
-          wait "$second" || status=$?
+          second_status=0
+          wait "$second" || second_status=$?
           cat "$RUNNER_TEMP/components.log"
+
+          # The last lines name each suite, since the log printed last can end
+          # in "0 fail" after the other suite failed.
+          status=0
+          for result in "test:hooks $first_status" "test:components $second_status"; do
+            read -r suite code <<< "$result"
+            if [[ "$code" == 0 ]]; then
+              echo "$suite: passed"
+            else
+              echo "$suite: FAILED (exit $code)"
+              status=$code
+            fi
+          done
           exit "$status"
 
       - name: Test (ESLint rules)
@@ -1097,6 +1120,20 @@ jobs:
       - name: Test (evals/feasibility/vercel_harbor)
         if: ${{ !cancelled() }}
         run: bun run test:evals-vercel-harbor
+
+      # mt#6159: the unit tests of the scoped-rule trial's scorer, which reads
+      # source text only. The trial itself calls a model and runs by hand.
+      - name: Test (evals/instructions/scoped_rule_trial)
+        if: ${{ !cancelled() }}
+        run: bun run test:evals-scoped-rule
+
+      # mt#6250: the unit tests of the comparison run's cost conversion. They
+      # use Minsky's price table and made-up report sources, nothing live. The
+      # run itself starts a model and runs by hand; its Python tests are not
+      # run here (see evals/agent/comparison/README.md).
+      - name: Test (evals/agent/comparison)
+        if: ${{ !cancelled() }}
+        run: bun run test:evals-comparison
 
       # mt#4129: a completeness check nothing invokes reproduces the outcome it
       # exists to prevent — mt#4071 is the demonstration, where the coordinate
@@ -1649,11 +1686,25 @@ jobs:
           second=$!
 
           # Wait for both children even on failure. Keep each suite's output together.
-          status=0
-          wait "$first" || status=$?
+          first_status=0
+          wait "$first" || first_status=$?
           cat "$RUNNER_TEMP/sharded.log"
-          wait "$second" || status=$?
+          second_status=0
+          wait "$second" || second_status=$?
           cat "$RUNNER_TEMP/hooks.log"
+
+          # The last lines name each suite, since the log printed last can end
+          # in "0 fail" after the other suite failed.
+          status=0
+          for result in "test:sharded $first_status" "test:hooks $second_status"; do
+            read -r suite code <<< "$result"
+            if [[ "$code" == 0 ]]; then
+              echo "$suite: passed"
+            else
+              echo "$suite: FAILED (exit $code)"
+              status=$code
+            fi
+          done
           exit "$status"
 
   # The check `test-forced-tz`: see `test-unit`.

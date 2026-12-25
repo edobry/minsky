@@ -150,7 +150,7 @@ export const SYSTEM_EVENT_TYPE_VALUES = [
  *
  *   - `memory.created` → `{ memoryId: string; memoryType: string; scope: string }`
  *       emitted by the `memory.create` command after the record is persisted.
- *   - `ask.answered`   → `{ askId: string; responder: string | null }`
+ *   - `ask.answered`   → `{ askId: string; responder: string; answeredVia: AnswerPath }`
  *       emitted by the `asks.respond` command after the Ask is answered + closed.
  *
  * Payload shapes for the mt#2537 plant-board v2.1 "hard bridge" event types

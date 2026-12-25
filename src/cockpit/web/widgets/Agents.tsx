@@ -25,7 +25,7 @@ import {
   Anchor,
   X,
 } from "lucide-react";
-import { dispatchModelLabelForCanonicalId } from "@minsky/domain/ai/dispatch-models";
+import { modelVersionLabel } from "@minsky/domain/ai/dispatch-models";
 import { Button } from "../components/ui/button";
 import { PaginationBar, formatCountLabel } from "../components/PaginationBar";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
@@ -239,11 +239,10 @@ function KindBadge({ kind }: { kind: RunKind }) {
  * Compact model badge (mt#3070) — per-node/per-row model visibility, the
  * "Agents" entity field the cockpit-design skill already names ("Model:
  * sonnet/opus/haiku (badge)"). Maps a full model id (e.g. "claude-sonnet-5",
- * the shape stored in `agent_transcripts.model`) to the dispatch-model
- * registry's short label ("Sonnet") where the mapping is clean; falls back
- * to the raw id when the id isn't in the registry (an older dated id, or a
- * future tier not yet added there) — never hides the value, never guesses
- * at one it doesn't recognize.
+ * the shape stored in `agent_transcripts.model`) to its tier and version
+ * ("Sonnet 5"), read from the id itself so an older run keeps its own version
+ * (mt#5990); falls back to the raw id when it cannot be read — never hides the
+ * value, never guesses at one it doesn't recognize.
  *
  * Neutral (bg-muted) styling deliberately mirrors the PR-number badge
  * rather than the kind/needs-me badges — this is supplementary metadata,
@@ -266,7 +265,7 @@ function ModelBadge({ model }: { model: string | null }) {
       </span>
     );
   }
-  const label = dispatchModelLabelForCanonicalId(model) ?? model;
+  const label = modelVersionLabel(model) ?? model;
   return (
     <span
       className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground flex-shrink-0"

@@ -18,6 +18,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import {
   runMergeStateSweep,
   loadMergeStateSweeperConfig,
@@ -25,6 +26,7 @@ import {
   type MergeStateSweeperConfig,
   type MergeStateSweeperDeps,
 } from "./merge-state-sweeper";
+import { REVIEWER_CALLTIME_ENV_VAR_NAMES } from "./config";
 import type { ReviewerConfig } from "./config";
 import type { Octokit } from "@octokit/rest";
 import type { SessionProviderInterface, SessionRecord } from "@minsky/domain/session";
@@ -444,18 +446,27 @@ describe("runMergeStateSweep — merged PR triggers sync", () => {
     } as unknown as Parameters<typeof runMergeStateSweep>[0];
 
     const SHORT_TIMEOUT_MS = 50;
-    const start = performance.now();
-    const result = await runMergeStateSweep(
+    clock.useFakeTimers();
+    let settled = false;
+    const sweep = runMergeStateSweep(
       hangingOctokit,
       OWNER,
       REPO,
       makeDeps(sessions),
       SHORT_TIMEOUT_MS
-    );
-    const elapsed = performance.now() - start;
+    ).finally(() => {
+      settled = true;
+    });
+    try {
+      await pass(SHORT_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      await pass(1);
+      expect(settled).toBe(true);
+    } finally {
+      clock.useRealTimers();
+    }
+    const result = await sweep;
 
-    // Timeout must fire well within a couple multiples of the configured budget.
-    expect(elapsed).toBeLessThan(SHORT_TIMEOUT_MS * 20);
     // The hung session is recorded as an error rather than silently dropped or
     // hanging the cycle. The parent Promise.all releases and the function
     // returns normally — this IS the regression assertion: function-returns =
@@ -633,6 +644,29 @@ describe("runMergeStateSweep — error handling", () => {
     // Should surface the error gracefully
     expect(result.errors.length).toBeGreaterThan(0);
     expect(result.sessionsScanned).toBe(0);
+  });
+
+  it("leaves the workspace alone where its folder is out of reach", async () => {
+    const seen: unknown[] = [];
+    const deps = makeDeps(
+      [makePrOpenSession({ sessionId: "kept", prNumber: 1 })],
+      async (params) => {
+        seen.push(params);
+      }
+    );
+    const octokit = makeFakeOctokit({
+      prResponses: { 1: { merged: true, merged_at: "2026-05-06T10:00:00Z" } },
+    });
+
+    const inPod = {
+      ...deps,
+      env: { [REVIEWER_CALLTIME_ENV_VAR_NAMES.WORKSPACE_CLEANUP]: "false" },
+    };
+    await runMergeStateSweep(octokit, OWNER, REPO, inPod, GITHUB_TIMEOUT_MS);
+    await runMergeStateSweep(octokit, OWNER, REPO, { ...deps, env: {} }, GITHUB_TIMEOUT_MS);
+
+    expect(seen[0]).toMatchObject({ sessionId: "kept", cleanupSession: false });
+    expect(seen[1]).not.toHaveProperty("cleanupSession");
   });
 
   it("continues sweep even when a single session's Octokit lookup fails", async () => {
