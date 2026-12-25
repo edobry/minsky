@@ -78,7 +78,12 @@ describe("describeRuns", () => {
 
   test("scores one run and compares two", () => {
     const corpus = { rows: [], hash: "hash" };
-    expect(describeRuns([run], corpus)).toContain("base: anthropic model-x, effort medium\nNarrow");
+    // The score now explains the limits of location matching before either width.
+    expect(describeRuns([run], corpus)).toContain(
+      "base: anthropic model-x, effort medium\n" +
+        "A location match can concern a different issue. A finding elsewhere can describe the same " +
+        "issue. Neither width sets a lower or upper bound on actual detection.\nNarrow"
+    );
     expect(describeRuns([run, run], corpus)).toContain("Rows scored in both runs: 0");
   });
 

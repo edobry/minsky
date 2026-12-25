@@ -26,6 +26,7 @@ import { entityToPath, type RoutableEntityType } from "../lib/entity-codec";
 import { stripOptionLetterPrefix } from "@minsky/shared/ask-option-label";
 import { resolveChosenOption } from "../lib/ask-response";
 import type { InChatAnswer } from "@minsky/domain/ask/types";
+import { isTerminal } from "@minsky/domain/ask/state-machine";
 import { AskInChatAnswer } from "./AskInChatAnswer";
 import { answerModeFor, inlineActionsFor } from "../lib/ask-groups";
 import { readCredentialRequest } from "@minsky/shared/credential-request";
@@ -614,22 +615,54 @@ function AskActionStatus({ acting, error }: { acting: AskActionInFlight | null; 
   return null;
 }
 
+function wordsDraftKey(askId: string): string {
+  return `minsky:ask-words-draft:${askId}`;
+}
+
+function readWordsDraft(askId: string): string {
+  try {
+    return window.sessionStorage.getItem(wordsDraftKey(askId)) ?? "";
+  } catch {
+    // intentional-swallow: a blocked browser store leaves the form usable in memory.
+    return "";
+  }
+}
+
+function saveWordsDraft(askId: string, words: string): void {
+  try {
+    const key = wordsDraftKey(askId);
+    if (words.trim()) {
+      window.sessionStorage.setItem(key, words);
+    } else {
+      window.sessionStorage.removeItem(key);
+    }
+  } catch {
+    // intentional-swallow: the draft can still be edited and sent without storage.
+  }
+}
+
+export function clearAskWordsDraft(askId: string): void {
+  saveWordsDraft(askId, "");
+}
+
 /**
  * The answer in words. Writing is the first step; the same confirm step every
  * other answer uses is the second.
  */
 function AskWordsAnswer({
   ask,
+  keepDraft,
   onSend,
   acting,
   actionError,
 }: {
   ask: AskItem;
+  keepDraft: boolean;
   onSend: (words: string) => void;
   acting: AskActionInFlight | null;
   actionError?: unknown;
 }) {
-  const [words, setWords] = useState("");
+  const [words, setWords] = useState(() => (keepDraft ? readWordsDraft(ask.id) : ""));
   // Cancel puts the send step away and keeps what was written.
   const [setAside, setSetAside] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -654,7 +687,9 @@ function AskWordsAnswer({
             if (event.key === "Tab" && !event.shiftKey) setSetAside(false);
           }}
           onChange={(event) => {
-            setWords(event.target.value);
+            const value = event.target.value;
+            setWords(value);
+            if (keepDraft) saveWordsDraft(ask.id, value);
             setSetAside(false);
           }}
         />
@@ -717,6 +752,11 @@ export function AskDetail(props: AskDetailProps) {
   const appGrantRequest = readAppGrantRequest(ask);
 
   const mode = answerModeFor(ask);
+  const answerRecorded = ask.response != null || ask.state === "responded" || isTerminal(ask.state);
+  useEffect(() => {
+    if (answerRecorded) clearAskWordsDraft(ask.id);
+  }, [ask.id, answerRecorded]);
+
   // An empty list of options is the same as none.
   const hasOwnOptions = ask.options !== undefined && ask.options.length > 0;
   const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -981,8 +1021,9 @@ export function AskDetail(props: AskDetailProps) {
         {mode === "words" && actions && (
           <>
             <AskWordsAnswer
-              key={ask.id}
+              key={`${ask.id}:${answerRecorded}`}
               ask={ask}
+              keepDraft={!answerRecorded}
               onSend={(words) => actions.onAnswerInWords(ask, words)}
               acting={actions.acting}
               actionError={actions.actionError}
