@@ -1,8 +1,10 @@
 import { describe, test, expect } from "bun:test";
 import { join } from "node:path";
 import { readTextFileSync } from "@minsky/shared/fs";
+import { createIsolatedServices } from "../../src/utils/test-utils/isolated-services";
 import {
   evaluateReportedRun,
+  runWithBunReport,
   parseBunRunReport,
   type BunRunReport,
   resolveChangedBase,
@@ -154,6 +156,18 @@ describe("folderTestsFor (mt#6345)", () => {
     expect(folderTestsFor(["bin/verify today"], [consumer], read)).toEqual([consumer]);
   });
 
+  test("accepts a different kind of quote inside a literal filename", () => {
+    const file = "bin/quotes.test.ts";
+    for (const [name, delimiter] of [
+      ["author's.sh", '"'],
+      ['say"hi.sh', "'"],
+      ["tick`.sh", '"'],
+    ] as const) {
+      const read = () => `readFile(${delimiter}bin/${name}${delimiter})`;
+      expect(folderTestsFor([`bin/${name}`], [file], read)).toEqual([file]);
+    }
+  });
+
   test("selects snapshot grouping for the watcher without starting it", () => {
     const directory = "scripts/tab-watcher";
     const testFile = `${directory}/snapshot-grouping.test.ts`;
@@ -217,21 +231,53 @@ describe("runGate (mt#6345)", () => {
   }
 
   test("a broken or deleted script blocks a push until restored", async () => {
-    const script = "bin/report.sh";
-    const consumer = "bin/report.test.ts";
-    const read = () => 'test("shell exit",()=>spawn(["sh",join(import.meta.dir,"report.sh")]))';
-    const check = async (contents: string | undefined) =>
+    // A child Bun process needs its own real input files and JUnit output.
+    const fixture = createIsolatedServices();
+    const place = fixture.place();
+    const consumer = "consumer.test.ts";
+    const script = "report.sh";
+    const source = [
+      'import { expect, test } from "bun:test";',
+      'import { join } from "node:path";',
+      'test("shell exit",()=>expect(Bun.spawnSync(["sh",join(import.meta.dir,"report.sh")])',
+      ".exitCode).toBe(0));",
+    ].join("\n");
+    const prepare = (command: string) => {
+      const result = Bun.spawnSync(["sh", "-ec", command, "prepare", source], {
+        ...place,
+        timeout: 15_000,
+      });
+      expect(result.exitCode).toBe(0);
+    };
+    const check = () =>
       runGate({
         plan: SCOPED,
         allTests: [consumer],
-        folderTests: folderTestsFor([script], [consumer], read),
+        folderTests: folderTestsFor([script], [consumer], () => source),
         runMain: async () => NOTHING_SELECTED,
-        runFiles: async (files) => ran(files, contents === "exit 0" ? 0 : 1),
+        runFiles: async (files) => {
+          const { result, report } = await runWithBunReport(async (args) =>
+            Bun.spawnSync(["bun", "test", ...args, ...files.map((file) => `./${file}`)], {
+              ...place,
+              stderr: "pipe",
+              timeout: 15_000,
+            })
+          );
+          const output = `${result.stdout.toString()}\n${result.stderr.toString()}`;
+          return { exitCode: result.exitCode, output, report };
+        },
         say: () => {},
       });
-    expect(await check("exit 1")).toContain(ONE_FAILING_REASON);
-    expect(await check(undefined)).toContain(ONE_FAILING_REASON);
-    expect(await check("exit 0")).toBeUndefined();
+    try {
+      prepare(`printf '%s' "$1" > ${consumer}\nprintf 'exit 1' > ${script}`);
+      expect(await check()).toContain(ONE_FAILING_REASON);
+      prepare(`mv ${script} renamed.sh`);
+      expect(await check()).toContain(ONE_FAILING_REASON);
+      prepare(`printf 'exit 0' > ${script}`);
+      expect(await check()).toBeUndefined();
+    } finally {
+      await fixture.stop();
+    }
   });
 
   test("runs the folder tests when bun selected nothing, and fails when one of them fails", async () => {

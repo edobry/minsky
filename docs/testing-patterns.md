@@ -520,7 +520,7 @@ by another module can escape detection. For those changes, run the full main lis
 On a local checkout with 1,743 main test files, the watcher change added three candidates to
 the 81 whole-folder tests, including `snapshot-grouping.test.ts`. An unrelated document with
 a unique filename added none. Over nine interleaved scans of the watcher change, median selection
-time rose from 166 ms to 189 ms, including reading the files. This excludes running tests.
+time rose from 183 ms to 239 ms, including reading the files. This excludes running tests.
 
 ### Cross-references
 

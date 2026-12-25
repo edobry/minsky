@@ -410,9 +410,10 @@ export function selectedNothing(output: string): boolean {
   return EMPTY_SELECTION_OUTPUT.test(stripAnsi(output));
 }
 
-// Do not consume the closing quote. It might really open the next string when a match
-// starts at the end of the preceding one. A slash also starts a literal final component.
-const QUOTED_FILENAME = /["'`/]([^"'`/\r\n]+)(?=["'`])/g;
+// Scan each delimiter independently: an apostrophe in a double-quoted path is part of
+// the name. Leave closing quotes available as starts too, since a quote in a comment or
+// another kind of string could otherwise throw off every later pair on that line.
+const QUOTED_PATHS = [/"([^"\r\n]*)(?=")/g, /'([^'\r\n]*)(?=')/g, /`([^`\r\n]*)(?=`)/g];
 
 /**
  * Keep every whole-folder check for any change. Also include tests naming a changed file:
@@ -432,8 +433,10 @@ export function folderTestsFor(
   return tests.filter((file) => {
     const text = read(file);
     if (runsAlways(file, text)) return true;
-    for (const [, name] of text.matchAll(QUOTED_FILENAME)) {
-      if (name !== undefined && changed.has(name)) return true;
+    for (const pattern of QUOTED_PATHS) {
+      for (const [, literal] of text.matchAll(pattern)) {
+        if (literal && changed.has(basename(literal))) return true;
+      }
     }
     return false;
   });
