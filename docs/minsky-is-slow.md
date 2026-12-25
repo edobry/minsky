@@ -1,0 +1,113 @@
+# Minsky is slow on a Mac
+
+## Compare the service with a normal shell
+
+Run the same read-only command through Minsky and in a normal Terminal shell on the Mac, minutes
+apart. Use the same checkout, arguments, tool version and inputs. Avoid running the two copies at
+the same time. For a slow commit or another command that changes state, time a read-only step
+that was slow, such as a check from its log. Use a command that does enough work to show the
+delay. The example below scans the test sources for placeholder tests.
+
+Through Minsky, pass this to `session_exec`. Replace the workspace ID with the one for the
+affected checkout.
+
+```json
+{
+  "sessionId": "<workspace-id>",
+  "command": "/usr/bin/time -p bun run lint:tests"
+}
+```
+
+In a normal Terminal shell, use the path to that same checkout:
+
+```sh
+cd '/path/to/the/same/checkout'
+/usr/bin/time -p bun run lint:tests
+```
+
+Compare the `real` times and record the exit status, any timeout, and when each copy ran. If the
+service times out, keep the result as a lower bound. Check the Bun version and executable path in
+both contexts with `bun --version` and `command -v bun` if there could be a difference. When cache
+warm-up or changing load could explain the gap, repeat the read-only pair in reverse order.
+
+## Read the result
+
+- If the service is much slower, check its launch priority and compare the resource limits below.
+  Shared host load alone cannot account for a gap that persists between the two runs.
+- Conclude “the Mac is busy” only when the two runs take about the same time and Activity Monitor
+  or `uptime` shows sustained load during both. Check shared limits if the host metrics leave the
+  slowdown unexplained.
+- File a task for an unexplained gap before raising a timeout. Record the two timings, what timed
+  out, and which checks you made. A longer timeout is a workaround. Keep the investigation open
+  until the difference is explained.
+
+On December 22, 2026, the same type check took **2.3 s** in a worker shell and **98 s** through
+the server, minutes apart at a load of about **105**. The service took about **43×** as long. Had
+the service run stopped at its 60 s limit, that still would have put it at over **26×** the shell
+time. The comparison leads to the priority check even on a busy machine.
+
+## Check launch priority
+
+Find the service and any child doing the slow work while the command is running. The first
+command shows parent IDs without printing process arguments. Substitute the two numeric IDs
+from that listing to print their CPU scheduling priorities.
+
+```sh
+ps -axo pid,ppid,pri,comm
+ps -o pid,ppid,pri,comm -p '<service-pid>,<child-pid>'
+```
+
+On December 22, the menu bar app, its services and their commands ran at priority **20**. Normal
+work on the same Mac registered **31–47**. Checking the login entry showed that it omitted
+`ProcessType`, so macOS was also throttling the CPU and I/O of work launched through the service.
+After the launch correction, the same check through the server took **2.5–2.7 s** at a load of
+**79**, within the **75–105** range observed before the correction. Compare priorities on the same
+host under the same conditions.
+
+For a user launch job, find the matching label with `launchctl list`. Read only the spawn type
+from the loaded job, since the rest of `launchctl print` can expose its environment. Replace the
+label and plist path with those for the service's actual launcher. Check the parent launcher if
+the service is its child.
+
+```sh
+label='<job-label>'
+plist="$HOME/Library/LaunchAgents/<launcher>.plist"
+launchctl print "gui/$(id -u)/$label" | grep -E '^[[:space:]]*spawn type ='
+/usr/libexec/PlistBuddy -c 'Print :ProcessType' "$plist"
+```
+
+Omitting `ProcessType` or setting it to `Standard` gives launchd's default limits. On the affected
+Mac the default spawn type was `daemon`. An `Interactive` job uses the resource limits of a
+normally launched app. `Adaptive` can move between background and interactive depending on
+activity. The loaded job and the plist describe different things and can disagree until a
+reload. [Apple's launchd.plist manual](https://github.com/apple-oss-distributions/launchd/blob/main/man/launchd.plist.5)
+
+## Check other limits
+
+- Check **open files** with `ulimit -Sn` and `ulimit -Hn` in both contexts and
+  `launchctl limit maxfiles` for the launchd defaults. A runtime can raise its own limit. Count the
+  service's open descriptors with `lsof -p '<service-pid>' -F f | grep -c '^f[0-9]'`.
+- Check **process limits** with `ulimit -Su` and `ulimit -Hu` in both contexts.
+  Compare with `launchctl limit maxproc` and `sysctl kern.maxproc kern.maxprocperuid` on the host.
+  `ps -axo pid= | wc -l` counts host processes.
+- Check **memory pressure** in Activity Monitor and compare the service's memory use with its
+  own ceiling. A service can exit at its ceiling with host memory still available.
+  [Minsky MCP memory ceilings](./mcp-memory-forensics.md)
+- Check **disk I/O** in Activity Monitor's Disk tab during each run. Read the launcher's policy
+  with `/usr/libexec/PlistBuddy -c 'Print :LowPriorityIO' "$plist"`. A missing key still leaves
+  the limits imposed by `ProcessType`.
+  [Apple's launchd.plist manual](https://github.com/apple-oss-distributions/launchd/blob/main/man/launchd.plist.5)
+- Check **App Nap** in Activity Monitor's Energy tab. Read the app's App Nap column during the
+  slowdown. [Apple's Activity Monitor guide](https://support.apple.com/en-euro/guide/activity-monitor/actmntr43697/mac)
+- Check **sleep and power** with `pmset -g log | grep -E 'Entering Sleep|Wake from'` and compare
+  timestamps with the gap. Use `pmset -g` for the active power settings and `pmset -g assertions`
+  to see whether anything is keeping the Mac awake.
+- Check **Docker limits** in the intended context, confirmed with `docker context show`.
+  Use `docker info --format '{{.NCPU}} CPUs, {{.MemTotal}} bytes RAM'` for the engine's capacity and
+  `docker stats --no-stream <container>` for container usage and its memory limit. Check Docker
+  Desktop's Resources settings for the shared VM limits.
+  [Docker Desktop settings](https://docs.docker.com/desktop/settings-and-maintenance/settings/)
+- Check **launchd job limits** with `/usr/libexec/PlistBuddy -c 'Print :SoftResourceLimits' "$plist"`
+  and the same command for `HardResourceLimits`. Check `ExitTimeOut` for a slowdown around
+  shutdown, and `LegacyTimers` and `ProcessType` when timer delays are the symptom. Use
+  `man launchd.plist` for defaults on that Mac.
