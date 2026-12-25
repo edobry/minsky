@@ -47,6 +47,22 @@ The exit code is 0 only if every marked goal was read. It is 1 if a look failed 
 it that could not be read. The goal is named. A replay counts such goals and uses the same
 codes.
 
+## When the last step merges
+
+The chat that calls `session_pr_merge` can learn about a missing next task before
+the hourly check. If the merge finishes the last open task below a marked goal
+and the goal itself stays open, the reply names it in `goalsWithoutSteps`.
+A blocked task still counts as open, even under a closed parent.
+
+The check compares the task just before the merge with its state afterward.
+This excludes tasks already done and catches a webhook that finishes the task
+before the merge command updates it. A manual completion during that same
+interval can look like a webhook completion.
+
+If the read fails or times out, `goalCheckError` means the check could not tell
+whether work remains. Neither message changes the merge result, moves the mark
+or starts another task. The hourly check continues as usual.
+
 ## What the check says
 
 ```
@@ -82,7 +98,12 @@ A test run of that watch with `--only` does not look at the main goals and so te
 unless `--only main-goals` names this look as well.
 
 **The chat is told once per standstill.** The message names up to three steps that could
-start and says when the goal goes on the list. It asks only for answers the list can then show:
+start and says when the goal goes on the list. The message and the list put steps that
+depend directly on the last task closed under the goal first. If several tasks closed at
+that time, all of them count. Within that group and then among the remaining steps, the
+newest filings come first. A missing filing date sorts last in its group. Task ID breaks ties.
+
+The message asks only for answers the list can then show:
 
 - start a step, or link a task the chat already works under below the goal;
 - file what the goal waits for as an ask on the task that waits;

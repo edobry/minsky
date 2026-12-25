@@ -50,8 +50,15 @@ import { getConfiguration } from "../configuration/index";
 import type { ResolvedConfig } from "../configuration/types";
 import type { AskRepository } from "../ask/repository";
 import { closeAskAsResolved, selectOpenReviewAsksForMergedPr } from "../ask/close-as-resolved";
+import type { MergeClock } from "./merge-turn/patience.ts";
 import { applyPostMergeStateSync } from "./session-merge-status-sync";
-import { buildMergeSyncReport } from "./session-merge-sync-report";
+import {
+  buildMergeSyncReport,
+  checkMergedGoals,
+  readBeforeGoalDeadline,
+  type MergeGoalNotice,
+  type ReadGoalsWithoutSteps,
+} from "./session-merge-sync-report";
 import type { MergeTurn, MergeTurnReport } from "./merge-turn/merge-turn";
 import { classifyAndRecordMergeDeploySurface } from "../deployment/merge-deploy-surface-record";
 import {
@@ -129,7 +136,7 @@ export interface SessionMergeParams {
 /**
  * Result of session merge operation
  */
-export interface SessionMergeResult {
+export interface SessionMergeResult extends MergeGoalNotice {
   session: string;
   taskId?: string;
   prBranch?: string;
@@ -188,6 +195,8 @@ export interface SessionMergeResult {
  * gitService has an internal fallback but callers should provide it for testability.
  */
 export interface SessionMergeDependencies {
+  readGoalsWithoutSteps?: ReadGoalsWithoutSteps;
+  goalClock?: MergeClock;
   sessionDB: SessionProviderInterface;
   taskService: TaskServiceInterface;
   /** Lets one merge at a time through. Required, so that no caller can forget it. */
@@ -554,11 +563,23 @@ export async function mergeSessionPr(
 
   // Every gate has passed. From here on one merge at a time: the turn checks what this merge
   // would make of the base branch as it is now, and refuses it when that is broken.
+  const boundTaskId = sessionRecord.taskId;
+  let statusBeforeMerge: string | undefined;
   const { result: mergeInfo, report: mergeTurn } = await deps.mergeTurn.run({
     repository: config.github ? `${config.github.owner}/${config.github.repo}` : repoUrl,
     pullRequest: prNumberToMerge ?? 0,
     target,
     source: { url: repoUrl, clone: workingDirectory },
+    beforeFinalChecks: async () => {
+      // The webhook can set DONE and remove the workspace. Sample after waiting our turn,
+      // but before the final target, cancellation and lock checks. Repeat if the base moves.
+      if (boundTaskId && deps.readGoalsWithoutSteps) {
+        statusBeforeMerge = await readBeforeGoalDeadline(
+          () => taskService.getTaskStatus(boundTaskId),
+          deps.goalClock
+        );
+      }
+    },
     merge: async (headSha) => {
       // Not before the turn: a refused merge must leave the reviews as they are, or the next attempt
       // finds nothing to bypass. mt#2215: its signature goes into the merge commit.
@@ -814,7 +835,14 @@ export async function mergeSessionPr(
   // fields and the CLI lines were previously two independent readings of the same
   // value, and they disagreed — the CLI branch reported a FAILED task write as
   // "already marked as DONE", while the JSON surface reported nothing at all.
-  const syncReport = buildMergeSyncReport(syncResult);
+  const goals = await checkMergedGoals(
+    syncResult,
+    boundTaskId,
+    deps.readGoalsWithoutSteps,
+    statusBeforeMerge,
+    deps.goalClock
+  );
+  const syncReport = buildMergeSyncReport(syncResult, goals);
 
   if (!params.json) {
     for (const line of syncReport.lines) {

@@ -20,7 +20,9 @@ bun "${CLAUDE_SKILL_DIR}/../../../scripts/compact-note.ts"
 ```
 
 It creates or continues this chat's note, adds what the person typed since the last run, word for
-word and with the time, and prints the path. It finds the note by the chat's id:
+word and with the time, and prints the path. It leaves out tagged settings commands such as
+`/model` even when the person typed them, because a tool can produce the same record.
+It finds the note by the chat's id:
 `~/.local/state/minsky/compact-notes/<chat id>.md` is the note, or holds one line with its path.
 
 Every run also keeps "Running" short. A list longer than about 4,000 characters has become a

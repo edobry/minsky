@@ -110,6 +110,8 @@ export interface AdapterContext {
    * `scripts/export-gource-log.ts`.
    */
   agentDisplayLabel?: string;
+  /** Verified child conversation ids keyed by this parent's Agent tool-use ids. */
+  spawnChildren?: ReadonlyMap<string, string>;
   /** Overrides {@link ADAPTER_VERSION} for events emitted in this call (test seam). */
   adapterVersion?: string;
   /** Prefix used to compose `file:<repoRoot>:<path>` target ids. Defaults to `"workspace"`. */
@@ -252,7 +254,8 @@ interface TargetResult {
 type TargetExtractor = (
   input: unknown,
   result: ToolResultInfo | undefined,
-  context: AdapterContext
+  context: AdapterContext,
+  toolUseId: string | undefined
 ) => TargetResult | TargetResult[] | null;
 
 export interface ToolResultInfo {
@@ -314,10 +317,19 @@ function webSearchTargetExtractor(
   return [{ id: "web:search", raw: query }];
 }
 
-function agentSpawnTargetExtractor(input: unknown): TargetResult {
-  const rec = asRecord(input);
-  const kind = rec ? str(rec.subagent_type) : undefined;
-  return { id: `agents:${kind ?? "unknown"}`, raw: input };
+function agentSpawnTargetExtractor(
+  input: unknown,
+  _result: ToolResultInfo | undefined,
+  context: AdapterContext,
+  toolUseId: string | undefined
+): TargetResult {
+  const kind = str(asRecord(input)?.subagent_type);
+  const child = toolUseId ? context.spawnChildren?.get(toolUseId) : undefined;
+  const label = kind ?? "unknown";
+  return {
+    id: child ? `agents:spawn:${child}:${label}` : `agents:${label}`,
+    raw: kind ? { subagent_type: kind } : undefined,
+  };
 }
 
 /**
@@ -377,6 +389,18 @@ interface ToolMapping {
   extractTarget?: TargetExtractor;
 }
 
+const FILE_WRITE_MAPPING: ToolMapping = {
+  verb: "write",
+  realm: "repo",
+  extractTarget: pathTargetExtractor,
+};
+
+const TASK_SPEC_WRITE_MAPPING: ToolMapping = {
+  verb: "write",
+  realm: "minsky-substrate",
+  extractTarget: minskySubstrateTargetExtractor("task"),
+};
+
 /**
  * Explicit seed registry, keyed by BARE tool name. Deliberately a small
  * proof-of-pattern set (same precedent as `tool-summary.ts`'s seed registry)
@@ -388,9 +412,10 @@ const EXPLICIT_TOOL_REGISTRY: Record<string, ToolMapping> = {
   Write: { verb: "write", realm: "repo", extractTarget: pathTargetExtractor },
   Edit: { verb: "write", realm: "repo", extractTarget: pathTargetExtractor },
   session_read_file: { verb: "read", realm: "repo", extractTarget: pathTargetExtractor },
-  session_write_file: { verb: "write", realm: "repo", extractTarget: pathTargetExtractor },
-  session_edit_file: { verb: "write", realm: "repo", extractTarget: pathTargetExtractor },
-  "session_edit-file": { verb: "write", realm: "repo", extractTarget: pathTargetExtractor },
+  session_write_file: FILE_WRITE_MAPPING,
+  session_edit_file: FILE_WRITE_MAPPING,
+  "session_edit-file": FILE_WRITE_MAPPING,
+  session_search_replace: FILE_WRITE_MAPPING,
   session_delete_file: { verb: "delete", realm: "repo", extractTarget: pathTargetExtractor },
   session_move_file: { verb: "write", realm: "repo", extractTarget: pathTargetExtractor },
   session_rename_file: { verb: "write", realm: "repo", extractTarget: pathTargetExtractor },
@@ -455,11 +480,8 @@ const EXPLICIT_TOOL_REGISTRY: Record<string, ToolMapping> = {
     realm: "minsky-substrate",
     extractTarget: minskySubstrateTargetExtractor("task"),
   },
-  tasks_spec_patch: {
-    verb: "write",
-    realm: "minsky-substrate",
-    extractTarget: minskySubstrateTargetExtractor("task"),
-  },
+  tasks_spec_patch: TASK_SPEC_WRITE_MAPPING,
+  tasks_spec_search_replace: TASK_SPEC_WRITE_MAPPING,
   tasks_delete: {
     verb: "delete",
     realm: "minsky-substrate",
@@ -572,9 +594,10 @@ function extractTargets(
   input: unknown,
   result: ToolResultInfo | undefined,
   context: AdapterContext,
-  rawName: string
+  rawName: string,
+  toolUseId: string | undefined
 ): EventTarget[] {
-  const extracted = mapping.extractTarget ? mapping.extractTarget(input, result, context) : null;
+  const extracted = mapping.extractTarget?.(input, result, context, toolUseId);
   if (!extracted) {
     const { name } = parseToolName(rawName);
     return [{ realm: mapping.realm, id: `${mapping.realm}:${name}` }];
@@ -732,7 +755,7 @@ function emitToolCallEvents(
   const sourceRef: EventSourceRef = { turnIndex, messageUuid, toolUseId };
 
   const denial = resultBlock ? detectGuardDenial(resultBlock) : null;
-  const targets = extractTargets(mapping, block.input, resultInfo, context, rawName);
+  const targets = extractTargets(mapping, block.input, resultInfo, context, rawName, toolUseId);
 
   const actor: EventActor = denial
     ? { kind: "policy", guardName: denial.guardName }

@@ -19,7 +19,78 @@ import {
   NeedsWholeChatError,
   RetryIngestLaterError,
   TranscriptWatcher,
+  checkStartupAppends,
+  completeSeedOffset,
 } from "./transcript-watcher";
+
+test("the first append may straddle seeding even when its prefix spans several reads", async () => {
+  const history = '{"previous":"é"}\n';
+  const prefix = `{"text":"${"x".repeat(16_384)}`;
+  const suffix = '"}\n';
+  const encode = (text: string) => new TextEncoder().encode(text);
+  const bytes = encode(history + prefix + suffix);
+  const offset = await completeSeedOffset(encode(history + prefix).length, async (start, length) =>
+    bytes.subarray(start, start + length)
+  );
+  expect(offset).toBe(encode(history).length);
+  expect(JSON.parse(new TextDecoder().decode(bytes.subarray(offset)))).toEqual({
+    text: "x".repeat(16_384),
+  });
+});
+
+describe("first appends without a file notification", () => {
+  test.each(["cancel", "expire", "consume"])(
+    "stops after %s and ignores unchanged files",
+    async (mode) => {
+      const files = new Map([
+        ["chat", 10],
+        ["unchanged", 20],
+      ]);
+      const sizes = new Map(files);
+      const offsets = new Map(files);
+      const seen: string[] = [];
+      let now = 0;
+      const due = new Set<() => Promise<void>>();
+      const tick = async () => {
+        for (const run of [...due]) {
+          due.delete(run);
+          await run();
+        }
+      };
+      const cancel = checkStartupAppends(files, {
+        now: () => now,
+        startTimer: (run) => {
+          due.add(run);
+          return () => due.delete(run);
+        },
+        size: async (path) => sizes.get(path),
+        offset: (path) => offsets.get(path) ?? 0,
+        process: async (path) => {
+          seen.push(path);
+          // The first growth was only part of a line.
+          offsets.set(path, seen.length === 1 ? 8 : 12);
+        },
+      });
+      await tick();
+      expect(seen).toEqual([]);
+      sizes.set("chat", 11);
+      await tick();
+      // An incomplete line left alone is not a fresh liveness event.
+      await tick();
+      expect(seen).toEqual(["chat"]);
+      sizes.set("chat", 12);
+      await tick();
+      expect(seen).toEqual(["chat", "chat"]);
+      sizes.set("chat", 13);
+      if (mode === "cancel") cancel();
+      if (mode === "expire") now = 61_000;
+      await tick();
+      expect(seen).toEqual(["chat", "chat"]);
+      if (mode !== "consume") expect(due.size).toBe(0);
+      cancel();
+    }
+  );
+});
 import { TranscriptWatcherTracker } from "./transcript-watcher-tracker";
 
 const ONE_LINE = '{"type":"user"}\n';

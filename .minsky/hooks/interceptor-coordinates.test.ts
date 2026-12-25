@@ -95,23 +95,42 @@ describe("coordinate coverage over the live population", () => {
     }
   });
 
+  test("only an unknown fire-log name leaves coordinate gaps", () => {
+    const names = [
+      "retrospective-trigger-nomination",
+      "retrospective-trigger-confirm",
+      "stop-at-decision-scan",
+      "retrospective-trigger-unknown",
+    ] as const;
+    const rows = resolveAllCoordinates(names, input);
+
+    expect(rows.filter((r) => r.gaps.length > 0).map((r) => r.guardName)).toEqual([names[3]]);
+    for (const stage of rows.slice(0, 2)) {
+      expect(stage.interventions).toEqual([{ type: "record", audience: "framework" }]);
+      expect(stage.role).toBe("infrastructure");
+    }
+    expect(rows[2]).toMatchObject({
+      point: "Stop",
+      interventions: [{ type: "record", audience: "review" }],
+    });
+  });
+
   test("an authored point stays the rare exception, and every one is justified", () => {
     const authored = population.filter((n) => INTERCEPTOR_COORDINATES.has(n));
     const authoredPoints = resolveAllCoordinates(authored, input)
       .filter((r) => r.pointSource === "authored")
       .map((r) => r.guardName)
       .sort();
-    // The only five entities whose point no source declares: four retired
-    // interceptors (three pre-commit steps — `rules-compile-check` joined them
-    // when mt#2993 deleted the legacy compile check — plus `policy-coverage`,
-    // whose settings.json registration was removed when mt#4197 deleted it),
-    // and one decision path hosted inside another hook.
-    // Anything else appearing here is a point that should have been DERIVED.
+    // Five retired names and three paths hosted inside registered hooks have no
+    // registration under their own names. Any other point should be derived.
     expect(authoredPoints).toEqual([
       "migration-guard-and-duplicate-content-check",
       "policy-coverage",
+      "retrospective-trigger-confirm",
+      "retrospective-trigger-nomination",
       "rules-compile-check",
       "standalone-duplicate-matcher",
+      "stop-at-decision-scan",
       "unit-tests",
     ]);
     // Every one carries a note saying why it is authored rather than derived.

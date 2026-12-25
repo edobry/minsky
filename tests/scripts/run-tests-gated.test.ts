@@ -1,8 +1,10 @@
 import { describe, test, expect } from "bun:test";
 import { join } from "node:path";
 import { readTextFileSync } from "@minsky/shared/fs";
+import { createIsolatedServices } from "../../src/utils/test-utils/isolated-services";
 import {
   evaluateReportedRun,
+  runWithBunReport,
   parseBunRunReport,
   type BunRunReport,
   resolveChangedBase,
@@ -19,6 +21,7 @@ import { discoverTestFiles } from "../../scripts/run-tests-main";
 // Shared fail-closed reason substring, reused across the "no summary at all"
 // fixtures below (and to satisfy custom/no-magic-string-duplication).
 const NO_SUMMARY_REASON = "no completion summary";
+const ONE_FAILING_REASON = "1 failing test(s)";
 const TWO_FAILING_REASON = "2 failing test(s)";
 
 // ---------------------------------------------------------------------------
@@ -67,20 +70,29 @@ describe("changedFilesSince (mt#3562)", () => {
     // bun's --changed=<ref> does the same union (verified 2026-08-08), so
     // planRun learns whether git can read the set bun selects from.
     const git = fakeGit({
-      "diff --name-only": "src/a.ts\nsrc/b.ts\n",
-      "ls-files --others": "scratch/new.ts\n",
+      "diff --name-only": "src/a.ts\0src/b.ts\0",
+      "ls-files --others": "scratch/new.ts\0",
     });
     expect(changedFilesSince("base", git)).toEqual(["src/a.ts", "src/b.ts", "scratch/new.ts"]);
+  });
+
+  test("keeps both names of a rename and whitespace in paths", () => {
+    const git = fakeGit({
+      "diff --name-only --no-renames -z base": "old path.sh\0new path.sh\0",
+      "ls-files --others --exclude-standard -z": "line\nbreak.sh\0",
+    });
+    const paths = changedFilesSince("base", git);
+    expect(paths).toEqual(["old path.sh", "new path.sh", "line\nbreak.sh"]);
   });
 
   test("returns null when git fails — caller runs everything", () => {
     expect(changedFilesSince("base", fakeGit({}))).toBeNull();
   });
 
-  test("drops blank lines rather than emitting empty paths", () => {
+  test("drops empty records rather than emitting empty paths", () => {
     const git = fakeGit({
-      "diff --name-only": "src/a.ts\n\n\n",
-      "ls-files --others": "\n",
+      "diff --name-only": "src/a.ts\0\0\0",
+      "ls-files --others": "\0",
     });
     expect(changedFilesSince("base", git)).toEqual(["src/a.ts"]);
   });
@@ -121,6 +133,48 @@ describe("folderTestsFor (mt#6345)", () => {
 
   test("selects a test that lists a folder for a file it never heard of, and no other test", () => {
     expect(select(["made-up/folder/new.yml"])).toEqual([LISTS]);
+  });
+
+  test("includes a removed file named relative to the test without reading the file", () => {
+    expect(select(["made-up/folder/a.yml"])).toEqual([LISTS, NAMES_ONE_FILE]);
+  });
+
+  test("selects quoted repo paths and constructed paths with a literal final name", () => {
+    const texts: Record<string, string> = {
+      "direct.test.ts": 'Bun.file("bin/check.sh")',
+      "joined.test.ts": 'join(root, "bin", "check.sh")',
+      "other.test.ts": 'join(root, "bin", "another.sh")',
+    };
+    const read = (file: string) => texts[file] ?? "";
+    const matches = folderTestsFor(["bin/check.sh"], Object.keys(texts), read);
+    expect(matches).toEqual(["direct.test.ts", "joined.test.ts"]);
+  });
+
+  test("keeps filenames after another quoted argument and accepts spaces", () => {
+    const consumer = "bin/probe.test.ts";
+    const read = () => 'spawn(["sh",join(import.meta.dir,"verify today")])';
+    expect(folderTestsFor(["bin/verify today"], [consumer], read)).toEqual([consumer]);
+  });
+
+  test("accepts a different kind of quote inside a literal filename", () => {
+    const file = "bin/quotes.test.ts";
+    for (const [name, delimiter] of [
+      ["author's.sh", '"'],
+      ['say"hi.sh', "'"],
+      ["tick`.sh", '"'],
+    ] as const) {
+      const read = () => `readFile(${delimiter}bin/${name}${delimiter})`;
+      expect(folderTestsFor([`bin/${name}`], [file], read)).toEqual([file]);
+    }
+  });
+
+  test("selects snapshot grouping for the watcher without starting it", () => {
+    const directory = "scripts/tab-watcher";
+    const testFile = `${directory}/snapshot-grouping.test.ts`;
+    const selected = folderTestsFor([`${directory}/tab-watcher.sh`], discoverTestFiles(), (file) =>
+      readTextFileSync(join(import.meta.dir, "../..", file))
+    );
+    expect(selected).toContain(testFile);
   });
 
   test("selects nothing when nothing changed", () => {
@@ -176,13 +230,63 @@ describe("runGate (mt#6345)", () => {
     return { failure, given, said };
   }
 
+  test("a broken or deleted script blocks a push until restored", async () => {
+    // A child Bun process needs its own real input files and JUnit output.
+    const fixture = createIsolatedServices();
+    const place = fixture.place();
+    const consumer = "consumer.test.ts";
+    const script = "report.sh";
+    const source = [
+      'import { expect, test } from "bun:test";',
+      'import { join } from "node:path";',
+      'test("shell exit",()=>expect(Bun.spawnSync(["sh",join(import.meta.dir,"report.sh")])',
+      ".exitCode).toBe(0));",
+    ].join("\n");
+    const prepare = (command: string) => {
+      const result = Bun.spawnSync(["sh", "-ec", command, "prepare", source], {
+        ...place,
+        timeout: 15_000,
+      });
+      expect(result.exitCode).toBe(0);
+    };
+    const check = () =>
+      runGate({
+        plan: SCOPED,
+        allTests: [consumer],
+        folderTests: folderTestsFor([script], [consumer], () => source),
+        runMain: async () => NOTHING_SELECTED,
+        runFiles: async (files) => {
+          const { result, report } = await runWithBunReport(async (args) =>
+            Bun.spawnSync(["bun", "test", ...args, ...files.map((file) => `./${file}`)], {
+              ...place,
+              stderr: "pipe",
+              timeout: 15_000,
+            })
+          );
+          const output = `${result.stdout.toString()}\n${result.stderr.toString()}`;
+          return { exitCode: result.exitCode, output, report };
+        },
+        say: () => {},
+      });
+    try {
+      prepare(`printf '%s' "$1" > ${consumer}\nprintf 'exit 1' > ${script}`);
+      expect(await check()).toContain(ONE_FAILING_REASON);
+      prepare(`mv ${script} renamed.sh`);
+      expect(await check()).toContain(ONE_FAILING_REASON);
+      prepare(`printf 'exit 0' > ${script}`);
+      expect(await check()).toBeUndefined();
+    } finally {
+      await fixture.stop();
+    }
+  });
+
   test("runs the folder tests when bun selected nothing, and fails when one of them fails", async () => {
     expect(await gate(SCOPED, NOTHING_SELECTED)).toMatchObject({
       failure: undefined,
       given: [[FOLDER]],
     });
     const { failure } = await gate(SCOPED, NOTHING_SELECTED, (files) => ran(files, 1));
-    expect(failure).toContain("1 failing test(s)");
+    expect(failure).toContain(ONE_FAILING_REASON);
   });
 
   test("runs only the folder tests that bun did not already run", async () => {

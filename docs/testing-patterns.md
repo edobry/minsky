@@ -501,6 +501,27 @@ that matches a file of the suite fails the run, which names the file.
 bun writes no report. It accepts that only when the whole output is bun's "nothing to run"
 message, which cannot happen once any test file has loaded and run the preload.
 
+### Tests that read or execute a file by path
+
+The pre-push gate keeps Bun's `--changed` selection. For any change it also runs tests that scan
+whole folders and tests in the main list that quote a changed filename. It skips files already
+in Bun's report. An unreadable diff or missing merge base still selects the full list.
+
+For example, changing `scripts/tab-watcher/tab-watcher.sh` selects a test containing either
+`"scripts/tab-watcher/tab-watcher.sh"` or `join(import.meta.dir, "tab-watcher.sh")`. Only the
+last component needs to be literal. The gate reads both names of a rename and matches deletions
+without opening the missing file.
+
+The scan reads test source as text. A comment or the same filename in another directory can
+select an extra test. A name assembled from fragments, escaped characters or a variable supplied
+by another module can escape detection. For those changes, run the full main list with
+`MINSKY_PREPUSH_FULL_SUITE=1 bun scripts/run-tests-gated.ts`.
+
+On a local checkout with 1,743 main test files, the watcher change added three candidates to
+the 81 whole-folder tests, including `snapshot-grouping.test.ts`. An unrelated document with
+a unique filename added none. Over nine interleaved scans of the watcher change, median selection
+time rose from 183 ms to 239 ms, including reading the files. This excludes running tests.
+
 ### Cross-references
 
 - Not handled yet: full prevention of the cross-shard file-targeting collision (beyond the

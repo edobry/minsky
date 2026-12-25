@@ -265,7 +265,8 @@ export function createMergeConflictErrorMessage(
   conflictingFiles: string[],
   conflictTypes: { [file: string]: "modify/modify" | "add/add" | "delete/modify" | "other" },
   workdir?: string,
-  context?: ContextInfo[]
+  context?: ContextInfo[],
+  recoveryCommands?: string[]
 ): string {
   const fileList = conflictingFiles
     .map((file) => {
@@ -345,7 +346,7 @@ export function createMergeConflictErrorMessage(
       {
         title: "Resolution steps:",
         emoji: ErrorEmojis.SUGGESTION,
-        content: formatCommandSuggestions(suggestions),
+        content: recoveryCommands?.join("\n") ?? formatCommandSuggestions(suggestions),
       },
     ],
   };

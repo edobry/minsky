@@ -54,6 +54,7 @@ import { readSettingsHookNames } from "../../scripts/interceptor-coordinate-inpu
 const SAMPLE_REGISTRY_GUARD = "check-guessed-session-path";
 const SAMPLE_STANDALONE_HOOK = "block-git-gh-cli";
 const SAMPLE_PRECOMMIT_STEP = "type-check";
+const DECLARATION_ONLY = "declaration-only";
 
 /**
  * The declared population: every name any enumeration in the repo claims exists.
@@ -141,6 +142,28 @@ describe("AT2 — population check: zero silent drops", () => {
 
     const undescribed = entries.filter((e) => e.undescribed).map((e) => e.guardName);
     expect(undescribed).toEqual([]);
+  });
+
+  test("fire-log names distinguish scanner health, retired decisions and unknowns", () => {
+    const input = buildInput();
+    const names = [
+      "retrospective-trigger-nomination",
+      "retrospective-trigger-confirm",
+      "stop-at-decision-scan",
+      "retrospective-trigger-unknown",
+    ] as const;
+    const entries = names.map((name) => resolveCatalogEntry(name, input));
+
+    expect(entries.filter((e) => e.undescribed).map((e) => e.guardName)).toEqual([names[3]]);
+    for (const stage of entries.slice(0, 2)) {
+      expect(stage.subject).toBe("system");
+      expect(stage.description).toContain("assistant-turn");
+      expect(stage.note).toContain("RetrospectiveTriggerScan");
+      expect(stage.note).toContain("guard-health");
+      expect(stage.registered).toBe(false);
+      expect(stage.provenance[0]).toBe(".minsky/hooks/retrospective-trigger-scanner.ts");
+    }
+    expect(entries[2]).toMatchObject({ stratum: "retired", provenanceStatus: DECLARATION_ONLY });
   });
 
   test("an unknown name resolves to an explicit gap rather than undefined", () => {
@@ -238,7 +261,7 @@ describe("AT3 — provenance resolves to the source it distills", () => {
     // declaration site plus a note saying so. Substituting the registry (or
     // any other plausible file) there would be fabricated provenance.
     for (const [name, desc] of INTERCEPTOR_DESCRIPTIONS) {
-      if (desc.provenanceStatus !== "declaration-only") continue;
+      if (desc.provenanceStatus !== DECLARATION_ONLY) continue;
       expect(desc.note, `${name} must explain its declaration-only provenance`).toBeTruthy();
       expect(desc.note ?? "").toContain("No source module exists");
       expect(desc.provenance[0].endsWith("/registry.ts")).toBe(false);
