@@ -19,6 +19,8 @@ import {
   type ConductorAccessRequest,
   type PromotionNoticeDeps,
 } from "./conductor-claude-reading";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
+import { createVersionRunner, readClaudeVersion } from "../adapters/shared/commands/capacity";
 import { createCachedVersionReader } from "./conductor-claude-version";
 import {
   markTailscaleIdentityListenerRequest,
@@ -596,19 +598,90 @@ describe("private Claude availability", () => {
     return { request, failures, collections: () => collections };
   }
 
-  test("simultaneous owners share a cold probe and each verifies the account", async () => {
-    let probes = 0;
-    const { request, failures, collections } = fixture(async () => {
-      if (++probes > 1) throw new ClaudeVersionProbeError(timeout);
-      return version;
+  /** Model a single busy startup resource. Every process does the same work.
+   * Only the production runner can decide that a process has timed out. */
+  async function concurrentReads(serviceMs: number, share: boolean) {
+    clock.useFakeTimers();
+    try {
+      let free = Promise.resolve();
+      let probes = 0;
+      let killed = 0;
+      const run = createVersionRunner(() => {
+        probes++;
+        const exit = Promise.withResolvers<number>();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let cancelled = false;
+        const stdout = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const start = free;
+            free = exit.promise.then(() => undefined);
+            void start.then(() => {
+              if (cancelled) return;
+              timer = setTimeout(() => {
+                controller.enqueue(new TextEncoder().encode(version));
+                controller.close();
+                exit.resolve(0);
+              }, serviceMs);
+            });
+          },
+        });
+        return {
+          stdout,
+          exited: exit.promise,
+          kill() {
+            cancelled = true;
+            killed++;
+            if (timer !== undefined) clearTimeout(timer);
+            exit.resolve(1);
+          },
+        };
+      });
+      const read = () => readClaudeVersion(run);
+      const local = fixture(read);
+      const remote = share ? local : fixture(read);
+      const reads = Promise.all([local.request(localReq()), remote.request(remoteReq())]);
+      // Advance through both possible completions and the real two-second deadline.
+      await pass(2_500, { stepMs: 100 });
+      return {
+        statuses: (await reads).map((r) => r.status),
+        failures: share ? local.failures : [...local.failures, ...remote.failures],
+        collections: local.collections() + (share ? 0 : remote.collections()),
+        probes,
+        killed,
+      };
+    } finally {
+      clock.useRealTimers();
+    }
+  }
+
+  test("two independent cold probes can finish when both fit the deadline", async () => {
+    expect(await concurrentReads(800, false)).toEqual({
+      statuses: [200, 200],
+      failures: [],
+      collections: 2,
+      probes: 2,
+      killed: 0,
     });
+  });
 
-    const reads = await Promise.all([request(localReq()), request(remoteReq())]);
+  test("two serialized 1.2s startups exceed the probe deadline while either alone fits", async () => {
+    expect(await concurrentReads(1_200, false)).toEqual({
+      statuses: [200, 503],
+      failures: [{ stage: timeout }],
+      collections: 1,
+      probes: 2,
+      killed: 1,
+    });
+  });
 
-    expect(reads.map((r) => r.status)).toEqual([200, 200]);
-    expect(probes).toBe(1);
-    expect(collections()).toBe(2);
-    expect(failures).toEqual([]);
+  test("simultaneous owners share a cold probe and each verifies the account", async () => {
+    expect(await concurrentReads(1_200, true)).toEqual({
+      statuses: [200, 200],
+      failures: [],
+      collections: 2,
+      probes: 1,
+      killed: 0,
+    });
   });
 
   test("a shared timeout reports the stage privately and the next owner read recovers", async () => {
