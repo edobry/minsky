@@ -223,6 +223,31 @@ describe("supplied Codex calls and results", () => {
     for (const result of results) expect(result).not.toHaveProperty("tool_use_id");
   });
 
+  test("retains an error without pairing a malformed name", () => {
+    const result = blocks(call(), output({ name: " ", is_error: true }))[1];
+    expect(result).toMatchObject({
+      content: "matches",
+      outcome: "error",
+      evidence: { is_error: true },
+    });
+    expect(result).not.toHaveProperty("tool_use_id");
+  });
+
+  test("masks nested and broken password JSON before storage", () => {
+    const secret = "synthetic-unsafe";
+    const body = JSON.stringify({ password: secret });
+    const damaged = body.replace(/}$/, "");
+    const projected = blocks(
+      call({ arguments: JSON.stringify({ body }) }),
+      output({ output: [{ text: body }, { text: damaged }] })
+    );
+    expect(JSON.stringify(projected)).not.toContain(secret);
+    expect(projected).toMatchObject([
+      { input: { body: JSON.stringify({ password: "[REDACTED]" }) } },
+      { content: [{ text: expect.any(String) }, { text: "[REDACTED]" }] },
+    ]);
+  });
+
   test("a shared peer delivery ID cannot pair an ordinary result", () => {
     const result = blocks(
       call(),

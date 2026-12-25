@@ -21,23 +21,26 @@ function label(value: unknown): string | undefined {
 
 // The storage scrubber handles credential-shaped strings. Also mask explicit
 // password fields in tool JSON before turning them into searchable projections.
-function filtered(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(filtered);
+const MASK = "[REDACTED]";
+// Bound nested parsing and recursive traversal together. Over-deep branches
+// are discarded, never passed through uninspected.
+const MAX_TOOL_DEPTH = 32;
+const PASSWORD_FIELD = /password|passwd|passphrase/i;
+function visible(value: unknown, depth = 0): unknown {
+  if (depth >= MAX_TOOL_DEPTH) return MASK;
+  const next = (item: unknown) => visible(item, depth + 1);
+  if (typeof value === "string") {
+    const json = parseJsonlLine(value);
+    // Malformed or embedded JSON has no reliable value boundaries.
+    if (!json) return /(?:password|passwd|passphrase)[\w\\'"\s-]*[:=]/i.test(value) ? MASK : value;
+    const clean = next(json);
+    return Bun.deepEquals(json, clean) ? value : JSON.stringify(clean);
+  }
+  if (Array.isArray(value)) return value.map(next);
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [
-      key,
-      /password|passwd|passphrase/i.test(key) ? "[REDACTED]" : filtered(item),
-    ])
+    Object.entries(value).map(([key, item]) => [key, PASSWORD_FIELD.test(key) ? MASK : next(item)])
   );
-}
-
-function visible(value: unknown): unknown {
-  if (typeof value !== "string") return filtered(value);
-  const json = parseJsonlLine(value);
-  if (!json) return value;
-  const clean = filtered(json);
-  return Bun.deepEquals(json, clean) ? value : JSON.stringify(clean);
 }
 
 // Only top-level outcome fields are evidence. Text such as "ok", the presence
@@ -88,12 +91,12 @@ export function suppliedTool(payload: unknown): RawTurnLine | undefined {
   if (!id || (type !== "function_call_output" && type !== "custom_tool_call_output"))
     return undefined;
   const output = readField(payload, "output");
-  const valid = output !== undefined && output !== null && (rawName === undefined || !!name);
+  const valid = output !== undefined && output !== null;
   const block = {
     ...source,
     type: RETURN,
     call_id: id,
-    ...(name ? { name } : {}),
+    ...(name ? { name } : rawName === undefined ? {} : { invalid_name: true }),
     ...(valid ? { content: visible(output), ...outcomeOf(payload) } : { outcome: UNKNOWN }),
   };
   return { type: "user", origin: { kind: RESULT }, message: { content: [block] } };
@@ -122,6 +125,7 @@ export function linkToolResults(lines: RawTurnLine[], reserved: ReadonlySet<stri
     const [call, result] = group;
     if (group.length !== 2 || call?.type !== USE || result?.type !== RETURN) continue;
     if (
+      result.invalid_name ||
       result[CODEX_TYPE] !== `${call[CODEX_TYPE]}_output` ||
       (result.name && result.name !== call.name)
     )

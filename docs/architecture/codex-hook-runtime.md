@@ -227,9 +227,17 @@ for them:
 - **Codex Bash carries no exit status.** `tool_response` is the raw output, so
   `two-strikes-record.ts` reads every Codex Bash call as `unknown` and never counts a strike for
   one. `apply_patch` failures are counted.
-- **Codex transcripts are not ingested.** `transcripts ingest` reads only the `claude_code` source;
-  nothing under `packages/domain/src/transcripts` handles a Codex session. Under Codex the
-  SessionEnd transcript worker runs and ingests nothing. r10b logged
+- **SessionEnd does not automatically capture Codex transcripts.** The separate
+  `ingestCodexConversation` function in `packages/domain/src/transcripts/codex-ingest.ts`
+  accepts an ordered history supplied by a caller, including function and custom tool records.
+  It does not scan for rollouts. Look up tool names in `agent_tool_call_projection`,
+  then use the turn index and call ordinal within that conversation to recover the original
+  ID from `agent_transcript_turns.tool_calls`. Results stay in `transcript_lines`.
+  Exact prose search excludes tool inputs and outputs. Ambiguous IDs and unknown outcomes
+  have no result link. Password masking, malformed inputs and missing timestamps can lose
+  data. Earlier projections that omitted tools can have different line ordinals and overlap
+  counts. Reconcile them before appending. The SessionEnd transcript worker uses the
+  `claude_code` source. In r10b it logged
   `Session '<codex id>' not found in source 'claude_code'`.
 
 ## Run r10: SessionEnd hand-off under the clamp

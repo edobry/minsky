@@ -358,7 +358,12 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
         id: "record-a",
         name: "mcp__example__lookup",
         call_id: a,
-        arguments: JSON.stringify({ file, password: "syntheticunsafe", token }),
+        arguments: JSON.stringify({
+          file,
+          password: "syntheticunsafe",
+          body: JSON.stringify({ password: "nestedunsafe" }),
+          token,
+        }),
       });
       const edit = item({
         type: "custom_tool_call",
@@ -384,8 +389,8 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
             },
             2
           ),
-          item({ type: FUNCTION_RESULT, name: "send_message_to_thread", output: peer }, 2),
           reply,
+          item({ type: FUNCTION_RESULT, name: "send_message_to_thread", output: peer }, 4),
         ],
       };
       await ingestCodexConversation(db, [earlier]);
@@ -418,21 +423,26 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       expect(turns.filter((turn) => turn.userText !== null).map((turn) => turn.userOrigin)).toEqual(
         ["human", "peer"]
       );
+      expect(turns).toMatchObject([
+        { turnIndex: 0, userText: question, assistantText: "finished" },
+        { turnIndex: 1, userText: peer, assistantText: null },
+      ]);
       const byName =
-        await client`SELECT p.tool_name,p.server,t.tool_calls->p.ordinal->>'id' AS original
+        await client`SELECT p.turn_index,p.ordinal,p.tool_name,p.server,t.tool_calls->p.ordinal->>'id' AS original
         FROM agent_tool_call_projection p JOIN agent_transcript_turns t
         USING(agent_session_id,turn_index)
         WHERE p.agent_session_id=${id} AND p.tool_name IN ('lookup','patch')
         ORDER BY p.turn_index,p.ordinal`;
       expect([...byName]).toEqual([
-        { tool_name: "lookup", server: "example", original: a },
-        { tool_name: "patch", server: null, original: b },
+        { turn_index: 0, ordinal: 0, tool_name: "lookup", server: "example", original: a },
+        { turn_index: 0, ordinal: 1, tool_name: "patch", server: null, original: b },
       ]);
       const byId = await client`SELECT line->'message'->'content'->0->>'outcome' AS outcome
         FROM transcript_lines WHERE agent_session_id=${id}
         AND line->'message'->'content'->0->>'tool_use_id'=${a}`;
       expect([...byId]).toEqual([{ outcome: "error" }]);
       for (const copy of [lines, turns]) {
+        expect(JSON.stringify(copy).includes("nestedunsafe")).toBe(false);
         expect(JSON.stringify(copy).includes(token)).toBe(false);
         expect(JSON.stringify(copy).includes("syntheticunsafe")).toBe(false);
       }
