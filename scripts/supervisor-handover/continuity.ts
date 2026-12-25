@@ -127,9 +127,13 @@ function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean)
   const turns = [ordinary, ...automations.map((turn) => turn.id)];
   if (new Set(turns).size !== turns.length) return result(UNCERTAIN, "conflicting turn IDs");
 
+  if (receiver === UNKNOWN || automations.some((turn) => turn.effect === UNKNOWN)) {
+    return result(UNCERTAIN, "unverified receiver or automation");
+  }
+
   const sameBoundary = ordinary === old?.ordinary;
   const sameStep = !step || !old?.step || step === old.step;
-  const retain = sameBoundary || (sameStep && !old?.progressed);
+  const retain = sameStep && (sameBoundary || !old?.progressed);
   if (!retain) {
     state.contacts = [];
     state.followed = false;
@@ -150,9 +154,6 @@ function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean)
   if (contacts.length) state.contacts = contacts;
   if (state.progressed) return result(QUIET, "confirmed progress");
   if (receiver === "running" || executor === "active") return result(QUIET, "work active");
-  if (receiver !== "idle" || automations.some((turn) => turn.effect === UNKNOWN)) {
-    return result(UNCERTAIN, "unverified receiver or automation");
-  }
   if (eligibility === UNKNOWN) return result(REVIEW, "verify available work");
   if (eligibility !== "eligible") return result(QUIET, eligibility);
   if (!step || executor !== "none") return result(UNCERTAIN, "unverified step or executor");

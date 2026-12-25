@@ -84,6 +84,36 @@ describe("idle work", () => {
     expect(check({ ...absorbed, contacts: [WAKE, WAKE] }, follow)[0]?.decision).toBe(INVESTIGATE);
   });
 
+  test.each([
+    { receiver: "unknown", executor: "active" },
+    { automations: [{ id: WAKE, effect: "unknown" }], progress: true },
+  ])("rejects unverified turns before updating prior evidence for %j", (patch) => {
+    const prior = check(absorbed);
+    const invalid = check({ ...patch, ordinary: OTHER, step: "different" }, prior);
+    expect(invalid).toMatchObject([
+      { decision: UNCERTAIN, progressed: false, ordinary: TURN, followed: true },
+    ]);
+    expect(check(absorbed, invalid)[0]?.decision).toBe("review");
+  });
+
+  test("resets step evidence even when the ordinary boundary stays the same", () => {
+    const next = { step: "independent" };
+    const follow = check(absorbed);
+    const failed = check({ ...absorbed, contacts: [WAKE, WAKE] }, follow);
+    expect(check(next, failed)).toMatchObject([
+      { decision: CHECK, contacts: [], followed: false, failed: false },
+    ]);
+    const newContact = { ...next, contacts: [OTHER], automations: [{ ...STATUS, id: OTHER }] };
+    expect(check(newContact, failed)[0]?.decision).toBe("follow-up");
+    expect(check(next, check({ progress: true }, follow))[0]?.decision).toBe(CHECK);
+  });
+
+  test("a temporarily missing step preserves the previous contact", () => {
+    const missing = check({ step: undefined }, check(absorbed));
+    expect(missing[0]?.decision).toBe(UNCERTAIN);
+    expect(check(absorbed, missing)[0]?.decision).toBe("review");
+  });
+
   test("ambiguous history remains uncertain across replays", () => {
     const follow = check(absorbed);
     const ambiguous = check(absorbed, [...check(), ...follow]);
