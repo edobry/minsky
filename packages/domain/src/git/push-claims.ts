@@ -17,9 +17,9 @@
  * Reading and replacing the marker happens under the repo's short file lock, so of two pushes that
  * start at the same instant, or that find the same left-over marker, one gets the branch.
  *
- * A clone whose marker cannot be written pushes without a claim: this guard saves work, and must
- * not be what stops a push.
+ * Confirmation-aware callers require a claim. Legacy callers can still opt out.
  */
+import { z } from "zod";
 import { createHash, randomUUID } from "crypto";
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "fs";
 import { isAbsolute, join } from "path";
@@ -68,7 +68,7 @@ export interface PushClaim {
   /** Records the push's own process, so that the marker stays true if this process is killed. */
   started(command: StartedCommand): void;
   /** The push has ended. */
-  release(): void;
+  release(result?: PushOutcome): void;
   /** The push still runs and nobody waits for it any more. The marker stays until it ends. */
   abandon(): void;
 }
@@ -84,6 +84,7 @@ export interface PushClaimRequest {
   commit: string;
   /** How long the push may run. */
   limitMs: number;
+  requireClaim?: boolean;
 }
 
 export type ClaimPush = (request: PushClaimRequest) => Promise<PushClaimResult>;
@@ -129,6 +130,107 @@ export function readPushStatus(
     : "ended";
 }
 
+const outcome = z.enum([
+  "pushed",
+  "hook-failed",
+  "failed",
+  "cancelled",
+  "timed-out",
+  "unconfirmed",
+]);
+export type PushOutcome = z.infer<typeof outcome>;
+const sha = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
+const receipt = z.object({ commit: sha, startedAt: z.string().datetime(), result: outcome });
+const markerSchema = z.object({
+  branch: z.string(),
+  remote: z.string(),
+  commit: sha,
+  startedAt: z.string().datetime(),
+  limitAt: z.string().datetime(),
+  ownerPid: z.number().int().positive().nullable(),
+  // Ownership uses an opaque token. Existing markers need not use UUID syntax.
+  token: z.string().min(1),
+  command: z
+    .object({
+      pid: z.number().int().positive(),
+      ownGroup: z.boolean(),
+      startedAtMs: z.number().finite(),
+    })
+    .optional(),
+});
+export interface PushActivity {
+  activity: "running" | "idle" | "unknown";
+  runningCommit: string | null;
+  lastAttempt: z.infer<typeof receipt> | null;
+}
+export const UNKNOWN_ACTIVITY: PushActivity = {
+  activity: "unknown",
+  runningCommit: null,
+  lastAttempt: null,
+};
+
+async function claimPaths(
+  workdir: string,
+  remote: string,
+  branch: string,
+  exec: PushClaimDeps["execAsync"]
+) {
+  const { stdout } = await exec(
+    `git -C ${safeShellQuote(workdir)} rev-parse --path-format=absolute --git-common-dir`
+  );
+  const gitDirectory = stdout.trim();
+  if (!isAbsolute(gitDirectory)) throw Error("git named no directory for this clone");
+  const name = createHash("sha256").update(`${remote}\0${branch}`).digest("hex").slice(0, 16);
+  const directory = join(gitDirectory, MARKER_DIRECTORY);
+  return {
+    directory,
+    path: join(directory, `${name}.json`),
+    resultPath: join(gitDirectory, `${MARKER_DIRECTORY}-${name}.result`),
+  };
+}
+function readOptional(path: string): unknown {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+function loadActive(path: string, branch: string, remote: string): PushMarker | null {
+  const data = readOptional(path);
+  if (data === undefined) return null;
+  const marker = markerSchema.parse(data);
+  if (marker.branch !== branch || marker.remote !== remote) throw Error("Unexpected push marker");
+  return marker;
+}
+
+export async function inspectPush(
+  workdir: string,
+  branch: string,
+  commit: string,
+  deps: PushClaimDeps
+): Promise<PushActivity> {
+  try {
+    const { path, resultPath } = await claimPaths(workdir, "origin", branch, deps.execAsync);
+    const marker = loadActive(path, branch, "origin");
+    if (marker) {
+      const status = readPushStatus(marker, deps, (t) => ownTokens.has(t));
+      if (status === "ended") return UNKNOWN_ACTIVITY;
+      return { activity: "running", runningCommit: marker.commit, lastAttempt: null };
+    }
+    const saved = readOptional(resultPath);
+    const last = saved === undefined ? null : receipt.parse(saved);
+    return {
+      activity: "idle",
+      runningCommit: null,
+      lastAttempt: last?.commit === commit ? last : null,
+    };
+  } catch {
+    // intentional-swallow: a malformed or inaccessible marker cannot establish idle.
+    return UNKNOWN_ACTIVITY;
+  }
+}
+
 function readMarker(path: string): PushMarker | null {
   try {
     const marker = JSON.parse(readFileSync(path, "utf8")) as PushMarker;
@@ -168,7 +270,7 @@ async function underLock<T>(path: string, action: () => T, now: () => number): P
   }
 }
 
-function makeClaim(path: string, marker: PushMarker): PushClaim {
+function makeClaim(path: string, marker: PushMarker, resultPath: string): PushClaim {
   let current = marker;
   // While this process lives, nobody else replaces its marker, so it needs no lock to change it.
   const attempt = (what: string, change: () => void): void => {
@@ -186,7 +288,17 @@ function makeClaim(path: string, marker: PushMarker): PushClaim {
       current = { ...current, command };
       attempt("update", () => writeMarker(path, current));
     },
-    release() {
+    release(result) {
+      if (result)
+        attempt("record", () => {
+          const draft = `${resultPath}.${marker.token}`;
+          writeFileSync(
+            draft,
+            JSON.stringify({ commit: marker.commit, startedAt: marker.startedAt, result }),
+            { mode: 0o600 }
+          );
+          renameSync(draft, resultPath);
+        });
       attempt("remove", () => unlinkSync(path));
       ownTokens.delete(marker.token);
     },
@@ -206,18 +318,17 @@ export async function claimPush(
 ): Promise<PushClaimResult> {
   const { workdir, remote, branch, commit, limitMs } = request;
   try {
-    const { stdout } = await deps.execAsync(
-      `git -C ${safeShellQuote(workdir)} rev-parse --path-format=absolute --git-common-dir`
+    const { directory, path, resultPath } = await claimPaths(
+      workdir,
+      remote,
+      branch,
+      deps.execAsync
     );
-    const gitDirectory = stdout.trim();
-    if (!isAbsolute(gitDirectory)) throw new Error("git named no directory for this clone");
-    const directory = join(gitDirectory, MARKER_DIRECTORY);
-    const name = createHash("sha256").update(`${remote}\0${branch}`).digest("hex").slice(0, 16);
-    const path = join(directory, `${name}.json`);
+    mkdirSync(directory, { recursive: true });
     mkdirSync(directory, { recursive: true });
 
     const take = (): PushClaimResult => {
-      const held = readMarker(path);
+      const held = request.requireClaim ? loadActive(path, branch, remote) : readMarker(path);
       const status = held ? readPushStatus(held, deps, (token) => ownTokens.has(token)) : "ended";
       if (held && status !== "ended") {
         const { token: _token, ...running } = held;
@@ -235,7 +346,7 @@ export async function claimPush(
       };
       writeMarker(path, marker);
       ownTokens.add(marker.token);
-      return { claimed: true, claim: makeClaim(path, marker) };
+      return { claimed: true, claim: makeClaim(path, marker, resultPath) };
     };
 
     const first = await underLock(path, take, deps.now);
@@ -246,6 +357,7 @@ export async function claimPush(
     await deps.stopCommand(first.running.command);
     return await underLock(path, take, deps.now);
   } catch (error) {
+    if (request.requireClaim) throw error;
     log.warn(
       "[git.push] pushing without a claim on the branch; a second push would not be noticed",
       {
@@ -259,14 +371,16 @@ export async function claimPush(
 }
 
 /** {@link claimPush} for this process. */
+export function localPushDeps(execAsync: PushClaimDeps["execAsync"]): PushClaimDeps {
+  return {
+    execAsync,
+    readProcesses: () => readProcesses(),
+    exists: (id) => sendSignal(id, 0),
+    stopCommand: (command) => stopCommand(command),
+    pid: process.pid,
+    now: Date.now,
+  };
+}
 export function createPushClaimer(execAsync: PushClaimDeps["execAsync"]): ClaimPush {
-  return (request) =>
-    claimPush(request, {
-      execAsync,
-      readProcesses: () => readProcesses(),
-      exists: (id) => sendSignal(id, 0),
-      stopCommand: (command) => stopCommand(command),
-      pid: process.pid,
-      now: Date.now,
-    });
+  return (request) => claimPush(request, localPushDeps(execAsync));
 }

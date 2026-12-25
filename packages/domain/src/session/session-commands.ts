@@ -290,6 +290,7 @@ export async function pushSessionCommitWithFallback(
     pushTimeoutMs: number;
     session?: string;
     callSignal?: AbortSignal;
+    resume?: boolean;
     startPushLimit?: PushWithConfirmationConfig["startPushLimit"];
   },
   deps: {
@@ -313,6 +314,7 @@ export async function pushSessionCommitWithFallback(
   const pushConfig: PushWithConfirmationConfig = {
     pushTimeoutMs: config.pushTimeoutMs,
     branch: pushParams.branch,
+    ...(config.resume ? { resume: true } : {}),
     ...(config.callSignal ? { callSignal: config.callSignal } : {}),
     ...(config.startPushLimit ? { startPushLimit: config.startPushLimit } : {}),
   };
@@ -1445,7 +1447,12 @@ async function tryResumePendingPush(
   const pushOutcome = await pushSessionCommitWithFallback(
     deps.tokenProvider,
     { repo: workdir, branch },
-    { pushTimeoutMs: deps.pushTimeoutMs, session: deps.session, callSignal: deps.callSignal },
+    {
+      pushTimeoutMs: deps.pushTimeoutMs,
+      session: deps.session,
+      callSignal: deps.callSignal,
+      resume: true,
+    },
     { pushFromParamsWithConfirmation }
   );
 

@@ -654,6 +654,10 @@
             {
               "flags": ["--repair-lock"],
               "description": "When true, a blocked `.git/index.lock` is auto-repaired (removed ONLY when provably stale: no live owning process AND age above the staleness threshold) and the operation retried once. When false/omitted, a lock-blocked error is enriched with diagnostics (age, owning-process liveness) instead of the raw git fatal — use `git.repair_lock` to inspect or repair independently."
+            },
+            {
+              "flags": ["--push-evidence"],
+              "description": "Check origin and local push activity for this commit after a lost reply, without retrying."
             }
           ],
           "commandId": "git.status"

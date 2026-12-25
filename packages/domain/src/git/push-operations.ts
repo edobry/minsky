@@ -3,7 +3,7 @@ import { validateProcess } from "../schemas/runtime";
 import { raceAgainstTimeout } from "@minsky/shared/timeout";
 import { safeShellQuote } from "@minsky/shared/exec";
 import { CommandStoppedError, type StartedCommand } from "@minsky/shared/process-tree";
-import type { ClaimPush, PushClaim, RunningPush } from "./push-claims";
+import type { ClaimPush, PushClaim, PushClaimResult, RunningPush } from "./push-claims";
 
 /**
  * Options for push operations.
@@ -349,7 +349,7 @@ export async function verifyRemoteRefAdvanced(
   branch: string,
   expectedSha: string,
   deps: PushDependencies,
-  options: { remote?: string; timeoutMs?: number } = {}
+  options: { remote?: string; timeoutMs?: number; exactRef?: boolean } = {}
 ): Promise<RemoteRefVerification> {
   const remote = options.remote ?? "origin";
   const timeoutMs = options.timeoutMs ?? DEFAULT_REMOTE_VERIFY_TIMEOUT_MS;
@@ -369,10 +369,19 @@ export async function verifyRemoteRefAdvanced(
         timedOut: true,
       };
     }
-    const firstLine = raced.value.stdout
+    const lines = raced.value.stdout
       .split("\n")
       .map((line) => line.trim())
-      .find((line) => line.length > 0);
+      .filter((line) => line.length > 0);
+    const firstLine = lines[0];
+    if (
+      options.exactRef &&
+      firstLine &&
+      (lines.length !== 1 ||
+        !/^(?:[a-f0-9]{40}|[a-f0-9]{64})\t/.test(firstLine) ||
+        firstLine.split("\t").slice(1).join("\t") !== `refs/heads/${branch}`)
+    )
+      return { confirmed: false, checkError: "unexpected remote ref response" };
     const remoteSha = firstLine ? firstLine.split(/\s+/)[0] : undefined;
     if (!remoteSha) {
       return {
@@ -491,6 +500,8 @@ export interface PushWithConfirmationResult extends PushResult {
 
 /** Config for `pushWithConfirmation` — all fields optional/overridable. */
 export interface PushWithConfirmationConfig {
+  /** A clean-tree retry must recheck origin after obtaining the claim. */
+  resume?: boolean;
   /** Bound for the underlying push call itself. Default `DEFAULT_PUSH_CONFIRM_TIMEOUT_MS`. */
   pushTimeoutMs?: number;
   /** Bound for the remote-ref verification fallback. Default `DEFAULT_REMOTE_VERIFY_TIMEOUT_MS`. */
@@ -521,6 +532,7 @@ const startPushLimitTimer: StartPushLimit = (expire, ms) => {
 export interface PushWithConfirmationDependencies extends PushDependencies {
   /** Takes the branch for this push, or names the push that has it (mt#3881). */
   claimPush: ClaimPush;
+  requireClaim?: boolean;
 }
 
 /**
@@ -714,12 +726,34 @@ export async function pushWithConfirmation(
   });
 
   const target = await resolveVerificationTarget(workdir, deps, config);
+  const uncertain = (): PushWithConfirmationResult => ({
+    workdir,
+    pushed: false,
+    pushUnconfirmed: true,
+    pushState: "unknown",
+    pushDetail: "Could not verify exclusive ownership or the push target. No push started.",
+    ...timing(),
+  });
+  if (!target && (deps.requireClaim || config.resume)) return uncertain();
   let claim: PushClaim | undefined;
   if (target) {
     const { branch, expectedSha: commit } = target;
     const remote = options.remote ?? "origin";
     const limitMs = pushTimeoutMs;
-    const claimed = await deps.claimPush({ workdir, remote, branch, commit, limitMs });
+    let claimed: PushClaimResult;
+    try {
+      claimed = await deps.claimPush({
+        workdir,
+        remote,
+        branch,
+        commit,
+        limitMs,
+        requireClaim: deps.requireClaim || config.resume,
+      });
+    } catch {
+      // intentional-swallow: an unreadable or unavailable claim prevents a new launch.
+      return uncertain();
+    }
     if (!claimed.claimed) {
       return {
         workdir,
@@ -731,6 +765,36 @@ export async function pushWithConfirmation(
       };
     }
     claim = claimed.claim;
+    if (config.resume) {
+      const check = await verifyRemoteRefAdvanced(workdir, branch, commit, deps, {
+        remote,
+        timeoutMs: config.verifyTimeoutMs,
+        exactRef: true,
+      });
+      // A handover can change the checkout while origin is answering. Read both
+      // values again, without the caller's cached branch, before accepting or launching.
+      const current = await resolveVerificationTarget(workdir, deps, {
+        verifyTimeoutMs: config.verifyTimeoutMs,
+      });
+      if (current?.branch !== branch || current.expectedSha !== commit) {
+        claimed.claim.release();
+        return uncertain();
+      }
+      if (check.confirmed) {
+        claimed.claim.release();
+        return {
+          workdir,
+          pushed: true,
+          pushConfirmedVia: "remote-check",
+          pushState: "landed",
+          ...timing(),
+        };
+      }
+      if (!check.branchMissing && !check.remoteSha) {
+        claimed.claim.release();
+        return uncertain();
+      }
+    }
   }
 
   let run: PushRun;
@@ -749,7 +813,12 @@ export async function pushWithConfirmation(
     run.end === "stopped" && (run.stillRunning === null || run.stillRunning.length > 0);
   // Before the remote is asked: the push has ended, and a retry should not have to wait for that.
   if (isStillRunning) claim?.abandon();
-  else claim?.release();
+  else if (run.end === "pushed") claim?.release("pushed");
+  else if (run.end === "error")
+    claim?.release(
+      run.message.includes("Tests must pass before pushing") ? "hook-failed" : "failed"
+    );
+  else claim?.release(run.by === "limit" ? "timed-out" : "cancelled");
 
   if (run.end === "pushed") {
     return { workdir: run.workdir, pushed: true, pushState: "landed", ...timing() };

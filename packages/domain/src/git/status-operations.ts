@@ -1,12 +1,21 @@
+import type { PushActivity } from "./push-claims";
 import { validateProcess } from "../schemas/runtime";
 import { runGitCommandWithLockHandling, type LockDependencies } from "./lock-operations";
 import { safeShellQuote } from "@minsky/shared/exec";
+
+export interface PushEvidence extends PushActivity {
+  branch: string;
+  localCommit: string | null;
+  remoteCommit: string | null;
+  remoteState: "matches" | "different" | "absent" | "unknown";
+}
 
 /**
  * Options for status operations.
  */
 export interface StatusOptions {
   repoPath?: string;
+  inspectOrigin?: (workdir: string, branch: string, commit: string | null) => Promise<PushEvidence>;
   /**
    * When true, a blocked `.git/index.lock` is auto-repaired (confirm-gated
    * internally: only removed when provably stale) and status retried once.
@@ -20,6 +29,7 @@ export interface StatusOptions {
  * Structured result from git status, matching session_status shape for parity.
  */
 export interface StatusResult {
+  pushEvidence?: PushEvidence;
   workdir: string;
   branch: string;
   /**
@@ -247,7 +257,12 @@ export async function statusImpl(
     { repoPath: workdir, repairLock: options.repairLock }
   );
 
-  const parsed = parsePorcelainV2(stdout);
+  const parsed: ReturnType<typeof parsePorcelainV2> & Pick<StatusResult, "pushEvidence"> =
+    parsePorcelainV2(stdout);
+  if (options.inspectOrigin) {
+    const commit = /^# branch\.oid ([0-9a-f]{40}|[0-9a-f]{64})[\0\n]/.exec(stdout)?.[1] ?? null;
+    parsed.pushEvidence = await options.inspectOrigin(workdir, parsed.branch, commit);
+  }
 
   return {
     workdir,

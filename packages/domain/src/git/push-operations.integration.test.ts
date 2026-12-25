@@ -11,6 +11,7 @@ import { join } from "path";
 import { clockShiftSource } from "../../../../tests/clock-shift";
 import {
   pushFromParamsWithConfirmation,
+  statusFromParams,
   type PushWithConfirmationConfig,
   type PushWithConfirmationResult,
 } from "../git";
@@ -145,6 +146,115 @@ describe("a push that is stopped", () => {
     });
     expect(pidsIn(arrived).filter(isAlive)).toEqual([]);
   }, 40_000);
+});
+
+describe("observing a push after a lost reply", () => {
+  const observe = (fixture: PushFixture) =>
+    statusFromParams({ repo: fixture.work, pushEvidence: true }).then((r) => r.pushEvidence);
+
+  test("reports the active hook and the exact landed commit without another launch", async () => {
+    const fixture = await makePushFixture();
+    const commit = git(fixture.work, "rev-parse", "HEAD");
+    const first = push(fixture);
+    await hookRunning(fixture);
+    const active = await observe(fixture);
+    letHooksGo(fixture);
+    await first;
+    const landed = await observe(fixture);
+    expect(active).toMatchObject({
+      branch: BRANCH,
+      localCommit: commit,
+      activity: "running",
+      runningCommit: commit,
+      remoteState: "absent",
+    });
+    expect(landed).toMatchObject({
+      localCommit: commit,
+      remoteCommit: commit,
+      remoteState: "matches",
+      activity: "idle",
+      lastAttempt: { commit, result: "pushed" },
+    });
+    expect(pidsIn(fixture.hookRuns)).toHaveLength(1);
+    git(fixture.work, "commit", "--allow-empty", "-m", "later");
+    expect(await observe(fixture)).toMatchObject({
+      remoteCommit: commit,
+      remoteState: "different",
+      lastAttempt: null,
+    });
+  }, 40000);
+
+  test("prevents a push if it cannot record the owner", async () => {
+    const fixture = await makePushFixture();
+    writeFileSync(markerDirectory(fixture), "unavailable");
+    letHooksGo(fixture);
+    const result = await push(fixture);
+    expect(result).toMatchObject({ pushed: false, pushState: "unknown", pushUnconfirmed: true });
+    expect(pidsIn(fixture.hookRuns)).toEqual([]);
+    expect(remoteHead(fixture)).toBeNull();
+    expect(await observe(fixture)).toMatchObject({ activity: "unknown" });
+  }, 40000);
+
+  test("keeps the gate failure without storing the output", async () => {
+    const fixture = await makePushFixture();
+    writeFileSync(
+      join(fixture.root, "hooks", "pre-push"),
+      "#!/bin/sh\necho 'Tests must pass before pushing' >&2\necho private-diagnostic >&2\nexit 1\n"
+    );
+    const result = await push(fixture);
+    const report = await observe(fixture);
+    expect(result.pushState).toBe("failed");
+    expect(report).toMatchObject({
+      activity: "idle",
+      remoteState: "absent",
+      lastAttempt: { result: "hook-failed" },
+    });
+    expect(JSON.stringify(report)).not.toContain("private-diagnostic");
+  }, 40000);
+
+  test("a corrupt owner record cannot license a second hook", async () => {
+    const fixture = await makePushFixture();
+    const first = push(fixture);
+    await hookRunning(fixture);
+    await pushRecorded(fixture);
+    const [path] = markers(fixture);
+    if (!path) throw Error("missing marker");
+    letHooksGo(fixture);
+    await first;
+    writeFileSync(path, "{");
+    expect(await observe(fixture)).toMatchObject({ activity: "unknown", remoteState: "matches" });
+    expect(await push(fixture)).toMatchObject({ pushState: "unknown", pushUnconfirmed: true });
+    expect(pidsIn(fixture.hookRuns)).toHaveLength(1);
+  }, 40000);
+
+  test("an unreachable origin leaves a retry unconfirmed without launching a hook", async () => {
+    const fixture = await makePushFixture();
+    git(fixture.work, "remote", "set-url", "origin", join(fixture.root, "missing.git"));
+    expect(await observe(fixture)).toMatchObject({ remoteState: "unknown", remoteCommit: null });
+    expect(await push(fixture, { resume: true })).toMatchObject({
+      pushState: "unknown",
+      pushUnconfirmed: true,
+    });
+    expect(pidsIn(fixture.hookRuns)).toEqual([]);
+  }, 40000);
+
+  test("a stale branch after a handover cannot push the current branch under a different claim", async () => {
+    const fixture = await makePushFixture();
+    letHooksGo(fixture);
+    const result = await push(fixture, { resume: true, branch: "task/previous" });
+    expect(result).toMatchObject({ pushed: false, pushState: "unknown", pushUnconfirmed: true });
+    expect(pidsIn(fixture.hookRuns)).toEqual([]);
+    expect(remoteHead(fixture)).toBeNull();
+  }, 40000);
+
+  test("a clean resume sees a late landing before starting another hook", async () => {
+    const fixture = await makePushFixture();
+    letHooksGo(fixture);
+    await push(fixture);
+    const result = await push(fixture, { resume: true });
+    expect(result).toMatchObject({ pushed: true, pushConfirmedVia: "remote-check" });
+    expect(pidsIn(fixture.hookRuns)).toHaveLength(1);
+  }, 40000);
 });
 
 describe("a second push of the same branch", () => {
