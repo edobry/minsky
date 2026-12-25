@@ -210,6 +210,68 @@ describe("workspace dependency inputs", () => {
     }
   );
 
+  describe("matching the declaration to its resolved package", () => {
+    const next = "2.0.0";
+    const newer = `direct@${next}`;
+    const alias = "@scope/actual";
+    const actual = `${alias}@${VERSION}`;
+    const request = `npm:${alias}@^1.0.0`;
+
+    test.each([
+      { spec: VERSION, name: newer, candidate: false },
+      { spec: VERSION, name: actual, candidate: false },
+      { spec: "^1.0.0", name: DIRECT, candidate: true },
+      { spec: "^1.0.0", name: newer, candidate: false },
+      { spec: "workspace:*", name: DIRECT, candidate: false },
+      { spec: "unknown-tag", name: DIRECT, candidate: false },
+      { spec: request, name: actual, candidate: true },
+      { spec: request, name: DIRECT, candidate: false },
+      { spec: request, name: `${alias}@${next}`, candidate: false },
+      { spec: VERSION, name: newer, candidate: true, override: next },
+      { spec: VERSION, name: DIRECT, candidate: false, override: next },
+    ])("checks direct package name, version, alias and override", async (row) => {
+      const deps = { direct: row.spec };
+      const overrides = row.override ? { direct: row.override } : undefined;
+      const manifest = JSON.stringify({ ...rootPackage, dependencies: deps, overrides });
+      const lock = JSON.stringify({
+        ...supportedLock,
+        overrides,
+        workspaces: { "": { name: "minsky", dependencies: deps } },
+        packages: { direct: [row.name, "", {}, INTEGRITY] },
+      });
+      const read = history(tree, tree, manifest, lock);
+      const result = await compareWorkspaceImageInputs(source, target, read);
+      expect(result.candidate).toBe(row.candidate);
+    });
+
+    test.each([true, false])("uses the nearest scoped ancestor for transitive pins", async (ok) => {
+      const leaf = "@scope/leaf";
+      const parent = "@scope/parent";
+      const metadata = { dependencies: { [parent]: VERSION } };
+      const nested = { optionalDependencies: { [leaf]: VERSION } };
+      const packages = {
+        direct: [DIRECT, "", metadata, INTEGRITY],
+        [`direct/${parent}`]: [`${parent}@${VERSION}`, "", nested, INTEGRITY],
+        [`direct/${leaf}`]: [`${leaf}@${ok ? VERSION : next}`, "", {}, INTEGRITY],
+        [leaf]: [`${leaf}@${ok ? next : VERSION}`, "", {}, INTEGRITY],
+      };
+      const read = history(tree, tree, ROOT, JSON.stringify({ ...supportedLock, packages }));
+      const result = await compareWorkspaceImageInputs(source, target, read);
+      expect(result.candidate).toBe(ok);
+    });
+
+    test.each([true, false])("pairs workspace links only with workspace requests", async (ok) => {
+      const deps = { [SHARED]: ok ? "workspace:*" : VERSION };
+      const manifest = JSON.stringify({ ...rootPackage, dependencies: deps });
+      const workspaces = { ...memberLock.workspaces, "": { name: "minsky", dependencies: deps } };
+      const lock = JSON.stringify({ ...memberLock, workspaces });
+      const both = `${tree}${entry(NESTED, MEMBER)}`;
+      const read = history(both, both, manifest, lock);
+      const result = await compareWorkspaceImageInputs(source, target, read);
+      expect(result.candidate).toBe(ok);
+    });
+  });
+
   test("accepts a registry transitive resolution in a commented lock", async () => {
     const metadata = { dependencies: { transitive: VERSION } };
     const packages = {

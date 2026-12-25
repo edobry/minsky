@@ -30,8 +30,11 @@ including the same isolated environment, global configuration, registry and chec
 The root install uses `bun install --frozen-lockfile --ignore-scripts --no-env-file`.
 
 The pilot accepts Minsky's v1 Bun lock with config version 0, registry packages and declared
-workspace links. It accepts only the known test settings in the root `bunfig.toml`. Local
-archives, other resolution formats and unsupported settings rule out reuse.
+workspace links. The check matches package names and version ranges against the nearest locked
+resolution, accounting for npm aliases and root overrides. The floating tag `latest` uses the
+locked version. The check does not query the registry or assess registry packages' peer
+compatibility. Only the known test settings in the root `bunfig.toml` are supported. Local
+archives, unknown tags and unsupported settings rule out reuse.
 
 Before using an image, verify its origin and integrity separately. Check the prepared installation
 actually succeeded. Recreate workspace links, run required lifecycle steps including `prepare`

@@ -139,7 +139,54 @@ function parseInstall(lock: string, settings: string): Lockfile | undefined {
   }
 }
 
-function supportedGraph({ workspaces, packages }: Lockfile): boolean {
+// A name can be installed under its parent, under a nearer ancestor or at the
+// root. Remove one whole package name at a time, including its optional scope.
+function nearest(packages: Lockfile["packages"], parent: string, name: string) {
+  while (parent) {
+    const key = `${parent}/${name}`;
+    if (Object.hasOwn(packages, key)) return packages[key];
+    const up = parent.replace(/(?:^|\/)(?:@[^/]+\/)?[^/]+$/, "");
+    if (up === parent) return;
+    parent = up;
+  }
+  return Object.hasOwn(packages, name) ? packages[name] : undefined;
+}
+
+// Bun.semver.satisfies also accepts arbitrary tags. Restrict it to the range forms
+// used here. The floating tag "latest" carries no historical version constraint.
+function supportsRange(range: string): boolean {
+  return range.split("||").every((part) => {
+    const value = part.trim();
+    return (
+      value === "*" ||
+      value === "latest" ||
+      /^[~^]?v?\d+(?:\.(?:\d+|x)){0,2}(?:-[\w.-]+)?$/.test(value) ||
+      /^\d+ - \d+$/.test(value) ||
+      /^>=?\s*\d+(?:\.\d+){0,2}(?:\s+<=?\s*\d+(?:\.\d+){0,2})?$/.test(value)
+    );
+  });
+}
+
+function matchesResolution(lock: Lockfile, parent: string, name: string, spec: string): boolean {
+  const row = nearest(lock.packages, parent, name);
+  if (!row) return false;
+  const override = Object.hasOwn(lock.overrides ?? {}, name) ? lock.overrides?.[name] : undefined;
+  if (spec === "workspace:*") return override === undefined && row.length === 1;
+  if (row.length === 1) return false;
+
+  const requested = override ?? spec;
+  const alias = requested.startsWith("npm:");
+  if (override && spec.startsWith("npm:")) return false;
+  const separator = requested.lastIndexOf("@");
+  const expected = alias ? requested.slice(4, separator) : name;
+  const range = alias ? requested.slice(separator + 1) : requested;
+  const at = row[0].lastIndexOf("@");
+  if (row[0].slice(0, at) !== expected || !supportsRange(range)) return false;
+  return Bun.semver.satisfies(row[0].slice(at + 1), range);
+}
+
+function supportedGraph(lock: Lockfile): boolean {
+  const { workspaces, packages } = lock;
   const links = new Map<string, string>();
   for (const [path, workspace] of Object.entries(workspaces)) {
     if (!path) continue;
@@ -153,12 +200,12 @@ function supportedGraph({ workspaces, packages }: Lockfile): boolean {
       links.delete(key);
       continue;
     }
+    // Registry peer metadata describes compatibility with a host. It does not
+    // select a package to install, and optional peers can legitimately be absent.
     const info = row[2];
     for (const deps of [info.dependencies, info.optionalDependencies]) {
-      for (const dep of Object.keys(deps ?? {})) {
-        if (!Object.hasOwn(packages, dep) && !Object.hasOwn(packages, `${key}/${dep}`)) {
-          return false;
-        }
+      for (const [name, spec] of Object.entries(deps ?? {})) {
+        if (!matchesResolution(lock, key, name, spec)) return false;
       }
     }
   }
@@ -189,7 +236,9 @@ function supportedManifest(path: string, raw: string, lock: Lockfile): boolean {
   for (const field of GROUP_KEYS) {
     const deps = workspace[field];
     if (!Bun.deepEquals(pkg[field] ?? {}, deps ?? {})) return false;
-    if (Object.keys(deps ?? {}).some((name) => !Object.hasOwn(lock.packages, name))) return false;
+    for (const [name, spec] of Object.entries(deps ?? {})) {
+      if (!matchesResolution(lock, root ? "" : workspace.name, name, spec)) return false;
+    }
   }
   return true;
 }
