@@ -216,25 +216,10 @@ throw new Error("Git authentication failed. Check your credentials or SSH key.")
 
 // PREFER
 throw new MinskyError(
-  `
-🔐 Git authentication failed
-
-Your Git credentials are not working for this repository.
-
-Common solutions:
-📝 For HTTPS repositories:
-   git config credential.helper store
-   git pull  # Enter username/token when prompted
-
-🔑 For SSH repositories:
-   ssh-add ~/.ssh/id_rsa
-   ssh -T git@github.com  # Test SSH connection
-
-💡 For GitHub, use a personal access token instead of password:
-   https://github.com/settings/tokens
-
-Repository: ${repoUrl}
-`.trim()
+  `Git authentication failed.
+For HTTPS, sign in again through your credential manager.
+For SSH, check that your SSH agent has the key for this repository.
+Then retry the operation.`
 );
 ```
 
