@@ -494,18 +494,25 @@ also exercise account changes, contradictory windows and malformed units.
 
 ## Reading allowances in Cockpit
 
-Conductor opens with **Remaining allowance**. Each row shows how much of one
-window remains and when it renews. Codex may report only a week. Claude’s
-shared limits apply across models. The Fable line accounts for both the
-shared week and its own week. Observation times show when the figures were
-collected. A stale figure is the last known balance. After renewal, check
-again before relying on a balance.
+Conductor opens with **Remaining allowance**. A nearly empty window appears
+in amber with its renewal time. An empty window is marked in red. A stale
+reading describes what was left when it was observed.
 
-**Check Antigravity** asks the signed-in `agy` on this Mac for usage and can
-contact Google. Only an authorized local user or verified Serve owner can
-request it. Opening the page never runs this check. Gemini and the Claude
-and GPT group have separate limits. A missing window is unknown. A passed
-renewal needs a new check.
+Each summary shows the window with the smallest fraction left among current
+readings. Select a provider or model group to see all its windows and when
+each was observed. A weekly percentage and a five-hour percentage refer to
+different amounts of work. Codex may report only a week.
+
+Claude’s shared limits apply across models. The Fable figure accounts for
+both weekly limits. A tighter short window is shown separately. A zero
+balance in either window pauses use. The raw Fable cap appears in the
+expanded readings.
+
+Antigravity loads automatically while Conductor is visible. The host can
+contact Google through its signed-in `agy` command. Gemini and the Claude
+and GPT group have separate limits. If a request fails, the page says
+**Limits unavailable** and stops scheduled checks until you return.
+A missing window is unknown. A passed renewal needs a newer reading.
 
 Expand **Forecast and pace** for the current plan and **Capacity details and
 scenarios** for the underlying readings. Importing a balance leaves notices

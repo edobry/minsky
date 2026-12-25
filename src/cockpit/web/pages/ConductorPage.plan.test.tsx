@@ -16,7 +16,13 @@ const BEHIND =
 function show(loadPlan: () => Promise<PlanReading>, now = fixtures.behind.now) {
   return render(
     <QueryClientProvider client={createTestQueryClient()}>
-      <ConductorPage loadClaude={null} loadCodex={null} loadPlan={loadPlan} now={() => now} />
+      <ConductorPage
+        loadAntigravity={null}
+        loadClaude={null}
+        loadCodex={null}
+        loadPlan={loadPlan}
+        now={() => now}
+      />
     </QueryClientProvider>
   );
 }

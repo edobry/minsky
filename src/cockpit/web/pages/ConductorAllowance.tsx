@@ -1,32 +1,60 @@
-import { useMutation } from "@tanstack/react-query";
+import { z } from "zod";
+import { useQuery } from "@tanstack/react-query";
+import { useSyncExternalStore } from "react";
+import { ChevronDown, TriangleAlert, CirclePause } from "lucide-react";
 import type { AntigravityPlan } from "@minsky/domain/capacity/antigravity";
-import { Button } from "../components/ui/button";
+import { isAged, provisionalHorizon, type PlanRow, type Snapshot } from "../lib/conductor";
 import {
-  fableUsable,
-  isAged,
-  provisionalHorizon,
-  readingIssue,
-  type PlanRow,
-  type Snapshot,
-} from "../lib/conductor";
+  NEAR_EMPTY,
+  allowance,
+  FIVE_HOURS,
+  issueOf,
+  percent,
+  period,
+  WEEK,
+} from "../lib/conductor-allowance";
 import { cn } from "../lib/utils";
 
 type Groups = Array<AntigravityPlan["groups"][number] & { expired: ("weekly" | "fiveHour")[] }>;
 type Reading = { observedAt: number; groups: Groups };
 export type GroupLoader = () => Promise<Reading>;
-const denied = "Only the Cockpit owner can check these limits.";
-const unavailable = "Couldn’t read limits. Check that agy is signed in on this Mac.";
+
+const unavailable = "Limits unavailable";
 const muted = "text-xs text-muted-foreground";
-const timeFormat = new Intl.DateTimeFormat(undefined, {
+const stamp = new Intl.DateTimeFormat(undefined, {
   month: "short",
   day: "numeric",
   hour: "numeric",
   minute: "2-digit",
 });
-const weekly = "Weekly";
-const shortWindow = "5 hours";
+const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const visible = () => !document.hidden;
+function onVisibility(change: () => void) {
+  document.addEventListener("visibilitychange", change);
+  return () => document.removeEventListener("visibilitychange", change);
+}
 
-async function checkGroups(): Promise<Reading> {
+const windowSchema = z
+  .object({
+    remainingFraction: z.number().min(0).max(1),
+    resetsAt: z.iso.datetime({ offset: true }).nullable(),
+  })
+  .nullable();
+const quotaResponse = z.object({
+  observedAt: z.int().min(0).max(8_640_000_000_000_000),
+  groups: z
+    .array(
+      z.object({
+        models: z.enum(["Gemini", "Claude and GPT"]),
+        expired: z.array(z.enum(["weekly", "fiveHour"])),
+        availability: z.enum(["headroom", "exhausted", "unknown"]),
+        weekly: windowSchema,
+        fiveHour: windowSchema,
+      })
+    )
+    .min(1),
+});
+export async function checkGroups(): Promise<Reading> {
   const response = await fetch("/api/conductor/antigravity-reading", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -34,24 +62,17 @@ async function checkGroups(): Promise<Reading> {
     cache: "no-store",
     signal: AbortSignal.timeout(15000),
   });
-  if (response.status === 401 || response.status === 403) throw new Error(denied);
   if (!response.ok) throw new Error(unavailable);
-  const result = await response.json();
-  if (!Array.isArray(result?.groups) || !Number.isFinite(result.observedAt))
-    throw new Error(unavailable);
+  const result = quotaResponse.parse(await response.json());
   return result;
 }
 
 function groupRows(group: Groups[number], observedAt: number): PlanRow[] {
-  return (
-    [
-      ["weekly", weekly],
-      ["fiveHour", shortWindow],
-    ] as const
-  ).map(([key, label]) => {
+  return (["weekly", "fiveHour"] as const).map((key) => {
     const limit = group[key];
     return {
-      label,
+      label: key === "weekly" ? "Weekly" : "5 hours",
+      durationMinutes: key === "weekly" ? WEEK : FIVE_HOURS,
       issue: group.expired.includes(key) ? "Renewal passed" : undefined,
       observedAt,
       expiresAt: observedAt + provisionalHorizon,
@@ -63,117 +84,244 @@ function groupRows(group: Groups[number], observedAt: number): PlanRow[] {
   });
 }
 
-function percent(value: number) {
-  if (value > 0 && value < 0.1) return "<0.1%";
-  if (value < 100 && value > 99.9) return ">99.9%";
-  return value.toLocaleString(undefined, { maximumFractionDigits: 1 }) + "%";
+function renewal(row: PlanRow, nowMs: number) {
+  if (!row.resetAt) return "Renewal unknown";
+  const today = new Date(row.resetAt).toDateString() === new Date(nowMs).toDateString();
+  return today ? "Renews at " + clock.format(row.resetAt) : "Renews " + stamp.format(row.resetAt);
 }
 
-function windowName(row: PlanRow) {
-  if (!row.durationMinutes) return row.label;
-  const duration =
-    row.durationMinutes === 10080
-      ? weekly
-      : row.durationMinutes === 300
-        ? shortWindow
-        : row.durationMinutes + " min";
-  if (row.scope === "none") return duration;
-  const model = row.scope === "all" ? "Shared" : row.label.split(" ")[0];
-  return model + " · " + duration.toLowerCase();
-}
+type Entry = { name: string; rows: PlanRow[]; pending?: boolean; imported?: boolean };
+type Balance = ReturnType<typeof allowance>;
 
-function Limits({
-  name,
-  rows,
-  nowMs,
-  pending,
-  imported,
-}: {
-  name: string;
-  rows: PlanRow[];
-  nowMs: number;
-  pending?: boolean;
-  imported?: boolean;
-}) {
-  const observed = rows[0]?.observedAt;
-  const common = observed != null && rows.every((row) => row.observedAt === observed);
-  const fable = rows.some((row) => row.scope === "model:fable") ? fableUsable(rows, nowMs) : null;
-  const aged = rows.some((row) => isAged(row, nowMs));
+function Evidence({ entry, nowMs }: { entry: Entry; nowMs: number }) {
   return (
-    <div role="group" aria-label={name} className="py-3">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h3 className="font-semibold">{name}</h3>
-        <span className={muted}>
-          {imported && "Imported · "}
-          {common && "Observed " + timeFormat.format(observed)}
-        </span>
-      </div>
-      {!rows.length && <p className={muted}>{pending ? "Reading…" : "No reading"}</p>}
-      {rows.map((row) => {
-        const issue = readingIssue(row, nowMs);
-        const left = issue ? null : row.left;
-        const stale = isAged(row, nowMs);
+    <div className="mt-3 divide-y border-t">
+      {entry.rows.map((row) => {
+        const issue = issueOf(row, nowMs);
+        const raw = row.scope === "model:fable";
         return (
-          <div
-            key={row.label}
-            className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 text-sm lg:grid-cols-[minmax(9rem,1fr)_minmax(5rem,1fr)_6rem_minmax(12rem,1fr)]"
-          >
-            <span>
-              {windowName(row)}
-              {left === 0 && !stale && (
-                <span className="ml-2 text-xs text-warn-amber">Exhausted</span>
-              )}
-            </span>
-            <div
-              aria-hidden="true"
-              className="hidden h-1.5 overflow-hidden rounded-full bg-muted lg:block"
-            >
-              {left !== null && (
-                <div
-                  className={cn(
-                    "h-full rounded-full",
-                    stale ? "bg-muted-foreground" : "bg-primary"
-                  )}
-                  style={{ width: left + "%" }}
-                />
-              )}
+          <div key={row.label} className="py-2 text-sm">
+            <div className="flex justify-between gap-2">
+              <span>
+                {row.label}
+                {raw ? " (raw cap)" : ""}
+              </span>
+              <span className="tabular-nums">
+                {issue
+                  ? `Status · ${issue}`
+                  : row.left === null
+                    ? "Unknown"
+                    : raw
+                      ? percent(row.left)
+                      : `${percent(row.left)} ${isAged(row, nowMs) ? "last seen" : "left"}`}
+              </span>
             </div>
-            <strong
-              className={cn(
-                "text-right tabular-nums",
-                stale && "text-muted-foreground",
-                left === 0 && !stale && "text-warn-amber"
-              )}
-            >
-              {left === null ? "Unknown" : percent(left)}
-            </strong>
-            <span className={cn(muted, "col-span-2 lg:col-span-1 lg:text-right")}>
-              {issue ? (
-                issue
-              ) : (
-                <>
-                  {stale && <span className="text-warn-amber">Stale · </span>}
-                  {row.resetAt ? "Renews " + timeFormat.format(row.resetAt) : "Renewal unknown"}
-                </>
-              )}
-              {!common && (
-                <span className="block">
-                  {row.observedAt
-                    ? "Observed " + timeFormat.format(row.observedAt)
-                    : "Observation time unknown"}
-                </span>
-              )}
-            </span>
+            <div className={cn(muted, "flex flex-wrap justify-between gap-x-2")}>
+              <span>
+                {row.observedAt
+                  ? "Observed " + stamp.format(row.observedAt)
+                  : "Observation time unknown"}
+                {!issue && isAged(row, nowMs) ? " · Last known" : ""}
+              </span>
+              {!issue && <span>{renewal(row, nowMs)}</span>}
+            </div>
           </div>
         );
       })}
-      {fable && (
-        <p className={cn(muted, "mt-2")}>
-          {"unknown" in fable
-            ? "Usable Fable allowance unknown."
-            : `Fable can use ${fable.usable.toLocaleString(undefined, { maximumFractionDigits: 2 }) + "%"} of its week${aged ? " at last reading" : ""}. ${fable.binds === "shared" ? "Shared week limits use." : fable.binds === "both" ? "Both weekly limits apply." : "Fable’s week limits use."}`}
-        </p>
+    </div>
+  );
+}
+
+function Gauge({ left, stale }: { left: number; stale: boolean }) {
+  return (
+    <div className="relative grid size-20 shrink-0 place-items-center sm:size-24">
+      <svg
+        viewBox="0 0 100 100"
+        className="absolute inset-0 size-full -rotate-90 fill-none stroke-current"
+        aria-hidden="true"
+      >
+        <circle cx="50" cy="50" r="44" strokeWidth="8" opacity=".18" />
+        <circle
+          cx="50"
+          cy="50"
+          r="44"
+          strokeWidth="8"
+          pathLength="100"
+          strokeLinecap={left ? "round" : "butt"}
+          strokeDasharray={`${left} 100`}
+        />
+      </svg>
+      <span className="text-center">
+        <strong
+          className={cn(
+            "block font-semibold tracking-tight tabular-nums",
+            percent(left).length > 4 ? "text-sm" : "text-xl sm:text-2xl"
+          )}
+        >
+          {percent(left)}
+        </strong>
+        <span className="text-xs">{stale ? "last seen" : "left"}</span>
+      </span>
+    </div>
+  );
+}
+
+function Provider({
+  entry,
+  balance,
+  nowMs,
+  group = false,
+}: {
+  entry: Entry;
+  balance: Balance;
+  nowMs: number;
+  group?: boolean;
+}) {
+  const { name, rows, imported, pending } = entry;
+  const { left, lead, note, stale, incomplete, severity } = balance;
+  const empty = severity === "empty";
+  const warning = empty || severity === "low" || (stale && left !== null && left <= NEAR_EMPTY);
+  const Icon = empty ? CirclePause : TriangleAlert;
+  const heading =
+    stale && warning
+      ? name + (left === 0 ? " was out of quota" : " was almost out")
+      : empty
+        ? group
+          ? "Out of quota"
+          : name + " is out of quota"
+        : severity === "low"
+          ? name + " is almost out"
+          : name;
+  const issue = rows.map((row) => issueOf(row, nowMs)).find(Boolean);
+  const window =
+    lead &&
+    (lead.scope === "all"
+      ? "Shared " + period(lead)
+      : lead.durationMinutes === WEEK
+        ? "Weekly"
+        : period(lead));
+  const accent = empty ? "text-warn-red" : "text-warn-amber";
+  return (
+    <div
+      role="group"
+      aria-label={name}
+      className={cn(
+        "min-w-0",
+        group ? "py-3" : "rounded-2xl border bg-card p-4 sm:p-5",
+        warning &&
+          !group &&
+          (empty ? "border-warn-red/40 bg-warn-red/10" : "border-warn-amber/40 bg-warn-amber/10")
       )}
+    >
+      <div className={cn("relative", rows.length && "pr-6")}>
+        <div className={cn("flex gap-3", warning && !group ? "items-center" : "items-start")}>
+          {warning && !group && left !== null && (
+            <div className={accent}>
+              <Gauge left={left} stale={stale} />
+            </div>
+          )}
+          <div className="min-w-0 flex-1">
+            <div className="flex items-baseline justify-between gap-2">
+              <h3
+                className={cn(
+                  "font-semibold tracking-tight text-balance",
+                  group ? "text-sm" : "text-lg",
+                  warning && accent
+                )}
+              >
+                {warning && (
+                  <Icon aria-hidden="true" className="mr-1.5 inline size-4 align-[-2px]" />
+                )}
+                {group && empty ? (
+                  <>
+                    <span>{name}</span> · <span>{heading}</span>
+                  </>
+                ) : (
+                  heading
+                )}
+              </h3>
+              {(!warning || group) && left !== null && (
+                <strong
+                  className={cn(
+                    "tabular-nums",
+                    group ? "text-base" : "text-xl",
+                    warning ? accent : stale ? "text-muted-foreground" : "text-primary"
+                  )}
+                >
+                  {percent(left)}
+                </strong>
+              )}
+            </div>
+            {left !== null && (!warning || group) && (
+              <div
+                aria-hidden="true"
+                className="my-2 h-1.5 overflow-hidden rounded-full bg-foreground/10"
+              >
+                <div
+                  className={cn(
+                    "h-full rounded-full",
+                    empty
+                      ? "bg-warn-red"
+                      : warning
+                        ? "bg-warn-amber"
+                        : stale
+                          ? "bg-muted-foreground"
+                          : "bg-primary"
+                  )}
+                  style={{ width: left + "%" }}
+                />
+              </div>
+            )}
+            {imported && <p className="text-xs text-warn-amber">Imported reading</p>}
+            {lead ? (
+              <div
+                className={cn(
+                  "mt-1 text-xs leading-5",
+                  warning ? "text-foreground" : "text-muted-foreground"
+                )}
+              >
+                {stale && (
+                  <p className="text-warn-amber">
+                    Stale ·{" "}
+                    {lead.observedAt ? (
+                      <span className="inline-block">{stamp.format(lead.observedAt)}</span>
+                    ) : (
+                      "Time unknown"
+                    )}
+                  </p>
+                )}
+                <span className="inline-block first-letter:uppercase">{window}</span>
+                {warning && !group ? <br /> : " · "}
+                <span className="inline-block">{renewal(lead, nowMs)}</span>
+                {incomplete && !stale && !empty && (
+                  <p>{issue && issue !== "Not reported" ? issue : "Other limits unconfirmed"}</p>
+                )}
+              </div>
+            ) : (
+              <p className={muted}>
+                {pending ? "Reading…" : rows.length ? "No current balance" : "No reading"}
+              </p>
+            )}
+          </div>
+        </div>
+        {note && (
+          <p className="mt-3 border-t border-current/10 pt-2.5 text-sm font-medium">{note}</p>
+        )}
+        {!!rows.length && (
+          <details className="group/limits">
+            <summary
+              className={cn(
+                muted,
+                "absolute inset-x-0 top-0 flex h-11 cursor-pointer list-none items-center justify-end rounded-sm hover:text-foreground focus-visible:outline-primary [&::-webkit-details-marker]:hidden"
+              )}
+            >
+              <span className="sr-only">All {name} limits</span>
+              <ChevronDown aria-hidden="true" className="size-4 group-open/limits:rotate-180" />
+            </summary>
+            <Evidence entry={entry} nowMs={nowMs} />
+          </details>
+        )}
+      </div>
     </div>
   );
 }
@@ -181,69 +329,78 @@ function Limits({
 export function ConductorAllowance({
   snapshots,
   nowMs,
-  load = checkGroups,
+  load,
+  refreshMs,
   claudeLoading,
   codexLoading,
 }: {
   snapshots: Snapshot[];
   nowMs: number;
-  load?: GroupLoader;
+  load?: GroupLoader | null;
+  refreshMs?: number;
   claudeLoading: boolean;
   codexLoading: boolean;
 }) {
-  const check = useMutation({
-    mutationFn: () => load(),
+  const active = useSyncExternalStore(onVisibility, visible, () => false);
+  // Keep a single query across consumers. Don't cancel and restart the provider read
+  // during a Strict Mode remount. Stop periodic reads on failure until a new visit.
+  const query = useQuery({
+    queryKey: ["conductor", "antigravity"],
+    queryFn: () => load?.() ?? null,
+    enabled: !!load && active,
     retry: false,
-    networkMode: "always",
     gcTime: 0,
+    staleTime: refreshMs ?? Infinity,
+    refetchInterval: (q) =>
+      active && q.state.status === "success" && load ? (refreshMs ?? false) : false,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
-  const reading = check.data;
+  const entries = ["Claude", "Codex"].map((name) => {
+    const snapshot = snapshots.find((s) => s.source === name);
+    const entry = {
+      name,
+      rows: snapshot?.rows ?? [],
+      imported: snapshot && "revision" in snapshot && snapshot.revision !== 0,
+      pending: name === "Claude" ? claudeLoading : codexLoading,
+    };
+    return { entry, balance: allowance(entry.rows, nowMs) };
+  });
+  const order = { empty: 0, low: 1, normal: 2, unknown: 3 };
+  entries.sort((a, b) => order[a.balance.severity] - order[b.balance.severity]);
+  const reading = query.isError ? null : query.data;
   return (
     <section aria-label="Remaining allowance" className="mb-5">
-      <h2 className="mb-2 text-xl font-semibold tracking-tight">Remaining allowance</h2>
-      <div className="divide-y border-y">
-        {["Codex", "Claude"].map((name) => {
-          const snapshot = snapshots.find((item) => item.source === name);
-          return (
-            <Limits
-              key={name}
-              name={name}
-              rows={snapshot?.rows ?? []}
-              nowMs={nowMs}
-              pending={name === "Claude" ? claudeLoading : codexLoading}
-              imported={snapshot && "revision" in snapshot && snapshot.revision !== 0}
-            />
-          );
-        })}
-        <div className="py-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="font-semibold">Antigravity</h3>
-              <p className={muted}>Separate limits by model group. Checking contacts Google.</p>
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={check.isPending}
-              onClick={() => check.mutate()}
-            >
-              {check.isPending ? "Checking…" : "Check Antigravity"}
-            </Button>
+      <h2 className="mb-4 text-xl font-semibold tracking-tight">Remaining allowance</h2>
+      <div className="grid gap-3 lg:grid-cols-2">
+        {entries.map(({ entry, balance }) => (
+          <Provider key={entry.name} entry={entry} balance={balance} nowMs={nowMs} />
+        ))}
+      </div>
+      <div className="mt-3 rounded-2xl border bg-card px-4 pt-3 sm:px-5">
+        <h3 className="text-lg font-semibold tracking-tight">Antigravity</h3>
+        {reading ? (
+          <div className="grid divide-y lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+            {reading.groups.map((group) => {
+              const rows = groupRows(group, reading.observedAt);
+              return (
+                <div key={group.models} className="lg:odd:pr-5 lg:even:pl-5">
+                  <Provider
+                    entry={{ name: group.models, rows }}
+                    balance={allowance(rows, nowMs)}
+                    nowMs={nowMs}
+                    group
+                  />
+                </div>
+              );
+            })}
           </div>
-          {check.isError && (
-            <p role="alert" className="mt-2 text-sm text-warn-amber">
-              {check.error.message === denied ? denied : unavailable}
-            </p>
-          )}
-          {reading?.groups.map((group) => (
-            <Limits
-              key={group.models}
-              name={group.models}
-              rows={groupRows(group, reading.observedAt)}
-              nowMs={nowMs}
-            />
-          ))}
-        </div>
+        ) : (
+          <p className={cn(muted, "pb-4 pt-1")}>
+            {load && query.isPending ? "Reading…" : unavailable}
+          </p>
+        )}
       </div>
     </section>
   );

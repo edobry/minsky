@@ -9,7 +9,7 @@ import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-cloc
 // Isolate the local Codex integration unless a test provides its own source. These tests are
 // about the calculators, so the plan view above them is left out; it has its own tests.
 function ConductorPage(props: ComponentProps<typeof Page>) {
-  return <Page loadCodex={null} loadPlan={null} {...props} />;
+  return <Page loadAntigravity={null} loadCodex={null} loadPlan={null} {...props} />;
 }
 
 function renderPage(page: ReactElement) {
