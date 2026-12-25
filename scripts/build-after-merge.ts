@@ -10,7 +10,8 @@
  * the checkout has moved on, it builds again. A merge in the meantime starts nothing.
  */
 import { spawn } from "child_process";
-import { openSync, writeFileSync } from "node:fs";
+import { openSync } from "node:fs";
+import { replaceBuildRecord } from "./lib/publish-build";
 import {
   BUILD_LIMIT_MS,
   isBuilding,
@@ -37,7 +38,7 @@ export interface BuildLoopDeps {
 export function buildUntilCurrent({ root, pid, head, build }: BuildLoopDeps): void {
   const locked = <T>(action: () => T) =>
     withSyncFileLock(lastBuildPath(root), action, { label: "last-build" });
-  const record = (last: LastBuild) => writeFileSync(lastBuildPath(root), JSON.stringify(last));
+  const record = (last: LastBuild) => replaceBuildRecord(lastBuildPath(root), last);
   const start = (): LastBuild => {
     const last = { pid, commit: head(), startedAt: new Date().toISOString() };
     record(last);
