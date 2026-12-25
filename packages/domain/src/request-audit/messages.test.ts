@@ -71,12 +71,13 @@ describe("messages he typed", () => {
   });
 
   test("settings commands can be app actions even on lines marked typed", () => {
-    const lines = ["/model", "/fast", "/effort"].map((name) =>
-      typed(`<command-name>${name}</command-name>`)
-    );
+    const lines = ["/model", "/fast", "/effort", "/config", "/settings"].flatMap((name) => {
+      const command = `<command-name>${name}</command-name>`;
+      return [typed(command), typed(`${command}\n<command-args>example</command-args>`)];
+    });
 
     expect(read(lines)).toEqual([]);
-    expect(leftOut(lines)).toEqual({ app_text: 3 });
+    expect(leftOut(lines)).toEqual({ app_text: 10 });
   });
 
   test("plain text and other commands that mention a setting stay", () => {
