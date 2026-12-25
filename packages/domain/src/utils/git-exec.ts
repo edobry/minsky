@@ -6,6 +6,7 @@
  */
 
 import { FileConflictStatus } from "../git/conflict-detection-types";
+import { doubleDeletionRecovery } from "../git/conflict-resolution-strategies";
 import { readUnmergedFiles } from "../git/unmerged-files";
 import { existsSync } from "fs";
 import { dirname, join } from "path";
@@ -201,7 +202,8 @@ export async function execGitWithTimeout(
             ...context,
             { label: "Command", value: fullCommand },
             { label: "Execution time", value: `${executionTimeMs}ms` },
-          ]
+          ],
+          doubleDeletionRecovery(files)?.commands
         );
         throw new MinskyError(errorMessage);
       }

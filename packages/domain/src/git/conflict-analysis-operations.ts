@@ -5,6 +5,7 @@
  * Extracted from ConflictDetectionService to improve modularity.
  */
 import { execAsync, safeShellQuote } from "@minsky/shared/exec";
+import { doubleDeletionRecovery } from "./conflict-resolution-strategies";
 import { readUnmergedFiles } from "./unmerged-files";
 import { execGitWithTimeout } from "../utils/git-exec";
 import { readFile } from "fs/promises";
@@ -212,11 +213,13 @@ export function analyzeConflictSeverity(conflictFiles: ConflictFile[]): {
     };
   }
 
+  if (conflictFiles.some((file) => file.status === FileConflictStatus.DELETED_BOTH)) {
+    return { conflictType: ConflictType.BOTH_DELETED, severity: ConflictSeverity.MANUAL_COMPLEX };
+  }
+
   const hasContentConflicts = conflictFiles.some(
     (f) =>
-      f.status === FileConflictStatus.MODIFIED_BOTH ||
-      f.status === FileConflictStatus.ADDED_BOTH ||
-      f.status === FileConflictStatus.DELETED_BOTH
+      f.status === FileConflictStatus.MODIFIED_BOTH || f.status === FileConflictStatus.ADDED_BOTH
   );
   const hasDeleteConflicts = conflictFiles.some(
     (f) =>
@@ -279,6 +282,9 @@ export function generateRecoveryCommands(
   conflictFiles: ConflictFile[],
   conflictType: ConflictType
 ): string[] {
+  const deletion = doubleDeletionRecovery(conflictFiles);
+  if (deletion) return deletion.commands;
+
   const commands: string[] = [];
 
   if (conflictType === ConflictType.DELETE_MODIFY) {

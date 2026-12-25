@@ -69,6 +69,52 @@ describe("unmerged paths from the index", () => {
     return repo;
   }
 
+  it("resolves the old name of a rename/rename without staging other paths", async () => {
+    const { repo } = makeRepoWithOrigin(root);
+    const original = "a * old.md";
+    const ours = "a new old.md";
+    const theirs = "theirs.md";
+    commitFile(repo, original, "unique original\n", "base");
+    git(repo, "checkout", "-b", side);
+    git(repo, "mv", original, theirs);
+    commitFile(repo, added, "theirs\n", "rename one way");
+    git(repo, "checkout", "main");
+    git(repo, "mv", original, ours);
+    commitFile(repo, added, "ours\n", "rename another way");
+
+    const prediction = await ConflictDetectionService.predictConflicts(repo, side, "main");
+    const message = await execGitWithTimeout("merge", "merge other", { workdir: repo }).then(
+      () => "",
+      (error: unknown) => String(error)
+    );
+    const before = git(repo, "status", "--porcelain", "-z").split("\0");
+    expect(before).toContain(`DD ${original}`);
+    expect(before).toContain(`AU ${ours}`);
+    expect(before).toContain(`UA ${theirs}`);
+    expect(before).toContain(`AA ${added}`);
+
+    const remove = "git --literal-pathspecs rm -- 'a * old.md'";
+    expect(prediction.conflictType).toBe(ConflictType.BOTH_DELETED);
+    expect(prediction.userGuidance).toContain(remove);
+    expect(prediction.recoveryCommands).toContain(remove);
+    expect(prediction.recoveryCommands).toContain(`# Edit: ${added}`);
+    expect(prediction.recoveryCommands).not.toContain(`# Edit: ${original}`);
+    expect(prediction.recoveryCommands).not.toContain("git add .");
+    expect(prediction.resolutionStrategies.map((strategy) => strategy.type)).toEqual(["manual"]);
+    expect(prediction.resolutionStrategies.flatMap((strategy) => strategy.commands)).toContain(
+      remove
+    );
+    const advanced = await generateAdvancedResolutionStrategiesImpl(repo, prediction.affectedFiles);
+    expect(advanced.flatMap((strategy) => strategy.commands)).toContain(remove);
+    expect(message).toContain(remove);
+    expect(message).not.toContain(`code '${original}'`);
+
+    expect(Bun.spawnSync(["sh", "-c", remove], { cwd: repo }).exitCode).toBe(0);
+    expect(git(repo, "status", "--porcelain", "-z").split("\0")).toEqual(
+      before.filter((entry) => entry !== `DD ${original}`)
+    );
+  });
+
   it("returns the literal names left unmerged after a refused merge", async () => {
     const repo = divergentBranches([...changed, removed]);
 

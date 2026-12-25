@@ -135,6 +135,7 @@ export interface SmartUpdateResult {
 export enum ConflictType {
   NONE = "none",
   CONTENT_CONFLICT = "content_conflict",
+  BOTH_DELETED = "both_deleted",
   DELETE_MODIFY = "delete_modify",
   RENAME_CONFLICT = "rename_conflict",
   MODE_CONFLICT = "mode_conflict",
