@@ -174,7 +174,9 @@ export interface GoalReading {
   lastWorkMs: number | null;
   /** When a child task was last closed. */
   lastStepClosedMs: number | null;
-  /** Whether a running chat carries the name. */
+  /** More than one running conversation carries the name and no explicit id was given. */
+  ambiguousChat?: boolean;
+  /** Whether the mark resolves to one running chat. */
   chatRunning: boolean;
   /** 5-minute stretches of the last hour with a tool call of the chat or its workers; null if unknown. */
   busyStretches: number | null;

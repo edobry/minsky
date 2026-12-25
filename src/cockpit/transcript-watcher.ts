@@ -44,7 +44,14 @@
  * @see scripts/smoke-transcript-watcher.ts — §7a end-to-end verification artifact
  */
 
-import { watch as fsWatch, type Dirent, type FSWatcher } from "node:fs";
+import {
+  watch as fsWatch,
+  watchFile,
+  unwatchFile,
+  type Stats,
+  type Dirent,
+  type FSWatcher,
+} from "node:fs";
 import { promises as fsp } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
@@ -64,6 +71,7 @@ import { JsonlTailer } from "@minsky/domain/transcripts/jsonl-tailer";
 import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
 
 import { TranscriptAppendSchedule, type StartTimer } from "./transcript-append-schedule";
+import { RecentTranscriptFiles } from "./recent-transcript-files";
 import { TranscriptWatcherTracker } from "./transcript-watcher-tracker";
 import { createEpochKeyedCache } from "./shared-persistence";
 
@@ -465,9 +473,10 @@ export class TranscriptWatcher {
    * surfaces only NEW appends (pre-existing history is owned by the boot sweep,
    * mt#2051). Returns the number of files seeded.
    */
-  async seedExisting(checkFirstAppends = false): Promise<number> {
+  async seedExisting(checkFirstAppends = false, recent?: RecentTranscriptFiles): Promise<number> {
     const started = this.now();
     const seeded = new Map<string, number>();
+    const modified = new Map<string, number>();
     // Portable recursive walk (readdir withFileTypes) rather than
     // `readdir({ recursive: true })` — the latter is newer/less portable
     // (reviewer R1). Fail-open: an absent/unreadable dir yields no files.
@@ -476,6 +485,7 @@ export class TranscriptWatcher {
       try {
         const stat = await fsp.stat(abs);
         if (!stat.isFile()) continue;
+        if (recent) modified.set(abs, stat.mtimeMs);
         // Skip history: tail only appends that land after the watcher attaches.
         if (this.stopped) return count;
         if (!this.inFlight.has(abs) && this.tailer.getOffset(abs) === 0) {
@@ -507,6 +517,7 @@ export class TranscriptWatcher {
       count++;
     }
     this.tracker.setFilesWatched(this.tracker.trackedSessionCount);
+    recent?.seed(modified);
     if (checkFirstAppends && !this.stopped) {
       this.cancelStartupCheck?.();
       this.cancelStartupCheck = checkStartupAppends(seeded, {
@@ -914,9 +925,48 @@ export function startTranscriptWatcher(deps: TranscriptWatcherDeps = {}): () => 
   const debounceMs = deps.debounceMs ?? DEFAULT_DEBOUNCE_MS;
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
+  let stopped = false;
+  const enqueue = (abs: string) => {
+    if (stopped) return;
+    const existing = timers.get(abs);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      timers.delete(abs);
+      void core.processFile(abs).catch((err) =>
+        log.warn("cockpit transcript-watcher: processFile failed", {
+          jsonlPath: abs,
+          message: messageOf(err),
+        })
+      );
+    }, debounceMs);
+    // Never hold the process open on account of the watcher's debounce timers.
+    if (typeof timer === "object" && "unref" in timer) timer.unref();
+    timers.set(abs, timer);
+  };
+
+  // On macOS fs.watch on a single file can be delayed in exactly the
+  // same way as a recursive watch. watchFile instead compares stat results.
+  const recent =
+    process.platform === "darwin"
+      ? new RecentTranscriptFiles((path, onSize) => {
+          const listener = (current: Stats, previous: Stats) => {
+            onSize(current.nlink ? current.size : undefined, previous.size);
+          };
+          try {
+            watchFile(path, { persistent: false, interval: STARTUP_CHECK_MS }, listener);
+            return () => unwatchFile(path, listener);
+          } catch (err) {
+            log.warn("Could not observe recent transcript size", {
+              error: getLoggableErrorSummary(err),
+            });
+            return undefined;
+          }
+        }, enqueue)
+      : undefined;
+
   // Seed existing files in the background; the watch attaches regardless.
   void core
-    .seedExisting(true)
+    .seedExisting(true, recent)
     .catch((err) =>
       log.warn("cockpit transcript-watcher: seed failed", { message: messageOf(err) })
     );
@@ -928,20 +978,8 @@ export function startTranscriptWatcher(deps: TranscriptWatcherDeps = {}): () => 
       if (!filename || !filename.endsWith(JSONL_EXT)) return;
       const abs = join(core.rootDir, filename);
 
-      const existing = timers.get(abs);
-      if (existing) clearTimeout(existing);
-      const timer = setTimeout(() => {
-        timers.delete(abs);
-        void core.processFile(abs).catch((err) =>
-          log.warn("cockpit transcript-watcher: processFile failed", {
-            jsonlPath: abs,
-            message: messageOf(err),
-          })
-        );
-      }, debounceMs);
-      // Never hold the process open on account of the watcher's debounce timers.
-      if (typeof timer === "object" && "unref" in timer) timer.unref();
-      timers.set(abs, timer);
+      recent?.touch(abs);
+      enqueue(abs);
     });
     watcher.on("error", (err) =>
       log.warn("cockpit transcript-watcher: watch error", { message: messageOf(err) })
@@ -956,6 +994,8 @@ export function startTranscriptWatcher(deps: TranscriptWatcherDeps = {}): () => 
   }
 
   return () => {
+    stopped = true;
+    recent?.stop();
     for (const timer of timers.values()) clearTimeout(timer);
     timers.clear();
     core.stop();

@@ -939,9 +939,14 @@ export async function readGoals(
 
     const roster = await sources.conversations(new Date(query.nowMs));
     if (!roster.ok) return { ok: false, reason: `the list of running chats: ${roster.reason}` };
-    const byName = new Map(
-      roster.conversations.flatMap((chat) => (chat.name ? [[chat.name, chat.conversationId]] : []))
-    );
+    // Absent names have no entry. Once distinct ids share a name, it stays ambiguous.
+    const byName = new Map<string, string | null>();
+    for (const { name, conversationId } of roster.conversations) {
+      if (!name) continue;
+      const previous = byName.get(name);
+      if (previous === undefined) byName.set(name, conversationId);
+      else if (previous !== conversationId) byName.set(name, null);
+    }
     const resolved: ResolvedMark[] = marks.map((mark) => ({
       taskId: mark.taskId,
       chat: mark.chat,
@@ -965,8 +970,10 @@ export async function readGoals(
     return {
       ok: true,
       value: goals.map((goal) => {
-        const chat = resolved.find((mark) => mark.taskId === goal.id)?.conversationId;
-        return { ...goal, explained: said.get(chat ?? "") ?? goal.explained };
+        if (goal.conversationId === null || goal.conversationId === undefined) {
+          return byName.get(goal.chat) === null ? { ...goal, ambiguousChat: true } : goal;
+        }
+        return { ...goal, explained: said.get(goal.conversationId) ?? goal.explained };
       }),
     };
   } catch (error) {
