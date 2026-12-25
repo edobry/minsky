@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { rolloutIndex } from "./boundaries";
 import { checkContinuity, runContinuity } from "./continuity";
 
 const INVALID_SNAPSHOT = "Invalid snapshot";
@@ -183,5 +184,169 @@ describe("ownership and freshness", () => {
       INVALID_SNAPSHOT
     );
     await expect(runContinuity(JSON.stringify(register), "{}")).rejects.toThrow(INVALID_SNAPSHOT);
+  });
+});
+
+// Synthetic metadata only. Evidence arrives newest first, while rollouts are chronological.
+const DESIGN = "00000000-1111-4222-8333-000000000001";
+const RULES = "00000000-1111-4222-8333-000000000002";
+const FIRST = "00000000-1111-4222-8333-000000000003";
+const SECOND = "00000000-1111-4222-8333-000000000004";
+const THIRD = "00000000-1111-4222-8333-000000000005";
+const MESSAGE = "app_tool_send_message";
+const SCHEDULE = "automation_heartbeat_scheduled";
+const PRIVATE = "private-marker";
+const META = { type: "session_meta", payload: { id: DESIGN } };
+const RUN = {
+  type: "response_item",
+  payload: { type: "function_call_output", name: "automation_run" },
+};
+const queued = {
+  type: "response_item",
+  payload: {
+    type: "message",
+    role: "user",
+    internal_chat_message_metadata_passthrough: { content_item_kinds: ["user.text"] },
+  },
+};
+const event = (type: string, turn_id: string, turn_trigger?: string) => ({
+  type: "event_msg",
+  payload: { type, turn_id, turn_attribution: { turn_trigger } },
+});
+const start = (turn: string, trigger = MESSAGE) => event("task_started", turn, trigger);
+const end = (turn: string) => event("task_complete", turn);
+const records = (...rows: unknown[]) => rows.map((row) => JSON.stringify(row));
+const history = [start(FIRST), end(FIRST), start(SECOND, SCHEDULE), RUN, queued, end(SECOND)];
+const design = { area: "design", holder: DESIGN };
+const entry = { holder: DESIGN, completed: [SECOND, FIRST] };
+const active = { ...owner, holder: DESIGN };
+const owners = { design: active };
+
+function boundaries(rows: unknown[], threads: unknown[] = [entry], suffix = "") {
+  return runContinuity(JSON.stringify(owners), JSON.stringify({ threads }), () => [
+    ...records(META, ...rows),
+    ...(suffix ? [suffix] : []),
+  ]);
+}
+
+describe("completed turn boundaries", () => {
+  test("rejects resumed or ambiguous rollouts even if the original is absent", () => {
+    const prefix = `rollout-2030-01-01T00-00-00-${DESIGN}`;
+    const original = `${prefix}.jsonl`;
+    const continuation = `${prefix}_${RULES}.jsonl`;
+    expect(rolloutIndex([original]).get(DESIGN)).toBe(original);
+    for (const files of [[continuation], [original, continuation], [original, original]]) {
+      expect(rolloutIndex(files).get(DESIGN)).toBeNull();
+    }
+  });
+
+  test("keeps coordinator uncertainty visible on invalid input without reading any rollouts", async () => {
+    const result = await runContinuity(
+      JSON.stringify(owners),
+      JSON.stringify({ coordinator: RULES, threads: PRIVATE }),
+      () => {
+        throw new Error(PRIVATE);
+      }
+    );
+    expect(result).toEqual([
+      { ...design, uncertain: "invalid request" },
+      { area: "@coordinator", holder: RULES, uncertain: "invalid request" },
+    ]);
+  });
+
+  test("retains message starts after compaction and counts scheduled checks with contacts chronologically", async () => {
+    const rows = [
+      start(FIRST),
+      { type: "turn_context", payload: { turn_id: FIRST } },
+      { type: "inter_agent_communication_metadata", payload: {} },
+      { type: "world_state", payload: {} },
+      { type: "token_usage_record", payload: {} },
+      { type: "compacted", payload: {} },
+      end(FIRST),
+      ...history.slice(2),
+      start(THIRD, SCHEDULE),
+      RUN,
+      end(THIRD),
+    ];
+    const result = await boundaries(rows, [{ holder: DESIGN, completed: [THIRD, SECOND, FIRST] }]);
+    expect(result).toEqual([{ ...design, ordinary: FIRST, automations: [SECOND, THIRD] }]);
+  });
+
+  test("ignores one open turn and aborted work after the latest ordinary turn", async () => {
+    const rows = [
+      ...history,
+      start(THIRD, "queue"),
+      queued,
+      end(THIRD),
+      start(RULES),
+      event("turn_aborted", RULES),
+      start(DESIGN),
+    ];
+    expect(await boundaries(rows, [{ holder: DESIGN, completed: [THIRD] }])).toEqual([
+      { ...design, ordinary: THIRD, automations: [] },
+    ]);
+  });
+
+  test("reads only active Codex owners and explicit coordinator", async () => {
+    const read: string[] = [];
+    const result = await runContinuity(
+      JSON.stringify({ ...owners, other: { ...owner, app: "claude" } }),
+      JSON.stringify({
+        coordinator: RULES,
+        threads: [entry, { holder: RULES, completed: [THIRD] }],
+      }),
+      (id: string) => {
+        read.push(id);
+        return id === DESIGN
+          ? records(META, ...history)
+          : records({ ...META, payload: { id } }, start(THIRD), end(THIRD));
+      }
+    );
+    expect(read).toEqual([DESIGN, RULES]);
+    expect(result).toEqual([
+      { ...design, ordinary: FIRST, automations: [SECOND] },
+      expect.objectContaining({ area: "other", uncertain: expect.any(String) }),
+      { area: "@coordinator", holder: RULES, ordinary: THIRD, automations: [] },
+    ]);
+  });
+
+  test("rejects stale, reordered, duplicate, mismatched or partial observations", async () => {
+    for (const completed of [
+      [FIRST],
+      [FIRST, SECOND],
+      [SECOND, SECOND],
+      [THIRD, FIRST],
+      [SECOND],
+      [],
+    ]) {
+      expect(await boundaries(history, [{ holder: DESIGN, completed }])).toEqual([
+        { ...design, uncertain: expect.any(String) },
+      ]);
+    }
+    expect(await boundaries(history, [entry, entry])).toEqual([
+      { ...design, uncertain: expect.any(String) },
+    ]);
+  });
+
+  test("rejects uncorroborated, conflicting, malformed and unsupported evidence without emitting private data", async () => {
+    for (const rows of [
+      [start(FIRST, "queue"), end(FIRST)],
+      [start(FIRST, "unsupported"), end(FIRST)],
+      [start(FIRST, SCHEDULE), end(FIRST)],
+      [start(FIRST), RUN, end(FIRST)],
+      [start(FIRST), { type: "turn_context", payload: { turn_id: SECOND } }, end(FIRST)],
+      [start(FIRST), end(SECOND)],
+      [start(FIRST), end(FIRST), end(FIRST)],
+      [start(FIRST), end(FIRST), { ...META, payload: { id: RULES } }],
+      [end(FIRST)],
+      [start(FIRST), end(FIRST), { type: PRIVATE }],
+    ]) {
+      expect(await boundaries(rows, [{ holder: DESIGN, completed: [FIRST] }])).toEqual([
+        { ...design, uncertain: expect.any(String) },
+      ]);
+    }
+    const result = await boundaries(history, [entry], PRIVATE);
+    expect(result).toEqual([{ ...design, uncertain: expect.any(String) }]);
+    expect(JSON.stringify(result)).not.toContain(PRIVATE);
   });
 });

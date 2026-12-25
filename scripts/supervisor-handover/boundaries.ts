@@ -1,0 +1,218 @@
+import { parseRolloutName } from "@minsky/domain/capacity/local-sources";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  readdirSync,
+} from "node:fs";
+import { basename, join } from "node:path";
+import { z } from "zod";
+
+const COORDINATOR = "@coordinator";
+const UUID = z.string().regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+const request = z.strictObject({
+  coordinator: UUID.optional(),
+  threads: z.array(z.strictObject({ holder: UUID, completed: z.array(UUID) })),
+});
+type Owner = { holder: string | null; app: string | null; phase: string };
+type Read = (holder: string) => Iterable<string>;
+const SCHEDULE = "automation_heartbeat_scheduled";
+const ORDINARY = new Set([
+  "app_tool_send_message",
+  "app_tool_create_thread",
+  "remote_android",
+  "composer",
+]);
+const OTHER_METADATA = new Set([
+  "compacted",
+  "world_state",
+  "token_usage_record",
+  "inter_agent_communication_metadata",
+]);
+const CONFLICT = "inconsistent turn metadata";
+const UNREADABLE = "missing, unreadable or malformed rollout";
+
+function object(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || !value || Array.isArray(value)) throw new Error(UNREADABLE);
+  return value as Record<string, unknown>;
+}
+
+function scan(lines: Iterable<string>, holder: string, completed: string[]) {
+  let identified = false;
+  let current: { id: string; trigger: unknown; automation: boolean; queued: boolean } | undefined;
+  const turns: { id: string; scheduled: boolean | undefined }[] = [];
+  const seen = new Set<string>();
+  for (const line of lines) {
+    const { type, payload } = object(JSON.parse(line));
+    const body = object(payload);
+    if (type === "session_meta") {
+      if (identified || body.id !== holder) return { uncertain: "conflicting rollout identity" };
+      identified = true;
+      continue;
+    }
+    if (!identified || typeof type !== "string") return { uncertain: CONFLICT };
+    if (type === "response_item") {
+      if (typeof body.type !== "string") return { uncertain: CONFLICT };
+      if (body.type === "function_call_output" && body.name === "automation_run") {
+        if (!current) return { uncertain: CONFLICT };
+        current.automation = true;
+      }
+      if (current && body.type === "message" && body.role === "user") {
+        const metadata = body.internal_chat_message_metadata_passthrough;
+        const kinds = metadata && object(metadata).content_item_kinds;
+        if (Array.isArray(kinds) && kinds.includes("user.text")) current.queued = true;
+      }
+      continue;
+    }
+    if (type !== "event_msg") {
+      if (type === "turn_context") {
+        if (body.turn_id !== undefined && body.turn_id !== current?.id)
+          return { uncertain: CONFLICT };
+      } else if (!OTHER_METADATA.has(type)) return { uncertain: "unsupported rollout record" };
+      continue;
+    }
+    if (typeof body.type !== "string") return { uncertain: CONFLICT };
+    if (body.type === "task_started") {
+      const id = UUID.parse(body.turn_id);
+      if (current || seen.has(id)) return { uncertain: CONFLICT };
+      seen.add(id);
+      const attribution = body.turn_attribution;
+      current = {
+        id,
+        trigger: attribution && object(attribution).turn_trigger,
+        automation: false,
+        queued: false,
+      };
+    }
+    if (body.type === "task_complete" || body.type === "turn_aborted") {
+      if (!current || current.id !== body.turn_id) return { uncertain: CONFLICT };
+      if (body.type === "task_complete") {
+        const { trigger, queued, automation, id } = current;
+        const ordinary =
+          typeof trigger === "string" && (ORDINARY.has(trigger) || (trigger === "queue" && queued));
+        // Unknown attribution before the latest ordinary boundary need not invalidate it.
+        const scheduled =
+          automation && trigger === SCHEDULE ? true : ordinary && !automation ? false : undefined;
+        turns.push({ id, scheduled });
+      }
+      current = undefined;
+    }
+  }
+  const recent = turns.reverse();
+  if (completed.some((id, i) => recent[i]?.id !== id))
+    return { uncertain: "completed turns do not match latest history" };
+  const automations: string[] = [];
+  for (const turn of recent.slice(0, completed.length)) {
+    if (turn.scheduled === undefined) return { uncertain: "unverified turn source" };
+    if (!turn.scheduled) return { ordinary: turn.id, automations: automations.reverse() };
+    automations.push(turn.id);
+  }
+  return { uncertain: "no ordinary boundary in sample" };
+}
+
+export function boundaries(register: Record<string, Owner>, data: unknown, read: Read) {
+  const parsed = request.safeParse(data);
+  const entries = Object.entries(register);
+  const supplied = z.object({ coordinator: z.unknown() }).safeParse(data).data?.coordinator;
+  const coordinator = UUID.safeParse(supplied).data;
+  if (supplied !== undefined && !Object.hasOwn(register, COORDINATOR)) {
+    entries.push([COORDINATOR, { holder: coordinator ?? null, app: "codex", phase: "active" }]);
+  }
+  return entries.map(([area, owner]) => {
+    const { holder } = owner;
+    const identity = { area, holder: UUID.safeParse(holder).success ? holder : null };
+    if (!parsed.success || (coordinator && Object.hasOwn(register, COORDINATOR)))
+      return { ...identity, uncertain: "invalid request" };
+    if (
+      !holder ||
+      !identity.holder ||
+      owner.phase !== "active" ||
+      owner.app !== "codex" ||
+      entries.some(([name, other]) => name !== area && other.holder === holder)
+    ) {
+      return { ...identity, uncertain: "requires unique active Codex owner" };
+    }
+    const matches = parsed.data.threads.filter((row) => row.holder === holder);
+    const completed = matches[0]?.completed;
+    if (
+      matches.length !== 1 ||
+      !completed?.length ||
+      new Set(completed).size !== completed.length
+    ) {
+      return { ...identity, uncertain: "missing or ambiguous observations" };
+    }
+    try {
+      return { ...identity, ...scan(read(holder), holder, completed) };
+    } catch {
+      // Never echo a parser or filesystem diagnostic, which may quote private content.
+      return { ...identity, uncertain: UNREADABLE };
+    }
+  });
+}
+
+// Stream one file at a time. An incomplete final line or a concurrent append means the
+// evidence is not a stable snapshot. Don't expose partially read turns in either case.
+function* readLines(path: string): Generator<string> {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const before = fstatSync(fd);
+    if (!before.isFile()) throw new Error(UNREADABLE);
+    const buffer = Buffer.alloc(65536);
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    let partial = "";
+    for (let count = readSync(fd, buffer); count; count = readSync(fd, buffer)) {
+      const lines = (partial + decoder.decode(buffer.subarray(0, count), { stream: true })).split(
+        "\n"
+      );
+      partial = lines.pop() ?? "";
+      yield* lines;
+    }
+    const after = fstatSync(fd);
+    if (
+      partial + decoder.decode() ||
+      before.size !== after.size ||
+      before.mtimeMs !== after.mtimeMs
+    ) {
+      throw new Error(UNREADABLE);
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// A continuation proves the history spans multiple files, even if only one remains.
+export function rolloutIndex(paths: Iterable<string>) {
+  const index = new Map<string, string | null>();
+  for (const path of paths) {
+    const parsed = parseRolloutName(basename(path));
+    if (!parsed) continue;
+    const id = parsed.conversationId.toLowerCase();
+    index.set(id, parsed.continuationId || index.has(id) ? null : path);
+  }
+  return index;
+}
+
+function* listFiles(dir: string): Generator<string> {
+  if (!lstatSync(dir).isDirectory()) throw new Error(UNREADABLE);
+  for (const item of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, item.name);
+    if (item.isDirectory()) yield* listFiles(path);
+    if (item.isFile()) yield path;
+  }
+}
+
+export function rolloutReader(home: string): Read {
+  let index: ReturnType<typeof rolloutIndex> | undefined;
+  return (holder) => {
+    if (!index) {
+      if (!lstatSync(home).isDirectory()) throw new Error(UNREADABLE);
+      index = rolloutIndex(listFiles(join(home, "sessions")));
+    }
+    const path = index.get(holder);
+    if (!path) throw new Error(UNREADABLE);
+    return readLines(path);
+  };
+}
