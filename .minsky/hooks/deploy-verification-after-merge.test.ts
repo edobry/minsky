@@ -4,6 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   parsePrUrl,
+  resolveDeployRoot,
   extractMergedPrRef,
   buildDeployVerificationReminder,
   loadLocalRestartHints,
@@ -14,11 +15,12 @@ import {
   type PostMergeDeps,
 } from "./deploy-verification-after-merge";
 import { findAffectedServices } from "./deploy-surface-detector";
-import type { ToolHookInput } from "./types";
+import type { MergeDetectFs, ToolHookInput } from "./types";
 import type { PrFile } from "./require-execution-evidence-before-merge";
 
 const MERGE_TOOL = "mcp__minsky__session_pr_merge";
 const PR_URL = "https://github.com/edobry/minsky/pull/1741";
+const ROOT = "/repo";
 const REPO = "edobry/minsky";
 const INFRA_INDEX = "infra/index.ts";
 const TRAY_FILE = "cockpit-tray/src-tauri/src/menu.rs";
@@ -38,7 +40,7 @@ const mergeResult = (metadata: Record<string, unknown>): Record<string, unknown>
 /** A ToolHookInput for a successful merge with the given metadata. */
 const mergeInput = (metadata: Record<string, unknown>): ToolHookInput => ({
   session_id: "s",
-  cwd: "/repo",
+  cwd: ROOT,
   hook_event_name: "PostToolUse",
   tool_name: MERGE_TOOL,
   tool_input: { task: "mt#2353" },
@@ -182,9 +184,48 @@ describe("decideDeployReminder (mt#2353)", () => {
     files: PrFile[],
     available: readonly string[] = AVAILABLE
   ): PostMergeDeps => ({
+    repoRoot: ROOT,
     deriveRepo: () => REPO,
     fetchPrFiles: () => ({ files }),
     listAvailableServices: () => available,
+  });
+
+  const gitDir = `${ROOT}/.git`;
+  const fixtureFs: MergeDetectFs = {
+    existsSync: (path) => path === gitDir,
+    statSync: (path) => ({ isDirectory: () => path === gitDir, isFile: () => false }),
+    readFileSync: () => {
+      throw new Error("Fixture has no gitdir indirection");
+    },
+  };
+
+  test("resolves the affected service from a workspace subdirectory", () => {
+    const input = { ...mergeInput({ pr_url: PR_URL }), cwd: `${ROOT}/cockpit-tray` };
+    const config = "services/reviewer/deploy.config.ts";
+    const configs = new Set([`${ROOT}/${config}`]);
+    const reminder = decideDeployReminder(input, {
+      ...depsReturning([f("services/reviewer/src/index.ts")]),
+      repoRoot: resolveDeployRoot(input.cwd, fixtureFs),
+      listAvailableServices: (root) => (configs.has(`${root}/${config}`) ? ["reviewer"] : []),
+      localRestartHint: () => ({ restart: "restart the fixture" }),
+      servicesThatRestart: (files, root) =>
+        root === ROOT ? new Map([["reviewer", files]]) : new Map(),
+    });
+
+    expect(reminder).toContain("`servicesToVerify`: `reviewer`");
+  });
+
+  test("reports uncertainty without losing the tray reminder for a deleted workspace", () => {
+    const input = { ...mergeInput({ pr_url: PR_URL }), cwd: "/deleted/cockpit-tray" };
+    const reminder = decideDeployReminder(input, {
+      ...depsReturning([f(CATALOG_JSON), f(TRAY_FILE)], []),
+      repoRoot: resolveDeployRoot(input.cwd, fixtureFs),
+    });
+
+    expect(reminder).toContain("could not determine");
+    expect(reminder).not.toContain("NONE resolved");
+    expect(reminder).not.toContain("There is no");
+    expect(reminder).toContain(INSTALL_LOCAL);
   });
 
   test("reminds when the merged PR touched a deploy surface", () => {
@@ -412,6 +453,7 @@ describe("platform-aware reminder (mt#5327 review)", () => {
 
   test("decideDeployReminder threads the local hint for an affected local service", () => {
     const reminder = decideDeployReminder(mergeInput({ pr_url: PR_URL }), {
+      repoRoot: ROOT,
       deriveRepo: () => REPO,
       fetchPrFiles: () => ({ files: [f(REVIEWER_SRC)] }),
       listAvailableServices: () => ["minsky-mcp", "reviewer"],
@@ -424,6 +466,7 @@ describe("platform-aware reminder (mt#5327 review)", () => {
 
   test("decideDeployReminder threads a self-restart declaration through", () => {
     const reminder = decideDeployReminder(mergeInput({ pr_url: PR_URL }), {
+      repoRoot: ROOT,
       deriveRepo: () => REPO,
       fetchPrFiles: () => ({ files: [f(REVIEWER_SRC)] }),
       listAvailableServices: () => ["minsky-mcp", "reviewer"],
@@ -440,6 +483,7 @@ describe("platform-aware reminder (mt#5327 review)", () => {
     const remind = (files: PrFile[], restarts: Record<string, string[]>) => {
       const asked: Array<readonly string[]> = [];
       const reminder = decideDeployReminder(mergeInput({ pr_url: PR_URL }), {
+        repoRoot: ROOT,
         deriveRepo: () => REPO,
         fetchPrFiles: () => ({ files }),
         listAvailableServices: () => LOCAL,
@@ -479,6 +523,7 @@ describe("platform-aware reminder (mt#5327 review)", () => {
 
     test("still says so when the deploy surface attributes a file to no service", () => {
       const reminder = decideDeployReminder(mergeInput({ pr_url: PR_URL }), {
+        repoRoot: ROOT,
         deriveRepo: () => REPO,
         fetchPrFiles: () => ({ files: [f(CATALOG_JSON)] }),
         listAvailableServices: () => ["cockpit"],
@@ -546,6 +591,7 @@ test("a change to the Reviewer's image alone still names the reviewer", async ()
   const hints = await loadLocalRestartHints(`${import.meta.dir}/../..`);
   const image: PrFile = { filename: "services/reviewer/Dockerfile", status: "modified" } as PrFile;
   const reminder = decideDeployReminder(mergeInput({ pr_url: PR_URL }), {
+    repoRoot: ROOT,
     deriveRepo: () => REPO,
     fetchPrFiles: () => ({ files: [image] }),
     listAvailableServices: () => ["minsky-mcp", "reviewer"],
