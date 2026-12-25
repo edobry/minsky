@@ -126,7 +126,11 @@ const DB_USERNAME =
 // encode the separator. A hyphen, slash or dot alone is never a list separator.
 const AFTER_PORT = String.raw`(?:[,;|&"']|<br>|\)\(|\\r\\n|\\[rnt])`;
 // A fragment may begin at the scheme, without its opening quote. Preserve a following URL.
-const DB_PASSWORD = String.raw`(?!\d+(?:${AFTER_PORT}|["'],["'][^@\s]*)${DB_NEXT})[^@\s]*@`;
+const DB_PASSWORD =
+  // A path, query or fragment can stand between the port and a list separator.
+  // Require credentials in the next URL so a scheme inside a password stays covered.
+  String.raw`(?!\d+[\/?#][^@\s]*${AFTER_PORT}${DB_NEXT_WITH_PASSWORD})` +
+  String.raw`(?!\d+(?:${AFTER_PORT}|["'],["'][^@\s]*)${DB_NEXT})[^@\s]*@`;
 /**
  * More of a password that holds a literal `@`. It stops at a slash, at a space, and at `",`
  * `"}` `"]` `":` (and the single-quoted forms), where a JSON value ends and a later `@`

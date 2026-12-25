@@ -626,6 +626,22 @@ describe("database URL credentials", () => {
       }
     });
 
+    test(`${scheme} with a port and path stays readable before another database`, () => {
+      for (const suffix of ["/db", "/db/path?x=1", "?retry=1", "#fragment"]) {
+        for (const separator of [",", ";", "|", "&", "<br>", "\\n"]) {
+          const prefix = `${scheme}://db.example.invalid:5432${suffix}${separator}`;
+          for (const next of DB_SCHEMES) {
+            const url = dbUrl(next, NEIGHBOUR);
+            const expected = prefix + scrubText(url).text;
+            expect(scrubText(prefix + url).text === expected).toBe(true);
+
+            const embedded = dbUrl(scheme, `123${suffix}${separator}${next}://fakeEmbedded`);
+            expect(scrubText(embedded).text.includes("fakeEmbedded")).toBe(false);
+          }
+        }
+      }
+    });
+
     test(`${scheme} host query preserves the next JSON element`, () => {
       const input = JSON.stringify([`${dbUrl(scheme, "fakeQuerySecret")}?retry=1`, "next"]);
       const { text } = scrubText(input);
