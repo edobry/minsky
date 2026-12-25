@@ -153,7 +153,8 @@ test("an exhausted five-hour window blocks Fable despite weekly room", () => {
 test("a tighter short window is its own constraint, never advertised as a weekly amount", () => {
   const claude = showClaude(40, 1);
   expect(claude.getByText(/5-hour limit/)).toBeDefined();
-  expect(claude.queryByText(/Fable can use/)).toBeNull();
+  // The weekly ceiling still applies independently of a nonzero short balance.
+  expect(claude.getByText(/Fable can use/).textContent).toContain("16%");
 });
 test("does not assert a current verdict about an old reading", () => {
   const claude = showClaude(1, 80, 120000);
@@ -198,4 +199,20 @@ test("keeps an unknown short limit distinct from weekly Fable headroom", () => {
   const claude = showClaude(50, null);
   expect(claude.getByText("Usable Fable allowance unknown")).toBeDefined();
   expect(claude.getByText("Other limits unconfirmed")).toBeDefined();
+});
+
+test("the short pause never hides a nearly empty shared week or its separate renewal", () => {
+  const claude = showClaude(1, 0);
+  const week = claude.getByText(/Shared week almost out/);
+  expect(week.textContent).toContain("1%");
+  expect(week.textContent).toContain("Renews");
+  expect(week.closest("details")).toBeNull();
+  expect(claude.getByText(/Fable is paused/)).toBeDefined();
+});
+test("keeps the short balance visible even when the weekly fraction is smaller", () => {
+  const claude = showClaude(1, 4);
+  expect(claude.getByText(/Fable can use/).textContent).toContain("2%");
+  const short = claude.getByText(/Shared 5-hour limit almost out/);
+  expect(short.textContent).toContain("4%");
+  expect(short.closest("details")).toBeNull();
 });

@@ -304,6 +304,27 @@ function Provider({
             )}
           </div>
         </div>
+        {balance.alongside.map((row) => {
+          if (row.left === null) return null;
+          const low = row.left <= NEAR_EMPTY;
+          const state = row.left === 0 ? "empty" : low ? "almost out" : "";
+          const scope =
+            row.scope === "all" ? "Shared " : row.scope === "model:fable" ? "Fable " : "";
+          return (
+            <p
+              key={row.label}
+              className={cn(
+                "mt-2 text-xs leading-5 first-letter:uppercase",
+                low ? "text-warn-amber" : "text-muted-foreground"
+              )}
+            >
+              {scope}
+              {period(row)}
+              {state ? " " + state : ""} · {percent(row.left)} ·{" "}
+              <span className="inline-block">{renewal(row, nowMs)}</span>
+            </p>
+          );
+        })}
         {note && (
           <p className="mt-3 border-t border-current/10 pt-2.5 text-sm font-medium">{note}</p>
         )}

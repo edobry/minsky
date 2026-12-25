@@ -48,11 +48,19 @@ export function allowance(rows: PlanRow[], nowMs: number) {
           : "normal";
   const fableRows = rows.filter((row) => row.scope === fable || row.scope === shared);
   const weekly = fableRows.filter((row) => row.durationMinutes === WEEK);
-  const shorter = fableRows.filter((row) => row.durationMinutes !== WEEK);
-  const short = shorter.filter((row) => valid.includes(row) && !isAged(row, nowMs)).sort(lowest)[0];
+  const hasFable = rows.some((row) => row.scope === fable);
+  // Keep secondary scarce windows in view. A nonzero short balance cannot
+  // establish how much of the weekly ceiling will fit before the next reset.
+  const alongside = valid.filter(
+    (row) =>
+      row !== lead &&
+      !isAged(row, nowMs) &&
+      ((applicable.includes(row) && row.left !== null && row.left <= NEAR_EMPTY) ||
+        (hasFable && fableRows.includes(row) && row.durationMinutes !== WEEK))
+  );
   const weeklyAmount = fableUsable(weekly, nowMs);
   let note: string | null = null;
-  if (rows.some((row) => row.scope === fable)) {
+  if (hasFable) {
     if (fableRows.some((row) => valid.includes(row) && row.left === 0 && !isAged(row, nowMs))) {
       note = "Fable is paused until renewal";
     } else if (
@@ -60,11 +68,9 @@ export function allowance(rows: PlanRow[], nowMs: number) {
       fableRows.some((row) => !valid.includes(row) || isAged(row, nowMs))
     ) {
       note = "Usable Fable allowance unknown";
-    } else if (short && short.left !== null && short.left < weeklyAmount.usable) {
-      note = `Fable is constrained by the short window · ${percent(short.left)} left`;
     } else {
       note = `Fable can use up to ${percent(weeklyAmount.usable)} of its week`;
     }
   }
-  return { lead, left, stale, incomplete, severity, note };
+  return { lead, left, stale, incomplete, severity, note, alongside };
 }
