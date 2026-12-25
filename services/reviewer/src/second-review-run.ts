@@ -12,7 +12,7 @@
 
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { DiffRisk } from "./diff-risk";
-import { classifyFailedReview } from "./failed-review";
+import { classifyFailedReview, isApiKeyAccountRefusal } from "./failed-review";
 import type { ReviewThread } from "./github-client";
 import { log } from "./logger";
 import { finalizeReviewError, writeMainPathTiming, type ReviewRunContext } from "./review-finalize";
@@ -65,8 +65,8 @@ export interface SecondReviewRunInput {
  * The second review's posted verdict, or an error result when it could not run.
  *
  * A second review that fails is not "nothing to do": the result is an error, the log line is
- * an error, the pull request gets a comment and a failed check that say why, and no review is
- * posted, so the commit stays unreviewed for the sweeper.
+ * an error and the check fails. The commit stays unreviewed for the sweeper. The pull request
+ * also gets a comment unless the provider refused the API key or account credit.
  *
  * That holds for a failure before the verdict is posted. `pass.posted` tells the two apart:
  * once it is set, the review is on the pull request and what failed is the bookkeeping after
@@ -88,6 +88,7 @@ export async function runSecondReview(input: SecondReviewRunInput): Promise<Revi
     first_review_ms: firstReview.totalWallClockMs,
   };
 
+  let shouldPostNote = true;
   let failureWords: string;
   let detail: string;
   let failedReview: NonNullable<ReviewResult["failedReview"]> | null;
@@ -133,6 +134,7 @@ export async function runSecondReview(input: SecondReviewRunInput): Promise<Revi
     failureWords = secondReviewFailureWords(err);
     detail = getLoggableErrorSummary(err);
     const errorClass = pass.postingStarted ? null : classifyFailedReview(err);
+    shouldPostNote = pass.postingStarted || errorClass !== null || !isApiKeyAccountRefusal(err);
     failedReview = errorClass === null ? null : { errorClass, detail };
   }
 
@@ -143,18 +145,20 @@ export async function runSecondReview(input: SecondReviewRunInput): Promise<Revi
     detail,
     duration_ms: now() - started,
   });
-  try {
-    await input.postNote(buildSecondReviewFailureNote(pr.headSha, pass.risk, failureWords));
-  } catch (noteErr: unknown) {
-    // The error result and the failed check below still say it. Only the comment is missing.
-    log.warn("reviewer.second_review_note_failed", {
-      event: "reviewer.second_review_note_failed",
-      pr_owner: owner,
-      pr_repo: repo,
-      pr_number: pr.number,
-      head_sha: pr.headSha,
-      error: getLoggableErrorSummary(noteErr),
-    });
+  if (shouldPostNote) {
+    try {
+      await input.postNote(buildSecondReviewFailureNote(pr.headSha, pass.risk, failureWords));
+    } catch (noteErr: unknown) {
+      // The error result and the failed check below still say it. Only the comment is missing.
+      log.warn("reviewer.second_review_note_failed", {
+        event: "reviewer.second_review_note_failed",
+        pr_owner: owner,
+        pr_repo: repo,
+        pr_number: pr.number,
+        head_sha: pr.headSha,
+        error: getLoggableErrorSummary(noteErr),
+      });
+    }
   }
   // Records the first review's timing and publishes a failed check with the reason.
   const result = await finalizeReviewError(

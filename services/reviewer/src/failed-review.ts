@@ -51,7 +51,7 @@ export function stoppedByFailedReviews(stop: {
   return isFailedReviewClass(stop.errorClass) || stop.consecutiveCount >= FAILED_REVIEW_LIMIT;
 }
 
-// Only accounting uses these refusals. Subscription routing and replay keep their own rules.
+// Subscription routing and replay keep their own rules.
 function isAccountRefusal(error: Error): boolean {
   if (error instanceof GoogleGenerativeAIFetchError) {
     return (
@@ -89,6 +89,16 @@ function isAccountRefusal(error: Error): boolean {
   return false;
 }
 
+/** A refused API key or exhausted account credit, including a wrapped SDK error. */
+export function isApiKeyAccountRefusal(failure: unknown): boolean {
+  let current = failure;
+  for (let depth = 0; depth < 5 && current instanceof Error; depth++) {
+    if (isAccountRefusal(current)) return true;
+    current = current.cause;
+  }
+  return false;
+}
+
 /**
  * What a review failed of, or null when the try does not count: the account ran out of credit or the
  * sign-in refused. That costs next to nothing, hits every open pull request at once and ends
@@ -96,11 +106,7 @@ function isAccountRefusal(error: Error): boolean {
  */
 export function classifyFailedReview(failure: unknown): FailedReviewClass | null {
   if (isPlanOrSignInRefusal(failure)) return null;
-  let current = failure;
-  for (let depth = 0; depth < 5 && current instanceof Error; depth++) {
-    if (isAccountRefusal(current)) return null;
-    current = current.cause;
-  }
+  if (isApiKeyAccountRefusal(failure)) return null;
   if (
     failure instanceof TimeoutError ||
     (failure instanceof Error && /tim(?:e|ed)[ -]?out/i.test(`${failure.name} ${failure.message}`))

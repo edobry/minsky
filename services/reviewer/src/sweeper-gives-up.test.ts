@@ -471,16 +471,36 @@ describe("API key refusals leave the commit eligible for review", () => {
     ["Google invalid key", google(400, "API_KEY_INVALID")],
     ["Google credits", new GoogleGenerativeAIFetchError("Payment Required", 402)],
   ];
-  test.each(refusals)("%s does not count across eight sweeps", async (_, error) => {
-    const w = world({ config: SECOND_REVIEW_OFF, model: () => error });
+  describe.each([
+    ["first", SECOND_REVIEW_OFF, 1],
+    ["second", SECOND_REVIEW_ON, 2],
+  ] as const)("%s review", (_, config, failingCall) => {
+    test.each(refusals)("%s does not count across eight sweeps", async (_, error) => {
+      const w = world({
+        config,
+        model: (_attempt, call) => (call === failingCall ? error : APPROVING),
+      });
 
-    await w.sweeps(8);
+      await w.sweeps(8);
 
-    expect(w.starts).toHaveLength(8);
-    expect(w.table.rowOf(HEAD)).toBeUndefined();
-    expect(w.stoppedComments()).toEqual([]);
-    expect(w.asks).toEqual([]);
-    expect(w.state.reviews).toEqual([]);
+      expect(w.starts).toHaveLength(8);
+      expect(w.table.rowOf(HEAD)).toBeUndefined();
+      expect(w.state.comments).toEqual([]);
+      expect(w.asks).toEqual([]);
+      expect(w.state.reviews).toEqual([]);
+    });
+  });
+
+  test("a subscription refusal still explains the missing second review", async () => {
+    const w = world({
+      config: SECOND_REVIEW_ON,
+      model: (_attempt, call) => (call === 2 ? usageLimit() : APPROVING),
+    });
+
+    await w.sweep();
+
+    expect(w.state.comments).toHaveLength(1);
+    expect(w.state.comments[0]?.body).toContain("Second review did not run");
   });
 
   const failures: Array<[string, Error]> = [
