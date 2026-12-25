@@ -6,7 +6,7 @@
  * denial asserts it never reached that injected function.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { request as httpRequest } from "http";
+import { request as httpRequest, type Server } from "http";
 import type { ProviderAssessment } from "@minsky/domain/capacity/provider-assessment";
 import { createCockpitServer } from "./server";
 import { CONDUCTOR_CLAUDE_READING_PATH } from "./conductor-claude-reading";
@@ -61,6 +61,7 @@ function assessment(): ProviderAssessment {
 }
 
 interface Started {
+  identityServer: Server | null;
   port: number;
   identityPort: number;
   calls: () => number;
@@ -68,7 +69,7 @@ interface Started {
 
 async function start(extra: Record<string, unknown> = {}): Promise<Started> {
   let calls = 0;
-  const { port, identityPort, close } = await startIdentityListeners({
+  const { port, identityPort, identityServer, close } = await startIdentityListeners({
     buildApp: (backendPort) =>
       createCockpitServer({
         overrideToken: TOKEN,
@@ -83,7 +84,7 @@ async function start(extra: Record<string, unknown> = {}): Promise<Started> {
       }),
   });
   closers.push(close);
-  return { port, identityPort, calls: () => calls };
+  return { port, identityPort, identityServer, calls: () => calls };
 }
 
 function send(
@@ -91,7 +92,7 @@ function send(
   method: string,
   path: string,
   headers: Record<string, string>
-): Promise<{ status: number; body: string; setCookie: string[] }> {
+): Promise<{ status: number; body: string; setCookie: string[]; caching: string | undefined }> {
   return new Promise((resolve, reject) => {
     const req = httpRequest({ host: "127.0.0.1", port, path, method, headers }, (res) => {
       let data = "";
@@ -101,6 +102,7 @@ function send(
           status: res.statusCode ?? 0,
           body: data,
           setCookie: res.headers["set-cookie"] ?? [],
+          caching: res.headers["cache-control"],
         })
       );
     });
@@ -330,6 +332,75 @@ describe("Antigravity quota on the private Conductor page", () => {
       expect((await send(port, "POST", url, headers)).status).toBeGreaterThanOrEqual(400);
     expect(calls).toBe(0);
   });
+
+  function quota(left: number) {
+    const buckets = [{ id: "gemini-weekly", window: "weekly", remaining_fraction: left }];
+    return JSON.stringify({
+      status: "SUCCESS",
+      command: { name: "usage", data: { groups: [{ buckets }] } },
+    });
+  }
+
+  // Visiting Conductor on the phone while the desktop is reading
+  // must not spawn a second client. A later visit needs a fresh result.
+  test("shares a pending local read with the phone owner and releases it after success", async () => {
+    const started = Promise.withResolvers<void>();
+    const first = Promise.withResolvers<string>();
+    let calls = 0;
+    const s = await start({
+      overrideConductorUsage: async () => {
+        calls++;
+        started.resolve();
+        return calls === 1 ? first.promise : quota(0.2);
+      },
+    });
+    if (!s.identityServer) throw new Error("missing identity listener for test");
+    const desktop = send(s.port, "POST", path, localHeaders(s.port, auth));
+    await started.promise;
+    // The JSON request has reached the phone listener before we send the
+    // independent denial. No sleep or assumed network round-trip time.
+    const arrived = Promise.withResolvers<void>();
+    s.identityServer.once("request", (request) => request.once("end", () => arrived.resolve()));
+    const phone = send(s.identityPort, "POST", path, serveHeaders());
+    await arrived.promise;
+    const denied = await send(s.identityPort, "POST", path, serveHeaders({ [LOGIN]: OTHER_LOGIN }));
+    first.resolve(quota(0.8));
+    const [a, b] = await Promise.all([desktop, phone]);
+
+    expect(denied.status).toBeGreaterThanOrEqual(400);
+    expect(denied.body).not.toContain("remainingFraction");
+    expect([a.status, b.status]).toEqual([200, 200]);
+    for (const response of [a, b]) expect(response.caching).toBe("no-store");
+    expect(calls).toBe(1);
+    expect(JSON.parse(b.body)).toEqual(JSON.parse(a.body));
+    expect(JSON.parse(b.body).groups[0].weekly.remainingFraction).toBe(0.8);
+
+    const next = await send(s.identityPort, "POST", path, serveHeaders());
+    expect(calls).toBe(2);
+    expect(JSON.parse(next.body).groups[0].weekly.remainingFraction).toBe(0.2);
+  });
+
+  test("discards failures and empty results without revealing any source error", async () => {
+    let calls = 0;
+    const s = await start({
+      overrideConductorUsage: async () => {
+        calls++;
+        if (calls === 1) throw new Error("private diagnostic");
+        return calls === 2 ? null : quota(0.9);
+      },
+    });
+    for (const attempt of [1, 2]) {
+      const answer = await send(s.identityPort, "POST", path, serveHeaders());
+      expect(calls).toBe(attempt);
+      expect(answer.status).toBe(503);
+      expect(answer.caching).toBe("no-store");
+      expect(JSON.parse(answer.body)).toEqual({ status: "unavailable" });
+    }
+    const after = await send(s.identityPort, "POST", path, serveHeaders());
+    expect(after.status).toBe(200);
+    expect(JSON.parse(after.body).groups[0].weekly.remainingFraction).toBe(0.9);
+  });
+
   test("returns only sanitized groups and read time to both owner paths", async () => {
     const buckets = [
       { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.35 },

@@ -1367,17 +1367,18 @@ machine can reach loopback, DNS-rebinding can drive a victim browser at `localho
   mutation fetches work with zero URL/localStorage plumbing. A `?token=<t>` query-param bootstrap
   is also accepted on any GET (validates, sets the cookie, redirects to strip the param) for a
   future non-loopback opt-in consumer.
-- **One opt-in exception to the token rule: Tailscale identity for three exact POST routes.** When
+- **One opt-in exception to the token rule: Tailscale identity for five exact POST routes.** When
   `cockpit.tailscaleIdentityApproval` is configured (off by default), only the ask-resolve route
-  (`POST /api/asks/<id>/resolve`) and the two read-only Conductor routes
-  (`POST /api/conductor/claude-reading` and `POST /api/conductor/codex-reading`) are also accepted without the
-  token, and only when ALL of these hold. The request arrives on a dedicated loopback listener (`127.0.0.1:<backendPort>`) that only
+  (`POST /api/asks/<id>/resolve`) and the four read-only Conductor POST routes
+  (`/api/conductor/claude-reading`, `/api/conductor/codex-reading`,
+  `/api/conductor/antigravity-reading` and `/api/conductor/pace`) also accept this identity
+  when all of these conditions hold. The request arrives on a dedicated loopback listener (`127.0.0.1:<backendPort>`) that only
   the approved HTTPS `tailscale serve` listener targets. The `Tailscale-User-Login` header that
   Serve sets equals the configured owner. The configured HTTPS origin is its exact `Origin` and
   `Host`. Headers alone cannot say which Serve listener delivered a request, so the dedicated port
   is the provenance signal. It is refused on a routable `--host` bind. Identity never authenticates
   the WebSocket (the dedicated listener carries the same token-authenticated WS handler as the
-  main port) or any other route. A valid token alone never authorizes either Conductor reading on the
+  main port) or any other route. A valid token alone never authorizes any Conductor reading on the
   dedicated listener: its handler re-checks the verified owner, so a non-owner holding the token
   is refused there. On the ordinary listener each Conductor reading needs the token or cookie plus
   a loopback request with no proxy or Tailscale headers, and a public deployment does not serve it.
