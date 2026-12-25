@@ -21,8 +21,10 @@
 // @see mt#3019 — domain bootstrap (this hook's DB path had never executed), the
 //      unresolved-taskId fix (subsumed mt#2315), and the fail-safe deadline
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { getSessionDir } from "@minsky/shared/paths";
+import type { ClassifierOptions } from "../../packages/domain/src/subagent/workspace-classifier";
 import { readInput } from "./types";
 import type { StopHookInput } from "./types";
 import { resolveTranscriptCandidates } from "./transcript";
@@ -31,6 +33,7 @@ import {
   clearUnjoinedStop,
   noteUnjoinedStop,
   readStoredLaunch,
+  readUnjoinedStop,
   type UnjoinedStop,
 } from "./agent-launch-join";
 // Type-only, so it erases at compile time and cannot load a domain module ahead of the
@@ -376,28 +379,119 @@ export const NO_WORKSPACE_CLASSIFICATION: RecordedClassification = {
   handoffWritten: false,
 };
 
-/**
- * Decide what to record for a finished subagent (mt#3894).
- *
- * The discriminator is `subagentSessionId`: it is derived from the cwd path
- * (`~/.local/state/minsky/sessions/<sessionId>`), so it is null exactly when the subagent was
- * not running in a Minsky workspace. A raw harness `Agent` dispatch is always that case —
- * `prompt-generation.ts` forbids `cd`, so its cwd is the MAIN repo.
- *
- * Running the workspace classifier there does not merely produce an uninformative label, it
- * produces a CONFIDENT WRONG one drawn from the operator's own checkout, and one that varies
- * with it: the three rows written this way all read `partial-committed-handoff-written`, and
- * would have read `committed-no-pr` had the operator's untracked files been committed.
- *
- * `classifyWorkspace` is a parameter rather than an import so the "no workspace ⇒ the classifier
- * is never invoked" half is directly observable in a test — that half is not incidental: it also
- * removes a `git` + `gh` subprocess round-trip from a path running against this hook's 8s
- * deadline (mt#3893).
- */
+interface LaunchWorkspace {
+  workspaceId: string | null;
+  taskId: string;
+  workspaceTaskId: string | null;
+  startedAtMs: number;
+  competing: boolean;
+}
+
+interface LaunchContext {
+  launch: DispatchStamp;
+  stoppedAtMs: number;
+  replay?: { agentId: string; readStop: (agentId: string) => UnjoinedStop | null };
+  lookup: (key: DispatchStamp, stoppedAtMs: number) => Promise<LaunchWorkspace | null>;
+  workspaceDir: (id: string) => string;
+  exists: (path: string) => boolean;
+}
+
+interface ClassificationTarget {
+  path: string;
+  taskId: string;
+  launch: NonNullable<ClassifierOptions["launch"]>;
+}
+
+/** Only the launch pair identifies a worker. Never select the newest row for a folder. */
+export async function lookupLaunchWorkspace(
+  db: import("drizzle-orm/postgres-js").PostgresJsDatabase,
+  key: DispatchStamp,
+  stoppedAtMs: number
+): Promise<LaunchWorkspace | null> {
+  const { and, eq, sql } = await import("drizzle-orm");
+  const { postgresSessions: workspaces } = await import(
+    "../../packages/domain/src/storage/schemas/session-schema"
+  );
+  const { subagentInvocationsTable: workers } = await import(
+    "../../packages/domain/src/storage/schemas/subagent-invocations-schema"
+  );
+  if (deadlineState.exceeded) return null;
+  const [row] = await db
+    .select({
+      workspaceId: workers.subagentSessionId,
+      taskId: workers.taskId,
+      workspaceTaskId: workspaces.taskId,
+      startedAt: workers.startedAt,
+      competing: sql<boolean>`exists (
+        select 1 from ${workers} other
+        where other.subagent_session_id = ${workers.subagentSessionId}
+          and other.id <> ${workers.id}
+          and other.started_at <= ${new Date(stoppedAtMs).toISOString()}
+          and (other.ended_at is null or other.ended_at >= ${workers.startedAt})
+      )`,
+    })
+    .from(workers)
+    .leftJoin(workspaces, eq(workers.subagentSessionId, workspaces.sessionId))
+    .where(
+      and(
+        eq(workers.parentAgentSessionId, key.parentAgentSessionId),
+        eq(workers.parentToolUseId, key.parentToolUseId),
+        sql`${workers.endedAt} is null`
+      )
+    );
+  return row ? { ...row, startedAtMs: row.startedAt.getTime() } : null;
+}
+
+/** A launch target takes precedence over the parent folder. Without launch evidence
+ * a workspace cwd can still supply git state, but can never prove a handoff. */
 export async function resolveRecordedClassification(
   subagentSessionId: string | null,
-  classifyWorkspace: () => Promise<RecordedClassification>
+  classifyWorkspace: (target?: ClassificationTarget) => Promise<RecordedClassification>,
+  context?: LaunchContext
 ): Promise<RecordedClassification> {
+  if (deadlineState.exceeded) return NO_WORKSPACE_CLASSIFICATION;
+  if (context) {
+    // A late launch may close an earlier unjoined stop. Only narrow the observation
+    // window here. The hook's own deadline still starts when processing began.
+    let stoppedAtMs = context.stoppedAtMs;
+    const { replay } = context;
+    if (replay) {
+      const stop = replay.readStop(replay.agentId);
+      if (stop) {
+        const originalMs = Date.parse(stop.stoppedAt);
+        if (
+          stop.parentAgentSessionId !== context.launch.parentAgentSessionId ||
+          !Number.isFinite(originalMs) ||
+          originalMs > stoppedAtMs
+        )
+          return NO_WORKSPACE_CLASSIFICATION;
+        stoppedAtMs = originalMs;
+      }
+    }
+    let row: LaunchWorkspace | null;
+    try {
+      row = await context.lookup(context.launch, stoppedAtMs);
+    } catch (error) {
+      process.stderr.write(`[record-subagent-invocation] launch lookup failed: ${String(error)}\n`);
+      return NO_WORKSPACE_CLASSIFICATION;
+    }
+    if (deadlineState.exceeded) return NO_WORKSPACE_CLASSIFICATION;
+    if (row?.workspaceId) {
+      const { workspaceId, startedAtMs, taskId } = row;
+      if (
+        !/^[\w-][\w.#-]*$/.test(workspaceId) ||
+        !taskId ||
+        row.workspaceTaskId !== taskId ||
+        row.competing ||
+        !Number.isFinite(startedAtMs) ||
+        startedAtMs > stoppedAtMs
+      )
+        return NO_WORKSPACE_CLASSIFICATION;
+      const path = context.workspaceDir(workspaceId);
+      if (!context.exists(path)) return NO_WORKSPACE_CLASSIFICATION;
+      return classifyWorkspace({ path, taskId, launch: { workspaceId, startedAtMs, stoppedAtMs } });
+    }
+  }
   if (subagentSessionId === null) return NO_WORKSPACE_CLASSIFICATION;
   return classifyWorkspace();
 }
@@ -430,7 +524,7 @@ export interface StopRecordingDeps {
   /** The launch store alone, asked once more after the note is written. */
   storedLaunch: (agentId: string) => DispatchStamp | null;
   clearUnjoined: (agentId: string) => void;
-  record: (plan: RecordingPlan) => Promise<StopRecordingResult>;
+  record: (plan: RecordingPlan, stoppedAtMs: number) => Promise<StopRecordingResult>;
 }
 
 async function recordInvocation(
@@ -473,21 +567,28 @@ async function recordInvocation(
     // so one of the two always sees the other; when both do, both write the same row.
     const late = deps.storedLaunch(agentId);
     if (!late) return { outcome: "unjoined", workspace: subagentSessionId };
-    const result = await deps.record({
-      input,
-      agentId,
-      join: { launch: late, source: "stored-launch" },
-      subagentSessionId,
-    });
+    const result = await deps.record(
+      {
+        input,
+        agentId,
+        join: { launch: late, source: "stored-launch" },
+        subagentSessionId,
+      },
+      nowMs
+    );
     if (result.outcome === "recorded") deps.clearUnjoined(agentId);
     return result;
   }
 
-  return deps.record({ input, agentId, join, subagentSessionId });
+  return deps.record({ input, agentId, join, subagentSessionId }, nowMs);
 }
 
 /** The real {@link StopRecordingDeps.record}: load the domain layer, classify, write. */
-async function recordJoined(plan: RecordingPlan): Promise<StopRecordingResult> {
+async function recordJoined(
+  plan: RecordingPlan,
+  stoppedAtMs: number,
+  clockMs: () => number = Date.now
+): Promise<StopRecordingResult> {
   const { input, agentId, join, subagentSessionId } = plan;
   const cwd = input.cwd;
 
@@ -532,6 +633,8 @@ async function recordJoined(plan: RecordingPlan): Promise<StopRecordingResult> {
   // throws itself.
   try {
     return await classifyAndRecord({
+      stoppedAtMs,
+      remainingMs: () => RECORD_INVOCATION_TIMEOUT_MS - (clockMs() - stoppedAtMs),
       cwd,
       agentId,
       transcriptPath: input.transcript_path,
@@ -544,6 +647,8 @@ async function recordJoined(plan: RecordingPlan): Promise<StopRecordingResult> {
     process.stderr.write(`[record-subagent-invocation] warn: recording step failed: ${message}\n`);
     await recordFailureBestEffort(decision.effectiveTaskId, message, join.launch);
     return { outcome: "not-recorded", join, reason: message };
+  } finally {
+    await closeRegisteredProvider();
   }
 }
 
@@ -610,6 +715,8 @@ export function buildInvocationInput(params: {
  * the function boundary is new.
  */
 async function classifyAndRecord(params: {
+  stoppedAtMs: number;
+  remainingMs: () => number;
   cwd: string;
   agentId: string;
   transcriptPath: string | undefined;
@@ -624,24 +731,9 @@ async function classifyAndRecord(params: {
     reason,
   });
 
-  // 2. Classify workspace outcome. The classifier uses taskId only to look up
-  //    a PR by branch name; with the sentinel that degrades to "not found"
-  //    while the commit/handoff classification — the part that matters, and
-  //    one that reads the workspace's own files — still works.
-  //
-  //    mt#3894: only when the subagent HAD a workspace. See
-  //    `resolveRecordedClassification` for why running the classifier against a
-  //    workspace-less subagent's cwd describes the parent, not the subagent.
   const { SubagentDispatchTracker, UNKNOWN_AGENT_TYPE } = await import(
     "../../src/mcp/subagent-dispatch-tracker"
   );
-  const classification = await resolveRecordedClassification(subagentSessionId, async () => {
-    const { classifyWorkspaceOutcome } = await import(
-      "../../packages/domain/src/subagent/workspace-classifier"
-    );
-    return classifyWorkspaceOutcome(cwd, effectiveTaskId);
-  });
-
   // 3. Read transcript metrics (best-effort).
   const { readTranscriptMetrics, extractActualModel, readTranscriptLines } = await import(
     "../../packages/domain/src/subagent/transcript-metrics"
@@ -719,12 +811,32 @@ async function classifyAndRecord(params: {
   }
 
   if (!db) {
-    await closeRegisteredProvider();
     return notRecorded("no database connection");
   }
 
-  // SubagentDispatchTracker / UNKNOWN_AGENT_TYPE / UNKNOWN_TASK_ID were all
-  // imported together at step 2 (the sentinel is needed before the connect).
+  const connection = db;
+  const classification = await resolveRecordedClassification(
+    subagentSessionId,
+    async (target) => {
+      const { classifyWorkspaceOutcome } = await import(
+        "../../packages/domain/src/subagent/workspace-classifier"
+      );
+      if (deadlineState.exceeded) return NO_WORKSPACE_CLASSIFICATION;
+      return classifyWorkspaceOutcome(target?.path ?? cwd, target?.taskId ?? effectiveTaskId, {
+        launch: target?.launch,
+        remainingMs: params.remainingMs,
+      });
+    },
+    {
+      launch: join.launch,
+      stoppedAtMs: params.stoppedAtMs,
+      replay: join.source === "launch-event" ? { agentId, readStop: readUnjoinedStop } : undefined,
+      lookup: (key, endMs) => lookupLaunchWorkspace(connection, key, endMs),
+      workspaceDir: getSessionDir,
+      exists: (path) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true,
+    }
+  );
+  if (deadlineState.exceeded || params.remainingMs() <= 0) return notRecorded("deadline");
   const tracker = new SubagentDispatchTracker(db);
 
   // The folder's current-invocation marker, passed as `id`. Only a worker continued after a
@@ -744,8 +856,7 @@ async function classifyAndRecord(params: {
   // write after the deadline has fired. A write already in flight is abandoned
   // and rolled back server-side when the connection drops; this ensures we
   // don't start a new one the process is about to be exited out from under.
-  if (deadlineState.exceeded) {
-    await closeRegisteredProvider();
+  if (deadlineState.exceeded || params.remainingMs() <= 0) {
     return notRecorded("deadline");
   }
 
@@ -765,7 +876,6 @@ async function classifyAndRecord(params: {
     })
   );
 
-  await closeRegisteredProvider();
   // The tracker swallows its own errors and answers null for a row it did not persist.
   return rowId === null
     ? notRecorded("the tracker did not persist the row")
@@ -974,7 +1084,7 @@ const REAL_STOP_DEPS: StopRecordingDeps = {
   noteUnjoined: (agentId, stop) => noteUnjoinedStop(agentId, stop),
   storedLaunch: (agentId) => readStoredLaunch(agentId),
   clearUnjoined: (agentId) => clearUnjoinedStop(agentId),
-  record: (plan) => recordJoined(plan),
+  record: recordJoined,
 };
 
 /**

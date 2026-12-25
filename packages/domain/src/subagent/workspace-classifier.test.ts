@@ -113,9 +113,13 @@ function ghRunnerWithPr(url: string): (args: string[]) => SubprocessResult {
 async function classify(
   workspace: string,
   taskId = "mt#1737",
-  ghRunner: (args: string[]) => SubprocessResult = ghRunnerNoPr
+  ghRunner: (args: string[]) => SubprocessResult = ghRunnerNoPr,
+  workspaceId = SESSION_ID
 ): Promise<WorkspaceClassification> {
-  return classifyWorkspaceOutcome(workspace, taskId, { ghRunner });
+  return classifyWorkspaceOutcome(workspace, taskId, {
+    ghRunner,
+    launch: { workspaceId, startedAtMs: 0, stoppedAtMs: Number.MAX_SAFE_INTEGER },
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -186,6 +190,99 @@ describe("classifyWorkspaceOutcome", () => {
     expect(result.handoffWritten).toBe(true);
   });
 
+  const launch = { workspaceId: SESSION_ID, startedAtMs: 100, stoppedAtMs: 200 };
+  const note = "handoff.md";
+  const dirtyGit = ([command]: string[]) => ({
+    exitCode: 0,
+    stdout: command === "status" ? " M file" : "abc123",
+    stderr: "",
+  });
+
+  test("git and gh inspect the target with the budget left at each call", async () => {
+    const calls: unknown[] = [];
+    let budget = 30;
+    const run = (args: string[], cwd: string, timeout?: number) => {
+      calls.push([args[0], cwd, timeout]);
+      budget -= 10;
+      return dirtyGit(args);
+    };
+    await classifyWorkspaceOutcome(tmpDir, "mt#1737", {
+      gitRunner: run,
+      ghRunner: run,
+      remainingMs: () => budget,
+    });
+    expect(calls).toEqual([
+      ["status", tmpDir, 30],
+      ["log", tmpDir, 20],
+      ["pr", tmpDir, 10],
+    ]);
+  });
+
+  test("an exhausted budget starts no further subprocess", async () => {
+    const calls: string[][] = [];
+    const run = (args: string[]) => {
+      calls.push(args);
+      return dirtyGit(args);
+    };
+    await classifyWorkspaceOutcome(tmpDir, "mt#1737", {
+      gitRunner: run,
+      ghRunner: run,
+      remainingMs: () => (calls.length === 0 ? 10 : 0),
+    });
+    expect(calls).toEqual([["status", "--porcelain"]]);
+  });
+
+  for (const folder of ["", join(".minsky", "sessions", SESSION_ID)]) {
+    for (const [time, expected] of [
+      [99, false],
+      [150, true],
+      [201, false],
+    ] as const) {
+      test(`dirty exit with ${join(folder, note)} modified at ${time} within [100, 200] = ${expected}`, async () => {
+        const result = await classifyWorkspaceOutcome(tmpDir, "mt#1737", {
+          ghRunner: ghRunnerNoPr,
+          gitRunner: dirtyGit,
+          launch,
+          isDirectory: () => true,
+          noteModifiedAt: (path) => (path === join(tmpDir, folder, note) ? time : undefined),
+        });
+        expect(result.outcome).toBe(expected ? PARTIAL_COMMITTED_HANDOFF : PARTIAL_UNCOMMITTED);
+        expect(result.handoffWritten).toBe(expected);
+      });
+    }
+  }
+
+  test("another folder's fresh note cannot explain a dirty exit", async () => {
+    const result = await classifyWorkspaceOutcome(tmpDir, "mt#1737", {
+      ghRunner: ghRunnerNoPr,
+      gitRunner: dirtyGit,
+      launch,
+      isDirectory: () => true,
+      noteModifiedAt: (path) => (path.includes("/other/") ? 150 : undefined),
+    });
+    expect(result.handoffWritten).toBe(false);
+  });
+
+  test("a symlinked folder cannot supply another workspace's note", async () => {
+    const result = await classifyWorkspaceOutcome(tmpDir, "mt#1737", {
+      ghRunner: ghRunnerNoPr,
+      gitRunner: dirtyGit,
+      launch,
+      isDirectory: (path) => path !== join(tmpDir, ".minsky", "sessions"),
+      noteModifiedAt: (path) => (path.includes(SESSION_ID) ? 150 : undefined),
+    });
+    expect(result.handoffWritten).toBe(false);
+  });
+
+  test("without launch evidence even a fresh note is not attributed", async () => {
+    const result = await classifyWorkspaceOutcome(tmpDir, "mt#1737", {
+      ghRunner: ghRunnerNoPr,
+      gitRunner: dirtyGit,
+      noteModifiedAt: () => 150,
+    });
+    expect(result.handoffWritten).toBe(false);
+  });
+
   test("uncommitted changes + no handoff.md → partial-uncommitted-no-handoff", async () => {
     gitInit(tmpDir, true);
     addUncommittedFile(tmpDir);
@@ -209,14 +306,11 @@ describe("classifyWorkspaceOutcome", () => {
     const altDir = join(tmpDir, ".minsky", "sessions", "mt#1737");
     mkdirp(altDir, { recursive: true });
     writeFileSync(join(altDir, "handoff.md"), "handoff content");
-    const result = await classify(tmpDir, "mt#1737");
+    const result = await classify(tmpDir, "mt#1737", ghRunnerNoPr, "mt#1737");
     expect(result.outcome).toBe(PARTIAL_COMMITTED_HANDOFF);
     expect(result.handoffWritten).toBe(true);
   });
 
-  // Workers are told to write the note under their SESSION id
-  // (`.minsky/sessions/<sessionId>/handoff.md`); the classifier is handed a
-  // task id, so the folder name never matches it.
   test("uncommitted changes + handoff.md under a session-id folder → partial-committed-handoff-written", async () => {
     gitInit(tmpDir, true);
     addUncommittedFile(tmpDir);

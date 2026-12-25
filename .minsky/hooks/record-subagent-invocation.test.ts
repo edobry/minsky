@@ -616,6 +616,146 @@ describe("resolveRecordedClassification (mt#3894)", () => {
     handoffWritten: true,
   } as const;
 
+  const target = {
+    workspaceId: "worker-123",
+    taskId: "mt#3019",
+    workspaceTaskId: "mt#3019",
+    startedAtMs: 100,
+    competing: false,
+  };
+  const context = {
+    launch: LAUNCH,
+    stoppedAtMs: 200,
+    lookup: async (key: DispatchStamp) => {
+      expect(key).toEqual(LAUNCH);
+      return target;
+    },
+    workspaceDir: (id: string) => `/work/${id}`,
+    exists: (path: string) => path === "/work/worker-123",
+  };
+
+  test("a delayed join excludes notes written between the worker stop and replay", async () => {
+    const originalStop = 125;
+    const noteTime = 150;
+    const actual = await resolveRecordedClassification(
+      null,
+      async (workspace) => ({
+        ...WORKSPACE_CLASSIFICATION,
+        handoffWritten: noteTime <= (workspace?.launch.stoppedAtMs ?? Infinity),
+      }),
+      {
+        ...context,
+        replay: {
+          agentId: "worker",
+          readStop: (id: string) => {
+            expect(id).toBe("worker");
+            return {
+              parentAgentSessionId: LAUNCH.parentAgentSessionId,
+              stoppedAt: new Date(originalStop).toISOString(),
+              workspace: null,
+            };
+          },
+        },
+      }
+    );
+    expect(actual).toEqual({ ...WORKSPACE_CLASSIFICATION, handoffWritten: false });
+  });
+
+  test("a stored stop from another parent cannot prove a handoff", async () => {
+    const actual = await resolveRecordedClassification(null, async () => WORKSPACE_CLASSIFICATION, {
+      ...context,
+      replay: {
+        agentId: "worker",
+        readStop: () => ({
+          parentAgentSessionId: "different",
+          stoppedAt: new Date(125).toISOString(),
+          workspace: null,
+        }),
+      },
+    });
+    expect(actual).toEqual({ outcome: "no-workspace", handoffWritten: false });
+  });
+
+  test("a worker in the main checkout classifies the exact launch target", async () => {
+    const classification = await resolveRecordedClassification(
+      null,
+      async (workspace) => {
+        expect(workspace).toEqual({
+          path: "/work/worker-123",
+          taskId: target.taskId,
+          launch: { workspaceId: target.workspaceId, startedAtMs: 100, stoppedAtMs: 200 },
+        });
+        return WORKSPACE_CLASSIFICATION;
+      },
+      context
+    );
+    expect(classification).toEqual(WORKSPACE_CLASSIFICATION);
+  });
+
+  for (const [reason, row] of [
+    ["no launch row", null],
+    ["wrong task", { ...target, workspaceTaskId: "mt#1" }],
+    ["missing workspace", { ...target, workspaceId: "missing" }],
+    ["traversal", { ...target, workspaceId: "../worker-123" }],
+    ["no target", { ...target, workspaceId: null }],
+    ["missing start", { ...target, startedAtMs: NaN }],
+    ["competing worker", { ...target, competing: true }],
+  ] as const) {
+    test(`main checkout is never classified with ${reason}`, async () => {
+      const result = await resolveRecordedClassification(
+        null,
+        async () => {
+          throw new Error("unexpected classification");
+        },
+        { ...context, lookup: async () => row }
+      );
+      expect(result).toEqual({ outcome: "no-workspace", handoffWritten: false });
+    });
+  }
+
+  test("a missing launch gives a parent workspace no note evidence", async () => {
+    let inspected = false;
+    await resolveRecordedClassification(
+      "parent-workspace",
+      async (workspace) => {
+        inspected = true;
+        expect(workspace).toBeUndefined();
+        return WORKSPACE_CLASSIFICATION;
+      },
+      { ...context, lookup: async () => null }
+    );
+    expect(inspected).toBe(true);
+  });
+
+  test("failed launch lookup cannot assign a handoff to the main checkout", async () => {
+    const result = await resolveRecordedClassification(null, async () => WORKSPACE_CLASSIFICATION, {
+      ...context,
+      lookup: async () => {
+        throw new Error("database unavailable");
+      },
+    });
+    expect(result).toEqual({ outcome: "no-workspace", handoffWritten: false });
+  });
+
+  test("deadline during lookup stops classification", async () => {
+    try {
+      const result = await resolveRecordedClassification(
+        null,
+        async () => WORKSPACE_CLASSIFICATION,
+        {
+          ...context,
+          lookup: async () => {
+            __setDeadlineExceededForTest(true);
+            return target;
+          },
+        }
+      );
+      expect(result).toEqual({ outcome: "no-workspace", handoffWritten: false });
+    } finally {
+      __setDeadlineExceededForTest(false);
+    }
+  });
+
   test("no workspace: records `no-workspace` and never invokes the classifier", async () => {
     // Both halves matter. The outcome is the fix; the classifier NOT running is what removes a
     // `git` + `gh` subprocess round-trip from a path bounded by an 8s deadline (mt#3893).
