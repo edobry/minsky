@@ -22,6 +22,7 @@ export class PassEvidence {
   private unit: "chunks" | "diff" = "diff";
   private truncated: boolean | null = null;
   private calls = 0;
+  private readonly attempted = new Set<number>();
   private readonly supplied = new Set<number>();
   private readonly providers = new Set<string>();
   private readonly models = new Set<string>();
@@ -52,6 +53,7 @@ export class PassEvidence {
   observe(call: CallReviewerFn, index = 0): CallReviewerFn {
     return async (...args) => {
       this.calls++;
+      this.attempted.add(index);
       const output = await call(...args);
       this.supplied.add(index);
       this.providers.add(output.provider);
@@ -80,6 +82,7 @@ export class PassEvidence {
       provider: this.providers.size === 1 ? ([...this.providers][0] ?? null) : null,
       model: this.models.size === 1 && model && /^[\w./:@-]{1,128}$/.test(model) ? model : null,
       calls: this.calls,
+      retries: this.calls - this.attempted.size,
       unit: this.unit,
       supplied: this.supplied.size,
       total: this.total,
@@ -141,7 +144,8 @@ export class ReviewRunEvidence {
       if (record) return await record(row);
       if (!db) return;
       // A concurrent duplicate can skip and finish before the lease holder.
-      // Only replace a no-call observation with actual activity.
+      // Prefer actual work over a skip and a returned final pass over an
+      // interruption, including a fallback or second opinion. Keep ties.
       await db
         .insert(reviewEvidenceTable)
         .values(row)
@@ -152,12 +156,22 @@ export class ReviewRunEvidence {
             headSha: row.headSha,
             iterationIndex: row.iterationIndex,
           },
-          setWhere: sql`(${reviewEvidenceTable.passes}->0->>'calls')::int = 0
-          and (excluded.passes->0->>'calls')::int > 0`,
+          setWhere: sql`(
+            cast(${reviewEvidenceTable.passes}->0->>'calls' as integer) = 0
+            and cast(excluded.passes->0->>'calls' as integer) > 0
+          ) or (
+            (${reviewEvidenceTable.passes}-> -1 ->> 'outcome') = 'interrupted'
+            and (excluded.passes-> -1 ->> 'outcome') = 'returned'
+          )`,
         });
     } catch {
       // Database errors can contain the query and its parameters.
-      unavailable({ prOwner, prRepo, prNumber });
+      try {
+        await unavailable({ prOwner, prRepo, prNumber });
+      } catch {
+        // intentional-swallow: the diagnostic sink must not override a posted
+        // verdict or mask the exception that interrupted a review.
+      }
     }
   }
 }

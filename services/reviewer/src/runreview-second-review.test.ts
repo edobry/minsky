@@ -207,6 +207,9 @@ interface Recorded {
   checks: Array<string | undefined>;
 }
 
+import { Database } from "bun:sqlite";
+import { PgDialect } from "drizzle-orm/pg-core";
+import type { SQL } from "drizzle-orm";
 import type { ReviewEvidence } from "./review-evidence";
 import { SubscriptionUsageLimitError } from "./subscription-limit-error";
 
@@ -244,6 +247,7 @@ describe("review evidence", () => {
       supplied: 1,
       total: 3,
       calls: 2,
+      retries: 0,
       coverage: "partial",
       outcome: "interrupted",
       model: "claude-sonnet-5",
@@ -271,7 +275,9 @@ describe("review evidence", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]?.runId).not.toBe(rows[1]?.runId);
     expect(rows[0]?.headSha).toBe(HEAD);
-    expect(rows[0]?.passes).toMatchObject([{ calls: 2, supplied: 1, coverage: "complete" }]);
+    expect(rows[0]?.passes).toMatchObject([
+      { calls: 2, retries: 1, supplied: 1, coverage: "complete" },
+    ]);
   });
 
   test("repeated delivery uses one identity and only reports observed pass fields", async () => {
@@ -301,6 +307,7 @@ describe("review evidence", () => {
       supplied: 1,
       total: 1,
       calls: 1,
+      retries: 0,
       outcome: "returned",
       truncated: false,
     } as const;
@@ -360,12 +367,44 @@ describe("review evidence", () => {
     expect(only(writes).iterationIndex).toBe(1);
   });
 
+  test("a returned replay supersedes an interrupted delivery and survives a later skip", async () => {
+    // Evaluate the actual upsert predicate over two JSON values in memory.
+    // Both dialects support negative array indices and text extraction.
+    const predicates: SQL[] = [];
+    const db = Object.assign(makeGrantingDb(), {
+      insert: () => ({
+        values: () => ({
+          onConflictDoUpdate: async ({ setWhere }: { setWhere: SQL }) => {
+            predicates.push(setWhere);
+          },
+        }),
+      }),
+    });
+    const { run } = scenario({ model: [OBJECTING], extra: { db, evidenceRecorder: undefined } });
+    await run();
+    const predicate = new PgDialect().sqlToQuery(only(predicates));
+    using memory = new Database(":memory:");
+    const replace = memory.query(`select 1 as ok from (select ? as passes) as reviewer_pass_evidence
+      cross join (select ? as passes) as excluded where ${predicate.sql}`);
+    const interrupted = JSON.stringify([{ calls: 1, outcome: "interrupted" }]);
+    const returned = JSON.stringify([{ calls: 1, outcome: "returned" }]);
+    const skipped = JSON.stringify([{ calls: 0, outcome: "skipped" }]);
+    expect(replace.get(interrupted, returned)).toEqual({ ok: 1 });
+    expect(replace.get(skipped, interrupted)).toEqual({ ok: 1 });
+    expect(replace.get(returned, skipped)).toBeNull();
+    expect(replace.get(returned, interrupted)).toBeNull();
+    expect(replace.get(returned, returned)).toBeNull();
+  });
+
   test("failed collection cannot change or repeat a post", async () => {
     const failures: unknown[] = [];
     const { recorded, run } = scenario({
       model: [OBJECTING],
       extra: {
-        evidenceUnavailable: (fields) => failures.push(fields),
+        evidenceUnavailable: (fields) => {
+          failures.push(fields);
+          throw new Error("reporting failed");
+        },
         evidenceRecorder: async () => {
           throw new Error("storage unavailable");
         },

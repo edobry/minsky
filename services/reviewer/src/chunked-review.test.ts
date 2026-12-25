@@ -614,6 +614,33 @@ describe("runChunkedReview — output.text aggregation (mt#2739)", () => {
     };
   }
 
+  test("a short patch remains partial after every chunk returns", async () => {
+    const patch = "@@ -1 +1,2 @@\n unchanged\n+one";
+    const diff = `diff --git a/file.ts b/file.ts\n--- a/file.ts\n+++ b/file.ts\n${patch}`;
+    for (const suppliedPatch of [patch, undefined]) {
+      const observed = new PassEvidence(0, "primary", null);
+      observed.plan("initial", "full", true, false);
+      const file = {
+        filename: "file.ts",
+        additions: 2,
+        deletions: 0,
+        status: "modified",
+        patch: suppliedPatch,
+      };
+      await runChunkedReview({
+        ...inputWith(fakeReviewerReturningTexts(["review"]), [file]),
+        diff,
+        observed,
+      });
+      expect(observed.snapshot()).toMatchObject({
+        supplied: 1,
+        total: 1,
+        coverage: "partial",
+        truncated: true,
+      });
+    }
+  });
+
   test("concatenates every non-empty chunk's output.text with a blank-line separator", async () => {
     const files = twoChunkFiles();
     // Sanity: this fixture really produces >1 chunk (else the assertion is vacuous).
@@ -911,6 +938,7 @@ test("overlapping fallback and retries cannot fill an unreturned chunk", async (
       supplied: 1,
       total: 3,
       calls: 3,
+      retries: 1,
       model: PARTS_MODEL,
       outcome: "interrupted",
     });

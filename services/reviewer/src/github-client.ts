@@ -16,7 +16,7 @@ import type { ReviewerConfig } from "./config";
 // but as `import type` only — erased at compile time, so no runtime cycle
 // forms. Keeping the type defined here preserves one source of truth for the
 // shape `fetchListFiles` produces.
-import { isDiffTooLargeError, reconstructDiff } from "./diff-reconstruction";
+import { isDiffTooLargeError, patchIncomplete, reconstructDiff } from "./diff-reconstruction";
 import {
   CHINESE_WALL_MARKER,
   countBlockingFindings,
@@ -331,6 +331,7 @@ export async function fetchPullRequestContext(
     diff = reconstructed.diff;
     reconstructedWithGaps =
       reconstructed.filesWithoutPatch.length > 0 ||
+      fileEntries.some((file) => file.patch && patchIncomplete(file.patch, file)) ||
       fileEntries.length < prResponse.data.changed_files;
 
     if (reconstructed.filesWithPatch === 0) {

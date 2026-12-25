@@ -1825,6 +1825,17 @@ describe("fetchPullRequestContext — too-large diff (mt#4434)", () => {
     );
   });
 
+  test("a reconstructed diff retains evidence of an incomplete nonempty patch", async () => {
+    const octokit = buildContextOctokit(
+      async () => {
+        throw tooLargeError();
+      },
+      FILES.map((file) => ({ ...file, deletions: 1 }))
+    );
+    const ctx = await fetchPullRequestContext(octokit, "edobry", "minsky", 3412);
+    expect(ctx.reconstructedWithGaps).toBe(true);
+  });
+
   test("survives a too_large 406 and reconstructs the diff from per-file patches", async () => {
     // The regression this task fixes. Before it, the unguarded diff request
     // rejected the enclosing Promise.all, so this call threw and the whole

@@ -8,6 +8,7 @@
  * chunks before composition.
  */
 
+import { patchIncomplete } from "./diff-reconstruction";
 import type { PassEvidence } from "./review-evidence";
 import type { PrFileEntry } from "./github-client";
 import type { ReviewPromptInput } from "./prompt";
@@ -279,7 +280,11 @@ export function buildChunkDiff(
     const header = `### ${file.filename} (${file.status}, +${file.additions} -${file.deletions})`;
 
     if (file.patch) {
-      if (file.patch.length > MAX_FILE_PATCH_CHARS) observed?.markTruncated();
+      if (
+        observed &&
+        (file.patch.length > MAX_FILE_PATCH_CHARS || patchIncomplete(file.patch, file))
+      )
+        observed.markTruncated();
       sections.push(`${header}\n\`\`\`diff\n${capDiffText(file.patch, file)}\n\`\`\``);
       continue;
     }
@@ -299,7 +304,12 @@ export function buildChunkDiff(
         sections.push(`${header}\n(Rename only — no content changes.)`);
       } else {
         const reconstructed = reconstructFileDiff(diffFile);
-        if (!diffFile.hunks.length || reconstructed.length > MAX_FILE_PATCH_CHARS)
+        if (
+          observed &&
+          (!diffFile.hunks.length ||
+            reconstructed.length > MAX_FILE_PATCH_CHARS ||
+            patchIncomplete(reconstructed, file, true))
+        )
           observed?.markTruncated();
         sections.push(`${header}\n\`\`\`diff\n${capDiffText(reconstructed, file)}\n\`\`\``);
       }

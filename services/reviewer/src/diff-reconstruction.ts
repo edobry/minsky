@@ -41,6 +41,16 @@
 
 import type { PrFileEntry } from "./github-client";
 
+// GitHub patch fields start at the first hunk. Reconstructed patches have
+// two extra path headers that do not represent changed lines.
+export function patchIncomplete(patch: string, file: PrFileEntry, withHeaders = false): boolean {
+  const headers = withHeaders ? 1 : 0;
+  return (
+    (patch.match(/^\+/gm)?.length ?? 0) < file.additions + headers ||
+    (patch.match(/^-/gm)?.length ?? 0) < file.deletions + headers
+  );
+}
+
 /** Marker GitHub returns for a file with no left or right side. */
 const DEV_NULL = "/dev/null";
 
