@@ -2,6 +2,8 @@ import { describe, test, expect } from "bun:test";
 import { join } from "node:path";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { createIsolatedServices } from "../../src/utils/test-utils/isolated-services";
+import { createMockFilesystem } from "../../src/utils/test-utils/filesystem/mock-filesystem";
+import type { FsLike } from "../../scripts/find-related-tests";
 import {
   evaluateReportedRun,
   runWithBunReport,
@@ -118,6 +120,47 @@ describe("planRun — every uncertainty resolves to the full suite (PR #2729 R1)
   test("MINSKY_PREPUSH_FULL_SUITE wins over a resolvable base", () => {
     const plan = planRun({ forceFull: true, base: "abc123def", changedFiles: ["docs/x.md"] });
     expect(plan.base).toBeNull();
+  });
+});
+
+describe("additional tests across workspace imports", () => {
+  const root = "/repo";
+  const changed = "packages/domain/src/value.ts";
+  const direct = "src/direct.test.ts";
+  const indirect = "src/indirect.test.ts";
+  const other = "src/other.test.ts";
+  const sources: Record<string, string> = {
+    "package.json": '{"workspaces":["packages/*"]}',
+    "packages/domain/package.json": '{"name":"@minsky/domain","exports":{"./*":"./src/*.ts"}}',
+    [changed]: "export const value = 1;",
+    "packages/domain/src/facade.ts": 'export { value } from "./value";',
+    "src/reader.ts":
+      'import { value } from "@minsky/domain/facade"; export const read = () => value;',
+    [direct]: 'import { value } from "@minsky/domain/value"; value;',
+    [indirect]: 'import { read } from "./reader"; read();',
+    [other]: "export const unaffected = true;",
+  };
+  function select(path: string, removed = false) {
+    const files = Object.entries(sources).filter(([name]) => !removed || name !== path);
+    const fs = createMockFilesystem(
+      Object.fromEntries(files.map(([name, text]) => [join(root, name), text]))
+    ) as unknown as FsLike;
+    return folderTestsFor([path], [direct, indirect, other], (file) => sources[file] ?? "", {
+      root,
+      fs,
+    });
+  }
+
+  test("includes direct and transitive consumers and leaves unrelated tests out", () => {
+    expect(select(changed)).toEqual([direct, indirect]);
+  });
+
+  test("retains consumers of a removed source behind a relative re-export", () => {
+    expect(select(changed, true)).toEqual([direct, indirect]);
+  });
+
+  test("does not add consumers for a different workspace source", () => {
+    expect(select("packages/domain/src/elsewhere.ts")).toEqual([]);
   });
 });
 

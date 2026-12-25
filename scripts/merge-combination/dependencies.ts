@@ -220,6 +220,16 @@ function follow(edges: Edges, start: Iterable<string>): Set<string> {
   return reached;
 }
 
+/** Import resolution must still see files that the change removes. */
+export function withRemoved(root: string, removed: readonly string[], fs: FsLike): FsLike {
+  const gone = new Set(removed.map((file) => `${root}/${file}`));
+  return {
+    ...fs,
+    statSync: (path) =>
+      gone.has(path) ? { isFile: () => true, isDirectory: () => false } : fs.statSync(path),
+  };
+}
+
 export class Dependencies {
   /** For each file, the files that use it directly. */
   private readonly users: Edges = new Map();

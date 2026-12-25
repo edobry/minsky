@@ -507,6 +507,13 @@ The pre-push gate keeps Bun's `--changed` selection. For any change it also runs
 whole folders and tests in the main list that quote a changed filename. It skips files already
 in Bun's report. An unreadable diff or missing merge base still selects the full list.
 
+When workspace source changes, the gate also follows imports through package exports and
+relative re-exports. For example, changing a helper behind `@minsky/domain/ask/blocking-wait`
+selects tests that import the public entry point, even when Bun misses the package boundary.
+The gate uses the merge check's dependency reader and runs only tests on the main list.
+It does not run lint or type checks a second time. Computed module names that cannot be
+resolved statically can still escape this scan.
+
 For example, changing `scripts/tab-watcher/tab-watcher.sh` selects a test containing either
 `"scripts/tab-watcher/tab-watcher.sh"` or `join(import.meta.dir, "tab-watcher.sh")`. Only the
 last component needs to be literal. The gate reads both names of a rename and matches deletions

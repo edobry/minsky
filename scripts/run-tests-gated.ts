@@ -10,7 +10,7 @@
  * It is deliberately NOT run in pre-commit: a ~4.3-min per-commit gate is the
  * well-documented "slow hook → developers --no-verify it → worse than no hook"
  * anti-pattern, so it runs at push time, where it selects tests from the branch's
- * diff (see `planRun`) and adds tests that name paths or scan folders (see
+ * diff (see `planRun`) and adds workspace consumers, path and folder tests (see
  * `folderTestsFor`). CI runs the whole list and is authoritative. Pre-commit
  * keeps only fast static checks and related tests.
  *
@@ -24,6 +24,13 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { runsAlways } from "./merge-combination/selection";
+import { Dependencies, withRemoved } from "./merge-combination/dependencies";
+import {
+  collectAllProjectFiles,
+  discoverWorkspacePackageDirs,
+  realFs,
+  type FsLike,
+} from "./find-related-tests";
 import { discoverTestFiles, toBunTestArgs } from "./run-tests-main";
 import {
   spawnWithWatchdog,
@@ -416,6 +423,26 @@ export function selectedNothing(output: string): boolean {
 // another kind of string could otherwise throw off every later pair on that line.
 const QUOTED_PATHS = [/"([^"\r\n]*)(?=")/g, /'([^'\r\n]*)(?=')/g, /`([^`\r\n]*)(?=`)/g];
 
+interface Workspace {
+  root: string;
+  fs?: FsLike;
+}
+
+// Bun's --changed can miss imports through a workspace package name. Follow the
+// same edges as the merge check, only for diffs touching workspace source.
+function workspaceConsumers(changed: readonly string[], { root, fs = realFs }: Workspace) {
+  const dirs = discoverWorkspacePackageDirs(root, fs);
+  const sources = changed.filter(
+    (file) => /\.[cm]?[jt]sx?$/.test(file) && dirs.some((dir) => file.startsWith(`${dir}/`))
+  );
+  if (!sources.length) return new Set<string>();
+  const files = collectAllProjectFiles(root, fs);
+  const removed = sources.filter((file) => !fs.existsSync(join(root, file)));
+  return Dependencies.read(root, files, removed, withRemoved(root, removed, fs)).reachedByImport(
+    sources
+  );
+}
+
 /**
  * Keep every whole-folder check for any change. Also include tests naming a changed file:
  * Bun follows imports but not files read or executed by path. Compare the final filename so
@@ -427,11 +454,14 @@ const QUOTED_PATHS = [/"([^"\r\n]*)(?=")/g, /'([^'\r\n]*)(?=')/g, /`([^`\r\n]*)(
 export function folderTestsFor(
   changedFiles: readonly string[],
   tests: readonly string[],
-  read: (file: string) => string
+  read: (file: string) => string,
+  workspace?: Workspace
 ): string[] {
   if (changedFiles.length === 0) return [];
+  const consumers = workspace && workspaceConsumers(changedFiles, workspace);
   const changed = new Set(changedFiles.map((path) => basename(path)));
   return tests.filter((file) => {
+    if (consumers?.has(file)) return true;
     const text = read(file);
     if (runsAlways(file, text)) return true;
     for (const pattern of QUOTED_PATHS) {
@@ -478,7 +508,7 @@ export async function runGate({
       // Said, so that a second fault found only on the next push is no surprise.
       if (files.length > 0) {
         say(
-          "→ The additional folder and path tests were not run, because the main step failed. " +
+          "→ The additional tests were not run, because the main step failed. " +
             "They can still fail after you repair it."
         );
       }
@@ -486,9 +516,9 @@ export async function runGate({
     }
   }
   if (files.length === 0) return undefined;
-  say(`→ ${files.length} additional folder and path test file(s)...`);
+  say(`→ ${files.length} additional workspace, folder and path test file(s)...`);
   const verdict = evaluateReportedRun({ ...(await runFiles(files)), files });
-  return verdict.ok ? undefined : `folder and path tests FAILED (fail-closed): ${verdict.reason}`;
+  return verdict.ok ? undefined : `additional tests FAILED (fail-closed): ${verdict.reason}`;
 }
 
 if (import.meta.main) {
@@ -510,7 +540,9 @@ if (import.meta.main) {
   const failure = await runGate({
     plan,
     allTests,
-    folderTests: folderTestsFor(changedFiles ?? [], allTests, (file) => readTextFileSync(file)),
+    folderTests: folderTestsFor(changedFiles ?? [], allTests, (file) => readTextFileSync(file), {
+      root: process.cwd(),
+    }),
     runMain: () =>
       runStep(
         mainRunner,
@@ -520,7 +552,7 @@ if (import.meta.main) {
       ),
     runFiles: (files) =>
       runStep(
-        "the folder and path tests",
+        "the additional tests",
         [
           "test",
           "--preload",
