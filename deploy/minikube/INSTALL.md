@@ -75,16 +75,17 @@ already done, `install --execute` applies only the policy and binding. This step
 image or restart.
 
 An intentional deletion of protected objects requires removing the binding first. The API
-refusal gives the command with this cluster's kubeconfig and context. For the default
-installation it is:
+refusal gives the command with this cluster's kubeconfig and context, ready to copy into
+Bash or Zsh. For the default installation it is:
 
 ```bash
 kubectl --kubeconfig="$HOME/.local/share/minsky/cluster/kubeconfig" --context=local-minsky delete validatingadmissionpolicybinding keep-live-data
 ```
 
-This lifts every protection listed above. Rerun `install --execute` to restore the binding.
-Ordinary edits and scaling still work. The policy does not cover edits that erase data or
-credentials, SQL, or actions that remove the Minikube node, its Docker volumes or its files.
+This lifts every protection listed above. Rerun `install --execute` with the original installation
+options to restore the binding. Ordinary edits and scaling still work. The policy does not cover
+edits that erase data or credentials, SQL, or actions that remove the Minikube node, its Docker
+volumes or its files.
 See the [command guard](../../docs/architecture/hooks/block-live-cluster-deletion.md) for its
 separate coverage.
 

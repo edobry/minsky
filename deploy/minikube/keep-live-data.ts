@@ -53,7 +53,7 @@ export function protection(namespace: string, wayAround: string) {
               `: request.resource.resource == "persistentvolumes" ? !has(dyn(oldObject).spec.claimRef) || dyn(oldObject).spec.claimRef.namespace != ${theirs}`,
               `: request.namespace != ${theirs}`,
             ].join(" "),
-            message: `Minsky keeps this, it holds the live database. To delete it on purpose, first run: ${wayAround} (afterwards "bun deploy/minikube/install.ts install --execute" protects it again).`,
+            message: `Minsky keeps this, it holds the live database. To delete it on purpose, first run: ${wayAround} (afterwards rerun install with the original options and --execute to restore protection).`,
             // Without it the refusal begins "is invalid", which reads like a mistake in the request.
             reason: "Forbidden",
           },
@@ -69,6 +69,16 @@ export function protection(namespace: string, wayAround: string) {
   ];
 }
 
+function shellWord(value: string): string {
+  if (/^[\w./:+=-]+$/.test(value)) return value;
+  // Kubernetes requires a single-line message. Octal escapes also keep terminal control
+  // characters out of the denial while preserving every byte when the command is pasted.
+  const escaped = value.replace(/['\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (character) =>
+    Array.from(Buffer.from(character), (byte) => `\\${byte.toString(8).padStart(3, "0")}`).join("")
+  );
+  return `$'${escaped}'`;
+}
+
 /** `kubectl` is the installer's own, which names its private kubeconfig and the context. */
 export function keepLiveData(
   mac: Mac,
@@ -77,7 +87,7 @@ export function keepLiveData(
 ): Step {
   const wanted = protection(
     namespace,
-    kubectl("delete", "validatingadmissionpolicybinding", NAME).join(" ")
+    kubectl("delete", "validatingadmissionpolicybinding", NAME).map(shellWord).join(" ")
   );
   const asWanted = ({ kind, spec }: (typeof wanted)[number]) => {
     const text = mac.read(
