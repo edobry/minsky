@@ -419,6 +419,128 @@ const NEIGHBOUR_FORMS: ReadonlyArray<[string, (values: string[]) => string]> = [
   ["space separated", (v) => v.join(" ")],
 ];
 
+const EXAMPLE_EMAIL = "a@example.invalid";
+const DB_SCHEMES = [
+  "postgresql",
+  "postgres",
+  "mysql",
+  "mariadb",
+  "mongodb",
+  "mongodb+srv",
+  "redis",
+  "rediss",
+  "amqp",
+];
+const dbUrl = (scheme: string, password: string, user = "fakeuser") =>
+  `${scheme}://${user}:${password}@db.example.invalid`;
+
+function* databaseExamples() {
+  // Fixed-seed LCG. Keep a marker on both sides of punctuation to catch partial leaks.
+  let seed = 5996;
+  const draw = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed;
+  };
+  const pick = (values: readonly string[]) => {
+    const value = values[draw() % values.length];
+    if (value === undefined) throw new Error("An empty set of fixtures");
+    return value;
+  };
+  const separators = [
+    "",
+    ",",
+    ";",
+    "|",
+    "&",
+    "-",
+    ".",
+    "_",
+    "<br>",
+    "<",
+    ">",
+    "\n",
+    " ",
+    "\t",
+    "\\n",
+    "\\r\\n",
+    "\\t",
+    '","',
+    '"',
+    "'",
+    ")(",
+    "(",
+    ")",
+    "[",
+    "]",
+    "{",
+    "}",
+    "`",
+    "\\",
+  ];
+  for (const separator of separators) {
+    for (const scheme of DB_SCHEMES) {
+      for (const middle of ["", '"', "'", "/", "@", "@@", "\\", "//", `${pick(DB_SCHEMES)}://`]) {
+        const user = pick(["my-postgres", "postgres", "app_redis", scheme, ""]);
+        const start = `${draw()}fakeStart${draw()}`;
+        const end = `fakeEnd${draw()}`;
+        const password = `${start}${middle}${end}`;
+        const first = dbUrl(pick(DB_SCHEMES), "fakeNeighbour");
+        const second = dbUrl(scheme, password, user);
+        yield { input: first + separator + second, markers: ["fakeNeighbour", start, end] };
+      }
+    }
+  }
+}
+
+describe("database URL credentials", () => {
+  for (const scheme of DB_SCHEMES) {
+    test.each(NEIGHBOUR_FORMS)(`${scheme} neighbours in %s`, (_label, join) => {
+      for (const path of ["", "/db"]) {
+        const urls = ["", "fakeSecond", "fakeThird"].map(
+          (password, i) => dbUrl(scheme, password, i === 1 ? "" : "user") + path
+        );
+        const input = join(urls);
+        const { text, redactions } = scrubText(input);
+        expect(redactions).toHaveLength(urls.length);
+        expect(text.includes("fakeSecond") || text.includes("fakeThird")).toBe(false);
+        expect(checkForUnmaskedCredentials(text).hasUnmaskedCredential).toBe(false);
+        if (input.startsWith("[") || input.startsWith("{")) JSON.parse(text);
+      }
+    });
+
+    test(`${scheme} without credentials leaves the next email field intact`, () => {
+      for (const suffix of ["", ":5432", "/db", ":5432/db"]) {
+        const bare = `${scheme}://db.example.invalid${suffix}`;
+        const json = JSON.stringify({ url: bare, email: EXAMPLE_EMAIL });
+        expect(scrubText(json).text === json).toBe(true);
+        const nested = JSON.stringify({ json });
+        expect(scrubText(nested).text === nested).toBe(true);
+      }
+    });
+
+    test(`${scheme} keeps the host delimiters and removes the password`, () => {
+      for (const host of ["[::1]", "h1:123,h2:456", ""]) {
+        const url = dbUrl(scheme, "//fakeInside", "my-postgres").replace(
+          "db.example.invalid",
+          host
+        );
+        const result = scrubText(JSON.stringify([url, "after"]));
+        expect(result.text.includes("fakeInside")).toBe(false);
+        expect(JSON.parse(result.text)[1]).toBe("after");
+      }
+    });
+  }
+
+  test("mixed neighbours remove both ends of each generated password", () => {
+    let leaks = 0;
+    for (const { input, markers } of databaseExamples()) {
+      const { text } = scrubText(input);
+      if (markers.some((marker) => text.includes(marker))) leaks++;
+    }
+    expect(leaks).toBe(0);
+  });
+});
+
 describe("mt#5981 — neighbouring postgres addresses", () => {
   const passwords = ["fakefirstpw", "fakesecondpw", "fakethirdpw"];
 
@@ -538,9 +660,9 @@ describe("mt#5981 — neighbouring postgres addresses", () => {
   });
 
   test("an email after an address is left alone and the JSON stays valid", () => {
-    const input = JSON.stringify({ url: pgUrl("fakepw", "h"), email: "a@example.invalid" });
+    const input = JSON.stringify({ url: pgUrl("fakepw", "h"), email: EXAMPLE_EMAIL });
     const { text } = scrubText(input);
-    expect((JSON.parse(text) as { email: string }).email).toBe("a@example.invalid");
+    expect((JSON.parse(text) as { email: string }).email).toBe(EXAMPLE_EMAIL);
   });
 
   test("check-credentials finds a real address standing next to a masked one", () => {
@@ -719,12 +841,21 @@ describe("mt#6224 — the sk- prefix inside a longer word", () => {
  * have no lookaround, so JavaScript reads this one the same way. The file's general allowlist is
  * left out: gitleaks holds it against the first group of a match, here only the scheme.
  */
-async function secretScanFindings(text: string): Promise<string[]> {
-  type Rule = { id: string; regex: string; allowlists: { regexes: string[] }[] };
+async function databaseScanRule() {
+  type Rule = {
+    id: string;
+    regex: string;
+    allowlists: { regexes: string[]; regexTarget: string }[];
+  };
   const file = Bun.file(`${import.meta.dir}/../../../../.gitleaks.toml`);
   const config = Bun.TOML.parse(await file.text()) as { rules: Rule[] };
   const rule = config.rules.find(({ id }) => id === "database-url-credentials");
   if (!rule) throw new Error("the rule is gone from .gitleaks.toml");
+  return rule;
+}
+
+async function secretScanFindings(text: string): Promise<string[]> {
+  const rule = await databaseScanRule();
   const excused = rule.allowlists.flatMap((list) => list.regexes);
   return [...text.matchAll(new RegExp(rule.regex, "g"))]
     .map(([match]) => match)
@@ -732,6 +863,24 @@ async function secretScanFindings(text: string): Promise<string[]> {
 }
 
 describe("mt#6065 — the secret scan's rule for database addresses", () => {
+  test("the scrubber, scan and masked exception cover exactly the same schemes", async () => {
+    const rule = await databaseScanRule();
+    const shape = CREDENTIAL_SHAPES.find(({ name }) => name === PG_SHAPE);
+    const schemes = DB_SCHEMES.map((scheme) => scheme.replace("+", "\\+")).join("|");
+    expect(shape?.regex.source.startsWith(`(?:${schemes}):`)).toBe(true);
+    expect(rule.regex.startsWith(`(${schemes})://`)).toBe(true);
+    expect(rule.allowlists.map((list) => list.regexTarget)).toEqual(["match"]);
+    expect(rule.allowlists.flatMap((list) => list.regexes)).toEqual([
+      `^(${schemes})://\\*\\*\\*:\\*\\*\\*@`,
+    ]);
+    for (const scheme of DB_SCHEMES) {
+      const real = dbUrl(scheme, "fakeValue");
+      const hidden = dbUrl(scheme, "***", "***");
+      expect(await secretScanFindings(`${hidden},${real}`)).toHaveLength(1);
+      expect(await secretScanFindings(hidden)).toHaveLength(0);
+    }
+  });
+
   const masked = pgUrl("***", "h1", "", "***");
 
   test.each([
