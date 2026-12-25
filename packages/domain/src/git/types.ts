@@ -3,6 +3,7 @@ import {
   ConflictPrediction,
   BranchDivergenceAnalysis,
   EnhancedMergeResult,
+  SmartUpdateOptions,
   SmartUpdateResult,
 } from "./conflict-detection";
 import type { PushWithConfirmationResult, PushWithConfirmationConfig } from "./push-operations";
@@ -144,12 +145,7 @@ export interface GitServiceInterface {
     repoPath: string,
     sessionBranch: string,
     baseBranch: string,
-    options?: {
-      skipIfAlreadyMerged?: boolean;
-      autoResolveConflicts?: boolean;
-      /** Variables added to the environment of the merge, and so of the git hooks it runs. */
-      env?: Record<string, string>;
-    }
+    options?: SmartUpdateOptions
   ): Promise<SmartUpdateResult>;
 
   /**

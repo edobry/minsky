@@ -31,6 +31,7 @@ import {
   AdvancedResolutionStrategy,
   BranchDivergenceAnalysis,
   EnhancedMergeResult,
+  SmartUpdateOptions,
   SmartUpdateResult,
   ConflictType,
   ConflictSeverity,
@@ -61,10 +62,24 @@ export type {
   ConflictPrediction,
   BranchDivergenceAnalysis,
   EnhancedMergeResult,
+  SmartUpdateOptions,
   SmartUpdateResult,
   AdvancedResolutionStrategy,
   ConflictFile,
 } from "./conflict-detection-types";
+
+/**
+ * Fetch the named branch before either preview or merge. Fetching the whole remote
+ * can leave a deleted branch's tracking ref behind when pruning is disabled.
+ */
+export async function fetchUpdateBase(
+  workdir: string,
+  baseBranch: string,
+  fetchBranch: typeof defaultGitFetchWithTimeout = defaultGitFetchWithTimeout
+): Promise<string> {
+  await fetchBranch("origin", baseBranch, { workdir });
+  return `origin/${baseBranch}`;
+}
 
 @injectable()
 export class ConflictDetectionService {
@@ -124,11 +139,7 @@ export class ConflictDetectionService {
     repoPath: string,
     sessionBranch: string,
     baseBranch: string,
-    options?: {
-      skipIfAlreadyMerged?: boolean;
-      autoResolveConflicts?: boolean;
-      env?: Record<string, string>;
-    },
+    options?: SmartUpdateOptions,
     deps?: ConflictDetectionDeps
   ): Promise<SmartUpdateResult> {
     const service = new ConflictDetectionService(deps);
@@ -372,11 +383,7 @@ export class ConflictDetectionService {
     repoPath: string,
     sessionBranch: string,
     baseBranch: string,
-    options?: {
-      skipIfAlreadyMerged?: boolean;
-      autoResolveConflicts?: boolean;
-      env?: Record<string, string>;
-    }
+    options?: SmartUpdateOptions
   ): Promise<SmartUpdateResult> {
     this.deps.log.debug("Smart session update", {
       repoPath,
@@ -390,10 +397,11 @@ export class ConflictDetectionService {
       // we analyze divergence. Without this, smartSessionUpdate silently no-ops
       // when origin/baseBranch is stale — the divergence analysis reads the
       // old ref, concludes "no update needed", and exits without merging. (mt#990)
-      await this.deps.gitFetchWithTimeout("origin", baseBranch, { workdir: repoPath });
-
-      // Analyze branch divergence against origin/baseBranch (remote tracking branch)
-      const remoteBranch = `origin/${baseBranch}`;
+      const remoteBranch = await fetchUpdateBase(
+        repoPath,
+        baseBranch,
+        this.deps.gitFetchWithTimeout
+      );
       const divergence = await this.analyzeBranchDivergence(repoPath, sessionBranch, remoteBranch);
 
       // Check if we should skip update
@@ -457,7 +465,11 @@ export class ConflictDetectionService {
           repoPath,
           remoteBranch,
           sessionBranch,
-          { autoResolveDeleteConflicts: options?.autoResolveConflicts, env: options?.env }
+          {
+            skipConflictCheck: options?.skipConflictCheck,
+            autoResolveDeleteConflicts: options?.autoResolveConflicts,
+            env: options?.env,
+          }
         );
 
         return {

@@ -117,6 +117,15 @@ export interface EnhancedMergeResult {
   conflictedFiles?: string[];
 }
 
+export interface SmartUpdateOptions {
+  skipIfAlreadyMerged?: boolean;
+  /** Leave conflict detection to Git during the actual merge. */
+  skipConflictCheck?: boolean;
+  autoResolveConflicts?: boolean;
+  /** Variables added to the environment of the merge and its Git hooks. */
+  env?: Record<string, string>;
+}
+
 export interface SmartUpdateResult {
   workdir: string;
   updated: boolean;

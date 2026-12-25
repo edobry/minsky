@@ -79,6 +79,21 @@ minsky session pr [session-name] [options]
 - `--base-branch <branch>`: Base branch for PR (defaults to main)
 - `--debug`: Enable debug output
 - `--no-status-update`: Skip updating task status
+- `--skip-conflict-check` skips the trial merge during the update before PR creation.
+
+**Conflict checks during updates**
+
+By default, `minsky session update` and the update inside `minsky session pr create`
+stop before the real merge if the conflict prediction cannot run. Pass
+`--skip-conflict-check` to either command (or `skipConflictCheck: true` to
+`session_update` or `session_pr_create`) to let Git attempt the merge directly.
+
+Git can still report conflicts. The command then stops with a merge in progress
+in the workspace. Check `git status`, resolve and commit the affected files or
+abort the merge, and check for stashed work before retrying.
+
+`minsky session update --dry-run` still predicts conflicts even when you pass
+`--skip-conflict-check`. It never attempts the real merge.
 
 **Example:**
 
