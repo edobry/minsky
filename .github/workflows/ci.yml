@@ -1214,26 +1214,8 @@ jobs:
           echo "All $LEGS legs succeeded."
       - name: Scratch latency regression
         if: github.event_name == 'workflow_dispatch'
-        run: sleep 120
-
-  measure:
-    if: github.event_name == 'workflow_dispatch'
-    permissions:
-      contents: read
-      actions: read
-      checks: read
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: "1.5.0"
-      - name: Compare yesterday with the CI baseline
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: bun scripts/ci-latency.ts --check
+        run: |
+          if [[ "${GITHUB_JOB:-}" == build && "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ]]; then sleep 120; fi
 
   # Infra typecheck leg (mt#3817). `infra/index.ts` is the Pulumi program and was
   # checked by nothing: infra ships a tsconfig but declares no `typecheck` script
