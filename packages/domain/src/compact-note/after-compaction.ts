@@ -79,14 +79,13 @@ export function codexContactAfterCheck(transcript: string): boolean {
       if (id !== open.id) return false;
       open.hasContext = true;
     }
-    if (
-      open?.hasContext &&
+    const response =
       row.type === "response_item" &&
       type === "message" &&
-      readField(row.payload, "role") === "user"
-    ) {
+      readField(row.payload, "role") === "user";
+    if (open && (response || (row.type === "event_msg" && type === "user_message"))) {
       if (id !== undefined && id !== open.id) return false;
-      open.hasMessage = true;
+      if (response && open.hasContext) open.hasMessage = true;
     }
     if (row.type !== "event_msg") continue;
     if (typeof type !== "string") return false;

@@ -42,6 +42,20 @@ const NOTE: CompactNote = {
     .replace("## Limits\n", () => `## Limits\n\n${NO_RED}\n`),
 };
 
+const PROJECTS = "/home/someone/.claude/projects";
+const files = (disk: Record<string, string>): ChatFiles => ({
+  projects: PROJECTS,
+  list: (dir) =>
+    Object.keys(disk)
+      .filter((path) => path.startsWith(`${dir}/`))
+      .map((path) => path.slice(dir.length + 1).split("/")[0] ?? ""),
+  read(path) {
+    const text = disk[path];
+    if (text === undefined) throw new Error(`no ${path}`);
+    return text;
+  },
+});
+
 function fake(changes: Partial<CompactionDeps> = {}) {
   const log: CompactionLogLine[] = [];
   const asked: Array<string | undefined> = [];
@@ -50,7 +64,7 @@ function fake(changes: Partial<CompactionDeps> = {}) {
     findNote: () => NOTE,
     readTranscript(_chat, named) {
       asked.push(named);
-      return TRANSCRIPT;
+      return { all: TRANSCRIPT, current: named ? TRANSCRIPT : undefined };
     },
     mainGoal: () => Promise.resolve<ChatMainGoal>({ kind: "none" }),
     readLog: () => log.map((line) => JSON.stringify(line)).join("\n"),
@@ -144,15 +158,56 @@ describe("Codex turn after a scheduled check", () => {
   const contact = event(started, current, contactTrigger);
   const advice = "A message started this turn";
 
+  const copy = `${PROJECTS}/-shed/${CHAT}.jsonl`;
+  const active = [...history, contact].join("\n");
+  const fromDisk = (disk: Record<string, string>, named?: string) => {
+    const { compacted } = fake({
+      findNote: () => ({ kind: "none", path: PATH }),
+      readTranscript: (chat, path) => chatFileText(chat, path, files(disk)),
+    });
+    return textOf(compacted({ transcript_path: named }));
+  };
+
+  test("uses the named turn even with duplicate history and keeps typed words from copies", async () => {
+    const text = await fromDisk({ [FILE]: active, [copy]: [active, TRANSCRIPT].join("\n") }, FILE);
+    expect(text).toContain(advice);
+    expect(text).toContain(PAINT);
+  });
+
+  test.each([undefined, FILE, "/missing.jsonl"])(
+    "keeps typed fallback without attributing its turn when the named file is unavailable (%p)",
+    async (named) => {
+      const text = await fromDisk({ [FILE]: "", [copy]: [active, TRANSCRIPT].join("\n") }, named);
+      expect(text).not.toContain(advice);
+      expect(text).toContain(PAINT);
+    }
+  );
+
+  test("never combines a prior check with a contact from a different file", async () => {
+    const text = await fromDisk({ [FILE]: history.join("\n"), [copy]: contact }, FILE);
+    expect(text).not.toContain(advice);
+  });
+
+  const readCurrent =
+    (...rows: string[]): CompactionDeps["readTranscript"] =>
+    (chat, path) =>
+      chatFileText(chat, path, files({ [FILE]: [...history, ...rows].join("\n") }));
+  const userEvent = "user_message";
+  const response = (turn_id?: string) =>
+    JSON.stringify({
+      type: "response_item",
+      payload: { type: "message", role: "user", turn_id },
+    });
+
   test.each([true, false])(
     "identifies the open turn without copying content (note %p)",
     async (withNote) => {
       const { compacted, log } = fake({
         findNote: () => (withNote ? NOTE : { kind: "none", path: PATH }),
-        readTranscript: () => [...history, contact].join("\n"),
+        readTranscript: readCurrent(contact),
       });
 
-      const text = await textOf(compacted());
+      const text = await textOf(compacted({ transcript_path: FILE }));
 
       expect(text).toContain(advice);
       expect(text).toContain("earlier scheduled check");
@@ -170,40 +225,40 @@ describe("Codex turn after a scheduled check", () => {
     async (trigger) => {
       const start = event(started, current, trigger);
       const context = JSON.stringify({ type: "turn_context", payload: { turn_id: current } });
-      const message = JSON.stringify({
-        type: "response_item",
-        payload: { type: "message", role: "user" },
-      });
+      const message = response();
       const show = (...rows: string[]) =>
-        textOf(fake({ readTranscript: () => [...history, start, ...rows].join("\n") }).compacted());
+        textOf(
+          fake({ readTranscript: readCurrent(start, ...rows) }).compacted({ transcript_path: FILE })
+        );
 
       expect(await show(context, message)).toContain(advice);
       expect(await show(context)).not.toContain(advice);
       expect(await show(message)).not.toContain(advice);
       expect(await show(message, context)).not.toContain(advice);
-      const unrelated = JSON.stringify({
-        type: "response_item",
-        payload: { type: "message", role: "user", turn_id: prior },
-      });
+      const unrelated = response(prior);
       expect(await show(context, unrelated)).not.toContain(advice);
-      expect(await show(context, event("user_message", prior))).not.toContain(advice);
+      expect(await show(unrelated, context, message)).not.toContain(advice);
+      expect(await show(context, message, event(userEvent, prior))).not.toContain(advice);
+      expect(await show(context, event(userEvent, prior))).not.toContain(advice);
     }
   );
 
   test.each(
     [
-      [event(started, current, scheduled), event("user_message", current, contactTrigger)],
+      [event(started, current, scheduled), event(userEvent, current, contactTrigger)],
       [contact, event("task_complete", current)],
       [contact, event("turn_aborted", current)],
       [contact, event(started, "another", "queue")],
       [contact, JSON.stringify({ type: "turn_context", payload: { turn_id: prior } })],
+      [contact, event(userEvent, prior)],
+      [contact, response(prior)],
       [contact, "{broken"],
       [contact, contact],
       [event(started, prior, contactTrigger)],
     ].map((rows) => ({ rows }))
   )("avoids a false attribution for %p", async ({ rows }) => {
-    const { compacted } = fake({ readTranscript: () => [...history, ...rows].join("\n") });
-    const text = await textOf(compacted());
+    const { compacted } = fake({ readTranscript: readCurrent(...rows) });
+    const text = await textOf(compacted({ transcript_path: FILE }));
     expect(text).not.toContain(advice);
     expect(text).toContain(NO_RED);
   });
@@ -378,44 +433,32 @@ describe("a failure", () => {
 });
 
 describe("the text of a chat's file", () => {
-  const PROJECTS = "/home/someone/.claude/projects";
-  const files = (disk: Record<string, string>): ChatFiles => ({
-    projects: PROJECTS,
-    list: (dir) =>
-      Object.keys(disk)
-        .filter((path) => path.startsWith(`${dir}/`))
-        .map((path) => path.slice(dir.length + 1).split("/")[0] ?? ""),
-    read(path) {
-      const text = disk[path];
-      if (text === undefined) throw new Error(`no ${path}`);
-      return text;
-    },
-  });
-
   // Updating test expectations: a file counts as a chat's only when one of its lines can be
   // read, so the made-up files hold such a line, where they held the letter "a" before.
   const A = JSON.stringify({ type: "assistant", uuid: "a" });
   const B = JSON.stringify({ type: "assistant", uuid: "b" });
 
   test("is the file the hook's input names", () => {
-    expect(chatFileText(CHAT, FILE, files({ [FILE]: A }))).toBe(A);
+    expect(chatFileText(CHAT, FILE, files({ [FILE]: A })).all).toBe(A);
   });
 
   test("with every other copy of the chat below the projects folder, each once", () => {
     const copy = `${PROJECTS}/-shed/${CHAT}.jsonl`;
     const other = `${PROJECTS}/-shed/chat-2.jsonl`;
 
-    expect(chatFileText(CHAT, FILE, files({ [FILE]: A, [copy]: B, [other]: A }))).toBe(
+    expect(chatFileText(CHAT, FILE, files({ [FILE]: A, [copy]: B, [other]: A })).all).toBe(
       `${A}\n${B}`
     );
   });
 
   test("is found without a name from the hook", () => {
-    expect(chatFileText(CHAT, undefined, files({ [FILE]: A }))).toBe(A);
+    expect(chatFileText(CHAT, undefined, files({ [FILE]: A })).all).toBe(A);
   });
 
   test("a named file outside the projects folder is read as well", () => {
-    expect(chatFileText(CHAT, "/elsewhere/c.jsonl", files({ "/elsewhere/c.jsonl": A }))).toBe(A);
+    expect(chatFileText(CHAT, "/elsewhere/c.jsonl", files({ "/elsewhere/c.jsonl": A })).all).toBe(
+      A
+    );
   });
 
   test("no readable file is an error that says where it looked", () => {
@@ -437,7 +480,7 @@ describe("the text of a chat's file", () => {
   test("a broken copy is passed over while another one is good", () => {
     const copy = `${PROJECTS}/-shed/${CHAT}.jsonl`;
 
-    expect(chatFileText(CHAT, FILE, files({ [FILE]: "", [copy]: B }))).toBe(B);
+    expect(chatFileText(CHAT, FILE, files({ [FILE]: "", [copy]: B })).all).toBe(B);
   });
 
   test("a chat whose file is empty is told that it could not be read, and the log says why", async () => {

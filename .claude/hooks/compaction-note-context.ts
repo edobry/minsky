@@ -51,10 +51,17 @@ export interface CompactionStart {
   agent_id?: unknown;
 }
 
+interface ChatText {
+  /** Every readable copy contributes typed messages. */
+  all: string;
+  /** Only the file the hook named can establish which turn is open. */
+  current: string | undefined;
+}
+
 export interface CompactionDeps {
   findNote(chatId: string): CompactNote;
   /** The text of the chat's file, which the hook's input may name. Throws when there is none. */
-  readTranscript(chatId: string, named: string | undefined): string;
+  readTranscript(chatId: string, named: string | undefined): ChatText;
   /** Never throws: what cannot be looked up is "not looked up". */
   mainGoal(chatId: string): Promise<ChatMainGoal>;
   /** The lines written by earlier compactions; "" when there are none yet. */
@@ -86,10 +93,10 @@ function transcriptContext(
 ): { typed: AuditMessage[] | { unread: string }; contactAfterCheck: boolean } {
   try {
     const path = typeof named === "string" && named !== "" ? named : undefined;
-    const transcript = deps.readTranscript(chatId, path);
+    const { all, current } = deps.readTranscript(chatId, path);
     return {
-      typed: typedMessages(chatId, transcript),
-      contactAfterCheck: codexContactAfterCheck(transcript),
+      typed: typedMessages(chatId, all),
+      contactAfterCheck: current !== undefined && codexContactAfterCheck(current),
     };
   } catch (error) {
     return { typed: { unread: reasonOf(error) }, contactAfterCheck: false };
@@ -192,10 +199,15 @@ export interface ChatFiles {
  * or that holds no line of a chat, is passed over while another one is good. With no
  * good copy it throws: an empty or broken file is no record that nothing was typed.
  */
-export function chatFileText(chatId: string, named: string | undefined, files: ChatFiles): string {
+export function chatFileText(
+  chatId: string,
+  named: string | undefined,
+  files: ChatFiles
+): ChatText {
   const copies = files
     .list(files.projects)
     .map((project) => join(files.projects, project, `${chatId}.jsonl`));
+  let current: string | undefined;
   const texts: string[] = [];
   const broken: string[] = [];
   for (const path of new Set([...(named === undefined ? [] : [named]), ...copies])) {
@@ -205,10 +217,12 @@ export function chatFileText(chatId: string, named: string | undefined, files: C
     } catch {
       continue; // intentional-swallow: most projects hold no copy; none at all is the error below
     }
-    if (holdsChatLine(text)) texts.push(text);
-    else broken.push(`${path} holds no line of a chat`);
+    if (holdsChatLine(text)) {
+      texts.push(text);
+      if (path === named) current = text;
+    } else broken.push(`${path} holds no line of a chat`);
   }
-  if (texts.length > 0) return texts.join("\n");
+  if (texts.length > 0) return { all: texts.join("\n"), current };
   throw new Error(
     broken.length > 0 ? broken.join("; ") : `no file of chat ${chatId} below ${files.projects}`
   );

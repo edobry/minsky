@@ -63,7 +63,11 @@ the history. With or without a note, the opening then identifies the message as 
 and asks the chat to recheck unfinished authorized work against current instructions and limits.
 This says nothing about whether work remains or what the chat did next.
 
-The same transcript read supplies the evidence. A scheduled `task_started` must have a matching
+The hook still gathers typed messages from every readable copy. Only the file named by the
+hook supplies turn evidence. A missing or unreadable named file leaves the turn unknown.
+A user message carrying another turn ID rules out the advice even before a turn context appears.
+
+A scheduled `task_started` must have a matching
 `task_complete` by turn ID. The open turn must have a different ID and a
 `turn_attribution.turn_trigger` of `app_tool_send_message`, or a `composer` or `remote_android`
 trigger with a matching turn context followed by a user message. A message delivered during a
