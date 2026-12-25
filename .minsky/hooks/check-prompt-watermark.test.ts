@@ -60,8 +60,8 @@ describe("isSessionWork", () => {
 // ---------------------------------------------------------------------------
 
 describe("hasWatermark", () => {
-  test("detects the watermark string", () => {
-    expect(hasWatermark("<!-- minsky:prompt:v1 -->\nDo the work.")).toBe(true);
+  test("a marker without a digest no longer validates for dispatch", () => {
+    expect(hasWatermark("<!-- minsky:prompt:v1 -->\nDo the work.")).toBe(false);
   });
 
   test("returns false when watermark is absent", () => {
@@ -94,10 +94,15 @@ describe("shouldDeny", () => {
     expect(shouldDeny(SESSION_WORK_PROMPT, "general-purpose")).toBe(true);
   });
 
-  test("permits session work WITH watermark", () => {
-    expect(shouldDeny(`<!-- minsky:prompt:v1 -->\n${SESSION_WORK_PROMPT}`, "general-purpose")).toBe(
-      false
-    );
+  test("denies a hand-written prompt with a legacy marker in either position", () => {
+    // Legacy watermarks still classify transcripts but cannot authorize new dispatches.
+    const legacy = "<!-- minsky:prompt:v1 -->";
+    for (const prompt of [
+      `${legacy}\n${SESSION_WORK_PROMPT}`,
+      `${SESSION_WORK_PROMPT}\n${legacy}`,
+    ]) {
+      expect(shouldDeny(prompt, "general-purpose")).toBe(true);
+    }
   });
 
   test("permits non-session prompts", () => {

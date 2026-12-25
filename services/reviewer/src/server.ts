@@ -51,8 +51,12 @@ import { declareDatabaseService } from "@minsky/domain/configuration/local-cli-s
 import { loadMergeStateSweeperConfig, startMergeStateSweeper } from "./merge-state-sweeper";
 import { loadAdoptionSweeperConfig, startAdoptionSweeper } from "./adoption-sweeper";
 import { loadTimeoutRegimeWatchConfig, startTimeoutRegimeWatch } from "./timeout-regime-watch";
-import { getDb, type ReviewerDb } from "./db/client";
-import { REVIEWER_MIGRATIONS_ENV_VAR, prepareReviewerDatabase } from "./db/migrate";
+import { createMigrationDb, getDb, type ReviewerDb } from "./db/client";
+import {
+  REVIEWER_MIGRATIONS_ENV_VAR,
+  parseMigrationsMode,
+  prepareReviewerDatabase,
+} from "./db/migrate";
 import {
   HELD_REQUEST_ACTION,
   READY_FOR_REVIEW,
@@ -1768,12 +1772,14 @@ if (import.meta.main) {
   try {
     const rawMode = process.env[REVIEWER_MIGRATIONS_ENV_VAR];
     db = getDb();
+    // DDL may be silent for longer than a review query. Keep its client out of the singleton.
+    const migrationDb = parseMigrationsMode(rawMode) === "apply" ? createMigrationDb() : undefined;
     const { mode, pending, newer } = await prepareReviewerDatabase(
-      db,
+      migrationDb ?? db,
       rawMode,
       undefined,
       process.env.MINSKY_AUTO_MIGRATE
-    );
+    ).finally(() => migrationDb?.$client.end({ timeout: 5 }));
     const events = {
       apply: "migrations_applied",
       verify: "migrations_verified",

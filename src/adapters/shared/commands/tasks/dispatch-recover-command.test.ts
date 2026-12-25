@@ -20,6 +20,7 @@
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { resolve } from "node:path";
+import { matchesSessionPrompt } from "@minsky/shared/prompt-watermark";
 import { createFileShownStore } from "@minsky/domain/session/scoped-rule-delivery";
 import {
   createTasksDispatchRecoverCommand,
@@ -50,7 +51,6 @@ import { classifyFreshPeerClaim } from "@minsky/domain/session/task-claim-livene
 import type { AnnotatedPresenceClaim } from "@minsky/domain/presence/types";
 import {
   PROMPT_TYPE_TO_AGENT_TYPE,
-  PROMPT_WATERMARK,
   EMBEDDED_SKILLS_HEADER,
   RECOMMENDED_SKILLS_HEADER,
   type PromptType,
@@ -766,7 +766,7 @@ describe("tasks.dispatch-recover", () => {
     // Regression test for mt#2947: the PreToolUse dispatch guard
     // (.minsky/hooks/check-prompt-watermark.ts) denies any Agent-tool prompt
     // that references a session workspace directory (which every recovery
-    // continuationPrompt does) unless it carries the `<!-- minsky:prompt:v1 -->`
+    // continuationPrompt does) unless it carries the checksum-bearing
     // watermark emitted by `generateSubagentPrompt`. Before mt#2947, this
     // command hand-assembled the prompt string directly and never carried the
     // watermark — the documented "redispatch verbatim via the Agent tool"
@@ -784,11 +784,9 @@ describe("tasks.dispatch-recover", () => {
 
     expect(result.status).toBe("recover");
     const prompt = result.continuationPrompt as string;
-    // Assert against the ACTUAL constant `generateSubagentPrompt` emits (rather than a
-    // hand-duplicated literal) so this test can't silently drift from the real marker if
-    // it's ever renamed — and against the exact predicate the dispatch guard's
-    // `hasWatermark()` (`.minsky/hooks/check-prompt-watermark.ts`) uses: `includes()`.
-    expect(prompt.includes(PROMPT_WATERMARK)).toBe(true);
+    // A correctly shaped marker can still carry a stale checksum after recovery edits.
+    expect(prompt).toMatch(/<!-- minsky:prompt:v1 sha256=[a-f0-9]{16} -->$/);
+    expect(matchesSessionPrompt(prompt)).toBe(true);
     // The recovery-specific narrative is still present, embedded as the
     // generated prompt's instructions body — this proves the wrap is
     // additive (header + envelope + watermark), not a replacement of the

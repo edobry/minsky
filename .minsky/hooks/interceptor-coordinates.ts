@@ -724,7 +724,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       interventions: [deny],
       mechanism: "structural",
       role: "judge",
-      note: "Decides on the ABSENCE of the `minsky:prompt:v1` watermark in a prompt that also references a session path or a session-write tool. Fail-open: a malformed payload allows the dispatch.",
+      note: "Checks that the generated marker matches the prompt text when a prompt names a workspace path or write tool. Malformed payloads fail open.",
     },
   ],
   ["check-task-spec-read", structuralGate],

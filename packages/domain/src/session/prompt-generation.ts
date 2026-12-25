@@ -17,6 +17,7 @@
 
 import { join } from "path";
 import { readTextFileSync } from "@minsky/shared/fs";
+import { markPrompt } from "@minsky/shared/prompt-watermark";
 import { detectAgentHarness, type AgentHarness } from "../runtime/harness-detection";
 import { DEFAULT_DISPATCH_MODEL_ID } from "../ai/dispatch-models";
 import { ValidationError } from "../errors/index";
@@ -245,6 +246,7 @@ export function parseScopeFileList(
 
 const SCOPE_WARNING_THRESHOLD = 40;
 const BATCH_SIZE = 30;
+// Retained for consumers replaying old transcripts.
 export const PROMPT_WATERMARK = "<!-- minsky:prompt:v1 -->";
 export const ENVELOPE_HEADER = "## Operating Envelope";
 /** Section header for the lean-path fallback that lists `/skill-name` references. */
@@ -573,7 +575,7 @@ function renderToolingNote(): string {
   return `
 ## Important
 
-Do NOT run Bash commands for formatting, linting, type-checking, or tests — the pre-commit hooks handle all of that.`;
+Run requested tests through mcp__minsky__session_exec when your assignment permits them. Respect any narrower limits in the instructions above, including who runs checks, commits, or opens a pull request.`;
 }
 
 function renderSubagentOperatingEnvelope(
@@ -764,8 +766,7 @@ Report findings as structured output. Do NOT make any changes.`);
       sections.push(renderSubagentOperatingEnvelope(sessionId, taskId, /* readOnly */ true));
     }
     sections.push(renderToolingNote());
-    sections.push(`\n${PROMPT_WATERMARK}`);
-    return sections.join("\n");
+    return markPrompt(sections.join("\n"), "session");
   }
 
   if (type === "audit") {
@@ -780,8 +781,7 @@ Verify the merged changes against the task spec. For each success criterion, che
       sections.push(renderSubagentOperatingEnvelope(sessionId, taskId, /* readOnly */ true));
     }
     sections.push(renderToolingNote());
-    sections.push(`\n${PROMPT_WATERMARK}`);
-    return sections.join("\n");
+    return markPrompt(sections.join("\n"), "session");
   }
 
   if (type === "refactor") {
@@ -826,9 +826,7 @@ Commit this batch before proceeding to the next.
   }
 
   sections.push(renderToolingNote());
-  sections.push(`\n${PROMPT_WATERMARK}`);
-
-  return sections.join("\n");
+  return markPrompt(sections.join("\n"), "session");
 }
 
 export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePromptResult {
