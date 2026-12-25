@@ -216,6 +216,7 @@ describe("evaluateRaisedLimits", () => {
       "the concrete macOS background-priority cause from mt#5946",
       "macOS background scheduling ran the completion generator at lower priority",
     ],
+    ["a concise concrete scheduling mechanism", "macOS scheduler priority inversion"],
     [
       "a timeout symptom paired with the mt#5946 concrete scheduling cause",
       "the step timed out because macOS background scheduling ran the generator at lower priority",

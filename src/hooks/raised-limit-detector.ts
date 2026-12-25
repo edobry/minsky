@@ -317,7 +317,7 @@ function isConcreteClause(clause: string, ownTaskIds: ReadonlySet<string>): bool
   );
   if (SCHEDULING_MENTION.test(trimmed)) {
     const mechanismWords = words.filter((word) => !SCHEDULING_LABEL_WORDS.has(word));
-    return mechanismWords.length >= 4;
+    return mechanismWords.length >= 2;
   }
   return words.length >= 2;
 }
