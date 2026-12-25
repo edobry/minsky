@@ -12,12 +12,15 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { appendFile, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { asc, eq, sql } from "drizzle-orm";
+import { asc, eq, inArray, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 
 import type { ConversationId } from "@minsky/domain/ids";
 import { AgentTranscriptService } from "@minsky/domain/provenance/transcript-service";
+import { subagentInvocationsTable } from "@minsky/domain/storage/schemas/subagent-invocations-schema";
+import { previewTranscriptRestore } from "@minsky/domain/transcripts/transcript-restore-preview";
+import { totalRestoreCounts } from "@minsky/domain/transcripts/transcript-restore-plan";
 import { agentSpawnsTable } from "@minsky/domain/storage/schemas/agent-spawns-schema";
 import { agentToolCallProjectionTable } from "@minsky/domain/storage/schemas/agent-tool-call-projection-schema";
 import { agentTranscriptAttachmentsTable } from "@minsky/domain/storage/schemas/agent-transcript-attachments-schema";
@@ -45,6 +48,7 @@ import { ingestCodexConversation } from "@minsky/domain/transcripts/codex-ingest
 import { QUESTION_TOOL } from "@minsky/domain/transcripts/codex-rollout";
 import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
 import {
+  DEFAULT_EXTRACT_ALL_BATCH_SIZE,
   extractTurnsForAllTranscripts,
   fetchTranscriptPage,
   writeStoredTurns,
@@ -332,6 +336,174 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
 
   afterAll(async () => {
     await client.end({ timeout: 5 });
+  });
+
+  describe("offline transcript restore preview", () => {
+    const previewFailure = "Transcript preview failed";
+    const preview = (ids: ConversationId[]) =>
+      previewTranscriptRestore(db, ids, (text) => text.length);
+    const harness = "claude_code";
+    const lines = (id: ConversationId, captured: RawTurnLine[]) =>
+      captured.map((line, lineOrdinal) => ({
+        agentSessionId: id,
+        line,
+        lineType: line.type,
+        lineOrdinal,
+      }));
+
+    test("reads a mixed batch once and returns only aggregate counts without writes", async () => {
+      const id = newChat();
+      const worker = `agent-${nextId("worker")}` as ConversationId;
+      const unchanged = newChat();
+      const unsafe = newChat();
+      const pending = newChat();
+      const unsupported = newChat();
+      const missing = newChat();
+      const early = [user("ask", 8), answer("response", 8, call("Read", { path: "private" }))];
+      const later = [user("later", 2), answer("ok", 2)];
+      const complete = [...early, ...later];
+      await db.insert(agentTranscriptsTable).values([
+        { agentSessionId: id, harness, transcript: later },
+        { agentSessionId: worker, harness, transcript: [early[0]] },
+        { agentSessionId: unchanged, harness, transcript: complete },
+        { agentSessionId: unsafe, harness, transcript: complete.toReversed() },
+        {
+          agentSessionId: pending,
+          harness,
+          transcript: later,
+          ingestedAt: START,
+          lastIngestedJsonlTimestamp: new Date(at(8)),
+        },
+        { agentSessionId: unsupported, harness: "codex", transcript: [] },
+        { agentSessionId: missing, harness, transcript: [] },
+      ]);
+      await db
+        .insert(transcriptLinesTable)
+        .values([
+          ...lines(id, complete).reverse(),
+          ...lines(worker, early),
+          ...lines(unchanged, complete),
+          ...lines(unsafe, complete),
+          ...lines(pending, complete),
+        ]);
+      await db.insert(agentSpawnsTable).values({
+        parentAgentSessionId: id,
+        parentTurnIndex: 0,
+        childAgentSessionId: worker,
+        parentToolUseId: nextId("tool"),
+      });
+      const batch = [id, worker, unchanged, unsafe, pending, unsupported, missing];
+      const contents = () =>
+        Promise.all([
+          db
+            .select()
+            .from(agentTranscriptsTable)
+            .where(inArray(agentTranscriptsTable.agentSessionId, batch))
+            .orderBy(agentTranscriptsTable.agentSessionId),
+          db
+            .select()
+            .from(transcriptLinesTable)
+            .where(inArray(transcriptLinesTable.agentSessionId, batch))
+            .orderBy(transcriptLinesTable.agentSessionId, transcriptLinesTable.lineOrdinal),
+          db
+            .select()
+            .from(agentSpawnsTable)
+            .where(inArray(agentSpawnsTable.parentAgentSessionId, batch))
+            .orderBy(agentSpawnsTable.parentAgentSessionId, agentSpawnsTable.parentTurnIndex),
+          db
+            .select()
+            .from(subagentInvocationsTable)
+            .where(inArray(subagentInvocationsTable.parentAgentSessionId, batch))
+            .orderBy(subagentInvocationsTable.id),
+        ]);
+      const before = await contents();
+      const reads = traffic.statements;
+      const report = await preview([id, ...batch, newChat()]);
+      expect(traffic.statements - reads).toBeLessThanOrEqual(6);
+      expect(report).toEqual({
+        counts: {
+          affectedChats: 2,
+          missingLines: 3,
+          addedTurns: 1,
+          renumberedTurns: 1,
+          textChanges: 1,
+          ambiguousTurns: 0,
+          embeddings: 3,
+          tokens: 2 * "ask\n\nresponse".length + "later\n\nok".length,
+        },
+        excluded: { unsupportedHarness: 1, missingData: 2, unsafe: 2 },
+      });
+      expect(await contents()).toEqual(before);
+    });
+
+    test("a concurrent append cannot change the capture seen after the readable row", async () => {
+      const id = newChat();
+      const first = user("first", 5);
+      const last = answer("last", 4);
+      await db
+        .insert(agentTranscriptsTable)
+        .values({ agentSessionId: id, harness, transcript: [first] });
+      await db.insert(transcriptLinesTable).values(lines(id, [first]));
+      const reading = Promise.withResolvers<void>();
+      const observed = drizzle(client, {
+        logger: {
+          logQuery(query) {
+            if (/from "transcript_lines"/i.test(query)) reading.resolve();
+          },
+        },
+      });
+      let running: ReturnType<typeof preview> | undefined;
+      await db.transaction(async (writer) => {
+        await writer.execute(sql`LOCK TABLE transcript_lines IN ACCESS EXCLUSIVE MODE`);
+        running = previewTranscriptRestore(observed, [id], (text) => text.length);
+        await Promise.race([reading.promise, running]);
+        await writer.insert(transcriptLinesTable).values(lines(id, [first, last]).slice(1));
+        await writer
+          .update(agentTranscriptsTable)
+          .set({ transcript: [first, last] })
+          .where(eq(agentTranscriptsTable.agentSessionId, id));
+      });
+      expect(await running).toEqual({
+        counts: totalRestoreCounts([]),
+        excluded: { unsupportedHarness: 0, missingData: 0, unsafe: 0 },
+      });
+      expect(await running).toEqual(await preview([id]));
+    });
+
+    test("masks a failing local tokenizer instead of counting a data exclusion", async () => {
+      const id = newChat();
+      const first = user("sensitive", 0);
+      await db
+        .insert(agentTranscriptsTable)
+        .values({ agentSessionId: id, harness, transcript: [] });
+      await db.insert(transcriptLinesTable).values(lines(id, [first]));
+      await expect(
+        previewTranscriptRestore(db, [id], (text) => {
+          throw new Error(text);
+        })
+      ).rejects.toEqual(new Error(previewFailure));
+      await expect(previewTranscriptRestore(db, [id], () => NaN)).rejects.toEqual(
+        new Error(previewFailure)
+      );
+    });
+
+    test("refuses a writable outer transaction, oversize input and masks database errors", async () => {
+      const id = newChat();
+      await db.transaction(async (tx) => {
+        await expect(previewTranscriptRestore(tx, [id], () => 0)).rejects.toThrow(previewFailure);
+      });
+      await expect(
+        preview(Array.from({ length: DEFAULT_EXTRACT_ALL_BATCH_SIZE + 1 }, newChat))
+      ).rejects.toThrow("Invalid preview");
+      const broken = {
+        transaction: async () => {
+          throw new Error(id);
+        },
+      };
+      await expect(previewTranscriptRestore(broken, [id], () => 0)).rejects.toEqual(
+        new Error(previewFailure)
+      );
+    });
   });
 
   describe("tool call projection drift", () => {
