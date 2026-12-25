@@ -45,7 +45,7 @@ export interface CommitMsgResult {
   errors: string[];
 }
 
-export interface CommitMsgExecOptions {
+interface CommitMsgExecOptions {
   encoding: string;
   maxBuffer?: number;
 }

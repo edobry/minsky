@@ -30,15 +30,19 @@ It compares the removed and the added lines of the staged change, including rena
 --diff-filter=MR`). A limit is a number (integer or decimal) that belongs to a name with `timeout`,
 `deadline` or `time limit` in it: a constant, a property, a JS/TS `#private` field, a default, a call, a
 shell flag (`--timeout=30000` or `--timeout 30000`) or a CI setting. A literal that becomes a constant in
-the same change is followed to its value. Within each hunk, equal values on both sides cancel before
-comparison, so adding, deleting, or reordering same-named limits does not trigger a false positive.
+the same change is followed to its value. Within each hunk, limits are matched by their normalized line site (with the value placeholdered and
+trailing comments stripped) before canceling equal values, so swapped values across callsites still
+catch the raise while adding, deleting, reordering, or replacing unrelated generic-name callsites does
+not trigger a false positive. Specific named limits (such as `LINT_TIMEOUT_MS`) still match even if the
+declaration shape on that line changes.
 
 It does not fire for new or lowered limits, moved lines, comments (`//`, `/*`, and `#` in Python, shell,
 YAML and TOML), documentation, tests (including JS/TS `*.test.*`/`*.spec.*` and Python
 `test_*.py`/`*_test.py`/`conftest.py`), generated copies, or while a merge is being committed. It cannot
 see a limit whose new value is defined outside the change, a value carrying a unit suffix (such as
-`30s`), a name without one of those words, or an ambiguous hunk where the counts of leftover removed and
-added values for the same name differ.
+`30s`), a name without one of those words, a generic `timeout` edited on a line whose surrounding code
+also changed, or an ambiguous hunk where the counts of leftover removed and added values at the same
+site differ.
 
 ## How often
 

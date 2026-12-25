@@ -39,17 +39,36 @@ const ASSIGNMENT = new RegExp(
 interface Limit {
   name: string;
   value: string;
+  site: string;
+}
+
+const GENERIC_LIMIT_NAME = /^(?:time[_-]?out|deadline|time[_-]?limit|timeout[_-]?minutes)$/i;
+
+function stripTrailingComment(line: string, path: string): string {
+  const withoutSlash = line.replace(/\s*\/\/.*$/, "");
+  return HASH_COMMENT_FILE.test(path) ? withoutSlash.replace(/\s+#.*$/, "") : withoutSlash;
 }
 
 function limitsIn(line: string, path: string): Limit[] {
   if (SLASH_COMMENT.test(line)) return [];
   if (HASH_COMMENT_FILE.test(path) && HASH_COMMENT.test(line)) return [];
-  return [...line.matchAll(ASSIGNMENT)].map(
-    ([, flagName = "", flagValue = "", name = "", value = ""]) => ({
+  const cleanLine = stripTrailingComment(line, path);
+  return [...cleanLine.matchAll(ASSIGNMENT)].map((match) => {
+    const [full = "", flagName = "", flagValue = "", name = "", value = ""] = match;
+    const rawValue = flagValue || value;
+    const matchIndex = match.index ?? 0;
+    const valueOffset = full.lastIndexOf(rawValue);
+    const valueStart = matchIndex + (valueOffset >= 0 ? valueOffset : 0);
+    const valueEnd = valueStart + rawValue.length;
+    const site = `${cleanLine.slice(0, valueStart)}<VAL>${cleanLine.slice(valueEnd)}`
+      .trim()
+      .replace(/\s+/g, " ");
+    return {
       name: (flagName || name).replace(/^-+/, ""),
-      value: flagValue || value,
-    })
-  );
+      value: rawValue,
+      site,
+    };
+  });
 }
 
 /** The number a value stands for. Null when it is a name that `constants` does not know. */
@@ -106,10 +125,10 @@ function changedLimits(diff: string): Map<string, Hunk[]> {
 }
 
 /**
- * Cancel values present on both sides (multiset difference) so new, deleted, or reordered
- * same-named limits in one hunk are not paired with each other. Leftovers are compared only when
- * both sides have the same count and every leftover resolves to a number; sorting both sides
- * guarantees no raise is reported when a non-increasing pairing exists.
+ * Cancel values present on both sides (multiset difference) and compare equal-count resolved
+ * leftovers. Used within an already-matched site (or a specific, non-generic limit name) so
+ * distinct callsites cannot cancel each other's changes or pair an unrelated deletion with an
+ * addition.
  */
 function findRaisedInGroup(
   oldLimits: readonly Limit[],
@@ -171,8 +190,47 @@ export function findRaisedLimits(diff: string): RaisedLimit[] {
       for (const name of new Set(removed.map((limit) => limit.name))) {
         const old = removed.filter((limit) => limit.name === name);
         const next = added.filter((limit) => limit.name === name);
-        for (const { from, to } of findRaisedInGroup(old, next, before, after)) {
-          raised.push({ path, name, from, to });
+        const oldBySite = new Map<string, Limit[]>();
+        const nextBySite = new Map<string, Limit[]>();
+        for (const limit of old) {
+          const list = oldBySite.get(limit.site) ?? [];
+          list.push(limit);
+          oldBySite.set(limit.site, list);
+        }
+        for (const limit of next) {
+          const list = nextBySite.get(limit.site) ?? [];
+          list.push(limit);
+          nextBySite.set(limit.site, list);
+        }
+
+        const unmatchedOld: Limit[] = [];
+        const unmatchedNext: Limit[] = [];
+        for (const [site, siteOld] of oldBySite) {
+          const siteNext = nextBySite.get(site);
+          if (siteNext) {
+            for (const { from, to } of findRaisedInGroup(siteOld, siteNext, before, after)) {
+              raised.push({ path, name, from, to });
+            }
+          } else {
+            unmatchedOld.push(...siteOld);
+          }
+        }
+        for (const [site, siteNext] of nextBySite) {
+          if (!oldBySite.has(site)) unmatchedNext.push(...siteNext);
+        }
+
+        // Only pair site-mismatched leftovers for specific named limits (e.g. `LINT_TIMEOUT_MS`
+        // gaining `export` or a type annotation). Generic names like `timeout` at different sites
+        // may be an unrelated deletion and addition, so they are not paired across sites.
+        if (unmatchedOld.length > 0 && unmatchedNext.length > 0 && !GENERIC_LIMIT_NAME.test(name)) {
+          for (const { from, to } of findRaisedInGroup(
+            unmatchedOld,
+            unmatchedNext,
+            before,
+            after
+          )) {
+            raised.push({ path, name, from, to });
+          }
         }
       }
     }
@@ -185,13 +243,52 @@ const REASON_LINE = /^Limit raised:[ \t]*(.*)$/im;
 const NO_CAUSE =
   /\b(?:busy|slow\w*|load(?:ed)?|overload\w*|contention|schedul\w+|flak\w+|unknown|unclear|unconfirmed|unexplained)\b|\b(?:tim(?:e[ds]?|ing)\s+out|took\s+(?:too\s+)?long(?:er)?|tak(?:e[sn]?|ing)\s+(?:too\s+)?long(?:er)?|(?:needs?|more|out\s+of)\s+time|not\s+enough|too\s+(?:short|low|tight))\b/i;
 const TASK_ID = /\bmt#\d+/gi;
+const CLAUSE_SPLIT = /(?:[;,.]|\s+[-—–]\s+|\b(?:so|because|since|and|but|which|therefore|thus)\b)/i;
+const STOP_WORDS = new Set([
+  "a",
+  "an",
+  "are",
+  "be",
+  "for",
+  "in",
+  "is",
+  "it",
+  "min",
+  "minutes",
+  "ms",
+  "of",
+  "per",
+  "s",
+  "sec",
+  "seconds",
+  "see",
+  "that",
+  "the",
+  "this",
+  "to",
+  "was",
+  "were",
+]);
+
+function hasConcreteCauseClause(reason: string, ownTaskIds: ReadonlySet<string>): boolean {
+  for (const rawClause of reason.split(CLAUSE_SPLIT)) {
+    const clause = rawClause.trim();
+    if (!clause || NO_CAUSE.test(clause)) continue;
+    const withoutOwnTasks = clause.replace(TASK_ID, (id) => (ownTaskIds.has(id) ? "" : id));
+    const words = (withoutOwnTasks.toLowerCase().match(/\b[a-z]{2,}\b/g) ?? []).filter(
+      (word) => !STOP_WORDS.has(word)
+    );
+    if (words.length >= 2) return true;
+  }
+  return false;
+}
 
 function explains(message: string): boolean {
   const reason = message.match(REASON_LINE)?.[1]?.trim() ?? "";
   if (reason === "") return false;
   const own = new Set(message.split("\n", 1)[0]?.match(TASK_ID) ?? []);
   const followUps = (reason.match(TASK_ID) ?? []).filter((id) => !own.has(id));
-  return followUps.length > 0 || !NO_CAUSE.test(reason);
+  return followUps.length > 0 || hasConcreteCauseClause(reason, own);
 }
 
 /** The raised limits that the commit message does not explain. */

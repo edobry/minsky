@@ -86,6 +86,28 @@ describe("findRaisedLimits", () => {
     ]);
   });
 
+  test("finds a raised limit when two callsites swap timeout values in one hunk", () => {
+    const diff = diffOf(
+      "src/a.ts",
+      [CALL_X_5, CALL_Y_10],
+      ["x({ timeout: 10 })", "y({ timeout: 5 })"]
+    );
+    expect(findRaisedLimits(diff)).toEqual([
+      { path: "src/a.ts", name: "timeout", from: 5, to: 10 },
+    ]);
+  });
+
+  test("finds a raised specific constant even when its declaration shape changes", () => {
+    const diff = diffOf(
+      "src/a.ts",
+      ["const LINT_TIMEOUT_MS = 15_000;"],
+      ["export const LINT_TIMEOUT_MS: number = 60_000;"]
+    );
+    expect(findRaisedLimits(diff)).toEqual([
+      { path: "src/a.ts", name: "LINT_TIMEOUT_MS", from: 15_000, to: 60_000 },
+    ]);
+  });
+
   test.each([
     ["a lowered limit", "src/a.ts", ["timeout: 9000,"], ["timeout: 5000,"]],
     [
@@ -95,6 +117,12 @@ describe("findRaisedLimits", () => {
       ["run(b, { timeout: 5 })"],
     ],
     ["a new limit", "src/a.ts", [], ["timeout: 5000,"]],
+    [
+      "an unrelated callsite replacing another with a higher generic timeout",
+      "src/a.ts",
+      [CALL_X_5],
+      ["z({ timeout: 10 })"],
+    ],
     [
       "a new limit inserted before an existing same-named limit in one hunk",
       "src/a.ts",
@@ -172,6 +200,14 @@ describe("evaluateRaisedLimits", () => {
 
   test.each([
     ["a cause", "the check now covers three projects instead of one"],
+    [
+      "a concrete cause paired with a statement about the old budget",
+      "generation now checks three projects, so 15 s was not enough",
+    ],
+    [
+      "a timeout symptom paired with a concrete cause",
+      "the step timed out because generation now checks three projects",
+    ],
     ["a follow-up", "slow when many workers run, cause unknown, mt#5999 finds it"],
     [
       "a follow-up alongside a timeout restatement",
@@ -189,6 +225,7 @@ describe("evaluateRaisedLimits", () => {
     ["only that it needs more time", "needs more time"],
     ["only that the old limit was not enough", "15 s was not enough"],
     ["only that the old limit was too short", "15 s was too short"],
+    ["two chained non-cause restatements", "it was slow, so 15 s was not enough"],
     ["an unknown cause", "the exact cause stays unconfirmed"],
     ["the task of the commit itself as follow-up", "slow scheduling, see mt#5732"],
     ["nothing", ""],
