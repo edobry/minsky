@@ -10,6 +10,9 @@ import type { ClaudeHookInput } from "./types";
 
 // Every line in this file is invented.
 
+const CONVERSATION_ID = "conversation-1";
+const UNKNOWN = "<unknown>";
+const MISMATCH_EVENT = "origin-mismatch";
 const NOW = Date.parse("2026-01-02T12:00:00.000Z");
 const LAST_WROTE = "2026-01-02T08:52:00.000Z"; // 3 h 8 min before NOW
 
@@ -131,8 +134,8 @@ function fire(
   env: NodeJS.ProcessEnv = {}
 ) {
   const input: ClaudeHookInput = {
-    session_id: "conversation-1",
-    transcript_path: "/invented/conversation-1.jsonl",
+    session_id: CONVERSATION_ID,
+    transcript_path: `/invented/${CONVERSATION_ID}.jsonl`,
     cwd: "/invented",
     hook_event_name: "UserPromptSubmit",
     prompt,
@@ -202,6 +205,127 @@ describe("inject-turn-starter acceptance tests", () => {
     expect(classifyPrompt(quoted)).toBe("eugene");
     expect(classifyPrompt(`<pasted_content id="1">\n${REPORT}\n</pasted_content>`)).toBe("eugene");
     expect(fire(harness(fiveWaiting()), quoted)?.additionalContext).toBe(BACK_FIVE);
+  });
+});
+
+// mt#6425: plain text can carry a human origin even when an app forwarded it.
+describe("messages forwarded through the app", () => {
+  const prompt = "please send a report";
+  const marks = { fromConnector: true, textNotTyped: true };
+  const correction = expect.objectContaining({
+    event: MISMATCH_EVENT,
+    decided: "eugene",
+    origin: "other_chat",
+  });
+  const forwarded = { ...typed(prompt, minutesAgo(5)), ...marks };
+
+  test("uses the brief note without guessing who is reading when the marks are visible", () => {
+    const h = harness([...fiveWaiting(), forwarded]);
+
+    const note = fire(h, prompt)?.additionalContext;
+
+    expect(note).toContain("The app forwarded this message.");
+    expect(note).toContain("Close with one or two short sentences");
+    expect(note).not.toContain("Eugene is back");
+    expect(h.logs).toEqual([expect.objectContaining({ starter: "machine", waiting: 5 })]);
+    expect(h.decisions.get(CONVERSATION_ID)?.kind).toBe("machine");
+  });
+
+  test("correction keeps the time and closings since the last direct message", () => {
+    const prior = [typed("start", minutesAgo(30 * 60)), ...closings(3)];
+    const h = harness(prior);
+    expect(fire(h, prompt)?.additionalContext).toBe(backNote("30 h 0 min", 3));
+    h.setTranscript([...prior, forwarded, ...closings(2)]);
+
+    const note = fire(h, REPORT)?.additionalContext;
+
+    expect(note).toContain("30 h 0 min ago, and 5 closing messages");
+    expect(h.logs.filter((l) => l["event"] === MISMATCH_EVENT)).toEqual([correction]);
+    expect(h.logs.filter((l) => l["starter"] === "eugene")).toHaveLength(1);
+    expect(JSON.stringify(h.logs)).not.toContain(prompt);
+  });
+
+  test("uses marks supplied with the prompt before the transcript catches up", () => {
+    const input = { prompt, ...marks };
+    const h = harness([typed("start", minutesAgo(1)), ...closings(3)]);
+    expect(fire(h, prompt, input)?.additionalContext).toContain("The app forwarded this message.");
+  });
+
+  test("a forwarded queued command keeps the last direct message as the starting point", () => {
+    const queuedMessage = { ...queued(prompt, "human", minutesAgo(5)), ...marks };
+    const h = harness([...fiveWaiting(), queuedMessage, closing()]);
+    expect(fire(h, REPORT)?.additionalContext).toContain("3 h 8 min ago, and 6 closing messages");
+  });
+
+  test("a single mark still allows a direct return and resets the count", () => {
+    for (const mark of [{ fromConnector: true }, { textNotTyped: true }]) {
+      const direct = { ...typed(prompt, minutesAgo(5)), ...mark };
+      const h = harness([...fiveWaiting(), direct]);
+      expect(fire(h, prompt)?.additionalContext).toBe(BACK_FIVE);
+      h.setTranscript([...fiveWaiting(), direct, closing()]);
+      expect(fire(h, REPORT)).toBeNull();
+    }
+  });
+
+  test("a new direct prompt can repeat an answered forwarded message verbatim", () => {
+    const h = harness([...fiveWaiting(), forwarded, closing()]);
+    expect(fire(h, prompt)?.additionalContext).toBe(backNote("3 h 8 min", 6));
+  });
+
+  test("reconciliation looks past an already stored direct repeat of the same text", () => {
+    const h = harness(fiveWaiting());
+    fire(h, prompt);
+    h.setTranscript([...fiveWaiting(), forwarded, closing(), typed(prompt)]);
+
+    fire(h, prompt);
+
+    expect(h.logs).toContainEqual(correction);
+  });
+
+  test("an older identical forward cannot contradict a direct prompt still missing from disk", () => {
+    const h = harness([...fiveWaiting(), forwarded, closing()]);
+    fire(h, prompt);
+
+    fire(h, UNKNOWN);
+
+    expect(h.logs.filter((l) => l["event"] === MISMATCH_EVENT)).toEqual([]);
+    expect(h.decisions.get(CONVERSATION_ID)?.kind).toBe("eugene");
+  });
+
+  test("a repeated hook call corrects the first decision once the forwarded line appears", () => {
+    const h = harness(fiveWaiting());
+    fire(h, prompt);
+    h.setTranscript([...fiveWaiting(), forwarded]);
+
+    fire(h, prompt);
+
+    expect(h.logs.filter((l) => l["starter"] === "eugene")).toHaveLength(1);
+    expect(h.logs).toContainEqual(correction);
+  });
+
+  test("a decision saved before the hook recorded transcript positions still reconciles", () => {
+    const h = harness(fiveWaiting());
+    fire(h, prompt);
+    const saved = h.decisions.get(CONVERSATION_ID);
+    if (!saved) throw new Error("Missing decision for the submitted prompt");
+    h.decisions.set(CONVERSATION_ID, { kind: saved.kind, promptHash: saved.promptHash });
+    h.setTranscript([...fiveWaiting(), forwarded, closing()]);
+
+    fire(h, REPORT);
+
+    expect(h.logs).toContainEqual(correction);
+  });
+
+  test("an unclassified next turn still corrects the stored decision only once", () => {
+    const h = harness(fiveWaiting());
+    fire(h, prompt);
+    h.setTranscript([...fiveWaiting(), forwarded, closing()]);
+
+    fire(h, UNKNOWN);
+    fire(h, UNKNOWN);
+
+    expect(h.decisions.get(CONVERSATION_ID)?.kind).toBe("machine");
+    expect(h.logs.filter((l) => l["event"] === MISMATCH_EVENT)).toHaveLength(1);
   });
 });
 
@@ -316,7 +440,7 @@ describe("the log", () => {
       {
         timestamp: new Date(NOW).toISOString(),
         event: "note",
-        conversationId: "conversation-1",
+        conversationId: CONVERSATION_ID,
         starter: "machine",
         waiting: 5,
       },
@@ -332,7 +456,7 @@ describe("the log", () => {
     fire(h, changed);
     h.setTranscript([...fiveWaiting(), machine(changed), closing()]);
     fire(h, "hello");
-    expect(h.logs.filter((l) => l["event"] === "origin-mismatch")).toEqual([
+    expect(h.logs.filter((l) => l["event"] === MISMATCH_EVENT)).toEqual([
       expect.objectContaining({ decided: "eugene", origin: "peer" }),
     ]);
   });
@@ -344,7 +468,7 @@ describe("the log", () => {
     fire(h, NOTICE);
     h.setTranscript([...fiveWaiting(), queued(NOTICE, "task-notification"), closing()]);
     fire(h, "hello");
-    expect(h.logs.filter((l) => l["event"] === "origin-mismatch")).toEqual([]);
+    expect(h.logs.filter((l) => l["event"] === MISMATCH_EVENT)).toEqual([]);
   });
 });
 
