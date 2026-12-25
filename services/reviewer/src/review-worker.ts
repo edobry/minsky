@@ -115,11 +115,7 @@ import { submitReviewWithGuards } from "./guarded-submit";
 import { classifyFailedReview, type FailedReviewClass } from "./failed-review";
 import { recordFailedReview } from "./submission-failure-tracker";
 import { fetchAndVerifyDocImpact } from "./doc-impact-verifier";
-import {
-  fetchAndApplyStructuralClaimVerification,
-  matchPathsForFileRef,
-} from "./structural-claim-verifier";
-import type { ReviewToolCall } from "./output-tools";
+import { runStructuralClaimVerification, matchPathsForFileRef } from "./structural-claim-verifier";
 import {
   acquireMarker,
   claimHere,
@@ -1610,54 +1606,48 @@ async function runReviewBody(
     // finding shapes (duplicate-declaration vs. documentation-impact) so order between
     // them does not matter. Flag off reproduces current behavior exactly: the fetcher
     // is never invoked and output.toolCalls passes through unchanged.
-    let toolCallsAfterStructuralVerification: ReadonlyArray<ReviewToolCall> = output.toolCalls;
     // Lazily-listed repo tree for the mt#4042 path resolver: `undefined` = not listed yet,
     // `null` = listed and unusable (404 or truncated), array = usable listing.
     let repoTreePaths: string[] | null | undefined = undefined;
-    if (structuralClaimVerificationEnabled) {
-      const structuralVerification = await fetchAndApplyStructuralClaimVerification(
-        output.toolCalls,
-        async (filePath) => {
-          const result = await readFileAtRef(
+    const toolCallsAfterStructuralVerification = await runStructuralClaimVerification(
+      structuralClaimVerificationEnabled,
+      output.toolCalls,
+      (entry) =>
+        log.info(entry.event, {
+          ...entry,
+          prUrl: `https://github.com/${owner}/${repo}/pull/${prNumber}`,
+          sha: pr.headSha,
+        }),
+      async (filePath) => {
+        const result = await readFileAtRef(
+          octokit,
+          pr.headOwner,
+          pr.headRepo,
+          filePath,
+          pr.headSha,
+          config.githubTimeoutMs
+        );
+        return result !== null && result.kind === "text" ? result.content : null;
+      },
+      // mt#4042 missing-subject class: resolve a file reference a finding claims is absent.
+      // The tree is listed once per review and reused across subjects. A truncated listing is
+      // a PARTIAL view, so a miss against it is unknown rather than absent — return nothing
+      // found in that case and let the pass preserve BLOCKING.
+      async (fileRef) => {
+        if (repoTreePaths === undefined) {
+          const listed = await listPathsAtRef(
             octokit,
             pr.headOwner,
             pr.headRepo,
-            filePath,
             pr.headSha,
             config.githubTimeoutMs
           );
-          return result !== null && result.kind === "text" ? result.content : null;
-        },
-        // mt#4042 missing-subject class: resolve a file reference a finding claims is absent.
-        // The tree is listed once per review and reused across subjects. A truncated listing is
-        // a PARTIAL view, so a miss against it is unknown rather than absent — return nothing
-        // found in that case and let the pass preserve BLOCKING.
-        async (fileRef) => {
-          if (repoTreePaths === undefined) {
-            const listed = await listPathsAtRef(
-              octokit,
-              pr.headOwner,
-              pr.headRepo,
-              pr.headSha,
-              config.githubTimeoutMs
-            );
-            repoTreePaths = listed !== null && !listed.truncated ? listed.paths : null;
-          }
-          if (repoTreePaths === null) return [];
-          return matchPathsForFileRef(fileRef, repoTreePaths);
+          repoTreePaths = listed !== null && !listed.truncated ? listed.paths : null;
         }
-      );
-      toolCallsAfterStructuralVerification = structuralVerification.toolCalls;
-      if (structuralVerification.downgrades.length > 0) {
-        log.info("reviewer.structural_claim_verification", {
-          event: "reviewer.structural_claim_verification",
-          prUrl: `https://github.com/${owner}/${repo}/pull/${prNumber}`,
-          sha: pr.headSha,
-          downgrades: structuralVerification.downgrades,
-          downgradeCount: structuralVerification.downgrades.length,
-        });
+        if (repoTreePaths === null) return [];
+        return matchPathsForFileRef(fileRef, repoTreePaths);
       }
-    }
+    );
 
     // mt#2154: doc-impact verification — check that docs listed in affectedDocs
     // actually reference the changed surfaces before flagging them as BLOCKING.
