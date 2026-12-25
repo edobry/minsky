@@ -53,7 +53,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
@@ -77,7 +77,7 @@ import {
   type ConnectionFailureKind,
 } from "../persistence/connection-failure";
 import type { DiscoveredSession, RawTurnLine, TranscriptSource } from "./transcript-source";
-import { isSidecarLineType } from "./transcript-source";
+import { CODEX_HARNESS, ConversationHarnessConflict, isSidecarLineType } from "./transcript-source";
 import { type AttachmentRow, buildAttachmentRow } from "./attachment-row-builder";
 import { classifyWriteOutcome, writeStoredTurns, writeTailTurns } from "./turn-writer";
 import {
@@ -179,6 +179,22 @@ const INGEST_ERROR_TEXT_LIMIT = 2000;
  * `harness` on insert.
  */
 const UNKNOWN_HARNESS = "unknown";
+
+/** A supplied rollout may have arrived since the high-water read. Check after
+ * acquiring the lock so the query sees the preceding writer's commit. */
+async function lockFileChat(tx: PostgresJsDatabase, id: ConversationId) {
+  await lockChat(tx, id);
+  await checkFileOwner(tx, id);
+}
+
+async function checkFileOwner(db: PostgresJsDatabase, id: ConversationId) {
+  const [owner] = await db
+    .select({ harness: agentTranscriptsTable.harness })
+    .from(agentTranscriptsTable)
+    .where(eq(agentTranscriptsTable.agentSessionId, id))
+    .limit(1);
+  if (owner?.harness === CODEX_HARNESS) throw new ConversationHarnessConflict();
+}
 
 /**
  * The mt#3342 fill-if-null SET entries for the ingest upsert's
@@ -444,6 +460,7 @@ export class AgentTranscriptIngestService {
     // ── 1. Read the current high-water-mark (and quarantine state) ───────────
     let highWaterMark: Date | null = null;
     let capturedOrdinalHighWater: number;
+    let hadOwner: boolean;
     // The lines are stored, but their turns may not be. See `UNFINISHED`.
     let isUnfinished = false;
     // An error stands on the row. `isUnfinished` is false all the same once this process has
@@ -452,6 +469,7 @@ export class AgentTranscriptIngestService {
     try {
       const rows = await this.db
         .select({
+          harness: agentTranscriptsTable.harness,
           lastIngestedJsonlTimestamp: agentTranscriptsTable.lastIngestedJsonlTimestamp,
           ingestQuarantinedAt: agentTranscriptsTable.ingestQuarantinedAt,
           ingestLastError: agentTranscriptsTable.ingestLastError,
@@ -459,6 +477,11 @@ export class AgentTranscriptIngestService {
         .from(agentTranscriptsTable)
         .where(eq(agentTranscriptsTable.agentSessionId, agentSessionId))
         .limit(1);
+
+      hadOwner = rows.length > 0;
+      if (rows[0]?.harness === CODEX_HARNESS || harness === CODEX_HARNESS) {
+        return { ingested: 0, error: new ConversationHarnessConflict() };
+      }
 
       // mt#3278: a quarantined session has failed to ingest
       // INGEST_QUARANTINE_THRESHOLD times running. Retrying it costs a
@@ -668,6 +691,9 @@ export class AgentTranscriptIngestService {
           latestTs = tsDate;
         }
       }
+      // An empty file reaches neither locked writer. Only an initially unowned
+      // id can have been claimed by Codex while the source was being read.
+      if (!hadOwner && newCaptureRows.length === 0) await checkFileOwner(this.db, agentSessionId);
     } catch (err) {
       // Nothing is kept of the chat now, so this reads the whole file.
       if (err instanceof FilePositionLostError) {
@@ -951,6 +977,7 @@ export class AgentTranscriptIngestService {
       if (changedFromTurn === null && opts?.onlyNewLines) return NEEDS_WHOLE_CHAT;
       if (changedFromTurn === null) await this.storeInWholeChat(batch);
     } catch (err) {
+      if (err instanceof ConversationHarnessConflict) return { ingested: 0, error: err };
       const upsertError = err instanceof Error ? err : new Error(String(err));
       // mt#3342: log the DRIVER's reason (SQLSTATE / detail / constraint), not
       // only Drizzle's "Failed query: <sql> params: <whole transcript>" blob.
@@ -1168,7 +1195,7 @@ export class AgentTranscriptIngestService {
     );
 
     const stored = await this.db.transaction(async (tx) => {
-      await lockChat(tx, agentSessionId);
+      await lockFileChat(tx, agentSessionId);
       if (!(await writeTailTurns(tx, agentSessionId, tail.firstTurnIndex, turns))) return false;
       await tx
         .insert(agentTranscriptsTable)
@@ -1214,7 +1241,7 @@ export class AgentTranscriptIngestService {
   }: NewLines): Promise<void> {
     const references = referencesForAppend(turnLines);
     await this.db.transaction(async (tx) => {
-      await lockChat(tx, row.agentSessionId);
+      await lockFileChat(tx, row.agentSessionId);
       await appendWaitingLinesLocked(tx, row.agentSessionId);
       await tx
         .insert(agentTranscriptsTable)
@@ -1356,6 +1383,7 @@ export class AgentTranscriptIngestService {
         .where(
           and(
             eq(agentTranscriptsTable.agentSessionId, agentSessionId as ConversationId),
+            ne(agentTranscriptsTable.harness, CODEX_HARNESS),
             // mt#3836: compare a canonical STRING, not the array itself.
             //
             // Interpolating a JS array into a `sql` template does NOT bind a
@@ -1475,6 +1503,8 @@ export class AgentTranscriptIngestService {
         })
         .onConflictDoUpdate({
           target: agentTranscriptsTable.agentSessionId,
+          // A competing writer's conversation cannot inherit this file's failure.
+          setWhere: ne(agentTranscriptsTable.harness, CODEX_HARNESS),
           set: {
             ingestFailureCount: sql`${agentTranscriptsTable.ingestFailureCount} + 1`,
             ingestLastError: message,
