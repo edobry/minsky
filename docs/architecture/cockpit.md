@@ -186,6 +186,35 @@ same error state. A guard test in `src/cockpit/db-unavailable-response.test.ts` 
 HTTP layer keeps classifying, and carries the enumerated exceptions (500s with no error object to
 classify) with their reasons.
 
+## Reviewer history API
+
+`GET /api/reviewer/history` accepts `project=owner/repo` (omitted or `all` for all projects).
+An unresolved explicit project returns 503. Optional `repository`, `pr`, `sha` (full lowercase SHA),
+`provider`, `model` and `outcome` filters narrow the selection. Outcomes are `approve`,
+`request_changes`, `comment`, `unknown`, `skipped` and `failure`. Select `period=24h`, `7d`
+(default) or `30d`. The interval includes `from` and excludes `until` (ISO UTC, at most now).
+Buckets start at `from` and span one hour for 24h or one day otherwise.
+
+Request `limit` (1–100, default 50) rows, newest first with ID breaking ties. For subsequent
+pages send the same filters, the returned `until` and `snapshot`, and an `offset` equal to the
+number of rows already read. The server compares the selected evidence on each read. On 409
+(`history_changed`), discard prior pages and restart. Invalid inputs return 400. A busy reader
+or a read exceeding the status widget’s 15-second budget returns 503.
+
+`total` counts evidence rows before paging. `totals` and `buckets` describe the full selection.
+A unique match on repository, PR, SHA and iteration combines timing and post evidence.
+Ambiguous records stay separate, so row counts can exceed distinct runs. Verdicts and findings
+use post time. Execution milliseconds, recorded model, token samples and `estimatedUsd` use
+timing time. The estimate uses prices recorded at execution. Missing prices are unknown,
+zero is measured, and `billedUsd` and request-to-post latency are unavailable. Iteration zero
+marks skipped work. Only the latest retained failure per head has a usable timestamp.
+Successful submission clears it, so historical failure totals remain unknown.
+
+Check `status` and `unavailable` before charting. A failed query or more than 10,000 records
+in a source marks that source unavailable. Missing attempts suppress totals. Missing findings
+or failures produce partial data. A missing finding count can also mean no evidence was
+recorded. Use sample counts to distinguish missing evidence from measured zero.
+
 ## Widgets
 
 Each widget declares an `id` matching `WidgetModule.id` in its backend module under
