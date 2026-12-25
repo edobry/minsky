@@ -63,11 +63,11 @@ function toBlocks(parts: unknown[]): unknown[] {
   });
 }
 
-function userLine(
+function* userLines(
   payload: unknown,
   source: unknown,
   storage: boolean
-): Record<string, unknown> | null {
+): Generator<Record<string, unknown>> {
   const parts = partsOf(payload);
   const marks = readField(payload, "internal_chat_message_metadata_passthrough");
   const writers = parts.map((_, index) =>
@@ -76,30 +76,39 @@ function userLine(
   if (storage) {
     // Keep the original part indices until after matching provenance. Never carry
     // an injected part or its metadata into the stored message.
-    const selected = writers.includes(WRITTEN_BY_USER) ? WRITTEN_BY_USER : "unknown";
-    const visible = parts.filter(
-      (part, index) =>
-        writers[index] === selected &&
-        (typeof readField(payload, "content") === "string" ||
-          (readField(part, "type") === "input_text" &&
-            typeof readField(part, "text") === "string") ||
-          readField(part, "type") === "input_image")
-    );
-    if (!visible.length) return null;
-    const author =
-      selected === "unknown" && source !== "exec" && !(source && typeof source === "object")
-        ? { origin: { kind: "unknown" } }
-        : promptedBy(source);
-    const content = visible.map((part) =>
-      readField(part, "type") === "input_image"
-        ? { type: "image" }
-        : { type: "text", text: readField(part, "text") }
-    );
-    return { ...author, message: { content } };
+    const groups: { writer: string; content: unknown[] }[] = [];
+    for (const [index, part] of parts.entries()) {
+      const writer = writers[index];
+      if (writer !== WRITTEN_BY_USER && writer !== "unknown") continue;
+      const type = readField(part, "type");
+      const text = readField(part, "text");
+      const image = type === "input_image";
+      if (
+        !image &&
+        (typeof text !== "string" ||
+          (type !== "input_text" && typeof readField(payload, "content") !== "string"))
+      )
+        continue;
+      let group = groups.at(-1);
+      if (group?.writer !== writer) {
+        group = { writer, content: [] };
+        groups.push(group);
+      }
+      group.content.push(image ? { type: "image" } : { type: "text", text });
+    }
+    for (const { writer, content } of groups) {
+      const author =
+        writer === "unknown" && source !== "exec" && !(source && typeof source === "object")
+          ? { origin: { kind: "unknown" } }
+          : promptedBy(source);
+      yield { ...author, message: { content } };
+    }
+    return;
   }
   const his = parts.filter((_, index) => writers[index] === WRITTEN_BY_USER);
-  if (his.length > 0) return { ...promptedBy(source), message: { content: toBlocks(his) } };
-  return { origin: { kind: writers[0] ?? "harness" }, message: { content: toBlocks(parts) } };
+  yield his.length > 0
+    ? { ...promptedBy(source), message: { content: toBlocks(his) } }
+    : { origin: { kind: writers[0] ?? "harness" }, message: { content: toBlocks(parts) } };
 }
 
 /** Yield the messages of a rollout as transcript lines. A null record (unreadable) stays null. */
@@ -120,8 +129,14 @@ export function* codexRolloutLines(
     const role = readField(payload, "role");
     const tool = readField(payload, "name");
     if (type === "message" && role === "user") {
-      const user = userLine(payload, source, Boolean(storage));
-      if (user) yield { ...line, type: "user", ...user };
+      const users = Array.from(userLines(payload, source, Boolean(storage)));
+      for (const [index, user] of users.entries()) {
+        const uuid =
+          storage && typeof line.uuid === "string" && line.uuid
+            ? JSON.stringify([line.uuid, index])
+            : line.uuid;
+        yield { ...line, uuid, type: "user", ...user };
+      }
     } else if (type === "message" && role === "assistant") {
       const phase = readField(payload, "phase");
       if (storage && phase !== "final_answer" && phase !== "commentary") continue;
@@ -156,8 +171,13 @@ export function* codexRolloutLines(
 
 /** A peer's message may be wrapped with routing information. Keep only the input. */
 function peerText(output: unknown): string | undefined {
-  if (typeof output !== "string" || /^\s*(?:\{|\[)/.test(output)) return undefined;
-  if (!output.trimStart().startsWith("<")) return output;
+  if (typeof output !== "string") return undefined;
+  if (
+    output.trimStart().startsWith("{") &&
+    readField(parseJsonlLine(output), "control") !== undefined
+  )
+    return undefined;
+  if (!output.trimStart().startsWith("<codex_delegation")) return output;
   return /^\s*<codex_delegation>\s*<input>([\s\S]*?)<\/input>\s*<\/codex_delegation>\s*$/.exec(
     output
   )?.[1];
@@ -279,12 +299,8 @@ export function readCodexConversation(parts: readonly CodexRolloutPart[]): {
       messages.push(item);
     }
   }
-  const lines = messages.map(({ line }, index) => {
-    const uuid = `codex:${id}:${index}`;
-    // The turn extractor uses the assistant message id to split consecutive answers.
-    return line.type === "assistant"
-      ? { ...line, uuid, message: { ...(line.message as Record<string, unknown>), id: uuid } }
-      : { ...line, uuid };
-  });
+  // A rollout item ID identifies a record, not a model turn. Leave message.id
+  // absent so commentary and a final answer can belong to the same turn.
+  const lines = messages.map(({ line }, index) => ({ ...line, uuid: `codex:${id}:${index}` }));
   return { conversationId: id as ConversationId, lines };
 }

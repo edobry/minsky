@@ -5,6 +5,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { codexRolloutLines, isCodexRollout, readCodexConversation } from "./codex-rollout";
+import { extractTurns } from "./turn-extractor";
 import { readField } from "./transcript-line-fields";
 import { OPERATOR_ORIGIN, classifyUserLineOrigin } from "./user-line-origin";
 
@@ -113,6 +114,63 @@ const typed = (text: string, id?: string) => {
 const part = (...records: unknown[]) => ({ records: [start(), ...records] });
 
 describe("readCodexConversation", () => {
+  test("keeps adjacent visible groups in order with separate provenance and stable replay", () => {
+    const mixed = item({
+      type: "message",
+      role: "user",
+      content: [
+        { type: INPUT_TEXT, text: "marked" },
+        { type: "input_image" },
+        { type: INPUT_TEXT, text: "unmarked" },
+        { type: INPUT_TEXT, text: "omit" },
+        { type: INPUT_TEXT, text: "again" },
+      ],
+      internal_chat_message_metadata_passthrough: {
+        content_item_metadata: ["user", null, null, "harness", "user"].map(
+          (type) => type && { provenance: { type } }
+        ),
+      },
+    });
+    const { lines } = readCodexConversation([part(mixed), part(mixed)]);
+    expect(lines.map(classifyUserLineOrigin)).toEqual([
+      OPERATOR_ORIGIN,
+      "unknown",
+      OPERATOR_ORIGIN,
+    ]);
+    expect(lines[1]?.message).toEqual({
+      content: [{ type: "image" }, { type: "text", text: "unmarked" }],
+    });
+    expect(JSON.stringify(lines)).not.toContain("omit");
+  });
+
+  test("keeps punctuation and examples in visible peer text", () => {
+    const samples = ["[urgent] Reply", '{"colour":"blue"}', "<colour>blue</colour>"];
+    const records = samples.map((output) =>
+      item({ type: TOOL_OUTPUT, name: SEND_TO_THREAD, output })
+    );
+    const { lines } = readCodexConversation([part(...records)]);
+    expect(lines.map((line) => line.message)).toEqual(samples.map((content) => ({ content })));
+  });
+
+  test("line identity does not split commentary and final output into two model turns", () => {
+    const reply = (phase: string) =>
+      item({
+        type: "message",
+        role: "assistant",
+        id: phase,
+        phase,
+        content: [{ type: "output_text", text: phase }],
+      });
+    const { lines } = readCodexConversation([
+      part(typed(PAINT), reply("commentary"), reply("final_answer")),
+    ]);
+    expect(new Set(lines.map((line) => line.uuid)).size).toBe(3);
+    const turns = extractTurns(lines);
+    expect(turns).toHaveLength(1);
+    expect(turns[0]?.assistantText).toContain("commentary");
+    expect(turns[0]?.assistantText).toContain("final_answer");
+  });
+
   test("a partially copied prefix remains aligned as more continuation records arrive", () => {
     const a = typed("A", "a");
     const b = typed("B", "b");
