@@ -166,6 +166,17 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       .where(eq(agentTranscriptsTable.agentSessionId, id));
     return (row?.transcript ?? []) as RawTurnLine[];
   };
+  async function referencesOf(id: ConversationId) {
+    const [row] = await db
+      .select({
+        tasks: agentTranscriptsTable.relatedTaskIds,
+        prs: agentTranscriptsTable.relatedPrNumbers,
+      })
+      .from(agentTranscriptsTable)
+      .where(eq(agentTranscriptsTable.agentSessionId, id));
+    return row;
+  }
+
   const turnsOf = (id: ConversationId) =>
     db
       .select({
@@ -212,6 +223,57 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
   });
 
   describe("messages typed while a chat worked (mt#5947)", () => {
+    test.each([false, true])(
+      "keeps unique references across saves and replay (tail %p)",
+      async (tail) => {
+        const id = newChat();
+        const tails = tail ? new ChatTails() : undefined;
+        await ingest(id, [typed("work on mt#60", 1), answer("see PR #20", 2)], tails);
+        expect(await referencesOf(id)).toEqual({ tasks: ["mt#60"], prs: ["20"] });
+
+        const batch = [
+          queued("also mt#50 and PR #3, besides mt#60 and #20", 3),
+          queued("mt#80 and PR #81", 4, "peer"),
+          { ...typed("mt#90 and PR #91", 5), origin: { kind: "peer" } },
+        ];
+        await ingest(id, batch, tails);
+        await appendWaitingLines(db, id);
+        const expected = { tasks: ["mt#50", "mt#60"], prs: ["3", "20"] };
+        expect(await referencesOf(id)).toEqual(expected);
+
+        await ingest(id, batch, tails);
+        await appendWaitingLines(db, id);
+        expect(await referencesOf(id)).toEqual(expected);
+        await ingest(id, [answer("done", 6)], tails);
+        await appendWaitingLines(db, id);
+        expect(await referencesOf(id)).toEqual(expected);
+      }
+    );
+
+    test("appending many waiting lines uses the same statement count as one", async () => {
+      async function measure(count: number) {
+        const id = newChat();
+        const tails = new ChatTails();
+        await ingest(id, [typed("start", 1), answer("ok", 2)], tails);
+        await ingest(
+          id,
+          Array.from({ length: count }, (_, i) => answer(`mt#${i} PR #${i + 1}`, i + 3)),
+          tails
+        );
+        let statements = 0;
+        const measured = drizzle(client, { logger: { logQuery: () => statements++ } });
+        expect(await appendWaitingLines(measured, id)).toBe(count);
+        const refs = await referencesOf(id);
+        expect(refs?.tasks).toHaveLength(count);
+        expect(refs?.prs).toHaveLength(count);
+        return statements;
+      }
+      const one = await measure(1);
+      // Two checks for waiting lines, the lock, three reads of captured/stored lines and one update.
+      expect(one).toBe(7);
+      expect(await measure(32)).toBe(one);
+    });
+
     test("his queued message is stored with the turn that was open, read whole or line by line", async () => {
       const lines = chat();
       const whole = newChat();

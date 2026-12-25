@@ -85,6 +85,7 @@ import {
   appendWaitingLines,
   appendWaitingLinesLocked,
   lockChat,
+  referencesForAppend,
   timesWithoutAppend,
 } from "./stored-transcript";
 import type { ChatTails, FileReading, KeptChat } from "./chat-tails";
@@ -1202,6 +1203,7 @@ export class AgentTranscriptIngestService {
     attachments,
     latest,
   }: NewLines): Promise<void> {
+    const references = referencesForAppend(turnLines);
     await this.db.transaction(async (tx) => {
       await lockChat(tx, row.agentSessionId);
       await appendWaitingLinesLocked(tx, row.agentSessionId);
@@ -1209,6 +1211,7 @@ export class AgentTranscriptIngestService {
         .insert(agentTranscriptsTable)
         .values({
           ...row,
+          ...references.insert,
           transcript: turnLines,
           lastIngestedJsonlTimestamp: latest ?? undefined,
           ingestedAt: new Date(),
@@ -1218,6 +1221,7 @@ export class AgentTranscriptIngestService {
           target: agentTranscriptsTable.agentSessionId,
           set: {
             ...rowUpdate,
+            ...references.update,
             // Without new lines the column stays as it is: writing it stores all of it again.
             ...(turnLines.length > 0 ? { transcript: appendNewByUuid } : {}),
             // NULL-safety: Postgres GREATEST *ignores* NULL arguments (result

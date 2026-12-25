@@ -252,6 +252,22 @@ describe("extractMetadata", () => {
 // ── extractMetadataFromJsonb ──────────────────────────────────────────────────
 
 describe("extractMetadataFromJsonb", () => {
+  test("ignores references sent by a peer as a user line, including connector delivery", () => {
+    const message = { content: "mt#10 and PR #15" };
+    expect(
+      extractMetadataFromJsonb([
+        { type: "user", origin: { kind: "peer" }, message },
+        {
+          type: "user",
+          origin: { kind: "human" },
+          fromConnector: true,
+          textNotTyped: true,
+          message,
+        },
+      ])
+    ).toEqual({ task_ids: [], pr_numbers: [] });
+  });
+
   test("includes references queued by the operator and ignores peer prompts", () => {
     const queued = (kind: string, prompt: unknown) => ({
       type: "attachment",
