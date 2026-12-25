@@ -507,6 +507,19 @@ The pre-push gate keeps Bun's `--changed` selection. For any change it also runs
 whole folders and tests in the main list that quote a changed filename. It skips files already
 in Bun's report. An unreadable diff or missing merge base still selects the full list.
 
+When workspace source changes, the gate also follows imports through package exports and
+relative re-exports. For example, changing a helper behind `@minsky/domain/ask/blocking-wait`
+selects tests that import the public entry point, even when Bun misses the package boundary.
+The gate uses the merge check's dependency reader and runs only tests on the main list.
+It does not run lint or type checks a second time. Computed module names that cannot be
+resolved statically can still escape this scan.
+
+On a checkout with 1,752 main test files, changing `packages/domain/src/ask/receipt-digest.ts`
+selected 81 folder and path candidates in 395 ms. Including workspace imports selected 302
+candidates in 2,491 ms, including `src/adapters/shared/commands/asks.get-may-act.test.ts`.
+These are single local measurements before subtracting files in Bun's report, excluding test
+execution. If reading an importer fails, the gate runs the full main list.
+
 For example, changing `scripts/tab-watcher/tab-watcher.sh` selects a test containing either
 `"scripts/tab-watcher/tab-watcher.sh"` or `join(import.meta.dir, "tab-watcher.sh")`. Only the
 last component needs to be literal. The gate reads both names of a rename and matches deletions
