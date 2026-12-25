@@ -482,6 +482,20 @@ function proseBlockers(lines: string[]) {
   return blockers;
 }
 
+// Share the remaining UTF-16 units equally. Satisfy short paragraphs first
+// and split what they leave among longer ones, independent of finding order.
+function continuationLimit(prose: ReturnType<typeof proseBlockers>, available: number): number {
+  const sizes = prose
+    .map(({ continuation }) => continuation.reduce((sum, line) => sum + 1 + line.length, 0))
+    .sort((a, b) => a - b);
+  for (const [i, size] of sizes.entries()) {
+    const share = Math.floor(available / (sizes.length - i));
+    if (size > share) return share;
+    available -= size;
+  }
+  return sizes.at(-1) ?? 0;
+}
+
 /** The original blocker fields before the composer mixes summaries and Markdown rationale. */
 export type BlockingSummary = Pick<
   SubmitFindingArgs,
@@ -617,19 +631,15 @@ function fitReviewBody(
       "Review cannot fit GitHub's body limit without losing required findings or metadata"
     );
   }
-  // Reserve every header and structured field first. A prose paragraph can
-  // run straight into rationale, so only keep complete lines that fit, one
-  // per finding per pass. Never jump over an omitted line within a finding.
-  let spare = remaining();
-  let active = prose.map(({ continuation }, index) => ({ continuation, index }));
-  for (let depth = 0; active.length > 0; depth++) {
-    active = active.filter(({ continuation, index }) => {
-      const next = continuation[depth];
-      if (!next || next.length + 1 > spare) return false;
+  // Keep complete prefix lines only, counting the space before each one.
+  const limit = continuationLimit(prose, remaining());
+  for (const [index, { continuation }] of prose.entries()) {
+    let spare = limit;
+    for (const next of continuation) {
+      if (next.length + 1 > spare) break;
       lines[firstBlocker + index] = `${lines[firstBlocker + index]} ${next}`;
       spare -= next.length + 1;
-      return true;
-    });
+    }
   }
   return lines.join("\n");
 }

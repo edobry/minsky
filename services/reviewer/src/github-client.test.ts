@@ -900,6 +900,32 @@ describe("submitReview body size", () => {
     expect(result).toContain(last);
   });
 
+  test.each([true, false])(
+    "protects a short qualifier from competing rationale (long first: %s)",
+    async (longFirst) => {
+      const detail = "x".repeat(limit);
+      const headersOnly = await posted([first, last, "", detail].join("\n"));
+      // The long line fits by itself but leaves only four units for the qualifier.
+      const rationale = "r".repeat(limit - headersOnly.length - 5);
+      const long = [first, `  ${rationale}`];
+      const short = [last, "  before saving the record."];
+      const findings = longFirst ? [...long, ...short] : [...short, ...long];
+      const result = await posted([...findings, "", detail].join("\n"));
+      expect(result).toContain(first);
+      expect(result).toContain("handle failure before saving the record.");
+      expect(result).not.toContain(rationale);
+    }
+  );
+
+  test("redistributes unused continuation space to a longer paragraph", async () => {
+    const wrapped = "a".repeat(40_000);
+    const result = await posted(
+      [first, wrapped, last, "  on failure.", "", "x".repeat(limit)].join("\n")
+    );
+    expect(result).toContain(`${first} ${wrapped}`);
+    expect(result).toContain(`${last} on failure.`);
+  });
+
   test("keeps legacy blockers with or without a path and any supported bullet", async () => {
     const headers = [
       "+ [BLOCKING] foo.ts:7 — verify input",
