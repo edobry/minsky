@@ -600,11 +600,14 @@ Three tiers; standard Tauri WebDriver e2e does **not** apply (it is Windows/Linu
    ```bash
    cd cockpit-tray/src-tauri && cargo test
    ```
-2. **CI build + unit-test smoke** — `.github/workflows/cockpit-tray-ci.yml` runs on
-   macOS for any `cockpit-tray/**` change: `cargo test` + `bun run tauri build` +
-   bundle-exists assertion. Catches the "compiles in dev but never built" / compile-error
-   class. A tray app cannot be boot-smoke-tested headlessly (no WindowServer on
-   hosted runners), so live boot/menu behavior is tier 3, not CI.
+2. **CI build + unit-test smoke** — `.github/workflows/cockpit-tray-ci.yml` runs
+   on macOS for pushes and pull requests targeting `main` that change any file
+   under `cockpit-tray/` except `cockpit-tray/README.md`. Changes to `contract/**`,
+   `src/cockpit/routes/health.ts` or the workflow itself also trigger the job.
+   Editing the README alongside any of these inputs still triggers the build.
+   You can also start it manually. CI runs `cargo test --release` and
+   `bun run tauri build`, then checks the bundle and executable. Hosted runners
+   lack a WindowServer session, so tier 3 covers live boot and menu behavior.
 3. **Local Accessibility status check** — `cockpit-tray/scripts/smoke-status.sh` reads the
    **dropdown status line** via the macOS Accessibility API and asserts it matches the live
    daemon state. This catches a status line that is frozen while
