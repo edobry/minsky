@@ -34,7 +34,7 @@ import { inSecondZone, select } from "./push-check/run";
 import { gitWith, readTree, type Git } from "./push-check/tree";
 import {
   bunReportArgs,
-  folderTestsFor,
+  selectGateTests,
   readBunRunReport,
   selectedNothing,
 } from "./run-tests-gated";
@@ -56,6 +56,22 @@ export interface Selected {
   everything: string[];
 }
 export type Selections = Record<Check, Selected>;
+
+/** Preserve the gate's full-list decision even when Bun selected only a subset. */
+export function gateSelection(
+  main: string[],
+  selected: string[],
+  selection: ReturnType<typeof selectGateTests>,
+  nearest: (a: string, b: string) => number
+): Selected {
+  const full = selection.plan.base === null;
+  const tests = full ? main : [...new Set([...selected, ...selection.folderTests])];
+  return {
+    tests,
+    likely: tests.toSorted(nearest),
+    everything: full ? [selection.plan.reason] : [],
+  };
+}
 
 /** A copy of the repository that a fault can be planted in. */
 export interface Scratch {
@@ -412,12 +428,14 @@ export class ScratchTree implements Scratch {
     const quick = select(this.root, state, cache);
     cache.save();
     const reached = quick.tests.filter((test) => quick.edgeTo(test) !== "none");
-    const selected = await this.selectedByBun();
     const mainList = this.files.filter(inMainList);
-    const folderTests = folderTestsFor(state.changed, mainList, (file) => this.read(file), {
-      root: this.root,
-    });
-    const gate = [...new Set([...selected, ...folderTests])];
+    const selection = selectGateTests(
+      { base: this.base, reason: "scratch comparison" },
+      state.changed,
+      mainList,
+      { root: this.root }
+    );
+    const selected = selection.plan.base === null ? [] : await this.selectedByBun();
     // Bun does not say how near a test is, and the other selection does.
     const order = new Map(quick.first.map((test, at) => [test, at]));
     const nearest = (a: string, b: string): number =>
@@ -428,7 +446,7 @@ export class ScratchTree implements Scratch {
         likely: [...new Set([...quick.first, ...reached, ...quick.folderTests])],
         everything: quick.everything,
       },
-      gate: { tests: gate, likely: gate.toSorted(nearest), everything: [] },
+      gate: gateSelection(mainList, selected, selection, nearest),
     };
   }
 

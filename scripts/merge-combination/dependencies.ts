@@ -148,6 +148,8 @@ export interface FileFacts {
 export type FactsOf = (file: string, work: () => FileFacts) => FileFacts;
 
 export interface ReadOptions {
+  /** Let callers that can run the full suite detect an incomplete workspace graph. */
+  strictWorkspace?: boolean;
   /** Lets a caller keep the facts of a file that has not changed since it last asked. */
   factsOf?: FactsOf;
   /**
@@ -279,11 +281,12 @@ export class Dependencies {
       factsOf = (_file, work) => work(),
       dataPathsInAllCode = false,
       foldersInQuotes = false,
+      strictWorkspace = false,
     }: ReadOptions = {}
   ): Dependencies {
     const known = new Set([...files, ...removed]);
     const inFolder = foldersInQuotes ? filesByFolder(known) : undefined;
-    const packages = loadPackageExportsMaps(root, fs);
+    const packages = loadPackageExportsMaps(root, fs, strictWorkspace);
     const all = new Dependencies();
 
     for (const file of files) {

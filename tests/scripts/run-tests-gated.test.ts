@@ -172,24 +172,27 @@ describe("additional tests across workspace imports", () => {
     ).toEqual([indirect]);
   });
 
-  test("runs the full main list if the graph cannot read an importer", () => {
-    const memory = filesystem();
-    const broken: FsLike = {
-      ...memory,
-      readFileSync(path) {
-        if (path.endsWith("/reader.ts")) throw new Error("source disappeared");
-        return memory.readFileSync(path);
-      },
-    };
-    const result = selectGateTests(
-      { base: "HEAD", reason: "scoped" },
-      [changed],
-      [direct, indirect, other],
-      { root, fs: broken }
-    );
-    expect(result.plan.base).toBeNull();
-    expect(result.folderTests).toEqual([]);
-  });
+  test.each(["/reader.ts", "/domain/package.json", "/repo/package.json"])(
+    "runs the full main list if the graph cannot read %s",
+    (missing) => {
+      const memory = filesystem();
+      const broken: FsLike = {
+        ...memory,
+        readFileSync(path) {
+          if (path.endsWith(missing)) throw new Error("source disappeared");
+          return memory.readFileSync(path);
+        },
+      };
+      const result = selectGateTests(
+        { base: "HEAD", reason: "scoped" },
+        [changed],
+        [direct, indirect, other],
+        { root, fs: broken }
+      );
+      expect(result.plan.base).toBeNull();
+      expect(result.folderTests).toEqual([]);
+    }
+  );
 
   test("includes direct and transitive consumers and leaves unrelated tests out", () => {
     expect(select(changed)).toEqual([direct, indirect]);

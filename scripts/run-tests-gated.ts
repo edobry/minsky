@@ -431,7 +431,7 @@ interface Workspace {
 // Bun's --changed can miss imports through a workspace package name. Follow the
 // same edges as the merge check, only for diffs touching workspace source.
 function workspaceConsumers(changed: readonly string[], { root, fs = realFs }: Workspace) {
-  const dirs = discoverWorkspacePackageDirs(root, fs);
+  const dirs = discoverWorkspacePackageDirs(root, fs, true);
   const sources = changed.filter(
     (file) => /\.[cm]?[jt]sx?$/.test(file) && dirs.some((dir) => file.startsWith(`${dir}/`))
   );
@@ -441,9 +441,9 @@ function workspaceConsumers(changed: readonly string[], { root, fs = realFs }: W
     strict: true,
   });
   const removed = sources.filter((file) => !fs.existsSync(join(root, file)));
-  return Dependencies.read(root, files, removed, withRemoved(root, removed, fs)).reachedByImport(
-    sources
-  );
+  return Dependencies.read(root, files, removed, withRemoved(root, removed, fs), {
+    strictWorkspace: true,
+  }).reachedByImport(sources);
 }
 
 /**
@@ -478,8 +478,8 @@ export function folderTestsFor(
 
 export function selectGateTests(
   plan: RunPlan,
-  changed: string[],
-  tests: string[],
+  changed: readonly string[],
+  tests: readonly string[],
   workspace: Workspace
 ): Pick<GateRun, "plan" | "folderTests"> {
   const read = (file: string) =>
@@ -491,7 +491,7 @@ export function selectGateTests(
     return {
       plan: {
         base: null,
-        reason: `Could not determine additional tests (${String(error)}) — running the FULL suite.`,
+        reason: `Could not determine additional tests (${error instanceof Error ? error.name : "unknown error"}) — running the FULL suite.`,
       },
       folderTests: [],
     };
