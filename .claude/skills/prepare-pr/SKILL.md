@@ -146,7 +146,7 @@ A failure shows the probe can fail. Check three things independently
 
 For gate details see `docs/architecture/hooks/execution-evidence-merge-gate.md`.
 
-### 2. Commit
+### 2. Commit all changes
 
 Use `mcp__minsky__session_commit` with `all: true` and a descriptive message
 referencing the task ID.
