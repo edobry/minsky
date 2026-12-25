@@ -19,12 +19,12 @@ const usage = z.object({
 const quota = z.object({
   window: z.string(),
   remaining_fraction: z.number().min(0).max(1),
-  reset_time: z.iso.datetime({ offset: true }),
+  reset_time: z.iso.datetime({ offset: true }).optional(),
 });
 
 interface Limit {
   readonly remainingFraction: number;
-  readonly resetsAt: string;
+  readonly resetsAt: string | null;
 }
 
 type Availability = "headroom" | "exhausted" | "unknown";
@@ -48,6 +48,10 @@ function limit(
   if (matches.length !== 1) return null;
   const parsed = quota.safeParse(matches[0]);
   if (!parsed.success || parsed.data.window !== window) return null;
+  // A newly full window can have no renewal yet. Keep it distinct from an invalid date.
+  if (parsed.data.reset_time === undefined) {
+    return { remainingFraction: parsed.data.remaining_fraction, resetsAt: null };
+  }
   const reset = Date.parse(parsed.data.reset_time);
   if (!Number.isFinite(reset) || reset <= now) return null;
   return {
@@ -75,7 +79,7 @@ function readGroups(stdout: string | null, now: number): Group[] {
     const availability =
       weekly?.remainingFraction === 0 || fiveHour?.remainingFraction === 0
         ? "exhausted"
-        : weekly && fiveHour
+        : weekly?.resetsAt && fiveHour?.resetsAt
           ? "headroom"
           : "unknown";
     return { models, availability, weekly, fiveHour };
@@ -91,7 +95,8 @@ function overall(groups: Group[]): Availability | "unavailable" {
 const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumSignificantDigits: 4 });
 function describe(limit: Limit | null): string {
   if (!limit) return "unknown";
-  return `${percent.format(limit.remainingFraction)} left, renews ${limit.resetsAt}`;
+  const renewal = limit.resetsAt ? `renews ${limit.resetsAt}` : "renewal not reported";
+  return `${percent.format(limit.remainingFraction)} left, ${renewal}`;
 }
 
 function groupText({ models, availability, weekly, fiveHour }: Group): string {

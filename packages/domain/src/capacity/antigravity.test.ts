@@ -63,6 +63,27 @@ describe("Antigravity plan", () => {
     expect(row.groups[0]?.availability).toBe("exhausted");
   });
 
+  test("a full allowance without a renewal preserves the fraction but cannot certify headroom", () => {
+    const other = [
+      bucket("3p", "weekly", 0.75, WEEK),
+      { id: "3p-5h", window: "5h", remaining_fraction: 1 },
+    ];
+    const input = JSON.stringify({
+      status: "SUCCESS",
+      command: { name: "usage", data: { groups: [{ buckets: other }] } },
+    });
+
+    const row = antigravityPlan(input, true, NOW);
+
+    expect(row.groups[1]).toMatchObject({
+      availability: "unknown",
+      weekly: { remainingFraction: 0.75, resetsAt: WEEK },
+      fiveHour: { remainingFraction: 1, resetsAt: null },
+    });
+    expect(row.availability).toBe("unknown");
+    expect(row.how).toContain("100% left, renewal not reported");
+  });
+
   test("missing, ambiguous, expired and malformed limits cannot imply headroom", () => {
     for (const buckets of [
       [weekly],

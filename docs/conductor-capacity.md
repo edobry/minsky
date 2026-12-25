@@ -630,8 +630,10 @@ unfiltered list. With no record, the unfiltered list stays offline.
 
 Gemini has its own weekly and five-hour limits. Claude and GPT share a separate pair inside
 Antigravity. For each group the row gives the fraction left and the renewal time for each window.
-Both windows need a positive reading for `headroom`. A zero in either means `exhausted`. Otherwise
-a missing, invalid or expired window leaves availability `unknown`. Overall headroom means at least
+Both windows need a positive reading and a future renewal for `headroom`. If agy omits the
+renewal, the fraction still appears with `resetsAt` set to null. A zero in either window means
+`exhausted`. Otherwise a missing, invalid or expired reading or renewal leaves availability
+`unknown`. Overall headroom means at least
 one group has room. If agy is missing or fails, availability is `unavailable` and the command
 still returns the recorded plan.
 
