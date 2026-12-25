@@ -108,7 +108,7 @@ known yet.
   that are no test files do not run here. "No test fails" does not speak for them. A changed column
   type, for example, can still be found by the CI job that compares a new database with the
   migrations.
-- Tests run in UTC only, and not in the second time zone of the quick check.
+- Tests run in UTC only. The retired quick check also ran some tests in a second time zone.
 - With `--full`, the runner tests one fault at a time. A failing test has to fail again alone
   and pass on unchanged code before it counts. The runner treats failures near the changed file
   that also occur on unchanged code as inconclusive when no test catches the fault.

@@ -24,9 +24,13 @@ bun scripts/push-check-report.ts
 bun scripts/push-check-lookback.ts report
 ```
 
-The first reads trial records and any saved CI runs. The second reads `lookback-times.jsonl`
-in the separate timing archive. The [planted faults comparison](planted-faults.md) still uses
-the selection logic in scratch copies. It does not start the watcher.
+The trial report reads `checks.jsonl` and any saved CI runs. Its optional `--fetch-ci` flag
+contacts GitHub for workflow run metadata and replaces `ci-runs.json` in the archive.
+Omit it to stay offline. The optional `--out <file>` writes the report to a file.
+
+The lookback report only reads `lookback-times.jsonl` in the separate timing archive.
+The [planted faults comparison](planted-faults.md) uses the selection logic in scratch copies.
+None of these paths starts a quick check or watcher.
 
 ## Historical results
 

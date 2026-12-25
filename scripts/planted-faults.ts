@@ -2,8 +2,8 @@
 /**
  * Plants faults on purpose and records whether the tests that are selected for a change find them.
  *
- * Two checks run only the tests they select: the quick check for a push (`check-push.ts`) and the
- * gate before a push (`run-tests-gated.ts`). For each fault of `planted-faults.list.ts` this puts
+ * Compare the retired quick check's selection with the current pre-push gate
+ * (`run-tests-gated.ts`). For each fault of `planted-faults.list.ts` this puts
  * the fault into a scratch copy of the repository, asks both which tests they would run, and runs
  * those until one fails. When none does, it runs the other tests that name the file. What the
  * results say and what this cannot see: docs/planted-faults.md.
