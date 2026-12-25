@@ -130,10 +130,17 @@ function independentIds(input: Snapshot, review: z.infer<typeof independent>) {
   )
     return;
   const ids = new Set(review.eligible.map((entry) => entry.id));
-  const evidence = new Set(review.eligible.map((entry) => entry.evidence));
+  const evidence = new Map(review.eligible.map((entry) => [entry.evidence, entry.id]));
   if (ids.size !== review.eligible.length || evidence.size !== ids.size) return;
   const reserved = new Set([...input.expected, ...ids, input.boundary]);
-  for (const value of evidence) if (reserved.has(value)) return;
+  for (const value of evidence.keys()) if (reserved.has(value)) return;
+  for (const raw of input.dispositions) {
+    const parsed = disposition.safeParse(raw);
+    if (!parsed.success) continue; // assess reports malformed holder rows in snapshot order.
+    const row = parsed.data;
+    const citedFor = evidence.get(row.evidence);
+    if (ids.has(row.evidence) || (citedFor !== undefined && citedFor !== row.id)) return;
+  }
   return ids;
 }
 

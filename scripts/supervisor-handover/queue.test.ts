@@ -281,4 +281,34 @@ describe("independent review of the holder's inventory", () => {
     expect(await runQueue(args, owners, JSON.stringify(snapshot(covered)))).toMatchObject(review);
     expect(await run({ snapshot: snapshot(covered), review: assessment })).toMatchObject(review);
   });
+
+  test("rejects evidence belonging to another action across lists", async () => {
+    for (const id of [D, "omitted"]) {
+      expect(
+        await compare(snapshot(batch), {
+          eligible: [{ ...check(id), evidence: completed.evidence }],
+        })
+      ).toEqual({
+        code: 2,
+        report: { decision: REVIEW, eligible: [], running: [], review: [] },
+      });
+    }
+  });
+
+  test("allows both readers to cite the same evidence for the same action", async () => {
+    const item = row(D, ELIGIBLE);
+    expect(
+      await compare(snapshot([item]), { eligible: [{ ...check(D), evidence: item.evidence }] })
+    ).toMatchObject({
+      code: 1,
+      report: { decision: "continue", eligible: [D], compared: true },
+    });
+  });
+
+  test("rejects holder evidence that is an independent action identifier", async () => {
+    expect(await compare(snapshot([row(A, DONE, { evidence: D })]))).toEqual({
+      code: 2,
+      report: { decision: REVIEW, eligible: [], running: [], review: [] },
+    });
+  });
 });

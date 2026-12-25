@@ -170,14 +170,17 @@ trigger and turn handling before any further contact.
 
 Before reading the holder's dispositions, use the brief, current instructions
 and task records to list specific steps that can proceed. Check the scope of
-each hold. A restriction on historical writes can leave a synthetic test open.
+each hold. Assess source inspection, code changes and synthetic tests separately
+from the held operation. For example, a restriction on historical writes can
+leave all three open. Check authorization for each before listing it.
 Respect limits on the entire assignment. Do not invent work to fill the list.
 
 For a nonempty list use the current register and a private input file. Keep
 the holder's original queue as `snapshot`. Supply a separate `review` with the
 same verified area, holder, app, since and boundary, plus `eligible`, an array
 of objects like `{"id":"a1","fresh":true,"evidence":"check1"}`. Use one opaque
-ID per action and a distinct fresh evidence reference for each. Include steps
+ID per action and a distinct fresh evidence reference for each. Across both
+lists a reference can support only the same action. Include steps
 even if an executor may have started them. Match IDs to actions before comparing.
 
 ```sh
