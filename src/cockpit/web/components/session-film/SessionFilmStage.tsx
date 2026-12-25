@@ -298,6 +298,24 @@ function nodeTooltipText(
   return `${label} (${realm}) — ${entity.lastVerb} · ${outcome}`;
 }
 
+const HOVER_TOOLTIP_CURSOR_OFFSET_PX = 12;
+const HOVER_TOOLTIP_VIEWPORT_INSET_PX = 8;
+
+function hoverTooltipStyle(clientX: number, clientY: number) {
+  const inset = HOVER_TOOLTIP_VIEWPORT_INSET_PX;
+  const left = Math.max(inset, clientX + HOVER_TOOLTIP_CURSOR_OFFSET_PX);
+  const top = Math.max(inset, clientY + HOVER_TOOLTIP_CURSOR_OFFSET_PX);
+  // The percentage in each translation is relative to the tooltip's own size.
+  const shiftX = `min(0px, calc(100dvw - ${left + inset}px - 100%))`;
+  const shiftY = `min(0px, calc(100dvh - ${top + inset}px - 100%))`;
+  return {
+    left,
+    top,
+    maxWidth: `min(20rem, calc(100dvw - ${2 * inset}px))`,
+    transform: `translate(${shiftX}, ${shiftY})`,
+  };
+}
+
 /**
  * Fan-out targets for the CURRENT row, when it was a genuine parallel batch
  * (spec SC 5/SC 10, AT 1's stage half): "a parallel batch renders beams to
@@ -1183,8 +1201,8 @@ export function SessionFilmStage({
         <div
           data-testid="session-film-hover-tooltip"
           role="tooltip"
-          className="pointer-events-none fixed z-20 max-w-xs whitespace-nowrap rounded border border-border bg-popover px-2 py-1 font-mono text-[11px] text-popover-foreground shadow-md"
-          style={{ left: hoverTooltip.clientX + 12, top: hoverTooltip.clientY + 12 }}
+          className="pointer-events-none fixed z-20 w-max rounded border border-border bg-popover px-2 py-1 font-mono text-[11px] whitespace-normal text-popover-foreground shadow-md [overflow-wrap:anywhere]"
+          style={hoverTooltipStyle(hoverTooltip.clientX, hoverTooltip.clientY)}
         >
           {hoverTooltip.text}
         </div>

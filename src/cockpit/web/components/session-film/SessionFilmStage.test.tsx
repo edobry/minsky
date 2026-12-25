@@ -648,6 +648,25 @@ describe("SessionFilmStage — real IMMEDIATE hover tooltip (mt#3258 SC 2, TOP p
     });
     expect(screen.getByTestId("session-film-hover-tooltip")).toBeDefined();
   });
+
+  test("a resolved spawn tooltip includes its full distinguishing label", () => {
+    const id = "agents:spawn:agent-a1234567890abcdef:Explore";
+    const siblingId = "agents:spawn:agent-a1234567891abcdef:Explore";
+    const events = [id, siblingId].map((spawnId) =>
+      ev({ verb: "spawn", target: { realm: "agents", id: spawnId } })
+    );
+    const { world, layout } = buildFixture(events);
+    render(<SessionFilmStage layout={layout} world={world} events={events} reducedMotion />);
+    const node = layout.nodes.find((candidate) => candidate.entityId === id);
+    if (!node) throw new Error("fixture node missing — test setup bug");
+
+    fireEvent.mouseEnter(screen.getByTestId(`session-film-node-${node.id}`), {
+      clientX: 384,
+      clientY: 838,
+    });
+
+    expect(screen.getByRole("tooltip").textContent).toBe("Explore · 0abcdef (agents) — spawn · ok");
+  });
 });
 
 describe("SessionFilmStage — persistent hot-label on recently-touched nodes (mt#3258 SC 2)", () => {
