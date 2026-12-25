@@ -26,6 +26,7 @@ import {
   isCapacityWaitInvocation,
   isBehaviorsInvocation,
   isCompileInvocation,
+  needsSharedCommands,
   isHostedMcpServer,
   isMcpStartStdio,
   resolveMcpTransport,
@@ -34,6 +35,24 @@ import {
 
 const command = (...segments: string[]) =>
   segments.reduce((parent, name) => parent.command(name), new Command("minsky"));
+
+describe("loading shared CLI commands", () => {
+  test("an explicit compile has its own handler", () => {
+    expect(needsSharedCommands("compile")).toBe(false);
+  });
+
+  test("listing commands still needs the whole registry", () => {
+    for (const argument of [undefined, "help", "--help", "-h"]) {
+      expect(needsSharedCommands(argument)).toBe(true);
+    }
+  });
+
+  test("shared commands, flags and unknown names keep their normal handling", () => {
+    for (const argument of ["tasks", "rules", "--non-interactive", "compiler"]) {
+      expect(needsSharedCommands(argument)).toBe(true);
+    }
+  });
+});
 
 test("only the top-level compile command starts without persistence (mt#5934)", () => {
   expect(isCompileInvocation(command("compile"))).toBe(true);
