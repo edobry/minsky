@@ -280,9 +280,44 @@ struct Observation {
     changed_by: Instant,
 }
 
+// A failed read does not erase the last measurement. Native echoes can
+// still match it, but an independent checkout delta may be a rollback
+// across a version we reported without measuring.
+#[derive(Clone, Copy, Default)]
+struct History {
+    measured: Option<Observation>,
+    last_failed: Option<Instant>,
+}
+
+impl History {
+    fn suppresses(self, stamp: Option<Stamp>, changed_by: Instant, checkout: bool) -> bool {
+        let Some(previous) = self.measured else {
+            return false;
+        };
+        let confirmed = self
+            .last_failed
+            .is_none_or(|failed| failed < previous.changed_by);
+        changed_by < previous.changed_by
+            || (stamp == Some(previous.stamp) && (!checkout || confirmed))
+    }
+
+    fn record(&mut self, stamp: Option<Stamp>, changed_by: Instant) {
+        if let Some(stamp) = stamp {
+            if self
+                .measured
+                .is_none_or(|other| changed_by >= other.changed_by)
+            {
+                self.measured = Some(Observation { stamp, changed_by });
+            }
+        } else {
+            self.last_failed = Some(self.last_failed.map_or(changed_by, |t| t.max(changed_by)));
+        }
+    }
+}
+
 #[derive(Default)]
 struct Deliveries {
-    latest: std::collections::HashMap<String, Observation>,
+    latest: std::collections::HashMap<String, History>,
     order: std::collections::VecDeque<String>,
 }
 
@@ -293,23 +328,20 @@ impl Deliveries {
         checkout: Option<SourceChange>,
         stat: impl Fn(&str) -> std::io::Result<Stamp>,
     ) -> Option<SourceChange> {
-        // Both channels compare against the same pre-batch state. An unknown
-        // version contributes a path and a report time, never a measurement.
+        // Both channels compare against the same pre-batch state. Only
+        // the accepted observations update the next batch's history.
         let mut reported_by: Option<Instant> = None;
-        let mut accepted = std::collections::BTreeMap::<String, Option<Observation>>::new();
-        let mut consider = |file: String, stamp: Option<Stamp>, changed_by: Instant| {
-            if self.latest.get(&file).is_some_and(|previous| {
-                changed_by < previous.changed_by || stamp == Some(previous.stamp)
-            }) {
+        let mut accepted = std::collections::BTreeMap::new();
+        let mut consider = |file: String, stamp: Option<Stamp>, changed_by: Instant, checkout| {
+            let previous = self.latest.get(&file).copied().unwrap_or_default();
+            if previous.suppresses(stamp, changed_by, checkout) {
                 return;
             }
             reported_by = Some(reported_by.map_or(changed_by, |time| time.max(changed_by)));
-            let measured = accepted.entry(file).or_default();
-            if let Some(stamp) = stamp {
-                if measured.is_none_or(|other| changed_by >= other.changed_by) {
-                    *measured = Some(Observation { stamp, changed_by });
-                }
-            }
+            accepted
+                .entry(file)
+                .or_insert(previous)
+                .record(stamp, changed_by);
         };
 
         let mut commit = None;
@@ -317,14 +349,14 @@ impl Deliveries {
             commit = change.commit;
             for file in change.files {
                 let stamp = versions.get(&file).copied().flatten();
-                consider(file, stamp, change.changed_by);
+                consider(file, stamp, change.changed_by, false);
             }
         }
         if let Some(change) = checkout {
             commit = change.commit.or(commit);
             for file in change.files {
                 let stamp = stat(&file).ok();
-                consider(file, stamp, change.changed_by);
+                consider(file, stamp, change.changed_by, true);
             }
         }
 
@@ -332,11 +364,6 @@ impl Deliveries {
         let files = accepted
             .into_iter()
             .map(|(file, observation)| {
-                let Some(observation) = observation else {
-                    // The batch reported a change but could not measure it.
-                    // Keep the previous stamp and its own observation time.
-                    return file;
-                };
                 // Evict one old entry rather than forgetting every other path.
                 if !self.latest.contains_key(&file) {
                     if self.order.len() == MAX_ENTRIES {
@@ -989,6 +1016,135 @@ mod tests {
             .is_none());
     }
 
+    const UNREADABLE: &str = "dddddddddddddddddddddddddddddddddddddddd";
+
+    #[tokio::test]
+    async fn silent_rollback_after_unmeasured_recreation_or_removal_starts_again() {
+        for version_b in [None, V2] {
+            let mut fixture = Fixture {
+                clock: Instant::now(),
+                head: A,
+                queued: VecDeque::new(),
+                changed_paths: b"src/a.ts\0",
+                version_b,
+                // Each revision gets a poll and a debounce tick. A delayed
+                // notification for the rollback must not add a fourth start.
+                steps: [
+                    (B, None),
+                    (B, None),
+                    (UNREADABLE, None),
+                    (UNREADABLE, None),
+                    (B, None),
+                    (B, None),
+                    (B, Some(vec!["src/a.ts"])),
+                ]
+                .into(),
+                diffs: Vec::new(),
+            };
+            let mut reports = Vec::new();
+            drive(
+                Baseline::Checkout(Revisions::new(Some(A.into()))),
+                &mut fixture,
+                |change| reports.push(change),
+            );
+            assert_eq!(fixture.diffs.len(), 3);
+            assert_eq!(
+                starts_for_changes(reports).await,
+                [["src/a.ts"], ["src/a.ts"], ["src/a.ts"]]
+            );
+        }
+    }
+
+    #[test]
+    fn native_repeats_cannot_confirm_an_unmeasured_change_for_the_next_delta() {
+        let now = Instant::now();
+        let failed = now + REVISION_INTERVAL;
+        let later = failed + REVISION_INTERVAL;
+        for known in [V1, None] {
+            for native_failed in [true, false] {
+                let mut seen = Deliveries::default();
+                assert!(seen
+                    .collect(Some(native_at(known, now)), None, unavailable)
+                    .is_some());
+                let missed = native_at(known, failed).change;
+                let report = if native_failed {
+                    seen.collect(
+                        Some(NativeBatch::capture(missed, unavailable)),
+                        None,
+                        unavailable,
+                    )
+                } else {
+                    seen.collect(None, Some(missed), unavailable)
+                };
+                assert!(report.is_some());
+                assert!(seen
+                    .collect(Some(native_at(known, later)), None, unavailable)
+                    .is_none());
+                let delta = native_at(known, later).change;
+                assert!(seen
+                    .collect(Some(native_at(known, failed)), Some(delta), |_| Ok(known))
+                    .is_some());
+                assert!(seen
+                    .collect(None, Some(native_at(known, later).change), |_| Ok(known))
+                    .is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_batch_keeps_native_dedup_and_uses_the_last_measurement_for_checkout() {
+        let now = Instant::now();
+        let later = now + REVISION_INTERVAL;
+        let next = later + REVISION_INTERVAL;
+        for (measured, failed, needs_report) in [(now, later, true), (later, now, false)] {
+            for native_known in [true, false] {
+                let mut seen = Deliveries::default();
+                let known = native_at(None, measured);
+                let missed = native_at(None, failed).change;
+                let change = if native_known {
+                    seen.collect(Some(known), Some(missed), unavailable)
+                } else {
+                    seen.collect(
+                        Some(NativeBatch::capture(missed, unavailable)),
+                        Some(known.change),
+                        |_| Ok(None),
+                    )
+                };
+                assert_eq!(change.unwrap().changed_by, later);
+                assert!(seen
+                    .collect(Some(native_at(None, next)), None, unavailable)
+                    .is_none());
+                let delta = native_at(None, next).change;
+                assert_eq!(
+                    seen.collect(None, Some(delta), |_| Ok(None)).is_some(),
+                    needs_report
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn queued_earlier_save_cannot_confirm_a_later_unmeasured_change() {
+        let now = Instant::now();
+        let failed = now + REVISION_INTERVAL;
+        let mut seen = Deliveries::default();
+        assert!(seen
+            .collect(Some(native_at(V1, now)), None, unavailable)
+            .is_some());
+        assert!(seen
+            .collect(None, Some(native_at(None, failed).change), unavailable)
+            .is_some());
+        assert!(seen
+            .collect(
+                Some(native_at(V2, now + RESTART_DEBOUNCE)),
+                None,
+                unavailable
+            )
+            .is_some());
+        let delta = native_at(V2, failed + REVISION_INTERVAL).change;
+        assert!(seen.collect(None, Some(delta), |_| Ok(V2)).is_some());
+    }
+
     struct Fixture {
         clock: Instant,
         head: &'static str,
@@ -1045,6 +1201,9 @@ mod tests {
             }
         }
         fn stamp(&self, _file: &str) -> std::io::Result<Stamp> {
+            if self.head == UNREADABLE {
+                return unavailable(_file);
+            }
             Ok(if self.head == A { V1 } else { self.version_b })
         }
         fn snapshot(&self) -> std::io::Result<Snapshot> {
