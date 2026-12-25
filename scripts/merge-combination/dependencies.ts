@@ -19,10 +19,9 @@ import {
 
 const CODE = /\.(ts|tsx|js|mjs)$/;
 export const TEST_FILE = /\.test\.(ts|tsx|js)$/;
-/** `"package.json"` or `"run.ts"`: a file named without its folder, in quotes. */
-// A match can start at a title's closing quote and run through punctuation to the next
-// argument. Leave that last quote available to open the actual filename.
-const BARE_NAME = /["'`]([^"'`\s/]+)(?=["'`])/g;
+// Consume the entire quoted string before deciding whether it is a bare filename.
+// Otherwise a title with spaces can leave its closing quote paired with the next opener.
+const QUOTED = /(["'`])((?:\\.|(?!\1)[^\\\r\n])*)\1/g;
 
 /** Where a path is put together from parts. */
 const JOINS = /\b(?:join|resolve)\(/g;
@@ -165,10 +164,20 @@ export interface ReadOptions {
   foldersInQuotes?: boolean;
 }
 
+function bareNames(text: string): string[] {
+  const names: string[] = [];
+  for (const [, , value] of text.matchAll(QUOTED)) {
+    if (!value) continue;
+    if (!/[\s/]/.test(value)) names.push(value);
+    // Tests also embed source snippets in strings. Scan only within this pair so a stray
+    // apostrophe in a title cannot consume the opening quote of a later argument.
+    if (/["'`]/.test(value)) names.push(...bareNames(value));
+  }
+  return names;
+}
+
 export function readFacts(file: string, text: string): FileFacts {
-  const bare = TEST_FILE.test(file)
-    ? [...text.matchAll(BARE_NAME)].map(([, name = ""]) => name)
-    : [];
+  const bare = TEST_FILE.test(file) ? bareNames(text) : [];
   return {
     ...readImportKinds(file, text),
     names: [...new Set([...extractPathLiterals(text), ...bare])],

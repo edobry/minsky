@@ -115,11 +115,28 @@ describe("bare script arguments in a merge check", () => {
       const call = `spawn([${quoted("sh")},join(import.meta.dir,${quoted(filename)})])`;
       const text = `test(${quoted(title)},()=>${call})`;
       const { names } = readFacts(consumer, text);
-      expect(names).toContain("sh");
-      expect(names).toContain(filename);
+      expect(names).toEqual([...(title === "shell" ? [title] : []), "sh", filename]);
       expect(selected(text, script)).toEqual([consumer]);
       expect(selected(text, unrelated)).toEqual([]);
     }
+  });
+
+  test("preserves an explicitly quoted comma, but not an argument separator", () => {
+    expect(readFacts(consumer, 'spawn(["sh","fixture.sh"])').names).toEqual(["sh", filename]);
+    expect(readFacts(consumer, 'readFile(",")').names).toEqual([","]);
+    expect(readFacts(consumer, 'readFile("bin/with spaces.sh")').names).toEqual([
+      "bin/with spaces.sh",
+    ]);
+  });
+
+  test("an apostrophe in the title cannot open a single-quoted argument", () => {
+    const text = `test("don't skip",()=>spawn(['sh','fixture.sh']))`;
+    expect(readFacts(consumer, text).names).toEqual(["sh", filename]);
+  });
+
+  test("keeps a script name in a quoted code sample", () => {
+    const text = 'const sample = `join(import.meta.dir, "fixture.sh")`;';
+    expect(selected(text, script)).toEqual([consumer]);
   });
 
   test("keeps the consumer of a removed script alongside a rooted reference", () => {
