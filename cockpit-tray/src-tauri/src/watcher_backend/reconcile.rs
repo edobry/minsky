@@ -276,7 +276,7 @@ type Stamp = Option<Version>;
 
 #[derive(Clone, Copy)]
 struct Observation {
-    stamp: Option<Stamp>,
+    stamp: Stamp,
     changed_by: Instant,
 }
 
@@ -293,20 +293,22 @@ impl Deliveries {
         checkout: Option<SourceChange>,
         stat: impl Fn(&str) -> std::io::Result<Stamp>,
     ) -> Option<SourceChange> {
-        // Both channels compare against the same pre-batch state. Only an
-        // accepted observation contributes a timestamp to the request.
-        let mut accepted = std::collections::BTreeMap::<String, Observation>::new();
+        // Both channels compare against the same pre-batch state. An unknown
+        // version contributes a path and a report time, never a measurement.
+        let mut reported_by: Option<Instant> = None;
+        let mut accepted = std::collections::BTreeMap::<String, Option<Observation>>::new();
         let mut consider = |file: String, stamp: Option<Stamp>, changed_by: Instant| {
             if self.latest.get(&file).is_some_and(|previous| {
-                changed_by < previous.changed_by || stamp.is_some() && stamp == previous.stamp
+                changed_by < previous.changed_by || stamp == Some(previous.stamp)
             }) {
                 return;
             }
-            if accepted
-                .get(&file)
-                .is_none_or(|other| changed_by >= other.changed_by)
-            {
-                accepted.insert(file, Observation { stamp, changed_by });
+            reported_by = Some(reported_by.map_or(changed_by, |time| time.max(changed_by)));
+            let measured = accepted.entry(file).or_default();
+            if let Some(stamp) = stamp {
+                if measured.is_none_or(|other| changed_by >= other.changed_by) {
+                    *measured = Some(Observation { stamp, changed_by });
+                }
             }
         };
 
@@ -326,13 +328,15 @@ impl Deliveries {
             }
         }
 
-        let changed_by = accepted
-            .values()
-            .map(|observation| observation.changed_by)
-            .max()?;
+        let changed_by = reported_by?;
         let files = accepted
             .into_iter()
             .map(|(file, observation)| {
+                let Some(observation) = observation else {
+                    // The batch reported a change but could not measure it.
+                    // Keep the previous stamp and its own observation time.
+                    return file;
+                };
                 // Evict one old entry rather than forgetting every other path.
                 if !self.latest.contains_key(&file) {
                     if self.order.len() == MAX_ENTRIES {
@@ -861,6 +865,99 @@ mod tests {
                 .collect(Some(duplicate), None, |_| panic!("no checkout"))
                 .is_none());
         }
+    }
+
+    fn unavailable(_: &str) -> std::io::Result<Stamp> {
+        Err(std::io::Error::other("stat failed"))
+    }
+
+    #[tokio::test]
+    async fn failed_metadata_does_not_replace_a_known_version_in_either_order() {
+        let now = Instant::now();
+        let later = now + RESTART_DEBOUNCE;
+        let delayed = later + REVISION_INTERVAL;
+        for known in [V2, None] {
+            for native_known in [true, false] {
+                for (native_time, checkout_time) in [(now, later), (later, now), (now, now)] {
+                    let mut seen = Deliveries::default();
+                    let mut native = native_at(known, native_time);
+                    if !native_known {
+                        native = NativeBatch::capture(native.change, unavailable);
+                    }
+                    let checkout = native_at(known, checkout_time).change;
+                    let first = seen
+                        .collect(Some(native), Some(checkout), |file| {
+                            if native_known {
+                                unavailable(file)
+                            } else {
+                                Ok(known)
+                            }
+                        })
+                        .unwrap();
+                    assert_eq!(first.changed_by, native_time.max(checkout_time));
+                    let mut reports = vec![first];
+                    reports.extend(seen.collect(
+                        Some(native_at(known, delayed)),
+                        None,
+                        unavailable,
+                    ));
+                    assert_eq!(starts_for_changes(reports).await, [["src/a.ts"]]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn failed_only_batch_retains_known_history_and_does_not_hide_another_save() {
+        let first = Instant::now();
+        let saved = first + RESTART_DEBOUNCE;
+        let failed = saved + RESTART_DEBOUNCE;
+        let mut seen = Deliveries::default();
+        assert!(seen
+            .collect(Some(native_at(V1, first)), None, unavailable)
+            .is_some());
+        let unknown = NativeBatch::capture(native_at(V1, failed).change, unavailable);
+        assert_eq!(
+            seen.collect(Some(unknown), None, unavailable)
+                .unwrap()
+                .changed_by,
+            failed
+        );
+        assert!(seen
+            .collect(Some(native_at(V1, failed)), None, unavailable)
+            .is_none());
+        // The save was observed after V1 but queued before the stat failure.
+        // A failed stat is not evidence that the watcher has seen V2.
+        assert_eq!(
+            seen.collect(Some(native_at(V2, saved)), None, unavailable)
+                .unwrap()
+                .changed_by,
+            saved
+        );
+        assert!(seen
+            .collect(Some(native_at(V2, failed)), None, unavailable)
+            .is_none());
+    }
+
+    #[test]
+    fn failed_read_with_a_stale_sample_preserves_a_newer_known_version() {
+        let now = Instant::now();
+        let mut seen = Deliveries::default();
+        assert!(seen
+            .collect(Some(native_at(V2, now)), None, unavailable)
+            .is_some());
+        let late = now + RESTART_DEBOUNCE;
+        let stale = native_at(V1, now - RESTART_DEBOUNCE);
+        let checkout = native_at(V2, late).change;
+        assert_eq!(
+            seen.collect(Some(stale), Some(checkout), unavailable)
+                .unwrap()
+                .changed_by,
+            late
+        );
+        assert!(seen
+            .collect(Some(native_at(V2, late)), None, unavailable)
+            .is_none());
     }
 
     #[test]
