@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 /**
  * Eligibility for the controlled Minsky root install on macOS:
  * bun install --frozen-lockfile --ignore-scripts --no-env-file
@@ -22,7 +24,9 @@ export interface WorkspaceRevision {
 export type ReadGit = (args: string[], input?: string) => string | Promise<string>;
 
 const MANIFEST = "package.json";
-const REQUIRED = [MANIFEST, "bun.lock", "bunfig.toml"];
+const LOCK = "bun.lock";
+const SETTINGS = "bunfig.toml";
+const REQUIRED = [MANIFEST, LOCK, SETTINGS];
 const INSTALL_FILES = new Set([
   ...REQUIRED,
   "bun.lockb",
@@ -72,17 +76,96 @@ function object(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-const DEPENDENCY_GROUPS = [
-  "dependencies",
-  "devDependencies",
-  "optionalDependencies",
-  "peerDependencies",
-  "overrides",
-  "resolutions",
-];
+// Bun 1.5 writes one-element workspace links and four-element registry records.
+// An allowlist for both the tuple and its sources excludes local tarballs, including
+// transitive resolutions, without trying to guess which paths an installer will read.
+const versionRange = z.string().regex(/^(?:npm:(?:@[\w.-]+\/)?[\w.-]+@)?[\w.*~^<>= |+-]+$/);
+const dependencies = z.record(z.string(), versionRange);
+const direct = z.record(z.string(), z.union([versionRange, z.literal("workspace:*")]));
+const groups = {
+  dependencies: direct.optional(),
+  devDependencies: direct.optional(),
+  optionalDependencies: direct.optional(),
+  peerDependencies: direct.optional(),
+};
+const GROUP_KEYS = Object.keys(groups) as (keyof typeof groups)[];
+const member = z.strictObject({
+  name: z.string().min(1),
+  version: z.string().optional(),
+  ...groups,
+});
+const metadata = z.strictObject({
+  dependencies: dependencies.optional(),
+  optionalDependencies: dependencies.optional(),
+  peerDependencies: dependencies.optional(),
+  optionalPeers: z.array(z.string()).optional(),
+  os: z.string().optional(),
+  cpu: z.string().optional(),
+  bundled: z.boolean().optional(),
+  bin: z.union([z.string(), z.record(z.string(), z.string())]).optional(),
+});
+const registry = z.tuple([
+  z.string().regex(/^(?:@[\w.-]+\/)?[\w.-]+@\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/),
+  z.literal(""),
+  metadata,
+  z.string().regex(/^sha512-[A-Za-z0-9+/]{86}==$/),
+]);
+const lockSchema = z.strictObject({
+  lockfileVersion: z.literal(1),
+  configVersion: z.literal(0),
+  workspaces: z.record(z.string(), member),
+  overrides: dependencies.optional(),
+  packages: z.record(z.string(), z.union([registry, z.tuple([z.string()])])),
+});
+type Lockfile = z.infer<typeof lockSchema>;
 
-/** Reject local dependencies whose contents are not captured by manifest and lock IDs. */
-function supportedManifest(path: string, raw: string, files: Files): boolean {
+const settingsSchema = z.strictObject({
+  test: z.strictObject({
+    preload: z.array(z.string()).optional(),
+    randomize: z.boolean().optional(),
+    pathIgnorePatterns: z.array(z.string()).optional(),
+  }),
+});
+
+function parseInstall(lock: string, settings: string): Lockfile | undefined {
+  try {
+    if (!settingsSchema.safeParse(Bun.TOML.parse(settings)).success) return;
+    // The pinned Bun declarations predate JSONC. Older runtimes must fail closed.
+    if (!("JSONC" in Bun) || !object(Bun.JSONC) || typeof Bun.JSONC.parse !== "function") return;
+    return lockSchema.safeParse(Bun.JSONC.parse(lock)).data;
+  } catch {
+    // intentional-swallow: parser diagnostics can contain registry credentials.
+    return;
+  }
+}
+
+function supportedGraph({ workspaces, packages }: Lockfile): boolean {
+  const links = new Map<string, string>();
+  for (const [path, workspace] of Object.entries(workspaces)) {
+    if (!path) continue;
+    const name = workspace.name;
+    if (!MEMBER.test(`${path}/${MANIFEST}`) || links.has(name)) return false;
+    links.set(name, `${name}@workspace:${path}`);
+  }
+  for (const [key, row] of Object.entries(packages)) {
+    if (row.length === 1) {
+      if (links.get(key) !== row[0]) return false;
+      links.delete(key);
+      continue;
+    }
+    const info = row[2];
+    for (const deps of [info.dependencies, info.optionalDependencies]) {
+      for (const dep of Object.keys(deps ?? {})) {
+        if (!Object.hasOwn(packages, dep) && !Object.hasOwn(packages, `${key}/${dep}`)) {
+          return false;
+        }
+      }
+    }
+  }
+  return links.size === 0 && Object.keys(packages).length > 0;
+}
+
+function supportedManifest(path: string, raw: string, lock: Lockfile): boolean {
   let pkg: unknown;
   try {
     pkg = JSON.parse(raw);
@@ -90,30 +173,25 @@ function supportedManifest(path: string, raw: string, files: Files): boolean {
     // intentional-swallow: never include manifest text in a parse error.
     return false;
   }
-  if (!object(pkg) || typeof pkg.name !== "string" || !pkg.name) return false;
-  if (path === MANIFEST) {
-    if (pkg.name !== "@edobry/minsky") return false;
-    const layout = ["packages/*", "services/*"];
-    if (JSON.stringify(pkg.workspaces) !== JSON.stringify(layout)) return false;
-  } else if (pkg.workspaces !== undefined) return false;
-  for (const key of DEPENDENCY_GROUPS) {
-    const group = pkg[key];
-    if (group === undefined) continue;
-    if (!object(group)) return false;
-    for (const value of Object.values(group)) {
-      if (typeof value !== "string" || !/^(workspace:)?[a-zA-Z0-9.*~^<>= |+-]+$/.test(value)) {
-        return false;
-      }
-    }
+  if (!object(pkg) || pkg.patchedDependencies !== undefined || pkg.resolutions !== undefined) {
+    return false;
   }
-  const patches = pkg.patchedDependencies;
-  return (
-    patches === undefined ||
-    (object(patches) &&
-      Object.values(patches).every(
-        (file) => typeof file === "string" && file.startsWith("patches/") && files.has(file)
-      ))
-  );
+  const root = path === MANIFEST;
+  const dir = root ? "" : path.split("/").slice(0, -1).join("/");
+  const workspace = lock.workspaces[dir];
+  if (!workspace || (workspace.version && workspace.version !== pkg.version)) return false;
+  if (root) {
+    // The committed Bun lock retains the unscoped root name.
+    if (pkg.name !== "@edobry/minsky" || workspace.name !== "minsky") return false;
+    if (!Bun.deepEquals(pkg.workspaces, ["packages/*", "services/*"])) return false;
+    if (!Bun.deepEquals(pkg.overrides, lock.overrides)) return false;
+  } else if (pkg.name !== workspace.name || pkg.workspaces || pkg.overrides) return false;
+  for (const field of GROUP_KEYS) {
+    const deps = workspace[field];
+    if (!Bun.deepEquals(pkg[field] ?? {}, deps ?? {})) return false;
+    if (Object.keys(deps ?? {}).some((name) => !Object.hasOwn(lock.packages, name))) return false;
+  }
+  return true;
 }
 
 function sameInputs(before: Files, after: Files): boolean {
@@ -129,11 +207,19 @@ async function supportedInstall(files: Files, git: ReadGit): Promise<boolean> {
   const ids = Array.from(files.values(), ({ oid }) => oid);
   const types = await git([CAT_FILE, "--batch-check=%(objecttype)"], `${ids.join("\n")}\n`);
   if (types !== "blob\n".repeat(files.size)) throw new Error("Missing input blob");
+  const lockId = files.get(LOCK)?.oid;
+  const settingsId = files.get(SETTINGS)?.oid;
+  if (!lockId || !settingsId || files.has(".npmrc") || files.has("bun.lockb")) return false;
+  const blob = (id: string) => git([CAT_FILE, "blob", id]);
+  const lock = parseInstall(await blob(lockId), await blob(settingsId));
+  if (!lock || !supportedGraph(lock)) return false;
+  let manifests = 0;
   for (const [path, { oid }] of files) {
     if (path !== MANIFEST && !MEMBER.test(path)) continue;
-    if (!supportedManifest(path, await git([CAT_FILE, "blob", oid]), files)) return false;
+    if (!supportedManifest(path, await blob(oid), lock)) return false;
+    manifests++;
   }
-  return true;
+  return manifests === Object.keys(lock.workspaces).length;
 }
 
 async function resolveCommit(git: ReadGit, ref: string): Promise<string> {

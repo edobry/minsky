@@ -13,8 +13,37 @@ const MANIFEST = "package.json";
 const NESTED = "packages/shared/package.json";
 const LOCK = "bun.lock";
 const SETTINGS = "bunfig.toml";
-const rootPackage = { name: "@edobry/minsky", workspaces: ["packages/*", "services/*"] };
+const SETTINGS_ID = "d".repeat(40);
+const VERSION = "1.0.0";
+const DIRECT = `direct@${VERSION}`;
+const SHARED = "@minsky/shared";
+const RESOLVE = "rev-parse";
+const READ_BLOB = "cat-file";
+const unsupportedInstall = { candidate: false, reason: "unsupported-install" };
+const dependencies = { direct: VERSION };
+const rootPackage = {
+  name: "@edobry/minsky",
+  workspaces: ["packages/*", "services/*"],
+  dependencies,
+};
 const ROOT = JSON.stringify(rootPackage);
+const INTEGRITY = `sha512-${"A".repeat(86)}==`;
+const registry = [DIRECT, "", {}, INTEGRITY];
+const supportedLock = {
+  lockfileVersion: 1,
+  configVersion: 0,
+  workspaces: { "": { name: "minsky", dependencies } },
+  packages: { direct: registry },
+};
+const memberLock = {
+  ...supportedLock,
+  workspaces: { ...supportedLock.workspaces, "packages/shared": { name: SHARED } },
+  packages: {
+    ...supportedLock.packages,
+    [SHARED]: [`${SHARED}@workspace:packages/shared`],
+  },
+};
+const VALID_SETTINGS = "[test]\nrandomize = true\n";
 const source: WorkspaceRevision = {
   ref: "HEAD~1",
   repository: "/project",
@@ -28,19 +57,27 @@ const target = { ...source, ref: "HEAD" };
 function entry(path: string, oid = BASE, mode = "100644") {
   return `${mode} blob ${oid}\t${path}\0`;
 }
-const files = [entry(MANIFEST), entry(LOCK, HEAD), entry(SETTINGS)];
+const files = [entry(MANIFEST), entry(LOCK, HEAD), entry(SETTINGS, SETTINGS_ID)];
 const tree = files.join("");
 
-function history(before = tree, after = tree, manifest = ROOT): ReadGit {
+function history(
+  before = tree,
+  after = tree,
+  manifest = ROOT,
+  lock = JSON.stringify(before.includes(NESTED) ? memberLock : supportedLock),
+  settings = VALID_SETTINGS
+): ReadGit {
   return (args, input) => {
     switch (args[0]) {
-      case "rev-parse":
+      case RESOLVE:
         return args.at(-1) === "HEAD~1^{commit}" ? BASE : HEAD;
       case "ls-tree":
         return args.includes(BASE) ? before : after;
-      case "cat-file":
+      case READ_BLOB:
         if (input) return input.replace(/[a-f0-9]{40}/g, "blob");
-        return args.at(-1) === MEMBER ? JSON.stringify({ name: "@minsky/shared" }) : manifest;
+        if (args.at(-1) === HEAD) return lock;
+        if (args.at(-1) === SETTINGS_ID) return settings;
+        return args.at(-1) === MEMBER ? JSON.stringify({ name: SHARED }) : manifest;
       default:
         throw new Error("Unexpected Git operation");
     }
@@ -147,6 +184,63 @@ describe("workspace dependency inputs", () => {
     expect(result.candidate).toBe(false);
   });
 
+  test.each([
+    "",
+    "{bad",
+    "{}",
+    JSON.stringify({ ...supportedLock, lockfileVersion: 9 }),
+    JSON.stringify({ ...supportedLock, packages: {} }),
+    JSON.stringify({ ...supportedLock, workspaces: {} }),
+    JSON.stringify({ ...supportedLock, packages: { direct: ["malformed"] } }),
+    JSON.stringify({ ...supportedLock, packages: { direct: [DIRECT, "", {}, ""] } }),
+    JSON.stringify({ ...supportedLock, packages: { direct: ["direct@workspace:missing"] } }),
+    JSON.stringify(memberLock),
+  ])("rejects an identical but unusable root lockfile", async (lock) => {
+    const read = history(tree, tree, ROOT, lock);
+    const result = await compareWorkspaceImageInputs(source, target, read);
+    expect(result).toMatchObject(unsupportedInstall);
+  });
+
+  test.each(["", "[test", "[install]\nproduction = true", "[test]\nrandomize = 1"])(
+    "rejects identical invalid or unsupported Bun settings",
+    async (settings) => {
+      const read = history(tree, tree, ROOT, undefined, settings);
+      const result = await compareWorkspaceImageInputs(source, target, read);
+      expect(result).toMatchObject(unsupportedInstall);
+    }
+  );
+
+  test("accepts a registry transitive resolution in a commented lock", async () => {
+    const metadata = { dependencies: { transitive: VERSION } };
+    const packages = {
+      direct: [DIRECT, "", metadata, INTEGRITY],
+      transitive: [`transitive@${VERSION}`, "", {}, INTEGRITY],
+    };
+    const lock = `// generated\n${JSON.stringify({ ...supportedLock, packages })}`;
+    const read = history(tree, tree, ROOT, lock);
+    const result = await compareWorkspaceImageInputs(source, target, read);
+    expect(result).toMatchObject({ candidate: true, reason: "matching-inputs" });
+  });
+
+  test.each([
+    ["transitive@file:vendor/archive.tgz"],
+    [`transitive@${VERSION}`, "file:vendor/archive.tgz", {}, INTEGRITY],
+    ["transitive@link:vendor/lib"],
+    ["transitive@workspace:vendor/lib"],
+  ])("rejects a local resolution when only the referenced archive changes", async (...tuple) => {
+    const metadata = { dependencies: { transitive: VERSION } };
+    const packages = {
+      direct: [DIRECT, "", metadata, INTEGRITY],
+      transitive: tuple,
+    };
+    const lock = JSON.stringify({ ...supportedLock, packages });
+    const archive = "vendor/archive.tgz";
+    const read = history(`${tree}${entry(archive)}`, `${tree}${entry(archive, HEAD)}`, ROOT, lock);
+
+    const result = await compareWorkspaceImageInputs(source, target, read);
+    expect(result).toMatchObject(unsupportedInstall);
+  });
+
   test("rejects a local dependency in a root workspace member", async () => {
     const both = `${tree}${entry(NESTED, MEMBER)}`;
     const read = history(both, both);
@@ -155,7 +249,7 @@ describe("workspace dependency inputs", () => {
         ? JSON.stringify({ name: "shared", dependencies: { x: "link:../x" } })
         : read(args, input)
     );
-    expect(result).toMatchObject({ candidate: false, reason: "unsupported-install" });
+    expect(result).toMatchObject(unsupportedInstall);
   });
 
   test.each(["", "--help", "-n", "HEAD:package.json", "A..B", "HEAD\nother"])(
@@ -171,7 +265,7 @@ describe("workspace dependency inputs", () => {
     }
   );
 
-  test.each(["rev-parse", "ls-tree", "cat-file"])("sanitizes %s errors", async (command) => {
+  test.each([RESOLVE, "ls-tree", READ_BLOB])("sanitizes %s errors", async (command) => {
     const read = history();
     const result = await compareWorkspaceImageInputs(source, target, (args, input) => {
       if (args[0] === command) throw new Error("private diagnostic");
@@ -183,7 +277,7 @@ describe("workspace dependency inputs", () => {
 
   test("incomplete Git responses cannot establish equality", async () => {
     const read = history();
-    for (const command of ["rev-parse", "cat-file"]) {
+    for (const command of [RESOLVE, READ_BLOB]) {
       const result = await compareWorkspaceImageInputs(source, target, (args, input) =>
         args[0] === command ? "" : read(args, input)
       );

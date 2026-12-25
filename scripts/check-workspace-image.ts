@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 /**
- * bun scripts/check-workspace-image.ts <prepared-ref> <target-ref>
+ * bun --no-install scripts/check-workspace-image.ts <prepared-ref> <target-ref>
+ * For trust checks and required setup see docs/workspace-image-check.md.
  * Reports input equality for the same local repository and the running Bun profile.
  * Exit 0 for a comparison (read candidate), 2 for invalid input or a failed Git read.
  */
