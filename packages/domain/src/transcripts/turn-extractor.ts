@@ -546,6 +546,16 @@ function walkTurns(
 
       // Each projected Codex prompt is a separate message, including adjacent
       // sends from different authors. Keep that boundary on later rebuilds.
+      // Stored Codex outputs use user envelopes for compatibility. They
+      // belong to the ongoing exchange and never open a prompt of their own.
+      if (
+        codex &&
+        blocks.length &&
+        blocks.every((block) => block.type === "tool_result" || block.type === "codex_tool_output")
+      ) {
+        if (hasPendingUser || hasPendingAssistant) observeLine?.(line, turnIndex);
+        continue;
+      }
       if (codex && hasPendingUser) flushTurn();
       if (hasPendingAssistant) {
         // A pending turn ends here — either a complete (user, assistant) pair, or
