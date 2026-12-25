@@ -169,18 +169,30 @@ export function* codexRolloutLines(
   }
 }
 
-/** A peer's message may be wrapped with routing information. Keep only the input. */
+// Only the two observed field layouts are understood. Treat the routing UUID
+// as framing, never a conversation ID or evidence of who authored the input.
+const PEER_ENVELOPE =
+  /^\s*<codex_delegation>\s*(?:<source_thread_id>[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}<\/source_thread_id>\s*)?<input>([\s\S]*)<\/input>\s*<\/codex_delegation>\s*$/;
+const RESERVED_FIELD = /<\/?(?:input|source_thread_id|codex_delegation|control)\b/i;
+
 function peerText(output: unknown): string | undefined {
   if (typeof output !== "string") return undefined;
+  let text = output;
+  // An envelope can be truncated or have a stray prefix. Look for its
+  // opening field sequence or routing value, not a closing tag in prose.
   if (
-    output.trimStart().startsWith("{") &&
-    readField(parseJsonlLine(output), "control") !== undefined
-  )
+    /^\s*<(?:codex_delegation|source_thread_id)\b/i.test(output) ||
+    /<codex_delegation\b[^<>]*>\s*<(?:input|source_thread_id|control)\b/i.test(output) ||
+    /<source_thread_id>(?:[\w-]|\s*[0-9a-f]{8}-)/i.test(output)
+  ) {
+    const input = PEER_ENVELOPE.exec(output)?.[1];
+    // Extra or nested fields could otherwise be swallowed by the input capture.
+    if (!input?.trim() || RESERVED_FIELD.test(input)) return undefined;
+    text = input;
+  }
+  if (text.trimStart().startsWith("{") && readField(parseJsonlLine(text), "control") !== undefined)
     return undefined;
-  if (!output.trimStart().startsWith("<codex_delegation")) return output;
-  return /^\s*<codex_delegation>\s*<input>([\s\S]*?)<\/input>\s*<\/codex_delegation>\s*$/.exec(
-    output
-  )?.[1];
+  return text;
 }
 
 function publicQuestion(input: unknown) {
@@ -272,6 +284,10 @@ function copiedPrefix(
  * positions as ordinals. Keep the same part order and overlap decisions across
  * replays. The header id identifies the conversation, never a continuation
  * suffix or fork parent. Rewinds do not erase earlier utterances.
+ *
+ * An older import that omitted routed peer messages can have different
+ * ordinals from the first such message onward. Reconcile that projection
+ * before appending across reader versions. This reader never updates storage.
  *
  * Ordinary queued steering and replies are read as user messages. No separate
  * queue, card-answer or rewind event format is inferred. Omit internal events,

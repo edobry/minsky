@@ -71,8 +71,11 @@ payload:
 
 - **plan**: the plan in force with its fields and where it was set, or that there is none; and
   the last few plans.
-- **verdict**: on plan, ahead, behind, stopped for today, paused by the five-hour window, no plan
-  or unknown, with the two numbers compared and the tolerance.
+- **verdict** compares usage with the plan when it supplies a target. It can also report a
+  stop, a five-hour pause, no plan or an unknown comparison. An active assignment that names
+  who may work or rest without a daily share, course or shared-week target returns
+  `no-pace-target` with the measured `usedPercent`. This makes no claim about actual activity
+  or whether usage is on track. Missing and old readings and binding limits still take priority.
 - **levels**: the shared week, the Fable week and the five-hour window, each with its level, the
   time of its reading, its age, when it renews, its pace and when it would be full.
 - **today**: the day's limit and share, what was used since the day began (`usedPoints`: the rises

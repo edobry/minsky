@@ -115,12 +115,106 @@ describe("idle work", () => {
     expect(check(absorbed, missing)[0]?.decision).toBe("review");
   });
 
+  test("finds a pending contact after an unnamed exhausted boundary", () => {
+    const start = check({ contacts: [WAKE] });
+    const progressed = check({ step: OTHER, progress: true }, start);
+    const boundary = { ordinary: OTHER, step: undefined, eligibility: "exhausted" };
+    const idle = check(boundary, progressed);
+    expect(idle[0]?.decision).toBe(QUIET);
+    const back = check({ ordinary: OTHER }, idle);
+    expect(back).toMatchObject([{ decision: "review", contacts: [WAKE], pending: [] }]);
+    expect(check({ ordinary: OTHER }, back)[0]?.decision).toBe("review");
+  });
+
+  test("never assigns unnamed legacy receipts to a new step", () => {
+    const [sent] = check({ contacts: [WAKE] });
+    expect(check(absorbed, [{ ...sent, step: undefined }])[0]?.decision).toBe(UNCERTAIN);
+  });
+
+  test.each([
+    { step: undefined },
+    { step: undefined, progress: true },
+    { receiver: "unknown" },
+    { fresh: false },
+    { automations: [{ id: TURN, effect: "status" }] },
+  ])("keeps an unassignable receipt unresolved across JSON replay %j", async (patch) => {
+    const observation = { ...current, ...patch, contacts: [WAKE] };
+    const previous = checkContinuity(register, { observations: [observation] });
+    expect(previous[0]?.decision).toBe(UNCERTAIN);
+    const input = JSON.stringify({ observations: [current], previous });
+    const replay = await runContinuity(JSON.stringify(register), input);
+    expect(replay).toMatchObject([{ decision: UNCERTAIN, contradictory: true }]);
+  });
+
+  test("isolates a rejected receipt from the prior holder", () => {
+    const rejected = check({ holder: OTHER, contacts: [WAKE] });
+    expect(check({}, rejected)[0]?.decision).toBe(CHECK);
+  });
+
+  test.each([{ progress: true }, { automations: [{ id: OTHER, effect: "progress" }] }])(
+    "does not resolve a named contact with unidentified progress %j",
+    (patch) => {
+      const sent = check({ contacts: [WAKE] });
+      const unidentified = check({ step: undefined, ...patch }, sent);
+      const elsewhere = check({ step: OTHER }, unidentified);
+      expect(check({}, elsewhere)).toMatchObject([{ decision: "review", contacts: [WAKE] }]);
+      expect(unidentified).toMatchObject([{ decision: UNCERTAIN, progressed: false }]);
+    }
+  );
+
+  test("retains an unanswered contact across progress on a different step", async () => {
+    const sent = check({ contacts: [WAKE] });
+    const elsewhere = check({ step: OTHER, progress: true }, sent);
+    const input = JSON.stringify({ observations: [current], previous: elsewhere });
+    const back = await runContinuity(JSON.stringify(register), input);
+    expect(back).toMatchObject([{ decision: "review", contacts: [WAKE] }]);
+    expect(check({ contacts: [OTHER] }, elsewhere)[0]?.decision).toBe(UNCERTAIN);
+  });
+
+  test("retains separate follow-up and failure histories when switching twice", () => {
+    const first = check(absorbed);
+    const second = check({ step: OTHER, contacts: [TURN] }, first);
+    expect(second[0]?.decision).toBe(INVESTIGATE);
+    const back = check(absorbed, second);
+    expect(back[0]?.decision).toBe("review");
+    expect(check({ step: OTHER }, back)[0]?.decision).toBe(INVESTIGATE);
+  });
+
+  test("retires a resolved contact without clearing a sibling or crossing tenures", () => {
+    const first = check(absorbed);
+    const second = check({ step: OTHER, contacts: [TURN] }, first);
+    const resolved = check({ progress: true }, second);
+    const sibling = check({ step: OTHER }, resolved);
+    expect(sibling[0]?.decision).toBe(INVESTIGATE);
+    expect(check({ ordinary: OTHER }, sibling)[0]?.decision).toBe(CHECK);
+    const since = "2030-02-01T00:00:00.000Z";
+    expect(
+      checkContinuity(
+        { [AREA]: { ...owner, since } },
+        {
+          observations: [{ ...current, since }],
+          previous: second,
+        }
+      )[0]?.decision
+    ).toBe(CHECK);
+  });
+
   test("ambiguous history remains uncertain across replays", () => {
     const follow = check(absorbed);
     const ambiguous = check(absorbed, [...check(), ...follow]);
     expect(ambiguous[0]?.decision).toBe(UNCERTAIN);
     expect(check(absorbed, ambiguous)[0]?.decision).toBe(UNCERTAIN);
     expect(() => check(absorbed, [{ area: AREA }])).toThrow(INVALID_SNAPSHOT);
+  });
+
+  test("rejects duplicate outstanding steps and accepts a legacy result", () => {
+    const [row] = check({ step: OTHER }, check(absorbed));
+    if (!row) throw new Error("Expected the current owner");
+    const { pending, ...legacy } = row;
+    expect(pending).toHaveLength(1);
+    expect(check({}, [{ ...row, pending: [...pending, ...pending] }])[0]?.decision).toBe(UNCERTAIN);
+    expect(check({}, [{ ...row, step: current.step }])[0]?.decision).toBe(UNCERTAIN);
+    expect(check({ step: OTHER }, [legacy])[0]?.decision).toBe(CHECK);
   });
 
   test("an ordinary reply without progress cannot restart contact attempts", () => {

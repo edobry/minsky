@@ -28,7 +28,12 @@
  * order with id and effect. progress means verified work on this step since the boundary,
  * never merely a send receipt or tool call. Scope waiting and executor to the specific step.
  * contacts lists all send turn IDs since this step stalled, including duplicate IDs and
- * ordinary replies without progress. Append new sends even when using previous. Recheck
+ * ordinary replies without progress. Append new sends even when using previous. Keep a
+ * stable step ID across checks. pending retains unresolved contacts on other steps for
+ * this tenure. Verified progress releases them on switching away. Older results cannot
+ * restore omitted history: reconcile receipts against the transcript before use.
+ * A rejected observation with receipts for this holder sets contradictory. Rebuild
+ * the affected history from verified receipts before resuming contact. Recheck
  * the transcript before acting on any suggestion. No message is sent or state retained.
  */
 import { lstatSync, readFileSync } from "node:fs";
@@ -70,8 +75,16 @@ const observation = z.strictObject({
   progress: z.boolean(),
   fresh: z.boolean(),
 });
+const pendingContact = z.strictObject({
+  step: id,
+  contacts: z.array(id).min(1),
+  followed: z.boolean(),
+  failed: z.boolean(),
+});
+const receipt = z.object({ ...identity, contacts: z.array(id).min(1) });
 const prior = z.object({
   ...identity,
+  pending: z.array(pendingContact).default([]),
   ordinary: id.optional(),
   contacts: z.array(id),
   step: id.optional(),
@@ -98,10 +111,15 @@ type Decision =
 
 function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean) {
   const { holder, app, since } = owner;
-  const same = (row: z.infer<typeof prior> | z.infer<typeof observation>) =>
+  const same = (row: Pick<z.infer<typeof prior>, keyof typeof identity>) =>
     row.area === area && row.holder === holder && row.app === app && row.since === since;
   const history = input.previous.filter(same);
   const old = history[0];
+  const pending = old?.pending ?? [];
+  const steps = new Set(pending.map((entry) => entry.step));
+  const conflict =
+    steps.size !== pending.length ||
+    (old?.step ? steps.has(old.step) : Boolean(old?.contacts.length));
   const state = {
     area,
     holder,
@@ -113,48 +131,67 @@ function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean)
     followed: old?.followed ?? false,
     progressed: old?.progressed ?? false,
     failed: old?.failed ?? false,
-    contradictory: history.length > 1 || !!old?.contradictory,
+    pending,
+    contradictory: history.length > 1 || !!old?.contradictory || conflict,
     seenIdle: old?.seenIdle ?? false,
     newBoundary: false,
   };
-  const result = (decision: Decision, reason: string) => ({ ...state, decision, reason });
-  if (ambiguous || state.contradictory) return result(UNCERTAIN, "ambiguous ownership or history");
-  if (owner.phase !== "active" || app !== APP || !holder) {
-    return result(UNCERTAIN, "requires active Codex holder");
-  }
   const candidates = input.observations.filter(
     (row) => typeof row === "object" && row !== null && "area" in row && row.area === area
   );
-  if (candidates.length !== 1) return result(UNCERTAIN, "missing or ambiguous observation");
+  const result = (decision: Decision, reason: string) => ({ ...state, decision, reason });
+  // A rejected observation cannot prove progress. Its receipts still rule out
+  // treating the next empty list as evidence that nobody contacted this holder.
+  const reject = (reason: string) => {
+    state.contradictory ||= candidates.some((candidate) => {
+      const supplied = receipt.safeParse(candidate);
+      return supplied.success && same(supplied.data);
+    });
+    return result(UNCERTAIN, reason);
+  };
+  if (ambiguous || state.contradictory) return reject("ambiguous ownership or history");
+  if (owner.phase !== "active" || app !== APP || !holder) {
+    return reject("requires active Codex holder");
+  }
+  if (candidates.length !== 1) return reject("missing or ambiguous observation");
   const parsed = observation.safeParse(candidates[0]);
   if (!parsed.success || !same(parsed.data) || !parsed.data.fresh) {
-    return result(UNCERTAIN, "invalid, mismatched or stale observation");
+    return reject("invalid, mismatched or stale observation");
   }
   const row = parsed.data;
   const { ordinary, automations, contacts, step, receiver, eligibility, executor } = row;
   const turns = [ordinary, ...automations.map((turn) => turn.id)];
-  if (new Set(turns).size !== turns.length) return result(UNCERTAIN, "conflicting turn IDs");
+  if (new Set(turns).size !== turns.length) return reject("conflicting turn IDs");
 
   if (receiver === UNKNOWN || automations.some((turn) => turn.effect === UNKNOWN)) {
-    return result(UNCERTAIN, "unverified receiver or automation");
+    return reject("unverified receiver or automation");
+  }
+  const progress = row.progress || automations.some((turn) => turn.effect === PROGRESS);
+  if (!step && (progress || contacts.length)) {
+    return reject("unattributed progress or contact");
   }
 
   const sameBoundary = ordinary === old?.ordinary;
-  const sameStep = !step || !old?.step || step === old.step;
+  // A status-only observation can leave the current step unnamed. Selecting a
+  // named action from that state must still look up its outstanding receipts.
+  const sameStep = !step || step === old?.step;
   const retain = sameStep && (sameBoundary || !old?.progressed);
   if (!retain) {
-    state.contacts = [];
-    state.followed = false;
-    state.failed = false;
+    const saved = pending.find((entry) => entry.step === step);
+    state.pending = pending.filter((entry) => entry.step !== step);
+    if (old?.step && !old.progressed && old.contacts.length) {
+      const { contacts, followed, failed } = old;
+      state.pending.push({ step: old.step, contacts, followed, failed });
+    }
+    state.contacts = saved?.contacts ?? [];
+    state.followed = saved?.followed ?? false;
+    state.failed = saved?.failed ?? false;
   }
   state.newBoundary = (!sameBoundary || !state.seenIdle) && receiver === "idle";
   state.seenIdle = (sameBoundary && state.seenIdle) || receiver === "idle";
   state.ordinary = ordinary;
   state.step = step ?? (retain ? old?.step : undefined);
-  state.progressed =
-    row.progress ||
-    automations.some((turn) => turn.effect === PROGRESS) ||
-    (sameBoundary && sameStep && !!old?.progressed);
+  state.progressed = progress || (sameBoundary && sameStep && !!old?.progressed);
   if (contacts.length && state.contacts.some((value, index) => value !== contacts[index])) {
     state.contradictory = true;
     return result(UNCERTAIN, "conflicting contact history");
