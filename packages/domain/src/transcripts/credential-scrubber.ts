@@ -95,11 +95,14 @@ const JSON_BOUNDARY = String.raw`["'][,}\]:]`;
 // more. Match both ends instead of guessing what kind of JSON value follows.
 // The opening quote must belong to an object or array. Two adjacent raw URLs
 // can be separated by quotes and commas without belonging to any container.
-const JSON_OPEN = String.raw`(?<=(?:[:{\[]|\[[^\n]*?,)\s*(\\*)(["'])${DB_NEXT})`;
-const JSON_CLOSE = String.raw`(?<!\\)\1\2[,}\]:]`;
+// The address can follow prose. Walk back over escaped quotes to the value's opener.
+const JSON_OPEN = String.raw`(?<=(?:[:{\[]|\[[^\n]*?,)\s*(\\*)(["'])(?:[^"\\]|\\.)*?)`;
+const JSON_CLOSE = String.raw`(?<!\\)\1\2\s*[,}\]:]`;
 // A bracketed IPv6 address is one host. Neither its colons nor a query's start userinfo.
 const JSON_HOST = String.raw`(?:\[[^\s@"'\]]+\]|[^:\s@\/?#"'\\]+)`;
-const BARE_JSON_URL = String.raw`${JSON_OPEN}${JSON_HOST}(?::\d+)?(?:[\/?#][^\s@"']*)?${JSON_CLOSE}`;
+// Only search for the opening quote at a possible closing quote. This keeps
+// ordinary credentials from scanning back over the entire text before them.
+const BARE_JSON_URL = String.raw`${JSON_HOST}(?::\d+)?(?:[\/?#][^\s@"']*)?(?=["'\\])${JSON_OPEN}${JSON_CLOSE}`;
 /**
  * The username, which may be empty. It ends before another address, so an address with neither
  * password nor port keeps its text and the text after it. Names such as `postgres` and

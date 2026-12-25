@@ -562,6 +562,18 @@ describe("database URL credentials", () => {
       }
     });
 
+    test(`${scheme} in prose keeps the whole JSON value and its neighbours`, () => {
+      const bare = `${scheme}://db.example.invalid:5432`;
+      for (const prefix of ["", "Try this ", 'Try "this" one: ', "It's here: "]) {
+        const compact = JSON.stringify({ note: prefix + bare, email: EXAMPLE_EMAIL });
+        for (const json of [compact, compact.replace('",', '"  ,')]) {
+          for (const input of [json, JSON.stringify({ json })]) {
+            expect(scrubText(input).text === input).toBe(true);
+          }
+        }
+      }
+    });
+
     test(`${scheme} host query preserves the next JSON element`, () => {
       const input = JSON.stringify([`${dbUrl(scheme, "fakeQuerySecret")}?retry=1`, "next"]);
       const { text } = scrubText(input);
