@@ -15,6 +15,9 @@
 import { z } from "zod";
 import { CommandCategory, sharedCommandRegistry } from "../command-registry";
 import type { SharedCommandRegistry } from "../command-registry";
+import { readCodexLimits } from "@minsky/domain/capacity/codex-client";
+import { liveAccountDeps } from "@minsky/domain/capacity/live-account";
+import type { CodexClient } from "@minsky/domain/capacity/codex-quota";
 import { collectCapacityLive, defaultCapacityStateDir } from "@minsky/domain/capacity/live";
 import { createFileResetLedger, type ResetLedger } from "@minsky/domain/capacity/reset-ledger";
 import type { CapacityCollectRequest, CapacitySnapshot } from "@minsky/domain/capacity/collector";
@@ -46,6 +49,7 @@ const CLAUDE_VERSION_MAX_BYTES = 256;
 type Env = Readonly<Record<string, string | undefined>>;
 
 export interface CapacityCommandDeps {
+  readonly codexClient?: CodexClient;
   readonly env: () => Env;
   readonly transports: () => ReadonlySet<McpServerTransport>;
   readonly claudeVersion: () => Promise<string | null>;
@@ -249,7 +253,13 @@ export async function readClaudeVersion(
   }
 }
 
+export function liveCodexClient(): CodexClient {
+  const { readCodexMeta, deadlineMs } = liveAccountDeps();
+  return { read: readCodexLimits, readMeta: readCodexMeta, deadlineMs };
+}
+
 const liveDeps = (): CapacityCommandDeps => ({
+  codexClient: liveCodexClient(),
   env: () => process.env,
   transports: () => processMcpTransports.transports(),
   claudeVersion: () => readClaudeVersion(),
@@ -338,6 +348,7 @@ export function registerCapacityCommands(
           caller,
           claudeVersion: deps.claudeVersion,
           collect: deps.collect,
+          ...(deps.codexClient ? { codexClient: deps.codexClient } : {}),
           ...(deps.refreshPolicy === undefined ? {} : { refreshPolicy: deps.refreshPolicy }),
           now: deps.now,
           ...(deps.resetLedger === undefined ? {} : { resetLedger: deps.resetLedger }),
