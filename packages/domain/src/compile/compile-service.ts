@@ -243,8 +243,7 @@ export function createMinskyCompileService(): MinskyCompileService {
   // presence-gated question `minskyCompileTargetsFromPresence` answers.
   service.registerTarget(codexHooksTarget);
   service.registerTarget(codexAgentsTarget);
-  // Registered so `--target codex-skills` and `init` under Codex can run it. A
-  // bare `minsky compile` does not select it: see `./targets/codex-skills.ts`.
+  // Bare compile selects this only when declared in compile.targets.
   service.registerTarget(codexSkillsTarget);
   service.registerTarget(claudeMdTarget);
   service.registerTarget(agentsMdTarget);

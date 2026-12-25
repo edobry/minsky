@@ -134,7 +134,7 @@ A name with a slash is a skill: load it. For a rule, call `rules_get` with its n
 <!-- CODEX START -->
 ## On Codex
 
-- A name with a slash is a skill. Its text is the file `.claude/skills/<name>/SKILL.md`: open it before that step.
+- A name with a slash is a skill. Open its `SKILL.md` before that step. Codex lists project skills in `.agents/skills/`. For Minsky skills use the compiled `.claude/skills/<name>/SKILL.md` when present, otherwise the staged `.agents/skills/<name>/SKILL.md`.
 - Rules tied to files arrive only with Minsky's `session_*` file tools. When you use your own file tools, first open by name the rules of section 8 that fit what you are about to do.
 - Only what the generated `.codex/hooks.json` names runs here; `.codex/hooks.withheld.md` lists what does not. None of the guard dispatcher's checks runs, among them the ones against printing secret files and against killing many processes. No memory matches are added to your prompt: search memory yourself.
 - No check here refuses the following, so hold to them yourself. Do not dump the environment (`env`, `printenv`) or `printenv` a credential's variable, and do not list process arguments with `top -c`, `pgrep -a` or `pgrep -fl` (a pipeline that ends in `grep -c`, `grep -q` or `wc -l` is fine). Do not show anything under `~/.config/minsky/`. Do not run `scripts/drizzle-config-loader.ts`: it prints a secret. Do not delete the cluster `local-minsky` or its backup or old database containers, and do not prune Docker.

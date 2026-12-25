@@ -60,6 +60,29 @@ describe("codex-skills target", () => {
     );
   });
 
+  it("leaves foreign skills and references intact in write and check modes", async () => {
+    const fs = workspace();
+    const dir = `${WORKSPACE}/.agents/skills`;
+    const collisions = [`${dir}/plan-work/SKILL.md`, `${dir}/plan-work/references/gates.md`];
+    const files = [...collisions, `${dir}/other/SKILL.md`, `${dir}/plan-work/references/local.md`];
+    for (const path of files) fs.files.set(path, `Installed at ${path}`);
+
+    const service = createMinskyCompileService();
+    for (const check of [false, true]) {
+      const result = await service.compile(
+        CODEX_SKILLS_HARNESS.id,
+        { workspacePath: WORKSPACE, check },
+        fs as unknown as MinskyCompileFsDeps
+      );
+
+      expect(result.filesWritten).toEqual([]);
+      expect(result.skippedForeignOutputs?.map((file) => file.path)).toEqual(collisions);
+      if (check) expect(result.stale).toBe(false);
+      else expect(result.stale).toBeUndefined();
+      for (const path of files) expect(fs.files.get(path)).toBe(`Installed at ${path}`);
+    }
+  });
+
   it("does not report Claude Code's listing budget", async () => {
     const reports: string[] = [];
     const target = makeSkillsTarget(CODEX_SKILLS_HARNESS, neverImport, silent, (m) =>

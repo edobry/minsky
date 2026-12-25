@@ -8,20 +8,15 @@
  *
  * ## When it runs
  *
- * `minsky init` under Codex runs it, and so does `minsky compile --target
- * codex-skills`. A bare `minsky compile` and the pre-commit freshness check do
- * NOT select it. That is deliberate for now: this repository's own
- * `.agents/skills` holds copies nothing maintains, and selecting the target on
- * the presence of that folder would start regenerating them as a side effect of
- * shipping skills to other projects. Adding `codex-skills` to
- * `minskyCompileTargetsWithGateReport` (`../compile.ts`) and to
- * `compileCheckTargets` (`src/hooks/pre-commit.ts`) is the whole switch.
+ * This repository declares `codex-skills` in `compile.targets`, so a bare compile
+ * writes the files and the pre-commit hook checks their freshness. The folder's
+ * presence alone never opts another project in. `minsky init` under Codex and
+ * `minsky compile --target codex-skills` can also run the target directly.
  *
  * ## Files that are not ours
  *
- * `.agents/skills` is also where third-party installers put skills. The compile
- * service refuses to overwrite a file that does not carry the generated-file
- * banner, so a skill somebody else installed under the same name stays.
+ * Third-party installers also write here. The compile service checks ownership
+ * per file, including references, and skips foreign files by default.
  */
 
 import { makeSkillsTarget, type SkillsTargetHarness } from "./claude-skills";
