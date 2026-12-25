@@ -695,6 +695,8 @@ single-line documentation comment before each definition. A name in a comment is
   `linesShown` must come together and cover every line, including the last empty line after a
   trailing newline. Ranges and omissions are unsupported.
 - `session_search_replace` takes a nonempty `search` and a string `replace`, which may be empty.
+  Before the first successful edit of each file, the record must show a successful complete
+  read of that file. In 23 the two starting files must list their definitions in opposite orders.
   The search must occur once in the current text. The answer must echo `searchText` and
   `replaceText`, set both `edited` and `replaced` to true and return the integer
   `replacementCount` of one. Each successful replacement updates the next call's starting text.

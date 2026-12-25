@@ -48,7 +48,8 @@ def answer(item):
         'content', 'structured_content', 'structuredContent', 'isError', 'is_error', 'error'
     }, 'Unsupported MCP result')
 
-    bodies = [result[k] for k in ('structured_content', 'structuredContent') if result.get(k) is not None]
+    bodies = [result[k] for k in ('structured_content', 'structuredContent') if k in result]
+    require(all(isinstance(b, dict) for b in bodies), 'Expected an object for each structured answer')
     content = result.get('content', [])
     require(isinstance(content, list) and len(content) <= 1, 'Expected at most one text block')
     if content:

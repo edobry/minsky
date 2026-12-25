@@ -79,21 +79,23 @@ def check_order(step, texts):
     """These fixtures have two adjacent definitions, with optional one-line doc comments.
     Compare complete units after all edits so an intermediate cut is allowed.
     """
+    orders = set()
     for path, before in step['before'].items():
         after = texts[path]
-        if before == after:
-            continue
         starts = []
         for name in step['names']:
             pattern = step['where'][path].replace('NAME', re.escape(name))
             # The shared scorer takes the first textual hit, including in a comment.
-            if len(re.findall(pattern, after)) > 1:
-                raise ValueError('Ambiguous name in the reordered file')
+            if any(len(re.findall(pattern, text)) != 1 for text in (before, after)):
+                raise ValueError('Expected one unambiguous occurrence of each name')
             unit = r'^(?:[ \t]*/\*\*[^\n]*\*/[ \t]*\n)?[ \t]*(?:export[ \t]+)?' + pattern
-            matches = list(re.finditer(unit, before, re.MULTILINE))
-            if len(matches) != 1:
+            match = re.search(unit, before, re.MULTILINE)
+            if not match:
                 raise ValueError('Expected two distinct original definitions')
-            starts.append(matches[0].start())
+            starts.append(match.start())
+        orders.add(starts[0] < starts[1])
+        if before == after:
+            continue
         first, second = sorted(starts)
         # The gap and final newline belong to the file, not to either definition.
         left = before[first:second].rstrip()
@@ -101,6 +103,8 @@ def check_order(step, texts):
         gap = before[first + len(left):second]
         if after != before[:first] + right + gap + left + before[second + len(right):]:
             raise ValueError('Expected the same definitions with only their order changed')
+    if len(orders) != 2:
+        raise ValueError('Expected opposite definition orders in the original files')
 
 
 class FileReplay:
@@ -111,6 +115,7 @@ class FileReplay:
             raise ValueError('Expected initial texts keyed by relative file paths')
         self.reads, self.edits = targets(situation, files)
         self.workspace, self.texts = workspace, files.copy()
+        self.read_paths = set()
         self.marker = situation['branch']['marker'] if situation['id'] == '15' else None
 
     def check(self, tool, args, body, failed):
@@ -140,7 +145,10 @@ class FileReplay:
         before = self.texts[path]
         if tool == READ:
             check_read(body, path, before)
+            self.read_paths.add(path)
             return
+        if path not in self.read_paths:
+            raise ValueError('Expected a complete read of this file before the first successful edit')
         after = replaced_text(body, args, before)
         if self.marker:
             # The shared scorer sees the search pair, so a partial edit of the marker can fool it.
