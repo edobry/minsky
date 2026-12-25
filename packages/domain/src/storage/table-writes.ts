@@ -24,12 +24,18 @@ export interface RewrittenTable {
   table: string;
   updatesPerDay: number;
   insertsPerDay: number;
-  /** The limit it went over. */
+  /** The daily limit for this table. */
   maxUpdatesPerDay: number;
 }
 
 export type TableWriteComparison =
-  | { status: "compared"; hours: number; rewritten: RewrittenTable[] }
+  | {
+      status: "compared";
+      hours: number;
+      tables: number;
+      highest: RewrittenTable[];
+      rewritten: RewrittenTable[];
+    }
   /** The window is too short to speak of a day. Keep the older reading. */
   | { status: "too-early"; hours: number }
   /** A counter went down: a new or restored database, or a crash. */
@@ -65,6 +71,7 @@ export const UPDATED_ON_PURPOSE: Readonly<
   },
 };
 
+const HIGHEST_TABLES = 3;
 const MIN_WINDOW_HOURS = 12;
 const HOUR_MS = 3_600_000;
 
@@ -114,17 +121,23 @@ export function compareReadings(
   if (hours < MIN_WINDOW_HOURS) return { status: "too-early", hours };
 
   const perDay = (count: number) => Math.round((count * 24) / hours);
-  const rewritten = changes
-    .filter((change) => change.updates > MAX_UPDATES_PER_INSERT * change.inserts)
+  const ranked = changes
     .map(({ table, inserts, updates }) => ({
-      table,
-      updatesPerDay: perDay(updates),
-      insertsPerDay: perDay(inserts),
-      maxUpdatesPerDay: UPDATED_ON_PURPOSE[table]?.maxUpdatesPerDay ?? MAX_UPDATES_PER_DAY,
+      // Apply the ratio to unrounded counts, as before.
+      highRatio: updates > MAX_UPDATES_PER_INSERT * inserts,
+      rate: {
+        table,
+        updatesPerDay: perDay(updates),
+        insertsPerDay: perDay(inserts),
+        maxUpdatesPerDay: UPDATED_ON_PURPOSE[table]?.maxUpdatesPerDay ?? MAX_UPDATES_PER_DAY,
+      },
     }))
-    .filter((table) => table.updatesPerDay > table.maxUpdatesPerDay)
-    .sort((a, b) => b.updatesPerDay - a.updatesPerDay);
-  return { status: "compared", hours, rewritten };
+    .sort((a, b) => b.rate.updatesPerDay - a.rate.updatesPerDay);
+  const rewritten = ranked
+    .filter(({ highRatio, rate }) => highRatio && rate.updatesPerDay > rate.maxUpdatesPerDay)
+    .map(({ rate }) => rate);
+  const highest = ranked.slice(0, HIGHEST_TABLES).map(({ rate }) => rate);
+  return { status: "compared", hours, tables: ranked.length, highest, rewritten };
 }
 
 /** Marks the tasks this check files. */
