@@ -166,7 +166,7 @@ const markLaunch = (transcript: unknown, launch: DispatchStamp | null): RawTurnL
   Array.isArray(transcript) ? withWorkerLaunch(transcript as RawTurnLine[], launch) : [];
 
 /** {@link writeTurnsForTranscript} for lines that carry the launch of a worker already. */
-async function writeTurnsOfLines(
+export async function writeTurnsOfLines(
   db: PostgresJsDatabase,
   agentSessionId: string,
   transcript: RawTurnLine[],
