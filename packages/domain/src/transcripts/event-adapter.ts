@@ -377,6 +377,18 @@ interface ToolMapping {
   extractTarget?: TargetExtractor;
 }
 
+const FILE_WRITE_MAPPING: ToolMapping = {
+  verb: "write",
+  realm: "repo",
+  extractTarget: pathTargetExtractor,
+};
+
+const TASK_SPEC_WRITE_MAPPING: ToolMapping = {
+  verb: "write",
+  realm: "minsky-substrate",
+  extractTarget: minskySubstrateTargetExtractor("task"),
+};
+
 /**
  * Explicit seed registry, keyed by BARE tool name. Deliberately a small
  * proof-of-pattern set (same precedent as `tool-summary.ts`'s seed registry)
@@ -388,9 +400,10 @@ const EXPLICIT_TOOL_REGISTRY: Record<string, ToolMapping> = {
   Write: { verb: "write", realm: "repo", extractTarget: pathTargetExtractor },
   Edit: { verb: "write", realm: "repo", extractTarget: pathTargetExtractor },
   session_read_file: { verb: "read", realm: "repo", extractTarget: pathTargetExtractor },
-  session_write_file: { verb: "write", realm: "repo", extractTarget: pathTargetExtractor },
-  session_edit_file: { verb: "write", realm: "repo", extractTarget: pathTargetExtractor },
-  "session_edit-file": { verb: "write", realm: "repo", extractTarget: pathTargetExtractor },
+  session_write_file: FILE_WRITE_MAPPING,
+  session_edit_file: FILE_WRITE_MAPPING,
+  "session_edit-file": FILE_WRITE_MAPPING,
+  session_search_replace: FILE_WRITE_MAPPING,
   session_delete_file: { verb: "delete", realm: "repo", extractTarget: pathTargetExtractor },
   session_move_file: { verb: "write", realm: "repo", extractTarget: pathTargetExtractor },
   session_rename_file: { verb: "write", realm: "repo", extractTarget: pathTargetExtractor },
@@ -455,11 +468,8 @@ const EXPLICIT_TOOL_REGISTRY: Record<string, ToolMapping> = {
     realm: "minsky-substrate",
     extractTarget: minskySubstrateTargetExtractor("task"),
   },
-  tasks_spec_patch: {
-    verb: "write",
-    realm: "minsky-substrate",
-    extractTarget: minskySubstrateTargetExtractor("task"),
-  },
+  tasks_spec_patch: TASK_SPEC_WRITE_MAPPING,
+  tasks_spec_search_replace: TASK_SPEC_WRITE_MAPPING,
   tasks_delete: {
     verb: "delete",
     realm: "minsky-substrate",
