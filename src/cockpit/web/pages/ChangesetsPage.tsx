@@ -69,14 +69,11 @@ type Filters = {
 // Main page
 // ---------------------------------------------------------------------------
 
-export function ChangesetsPage() {
-  const navigate = useNavigate();
-  const { selectedSlug, queryParam, projects } = useProject();
-  // mt#4729: suppressed when a single project is selected or only one
-  // project exists — see shouldShowProjectIndicator's doc comment.
-  const showProjectBadge = shouldShowProjectIndicator(projects, selectedSlug);
-
-  const query = useQuery<ChangesetsListResponse, Error>({
+export function useTrackedChangesets(
+  selectedSlug: ReturnType<typeof useProject>["selectedSlug"],
+  queryParam: ReturnType<typeof useProject>["queryParam"]
+) {
+  return useQuery<ChangesetsListResponse, Error>({
     // mt#2418: selectedSlug in the key so switching projects invalidates
     // the cache and refetches immediately rather than waiting out staleTime.
     queryKey: ["changesets", selectedSlug],
@@ -84,6 +81,16 @@ export function ChangesetsPage() {
     staleTime: 15_000,
     refetchInterval: 15_000,
   });
+}
+
+export function ChangesetsPage() {
+  const navigate = useNavigate();
+  const { selectedSlug, queryParam, projects } = useProject();
+  // mt#4729: suppressed when a single project is selected or only one
+  // project exists — see shouldShowProjectIndicator's doc comment.
+  const showProjectBadge = shouldShowProjectIndicator(projects, selectedSlug);
+
+  const query = useTrackedChangesets(selectedSlug, queryParam);
 
   const changesets = query.data?.changesets ?? [];
 
