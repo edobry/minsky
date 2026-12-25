@@ -51,7 +51,13 @@ import {
 } from "@minsky/domain/transcripts/queued-message";
 import { appendWaitingLinesLocked, lockChat } from "@minsky/domain/transcripts/stored-transcript";
 import type { RawTurnLine } from "@minsky/domain/transcripts/transcript-source";
-import { DISPATCH_BRIEF_ORIGIN } from "@minsky/domain/transcripts/user-line-origin";
+import { createPostgresClientWithOptionalTls } from "@minsky/domain/persistence/postgres-tls";
+import { findWorkerLaunch } from "@minsky/domain/transcripts/worker-launch";
+import type { DispatchStamp } from "@minsky/shared/dispatch-stamp";
+import {
+  DISPATCH_BRIEF_ORIGIN,
+  withWorkerLaunch,
+} from "@minsky/domain/transcripts/user-line-origin";
 import { extractTurns } from "@minsky/domain/transcripts/turn-extractor";
 import { classifyWriteOutcome, writeStoredTurns } from "@minsky/domain/transcripts/turn-writer";
 
@@ -134,7 +140,8 @@ export function planChat(
   stored: RawTurnLine[],
   places: ReadonlyMap<string, number>,
   queued: PlacedLine[],
-  attached: AttachedLines = { queued: [], parents: new Map() }
+  attached: AttachedLines = { queued: [], parents: new Map() },
+  launch: DispatchStamp | null = null
 ): ChatPlan {
   const indexOf = new Map<string, number>();
   stored.forEach((line, i) => {
@@ -181,8 +188,10 @@ export function planChat(
     ...stored.flatMap((line, i) => [line, ...(after.get(i) ?? [])]),
   ];
 
-  const before = extractTurns(stored);
-  const turns = extractTurns(transcript);
+  // Match writeStoredTurns, but keep its launch stamp out of the persisted transcript.
+  const before = extractTurns(withWorkerLaunch(stored, launch));
+  const forExtraction = withWorkerLaunch(transcript, launch);
+  const turns = extractTurns(forExtraction);
   const sameSide = (i: number): boolean =>
     turns[i]?.assistantText === before[i]?.assistantText &&
     Bun.deepEquals(turns[i]?.toolCalls, before[i]?.toolCalls);
@@ -193,7 +202,7 @@ export function planChat(
     linesToInsert: taken.size,
     linesJoinedToBrief:
       taken.size && turns.some((turn) => turn.userOrigin === DISPATCH_BRIEF_ORIGIN)
-        ? countJoinedToBrief(transcript, taken)
+        ? countJoinedToBrief(forExtraction, taken)
         : 0,
     linesPlacedByParent: taken.size - placedByFile,
     linesWithoutPlace,
@@ -370,7 +379,8 @@ export async function fillInChats(
   const planOf = async (database: PostgresJsDatabase, chat: string): Promise<ChatPlan> => {
     const { queued, attached } = ofChat(chat);
     const { stored, places, parents } = await loadChat(database, chat, attached.length > 0);
-    return planChat(stored, places, queued, { queued: attached, parents });
+    const launch = await findWorkerLaunch(database, chat);
+    return planChat(stored, places, queued, { queued: attached, parents }, launch);
   };
 
   // One chat at a time, on purpose: a plan needs the chat's whole transcript, and a
@@ -486,6 +496,7 @@ export async function runFillIn(
     output(`Database: ${hostname}:${port || "5432"}${pathname}`);
     output(execute ? "Mode: EXECUTE" : "Mode: dry run (nothing is written)");
     const report = await run(url, {
+      configured,
       execute,
       chats: chat ? [chat] : undefined,
       expectLines: expected === undefined ? undefined : Number(expected),
@@ -506,10 +517,13 @@ export async function runFillIn(
 
 export async function runConnected(
   url: string,
-  options: FillInOptions,
+  options: FillInOptions & { configured?: boolean },
   fill: typeof fillInChats = fillInChats
 ): Promise<FillInReport> {
-  const client = postgres(url, { max: 2, onnotice: () => {} });
+  const settings = { max: 2, onnotice: () => {} };
+  const client = options.configured
+    ? createPostgresClientWithOptionalTls(postgres, url, settings)
+    : postgres(url, settings);
   try {
     const db = drizzle(client);
     return options.execute

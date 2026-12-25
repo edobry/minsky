@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { RawTurnLine } from "@minsky/domain/transcripts/transcript-source";
 
-import { withWorkerLaunch } from "@minsky/domain/transcripts/user-line-origin";
+import { readWorkerLaunch } from "@minsky/domain/transcripts/user-line-origin";
 import { runFillIn, planChat, type AttachedLine } from "./fill-in-queued-messages";
 
 const CONFIGURED = "--configured";
@@ -85,14 +85,11 @@ const NOWHERE = { queued: [] as AttachedLine[], parents: new Map<string, string 
 
 describe("planChat", () => {
   test("counts newly queued messages joined to the brief individually, excluding later turns", () => {
-    const brief = withWorkerLaunch(
-      [
-        { type: "user", uuid: "u0", message: { role: "user", content: "build" } },
-        queued("existing", "use blue"),
-        says("a0", "yes", 4),
-      ],
-      { parentAgentSessionId: "parent", parentToolUseId: "toolu_1" }
-    );
+    const brief: RawTurnLine[] = [
+      { type: "user", uuid: "u0", message: { role: "user", content: "build" } },
+      queued("existing", "use blue"),
+      says("a0", "yes", 4),
+    ];
     const plan = planChat(
       brief,
       new Map([
@@ -104,9 +101,12 @@ describe("planChat", () => {
         { place: 2, line: queued("q1", "use blue") },
         { place: 3, line: queued("q2", "use blue") },
         { place: 5, line: queued("q3", "use blue") },
-      ]
+      ],
+      NOWHERE,
+      { parentAgentSessionId: "parent", parentToolUseId: "toolu_1" }
     );
 
+    expect(readWorkerLaunch(plan.transcript[0])).toBeUndefined();
     expect(plan).toMatchObject({ linesToInsert: 3, linesJoinedToBrief: 2 });
   });
 
