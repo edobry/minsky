@@ -16,8 +16,11 @@ import { sql, inArray, eq } from "drizzle-orm";
 import { subagentInvocationsTable } from "@minsky/domain/storage/schemas/subagent-invocations-schema";
 import {
   previewTranscriptRestore,
+  previewAllTranscriptRestores,
   previewClientOptions,
 } from "@minsky/domain/transcripts/transcript-restore-preview";
+import { encode } from "gpt-tokenizer/encoding/cl100k_base";
+import { embeddingTokenBudget } from "@minsky/domain/ai/embeddings/truncate-input";
 import { totalRestoreCounts } from "@minsky/domain/transcripts/transcript-restore-plan";
 import type { ConversationId } from "@minsky/domain/ids";
 import type { RawTurnLine } from "@minsky/domain/transcripts/transcript-source";
@@ -54,6 +57,11 @@ import {
   type TranscriptCheckDeps,
 } from "../../src/commands/ops/transcript-check-tick";
 
+const previewFailure = "Transcript preview failed";
+function requireThrowaway(name: unknown) {
+  if (name !== "minsky-throwaway") throw new Error("not a throwaway database");
+}
+
 const DATABASE_URL = process.env.INTEGRATION_POSTGRES_URL;
 const GATED = process.env.RUN_INTEGRATION_TESTS === "1" && Boolean(DATABASE_URL);
 
@@ -82,6 +90,171 @@ const mode = () => ({ type: "permission-mode", permissionMode: "default" });
 const text = (lines: object[]): string => lines.map((line) => `${JSON.stringify(line)}\n`).join("");
 
 describe.skipIf(!GATED)("chats stored late or with lines missing", () => {
+  describe("aggregate transcript preview", () => {
+    const model = "text-embedding-3-small";
+    const budget = embeddingTokenBudget(model);
+    const zero = totalRestoreCounts([]);
+    const clean = { unsupportedHarness: 0, pending: 0, missingData: 0, unsafe: 0 };
+    const options = { max: 1, ...previewClientOptions };
+    const url = DATABASE_URL ?? "";
+
+    async function isolated(
+      work: (
+        writer: ReturnType<typeof postgres>,
+        reader: ReturnType<typeof postgres>
+      ) => Promise<void>
+    ) {
+      const name = `aggregate_${crypto.randomUUID().replaceAll("-", "")}`;
+      const config = { ...options, connection: { search_path: name } };
+      const writer = postgres(url, config);
+      const reader = postgres(url, config);
+      let created = false;
+      try {
+        const [row] = await writer`SELECT current_setting('cluster_name') AS name`;
+        requireThrowaway(row?.name);
+        await writer`CREATE SCHEMA ${writer(name)}`;
+        created = true;
+        await writer`CREATE TABLE fixtures (LIKE public.agent_transcripts INCLUDING ALL)`;
+        // A wrong isolation level or a writable transaction cannot see any fixture rows.
+        await writer`CREATE VIEW agent_transcripts AS SELECT * FROM fixtures
+          WHERE current_setting('transaction_read_only')='on'
+          AND current_setting('transaction_isolation')='repeatable read'`;
+        await writer`CREATE TABLE transcript_lines (LIKE public.transcript_lines INCLUDING ALL)`;
+        await writer`CREATE TABLE agent_spawns (LIKE public.agent_spawns INCLUDING ALL)`;
+        await writer`CREATE TABLE agent_transcript_turns (LIKE public.agent_transcript_turns INCLUDING ALL)`;
+        await writer`CREATE TABLE subagent_invocations (LIKE public.subagent_invocations INCLUDING ALL)`;
+        await work(writer, reader);
+      } finally {
+        await reader.end();
+        try {
+          if (created) await writer`DROP SCHEMA ${writer(name)} CASCADE`;
+        } finally {
+          await writer.end();
+        }
+      }
+    }
+
+    test("keeps one snapshot across sparse pages and counts candidates, workers and exclusions separately", async () => {
+      await isolated(async (writer, reader) => {
+        await writer`INSERT INTO fixtures(agent_session_id,harness,transcript)
+          SELECT 'chat-'||lpad((n*2)::text,5,'0'),'claude_code','[]'::jsonb FROM generate_series(1,104) n`;
+        await writer`INSERT INTO fixtures(agent_session_id,harness,transcript) VALUES
+          ('agent-child','claude_code','[]'),('zzz','claude_code','[]'),('absent','claude_code',NULL),
+          ('unsupported','codex','[]'),('blocked','claude_code','[]'),('unsafe','claude_code','[]'),
+          ('later','claude_code','[]'),('no-capture','claude_code','[]'),
+          ('quoted-capture','claude_code','[]'),('quoted-readable','claude_code',to_jsonb('[]'::text))`;
+        await writer`UPDATE fixtures SET ingested_at='epoch',last_ingested_jsonl_timestamp=${at(0)} WHERE agent_session_id='later'`;
+        await writer`INSERT INTO transcript_lines(agent_session_id,line_ordinal,line_type,line)
+          SELECT agent_session_id, CASE WHEN agent_session_id='unsafe' THEN 2 ELSE 0 END, 'user',${JSON.stringify(user("hello", 1))}::text::jsonb FROM fixtures WHERE agent_session_id <> 'no-capture'`;
+        await writer`UPDATE transcript_lines SET line=to_jsonb(line::text) WHERE agent_session_id='quoted-capture'`;
+        await writer`INSERT INTO agent_spawns(parent_agent_session_id,parent_turn_index,parent_tool_use_id) VALUES('blocked',42,'orphan')`;
+        const source = drizzle(reader);
+        const counts = {
+          ...zero,
+          missingLines: 105,
+          affectedChats: 105,
+          addedTurns: 105,
+          embeddings: 105,
+          tokens: 105,
+        };
+        const expected = {
+          model,
+          conversations: 114,
+          candidates: counts,
+          workers: {
+            ...zero,
+            missingLines: 1,
+            affectedChats: 1,
+            addedTurns: 1,
+            embeddings: 1,
+            tokens: 1,
+          },
+          excluded: { unsupportedHarness: 1, missingData: 2, pending: 1, unsafe: 4 },
+        };
+        const versions = () => writer`SELECT agent_session_id, xmin::text FROM fixtures UNION ALL
+          SELECT agent_session_id,xmin::text FROM transcript_lines UNION ALL
+          SELECT parent_agent_session_id,xmin::text FROM agent_spawns ORDER BY 1,2`;
+        const original = await versions();
+        let pages = 0;
+        const snapshot = await previewAllTranscriptRestores(source, async () => {
+          if (++pages === 1) {
+            await writer`UPDATE fixtures SET transcript=jsonb_build_array((SELECT line FROM transcript_lines WHERE agent_session_id='zzz')) WHERE agent_session_id='zzz'`;
+          }
+        });
+        expect(pages).toBe(2);
+        expect(snapshot).toEqual(expected);
+        const after = await versions();
+        expect(after.filter((r) => r.agent_session_id !== "zzz")).toEqual(
+          original.filter((r) => r.agent_session_id !== "zzz")
+        );
+        const [appended] =
+          await writer`SELECT jsonb_typeof(l.line) AS kind, f.transcript->0=l.line AS same FROM fixtures f JOIN transcript_lines l USING(agent_session_id) WHERE f.agent_session_id='zzz'`;
+        expect(appended?.same).toBe(true);
+        expect(appended?.kind).toBe("object");
+        expect(await previewAllTranscriptRestores(source)).toEqual({
+          ...expected,
+          candidates: {
+            ...zero,
+            missingLines: 104,
+            affectedChats: 104,
+            addedTurns: 104,
+            embeddings: 104,
+            tokens: 104,
+          },
+        });
+        expect(await versions()).toEqual(after);
+        await expect(
+          previewAllTranscriptRestores(source, async () => {
+            throw new Error("private");
+          })
+        ).rejects.toEqual(new Error(previewFailure));
+      });
+    });
+
+    test("uses the local embedding token budget for oversized and multibyte input and rejects unsafe clients", async () => {
+      await isolated(async (writer, reader) => {
+        const multi = "漢".repeat(budget - 1);
+        const texts = ["hello", " test".repeat(budget + 100), multi];
+        expect(encode(multi).length).toBeGreaterThan(budget);
+        await writer`INSERT INTO fixtures(agent_session_id,harness,transcript)
+          SELECT n::text,'claude_code','[]'::jsonb FROM generate_series(1,3) n`;
+        await drizzle(writer)
+          .insert(transcriptLinesTable)
+          .values(
+            texts.map((value, i) => ({
+              agentSessionId: String(i + 1),
+              lineOrdinal: 0,
+              lineType: "user",
+              line: user(value, 1),
+            }))
+          );
+        const report = await previewAllTranscriptRestores(drizzle(reader));
+        expect(report).toEqual({
+          model,
+          conversations: 3,
+          candidates: {
+            ...zero,
+            missingLines: 3,
+            affectedChats: 3,
+            addedTurns: 3,
+            embeddings: 3,
+            tokens: 1 + 2 * budget,
+          },
+          workers: zero,
+          excluded: clean,
+        });
+        const unsafe = postgres(url, { ...options, debug: true });
+        try {
+          await expect(previewAllTranscriptRestores(drizzle(unsafe))).rejects.toEqual(
+            new Error(previewFailure)
+          );
+        } finally {
+          await unsafe.end();
+        }
+      });
+    });
+  });
+
   describe("atomic transcript restore", () => {
     const url = DATABASE_URL ?? "";
     const reader = postgres(url, { max: 1, ...previewClientOptions });
@@ -91,7 +264,7 @@ describe.skipIf(!GATED)("chats stored late or with lines missing", () => {
     const rejected = "Transcript restore refused";
     beforeAll(async () => {
       const [row] = await reader`SELECT current_setting('cluster_name') AS name`;
-      if (row?.["name"] !== "minsky-throwaway") throw new Error("not a throwaway database");
+      requireThrowaway(row?.name);
     });
     afterAll(async () => {
       await reader.end();
@@ -330,7 +503,7 @@ describe.skipIf(!GATED)("chats stored late or with lines missing", () => {
     const previewDb = drizzle(reader);
     beforeAll(async () => {
       const [row] = await reader`SELECT current_setting('cluster_name') AS name`;
-      if (row?.["name"] !== "minsky-throwaway") throw new Error("not a throwaway database");
+      requireThrowaway(row?.name);
     });
     afterAll(async () => {
       await reader.end();
@@ -338,7 +511,6 @@ describe.skipIf(!GATED)("chats stored late or with lines missing", () => {
     // SET TRANSACTION, mode check, readable rows with launches, capture rows.
     const snapshotStatements = 4;
     let statements = 0;
-    const previewFailure = "Transcript preview failed";
     const preview = (ids: ConversationId[]) =>
       previewTranscriptRestore(
         previewDb,
