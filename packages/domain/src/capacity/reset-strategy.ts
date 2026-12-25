@@ -1,7 +1,7 @@
 /**
  * The Fable reset strategy (mt#5589): while a Fable reset is recorded and unused, hard work goes to
  * Fable, because using the reset gives back the shared weekly points that Fable used.
- * Routine work can follow when both planned weekly balances leave room for hard work.
+ * Routine work also needs readable reset-use history and room for hard work in both weeks.
  *
  * `resetStrategy` turns the recorded grants and the two weekly readings into what to do now:
  * prefer Fable, use a reset, or keep it because the week renews first. Pure and advisory: it reads
@@ -270,8 +270,9 @@ function preferFableText(
     `A Fable reset is recorded (${factsOf(fable)}).`,
     "Give hard work to Fable instead of Opus: a reset gives back the shared points Fable uses, " +
       `${soFar(back)}.`,
-    "For routine work without an estimate, consider Fable only if both weeks cover " +
-      `${ROUTINE_FABLE_POINTS} Fable points, including ${NEARLY_FULL_ROOM_POINTS} for hard work.`,
+    "For routine work without an estimate, consider Fable only if weekly history is available " +
+      `and both weeks cover ${ROUTINE_FABLE_POINTS} Fable points, ` +
+      `including ${NEARLY_FULL_ROOM_POINTS} for hard work.`,
     ...(ceiling === null
       ? []
       : [
@@ -432,8 +433,10 @@ export function resetStrategy(input: ResetStrategyInput): ResetStrategy | null {
           readings: [...history, ...input.readings],
           share: input.readings.find((r) => r.scope === FABLE_SCOPE)?.share ?? null,
         });
-  const used = usedTexts(counting, uses ?? []);
-  const grants = unusedGrants(counting, uses ?? []);
+  // Hard work still follows the confirmed record when use is unknown. Routine work needs
+  // a successful history read as well, checked in recommendWithReset.
+  const used = uses === null ? [] : usedTexts(counting, uses);
+  const grants = uses === null ? counting : unusedGrants(counting, uses);
   const [grant] = grants;
   if (grant === undefined) {
     return {
@@ -544,7 +547,11 @@ export function recommendWithReset(
     return unchanged;
   }
 
-  const limit = hard ? null : routineLimit(usual, account, weeksOf(input));
+  const limit = hard
+    ? null
+    : strategy.uses === null
+      ? "Cannot tell whether the reset was used because weekly history is unavailable."
+      : routineLimit(usual, account, weeksOf(input));
   const resetBacked = strategy.backs.map((model) => ({ account, model }));
   const ranked = limit === null ? buildRecommendation({ ...request, resetBacked }) : usual;
   if (ranked.kind !== "recommendation") return { result: ranked, strategy };

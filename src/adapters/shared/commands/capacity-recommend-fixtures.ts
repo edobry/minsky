@@ -4,7 +4,12 @@ import {
   verifyNativeClaudeAccount,
   verifyNativeCodexAccount,
 } from "@minsky/domain/capacity/subscriptions";
-import type { RecentReading } from "@minsky/domain/capacity/recent-history";
+import {
+  MAX_RANGE_ROWS,
+  readWeeklyReadings,
+  type RecentReading,
+  type RecentSql,
+} from "@minsky/domain/capacity/recent-history";
 import {
   accountBindingFor,
   promotionChangeSchema,
@@ -204,6 +209,29 @@ export function resetFixture() {
       row("all", 10_080, shared, NOW - 10_000, NOW + renewsIn),
       { ...row("model:fable", 10_080, fable, NOW - 10_000, NOW + renewsIn), share },
     ] satisfies CachedReading[];
+  type Weekly = NonNullable<RecommendCommandDeps["weekly"]>;
+  const readFrom =
+    (sql: RecentSql): Weekly =>
+    (provider, id, range) =>
+      readWeeklyReadings(sql, provider, id, range);
+  const emptyHistory = readFrom(async () => []);
+  const sample = {
+    ...history(20, 90),
+    scope: "model:fable",
+    durationMinutes: 10_080,
+    resetAt: NOW + 48 * HOUR,
+  };
+  const unavailableHistory: [string, Weekly | undefined][] = [
+    ["missing reader", undefined],
+    [
+      "failed query",
+      readFrom(async () => {
+        throw new Error(`connect ECONNREFUSED ${NATIVE}`);
+      }),
+    ],
+    ["oversized result", readFrom(async () => Array(MAX_RANGE_ROWS + 1).fill(sample))],
+    ["malformed row", readFrom(async () => [sample, { ...sample, usedPercent: "20" }])],
+  ];
   const FABLE_WEEK = "model:fable/10080";
   /** 33 of the 40 Fable points left: Fable is tight, so today Opus leads. */
   const HARD_JOB = { "all/300": 5, "all/10080": 17, [FABLE_WEEK]: 33 };
@@ -214,6 +242,7 @@ export function resetFixture() {
   ) => {
     const { command } = setup({
       collect: async () => claudeSnapshot(weeks(40, 60)),
+      weekly: emptyHistory,
       ...(promotions === undefined ? {} : { promotions }),
       ...overrides,
     });
@@ -226,6 +255,7 @@ export function resetFixture() {
   const advice = ({ promotions: _p, resetStrategy: _r, ...rest }: Answer) => rest;
   return {
     ask,
+    unavailableHistory,
     advice,
     weeks,
     SEEN,

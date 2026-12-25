@@ -34,8 +34,8 @@ const PREFER = "prefer-fable";
 
 // mt#6215 replaces the unconditional Sonnet advice with the same reserve in every strategy.
 const ROUTINE_RULE =
-  "For routine work without an estimate, consider Fable only if both weeks cover " +
-  "12 Fable points, including 6 for hard work.";
+  "For routine work without an estimate, consider Fable only if weekly history is available " +
+  "and both weeks cover 12 Fable points, including 6 for hard work.";
 
 const recordOf = (id: string, over: { endsAt?: string; terms?: object } = {}) => ({
   action: "record",

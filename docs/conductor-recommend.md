@@ -9,7 +9,7 @@ Code: `packages/domain/src/capacity/recommendation.ts` (pure builder),
 `packages/domain/src/capacity/planning-balance.ts` (the balance planned with from an older reading),
 `packages/domain/src/capacity/recommendation-summary.ts` (the plain sentences),
 `packages/domain/src/capacity/running-workers.ts` (Claude work already running),
-`packages/domain/src/capacity/reset-strategy.ts` (hard work and a recorded Fable reset),
+`packages/domain/src/capacity/reset-strategy.ts` (ranking hard and routine work with a Fable reset),
 `packages/domain/src/capacity/reset-use.ts` (noticing a used reset).
 
 ```
@@ -209,8 +209,8 @@ Not by percent alone. In order:
    fallback is offered as the answer only when every subscription option is known to exceed. A tight fit is coverage of 0.8 or more
    at the chosen bound, or a recent pace above the sustainable pace.
 2. A live preference.
-3. A confirmed Fable reset can put Fable first for hard work or for
-   [routine work with room in both weeks](#routine-work-with-a-recorded-fable-reset).
+3. A confirmed Fable reset can put Fable first for [hard work](#hard-work-and-a-recorded-fable-reset)
+   or for [routine work with weekly history and room in both weeks](#routine-work-with-a-recorded-fable-reset).
    A tight Fable fit then ranks with the fits, unless the caller prefers another tight option.
 4. For options ranked by room, the usual order is Sonnet, Opus, Fable, Haiku for routine work
    or when no difficulty is given and Opus, Fable, Sonnet, Haiku for hard work. Haiku is last
@@ -261,6 +261,10 @@ and both **planned** weekly balances have enough room. Fable use can be recovere
 reset. Sonnet and Opus use cannot. At a half share, using all 100 Fable points returns up to
 50 shared points on reset.
 
+Conductor first checks the [weekly readings since confirmation](#noticing-a-used-reset).
+An empty result means no use was seen. If the check fails, Conductor keeps the usual
+routine ranking and says it cannot tell whether the reset was used.
+
 The Fable week still has a limit. Routine work can crowd out hard work before the reset.
 The largest observed half-hour increase was 5.7 points, so the rule allows six Fable points
 for routine work and keeps another six for hard work.
@@ -293,8 +297,8 @@ no block and the ranking is the usual one.
 | `reset-looks-used`        | every recorded reset looks used                   | what was seen; record the use                         |
 | `no-reset-recorded`       | hard work, and no reset counts                    | hard work is ranked as usual; where to record a reset |
 
-- **`backs`** lists Fable while a Fable reset counts. Routine work also has to meet the weekly
-  room requirements before the reset changes the ranking.
+- **`backs`** lists Fable while a Fable reset counts. Routine work also needs a successful
+  check for reset use and enough room in both weeks before the reset changes the ranking.
 - **`reset`** is the one to use first: the earliest use-by time. A whole-week reset clears Fable too,
   so it counts as well. With the same use-by time the Fable reset goes first.
 - **`sharedPointsBack`** is Fable's used percent times Fable's share of the shared week, which each
@@ -394,7 +398,7 @@ console.log(resetStrategy({ now: later, grants, ...seen, hard: true }).text);'
 ```
 
 ```
-A Fable reset is recorded (1, use by 2026-12-31 23:59 EST, last confirmed 2026-11-04). Give hard work to Fable instead of Opus: a reset gives back the shared points Fable uses, 15 so far. For routine work without an estimate, consider Fable only if both weeks cover 12 Fable points, including 6 for hard work.
+A Fable reset is recorded (1, use by 2026-12-31 23:59 EST, last confirmed 2026-11-04). Give hard work to Fable instead of Opus: a reset gives back the shared points Fable uses, 15 so far. For routine work without an estimate, consider Fable only if weekly history is available and both weeks cover 12 Fable points, including 6 for hard work.
 Fable is at 96%. Time to use the Fable reset: it sets Fable to 0 and gives back about 48 shared points. Only the account owner can use it, in Claude under Settings, Usage; it cannot be undone. The week renews 2026-11-07 12:00 EST; the reset is lost if unused after 2026-12-31 23:59 EST. Afterwards record the use (docs/conductor-promotions.md) and take a new reading.
 The shared week is at 96%. A Fable reset gives back about 18 shared points now. Only the account owner can use it, in Claude under Settings, Usage; it cannot be undone. The week renews 2026-11-07 12:00 EST; the reset is lost if unused after 2026-12-31 23:59 EST. Afterwards record the use (docs/conductor-promotions.md) and take a new reading.
 A Fable reset looks used: Fable went from 96% to 0.4% and the shared week from 70% to 22.1% before the weekly renewal, seen 2026-11-04 13:00 EST. Expected about 48 shared points back, observed 47.9. The record still says 1: record the use (docs/conductor-promotions.md), or confirm it again if no reset was used. Until then hard work is ranked as usual.
@@ -488,8 +492,9 @@ minsky observability capacity recommend --demand '{"all/300":5,"all/10080":3}' -
   reading is then planned with at 12 points an hour. The 90 seconds, 6 hours and 5000
   rows are provisional, not calibrated.
 - While a recorded reset counts, a second read-only query fetches the weekly readings since its last
-  confirmation, at most 50,000 rows (about 100 days). If it fails or finds more, a use is unknown and the
-  advice is as without it.
+  confirmation, at most 50,000 rows (about 100 days). A missing or failed query, a malformed row
+  or a result over the limit leaves `uses` null. Hard work still follows the confirmed record.
+  The reset gives Fable no priority for routine work.
 - Demand ranges are as supplied. Demand inferred from history is not wired into the command; the
   builder accepts `inferred` ranges with a confidence label for a caller that has them.
 - The next check reflects evidence expiry or renewal times. It does not consult the opt-in Claude
@@ -527,8 +532,10 @@ or a provider.
 
 The local command's response carries a `promotions` block per assessed account:
 temporary usage boosts and expiring reset grants, why any uplift is excluded, and the account's
-binding token. No balance or fit is changed by it. The one effect on the order is
-[hard work while a Fable reset is recorded](#hard-work-and-a-recorded-fable-reset). See
+binding token. No balance or fit is changed by it. A confirmed Fable reset can change the
+order for [hard work](#hard-work-and-a-recorded-fable-reset) and for
+[routine work without an estimate](#routine-work-with-a-recorded-fable-reset) when the
+weekly history is available and both weeks have room. See
 [conductor-promotions.md](conductor-promotions.md) for recording, readback and the contract surplus
 guidance must follow.
 

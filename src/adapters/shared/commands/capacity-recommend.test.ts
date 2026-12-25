@@ -868,6 +868,7 @@ describe("capacity.recommend Fable reset strategy (mt#5589)", () => {
   type Promotions = NonNullable<RecommendCommandDeps["promotions"]>;
   const {
     ask,
+    unavailableHistory,
     advice,
     weeks,
     SEEN,
@@ -899,8 +900,23 @@ describe("capacity.recommend Fable reset strategy (mt#5589)", () => {
         expect(answer.summary).toStartWith("Use claude/fable for routine work");
         expect(answer.summary).toEndWith(RESET_BACKED_SENTENCE);
         expect(answer.resetStrategy?.text).toContain(fableAdvice);
+        expect(answer.resetStrategy).toMatchObject({ uses: [] });
       }
     });
+
+    test.each(unavailableHistory)(
+      "unknown reset use keeps ordinary ranking (%s)",
+      async (_, weekly) => {
+        const answer = await ask(recorded, routine, { weekly });
+        expect(answer.decision).toMatchObject({ kind: "assign", model: "sonnet" });
+        expect(advice(answer)).toEqual(await ask(undefined, routine, { weekly }));
+        expect(answer.resetStrategy).toMatchObject({ uses: null });
+        expect(answer.resetStrategy?.text).toContain(sonnetAdvice);
+        expect(answer.resetStrategy?.text).toContain("Cannot tell whether the reset was used");
+        expect(answer.resetStrategy?.text).not.toContain(fableAdvice);
+        expect(JSON.stringify(answer)).not.toContain(NATIVE);
+      }
+    );
 
     test("a fast recent pace can make Fable tight without spending the hard-work reserve", async () => {
       const recent = async () => [
@@ -1216,7 +1232,7 @@ describe("capacity.recommend Fable reset strategy (mt#5589)", () => {
           throw new Error(`connect ECONNREFUSED ${NATIVE}`);
         },
       ];
-      const usual = await ask(recorded, HARD, { collect });
+      const usual = await ask(recorded, HARD, { collect, weekly: undefined });
       expect(usual.resetStrategy).toMatchObject({ state: "prefer-fable", uses: null });
       for (const weekly of failing) {
         expect(await ask(recorded, HARD, { collect, weekly })).toEqual(usual);
