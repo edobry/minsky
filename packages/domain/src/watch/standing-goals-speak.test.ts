@@ -370,11 +370,23 @@ describe("the principal's list", () => {
     expect(line?.text).toContain("mt#11 waits for 2 open tasks.");
   });
 
-  test("a goal whose chat was not told and whose steps wait for another task has no line", () => {
+  test("an untold goal whose steps wait for another task shows the hold without sending a message", () => {
     const waiting = goal({
       steps: [step({ openDependencies: 1, openDependencyIds: ["mt#90"] })],
     });
-    expect(plan([waiting], at(13)).lines).toEqual([]);
+
+    const { lines, messages, toldWaiting } = plan([waiting], at(13));
+
+    expect(messages).toEqual([]);
+    expect(toldWaiting).toBe(0);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      kind: "blocked",
+      goalId: "mt#10",
+      sinceMs: START,
+      toldMs: null,
+      text: "No step can start: mt#11 waits for mt#90.",
+    });
   });
 
   test("a goal whose chat is not running is listed as that, after five hours", () => {

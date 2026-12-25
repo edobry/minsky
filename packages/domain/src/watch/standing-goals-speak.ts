@@ -402,34 +402,25 @@ export function planSpeak(
     const blocked = blockedTasks(goal);
 
     if (verdict.state === "waiting") {
-      // A task that was set BLOCKED is how a chat says what its goal waits for. It is shown
-      // with the reason, so that the answer reaches the principal instead of a silence.
+      const toldPart = record
+        ? `Its chat was told at ${when(record.toldMs, nowMs)} that it stands still. `
+        : "";
+      const timing = { sinceMs: verdict.sinceMs, toldMs: record?.toldMs ?? null };
+      // An explicit BLOCKED reason takes precedence over ordinary step holds.
       if (blocked.length > 0) {
-        const toldPart = record
-          ? `Its chat was told at ${when(record.toldMs, nowMs)} that it stands still. `
-          : "";
         plan.lines.push(
           line(
             "blocked",
             goal,
             `${toldPart}Blocked: ${blocked.map((task) => blockedText(task, nowMs)).join("; ")}.`,
-            { sinceMs: verdict.sinceMs, toldMs: record?.toldMs ?? null }
+            timing
           )
         );
-      } else if (record) {
-        // The chat was told, and now every step waits: for another task, or because it was
-        // filed for later. The goal has not moved, so it keeps a line, which says what the
-        // steps wait for. Without it the goal would leave the list as if it moved.
+      } else {
         const holds = stepHolds(goal.steps);
-        if (holds.length > 0)
-          plan.lines.push(
-            line(
-              "blocked",
-              goal,
-              `Its chat was told at ${when(record.toldMs, nowMs)} that it stands still. ${holdsText(holds)}`,
-              { sinceMs: verdict.sinceMs, toldMs: record.toldMs }
-            )
-          );
+        if (holds.length > 0) {
+          plan.lines.push(line("blocked", goal, `${toldPart}${holdsText(holds)}`, timing));
+        }
       }
       continue;
     }
