@@ -1400,7 +1400,22 @@ describe("AskPage takes an answer in words (mt#6344)", () => {
   const ID = "0147caa5-e208-4fac-9b1c-0479787a9a63";
   const WORDS = "Keep the old colour until spring.";
 
-  function standIn(act: () => Response): { bodies: unknown[] } {
+  const OTHER_ID = "0147caa5-e208-4fac-9b1c-0479787a9a64";
+  const ANSWER_LABEL = "Your answer";
+  const SEND_LABEL = "Send: your answer";
+
+  beforeEach(() => {
+    window.sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    window.sessionStorage.clear();
+  });
+
+  function standIn(
+    act: () => Response | Promise<Response>,
+    readAsk = (id: string) => makeAsk({ id })
+  ): { bodies: unknown[] } {
     const bodies: unknown[] = [];
     globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -1409,16 +1424,111 @@ describe("AskPage takes an answer in words (mt#6344)", () => {
         return act();
       }
       if (url.includes("/api/entity-thread/")) return jsonResponse({ state: "degraded" }, 500);
-      if (url.includes(`/api/asks/${ID}`)) return jsonResponse({ ask: makeAsk({ id: ID }) });
+      const id = url.split("/api/asks/")[1];
+      if (id === ID || id === OTHER_ID) return jsonResponse({ ask: readAsk(id) });
       return jsonResponse({ state: "degraded" });
     }) as unknown as typeof globalThis.fetch;
     return { bodies };
   }
 
-  async function writeAnswer(words: string): Promise<void> {
-    const field = await screen.findByRole("textbox", { name: "Your answer" });
-    fireEvent.change(field, { target: { value: words } });
+  async function answerField(): Promise<HTMLTextAreaElement> {
+    return (await screen.findByRole("textbox", { name: ANSWER_LABEL })) as HTMLTextAreaElement;
   }
+
+  async function writeAnswer(words: string): Promise<void> {
+    fireEvent.change(await answerField(), { target: { value: words } });
+  }
+
+  test("restores a draft after remount only for the same question and waits for Send", async () => {
+    const { bodies } = standIn(() => jsonResponse({ ok: true }));
+    const original = renderAskPage(ID);
+    await writeAnswer(WORDS);
+    original.unmount();
+
+    const other = renderAskPage(OTHER_ID);
+    expect((await answerField()).value).toBe("");
+    other.unmount();
+    renderAskPage(ID);
+
+    expect((await answerField()).value).toBe(WORDS);
+    expect(screen.getByRole("button", { name: SEND_LABEL })).toBeDefined();
+    expect(bodies).toEqual([]);
+  });
+
+  test("clears the submitted draft after a successful response even if the page has unmounted", async () => {
+    const reply = Promise.withResolvers<Response>();
+    const { bodies } = standIn(() => reply.promise);
+    const client = createTestQueryClient({ disableMutationRetry: true });
+    const original = renderAskPage(ID, client);
+    await writeAnswer(WORDS);
+    fireEvent.click(screen.getByRole("button", { name: SEND_LABEL }));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    original.unmount();
+
+    const other = renderAskPage(OTHER_ID);
+    await writeAnswer("A draft for the other question.");
+    reply.resolve(jsonResponse({ ok: true }));
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    other.unmount();
+
+    const submitted = renderAskPage(ID);
+    expect((await answerField()).value).toBe("");
+    submitted.unmount();
+    renderAskPage(OTHER_ID);
+    expect((await answerField()).value).toBe("A draft for the other question.");
+  });
+
+  test("keeps a refused draft when leaving and opening the question again", async () => {
+    standIn(() => jsonResponse({ error: "boom" }, 500));
+    const original = renderAskPage(ID);
+    await writeAnswer(WORDS);
+    fireEvent.click(screen.getByRole("button", { name: SEND_LABEL }));
+    await screen.findByTestId("ask-action-error");
+    original.unmount();
+
+    renderAskPage(ID);
+
+    expect((await answerField()).value).toBe(WORDS);
+  });
+
+  test.each<AskItem["state"]>(["responded", "closed", "cancelled", "expired"])(
+    "clears a draft when a later read shows the question as %s",
+    async (state) => {
+      const openAsk = makeAsk({ id: ID });
+      let current = openAsk;
+      standIn(
+        () => jsonResponse({ ok: true }),
+        () => current
+      );
+      const original = renderAskPage(ID);
+      await writeAnswer(WORDS);
+      original.unmount();
+
+      current = { ...openAsk, state };
+      const reread = renderAskPage(ID);
+      await screen.findByText(openAsk.question);
+      reread.unmount();
+
+      // Even a later read of a stale open record cannot restore the cleared draft.
+      current = openAsk;
+      renderAskPage(ID);
+
+      expect((await answerField()).value).toBe("");
+    }
+  );
+
+  test("clears a draft when its text is erased", async () => {
+    const { bodies } = standIn(() => jsonResponse({ ok: true }));
+    const original = renderAskPage(ID);
+    await writeAnswer(WORDS);
+    await writeAnswer("");
+    original.unmount();
+
+    renderAskPage(ID);
+
+    expect((await answerField()).value).toBe("");
+    expect(bodies).toEqual([]);
+  });
 
   test("writing sends nothing, and a double tap on Send posts the words once", async () => {
     const { bodies } = standIn(() => jsonResponse({ ok: true }));
