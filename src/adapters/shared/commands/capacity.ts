@@ -23,6 +23,7 @@ import { createFileResetLedger, type ResetLedger } from "@minsky/domain/capacity
 import type { CapacityCollectRequest, CapacitySnapshot } from "@minsky/domain/capacity/collector";
 import {
   assessProviderCapacity,
+  ClaudeVersionProbeError,
   parseClaudeVersion,
   type CallerTrust,
 } from "@minsky/domain/capacity/provider-assessment";
@@ -149,11 +150,16 @@ export function resolveCallerTrust(
   return { kind: "untrusted" };
 }
 
-export type VersionCommandRunner = () => Promise<{ exitCode: number | null; stdout: string }>;
+export type VersionCommandRunner = () => Promise<{
+  exitCode: number | null;
+  stdout: string;
+  failure?: "timeout" | "interrupted";
+}>;
 
 export interface VersionProcess {
   readonly stdout: ReadableStream<Uint8Array>;
   readonly exited: Promise<number>;
+  readonly signalCode?: string | null;
   kill(): void;
 }
 
@@ -193,7 +199,10 @@ async function readBounded(
     stdout += decoder.decode(value, { stream: true });
   }
   stdout += decoder.decode();
-  return { exitCode: await proc.exited, stdout };
+  const exitCode = await proc.exited;
+  // A native kill can win the race with the JS deadline. A signal alone cannot say why.
+  if (proc.signalCode) return { ...NO_VERSION, failure: "interrupted" };
+  return { exitCode, stdout };
 }
 
 /**
@@ -218,8 +227,8 @@ export function createVersionRunner(
     let handle: unknown;
     const expired = new Promise<VersionOutput>((resolve) => {
       handle = deadline.set(() => {
+        resolve({ ...NO_VERSION, failure: "timeout" });
         stop();
-        resolve(NO_VERSION);
       }, deadline.ms);
     });
     try {
@@ -244,13 +253,16 @@ const runClaudeVersion = createVersionRunner(() =>
 export async function readClaudeVersion(
   run: VersionCommandRunner = runClaudeVersion
 ): Promise<string | null> {
+  let output: VersionOutput;
   try {
-    const { exitCode, stdout } = await run();
-    return exitCode === 0 ? parseClaudeVersion(stdout) : null;
+    output = await run();
   } catch {
     // intentional-swallow: an absent or failing CLI means the version is unknown
     return null;
   }
+  if (output.failure === "timeout") throw new ClaudeVersionProbeError("version-timeout");
+  if (output.failure === "interrupted") throw new ClaudeVersionProbeError("version-interrupted");
+  return output.exitCode === 0 ? parseClaudeVersion(output.stdout) : null;
 }
 
 export function liveCodexClient(): CodexClient {

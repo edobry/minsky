@@ -300,6 +300,8 @@ describe("projectClaudeReading", () => {
     ["no-reading", "no-reading"],
     ["collector-failed", "unavailable"],
     ["timeout", "unavailable"],
+    ["version-timeout", "unavailable"],
+    ["version-interrupted", "unavailable"],
   ] as const)("maps unknown reason %s to %s without echoing text", (reason, expected) => {
     const result = projectClaudeReading({
       kind: "unknown",
