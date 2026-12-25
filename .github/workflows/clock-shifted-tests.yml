@@ -125,7 +125,7 @@ jobs:
           set -euo pipefail
           for seed in 2644715256 2722933679 2019793669; do
             log="$RUNNER_TEMP/typing-$seed.log"
-            printf 'seed %s, CPU priority +10\n' "$seed"
+            printf 'seed %s, CPU priority +19\n' "$seed"
             status=0
             bun scripts/run-tests-loaded.ts main "$seed" 2>&1 | tee "$log" || status=$?
             grep -F -- "--seed=$seed" "$log"
