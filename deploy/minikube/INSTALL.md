@@ -172,9 +172,13 @@ with its names, and the plan lists what goes and what stays.
 
 **How an older record is read:** a record written by an older `install` lists names without a mark.
 `remove` counts such a name as made by that installation, as before, unless the name carries a mark:
-then another installation made it anew, and it stays. A name that was made again by hand, or by an
-older `install`, carries no mark and is deleted. A record from before `install` noted whose a name is
-counts all its names as its own, under the same rule.
+then another installation made it anew, and it stays. The oldest records count every listed name
+as their own under the same rule.
+
+Recreating a name by hand or with an older installer adds no new mark. If the original mark
+survives, the original installation still deletes the name on removal. If no mark survives, an
+older record without a mark still deletes the name, but a record with a missing mark leaves it.
+Check the removal plan before relying on a recreated name.
 
 **After a removal with an older checkout:** it can leave the file `images-found` in the private
 folder. The next `install` into that folder deletes it and says so.
@@ -187,8 +191,9 @@ names that the other installation uses:
 docker image inspect --format='{{.Id}}' minsky-db:TAG minsky-reviewer:TAG minsky-ops:TAG
 ```
 
-A missing one can be given again with `docker tag IMAGE NAME`, as long as Docker still has the
-image.
+When all the images are already pinned in the node, repeating `install` skips the step that
+assigns names on the Mac. To restore a missing name, verify that Docker still has the image
+whose ID starts with the tag's twelve hexadecimal characters, then run `docker tag IMAGE_ID NAME`.
 
 ## Old images in the cluster
 
