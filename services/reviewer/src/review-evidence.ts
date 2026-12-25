@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import type { ReviewerDb } from "./db/client";
 import { reviewEvidenceTable } from "./db/schemas/review-evidence-schema";
 import { log } from "./logger";
@@ -102,18 +102,32 @@ export interface ReviewEvidence {
   passes: ReturnType<PassEvidence["snapshot"]>[];
 }
 
-// Compare whole attempts on the same head. A completed final pass wins,
-// then a returned earlier pass, then distinct units in the final and
-// primary passes. Prefer attempted work over a skip even without a return.
-// Never add counts across passes or replays. Equal evidence is a no-op.
-function progress(passes: ReturnType<typeof sql>) {
+// A returned pass wins over an interrupted one. Compare its coverage before
+// looking at any counts. The whole attempt wins or loses, never a union.
+function progress(passes: SQL, other: SQL) {
+  const last = sql`(${passes}-> -1)`;
+  const previous = sql`(${passes}-> -2)`;
+  const coverage = (pass: SQL) => sql`case (${pass}->>'coverage')
+    when 'complete' then 2 when 'partial' then 1 else 0 end`;
   return sql`(
-    case when (${passes}-> -1 ->> 'outcome') = 'returned' then 1 else 0 end,
-    case when (${passes}-> -2 ->> 'outcome') = 'returned' then 1 else 0 end,
-    coalesce(cast(${passes}-> -1 ->> 'supplied' as integer), 0),
-    coalesce(cast(${passes}->0->>'supplied' as integer), 0),
-    case when cast(${passes}->0->>'calls' as integer) > 0 then 1 else 0 end
+    case when (${last}->>'outcome') = 'returned' then 1 else 0 end,
+    ${coverage(last)},
+    ${coverage(previous)},
+    case when cast(${passes}->0->>'calls' as integer) > 0 then 1 else 0 end,
+    ${comparableCount(last, sql`(${other}-> -1)`)},
+    ${comparableCount(sql`(${passes}->0)`, sql`(${other}->0)`)}
   )`;
+}
+
+// An unknown denominator or different plan gives both sides a tie here.
+function comparableCount(pass: SQL, other: SQL) {
+  return sql`case when
+    (${pass}->>'unit') = (${other}->>'unit') and
+    (${pass}->>'total') = (${other}->>'total') and
+    (${pass}->>'scope') = (${other}->>'scope') and
+    (${pass}->>'mode') = (${other}->>'mode') and
+    (${pass}->>'role') = (${other}->>'role')
+    then cast(${pass}->>'supplied' as integer) else 0 end`;
 }
 
 export class ReviewRunEvidence {
@@ -160,6 +174,8 @@ export class ReviewRunEvidence {
       // A concurrent duplicate can skip and finish before the lease holder.
       // Prefer actual work over a skip and a returned final pass over an
       // interruption, including a fallback or second opinion. Keep ties.
+      const incoming = sql`excluded.passes`;
+      const stored = sql`${reviewEvidenceTable.passes}`;
       await db
         .insert(reviewEvidenceTable)
         .values(row)
@@ -170,7 +186,7 @@ export class ReviewRunEvidence {
             headSha: row.headSha,
             iterationIndex: row.iterationIndex,
           },
-          setWhere: sql`${progress(sql`excluded.passes`)} > ${progress(sql`${reviewEvidenceTable.passes}`)}`,
+          setWhere: sql`${progress(incoming, stored)} > ${progress(stored, incoming)}`,
         });
     } catch {
       // Database errors can contain the query and its parameters.

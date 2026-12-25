@@ -210,7 +210,7 @@ interface Recorded {
 import { Database } from "bun:sqlite";
 import { PgDialect } from "drizzle-orm/pg-core";
 import type { SQL } from "drizzle-orm";
-import type { ReviewEvidence } from "./review-evidence";
+import { PassEvidence, type ReviewEvidence } from "./review-evidence";
 import { SubscriptionUsageLimitError } from "./subscription-limit-error";
 
 describe("review evidence", () => {
@@ -407,8 +407,43 @@ describe("review evidence", () => {
     using memory = new Database(":memory:");
     const replace = memory.query(`select 1 as ok from (select ? as passes) as reviewer_pass_evidence
       cross join (select ? as passes) as excluded where ${predicate.sql}`);
-    const interrupted = JSON.stringify([{ calls: 1, supplied: 0, outcome: "interrupted" }]);
-    const partial = JSON.stringify([{ calls: 3, supplied: 2, outcome: "interrupted" }]);
+    const snapshot = async (
+      total: number,
+      supplied: number,
+      truncated: boolean,
+      scope: "full" | "incremental" = "full"
+    ) => {
+      const pass = new PassEvidence(0, "primary", null);
+      pass.plan("initial", scope, true, truncated);
+      if (total > 1) pass.chunks(total);
+      const answer = async () => ({
+        provider: "anthropic" as const,
+        model: "test-model",
+        text: APPROVING,
+        toolCalls: [],
+      });
+      for (let i = 0; i < supplied; i++) await pass.observe(answer, i)(CONFIG, "system", "prompt");
+      if (supplied === total) pass.outcome = "returned";
+      else {
+        const fail = pass.observe(async () => {
+          throw new Error("interrupted");
+        }, supplied);
+        await expect(fail(CONFIG, "system", "prompt")).rejects.toThrow("interrupted");
+      }
+      return JSON.stringify([pass.snapshot()]);
+    };
+    const complete = await snapshot(1, 1, false);
+    const truncated = await snapshot(2, 2, true);
+    expect(replace.get(complete, truncated)).toBeNull();
+    expect(replace.get(truncated, complete)).toEqual({ ok: 1 });
+    expect(replace.get(complete, await snapshot(2, 2, false))).toBeNull();
+    const one = await snapshot(3, 1, false);
+    expect(replace.get(one, await snapshot(3, 2, false))).toEqual({ ok: 1 });
+    expect(replace.get(one, await snapshot(4, 2, false))).toBeNull();
+    expect(replace.get(one, await snapshot(3, 2, false, "incremental"))).toBeNull();
+
+    const interrupted = await snapshot(3, 0, false);
+    const partial = await snapshot(3, 2, false);
     expect(replace.get(interrupted, partial)).toEqual({ ok: 1 });
     expect(replace.get(partial, interrupted)).toBeNull();
     expect(replace.get(partial, partial)).toBeNull();
