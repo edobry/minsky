@@ -205,3 +205,110 @@ describe("authority and private output", () => {
     ).toMatchObject(review);
   });
 });
+
+describe("independent review of the holder's inventory", () => {
+  const args = [boundaryArg, FIRST, "--compare"];
+  const check = (id: string) => ({ id, fresh: true, evidence: `check-${id}` });
+  const assessment = { ...OWNER, boundary: FIRST, eligible: [check(D)] };
+  const compare = (data: unknown, patch = {}) =>
+    runQueue(args, owners, JSON.stringify({ snapshot: data, review: { ...assessment, ...patch } }));
+  const compared = { compared: true, missing: 0 };
+
+  test("detects work omitted from both lists without printing its private identifier", async () => {
+    const data = snapshot([completed, held]);
+    expect((await run(data)).report.decision).toBe(STOP);
+    expect(await compare(data)).toEqual({
+      code: 2,
+      report: {
+        decision: REVIEW,
+        eligible: [],
+        running: [],
+        review: [],
+        compared: true,
+        missing: 1,
+      },
+    });
+  });
+
+  test.each(covered)("disputes $state while retaining other eligible work", async (item) => {
+    expect(await compare(snapshot(batch), { eligible: [check(item.id)] })).toEqual({
+      code: 2,
+      report: { decision: REVIEW, eligible: [D, E], running: [], review: [item.id], ...compared },
+    });
+  });
+
+  test("follows existing work and leaves an unrelated hold intact", async () => {
+    expect(await compare(snapshot([held, row(D, RUNNING, live)]))).toEqual({
+      code: 1,
+      report: { decision: "follow", eligible: [], running: [D], review: [], ...compared },
+    });
+  });
+
+  test("retains snapshot order even when the independent list is reversed", async () => {
+    expect(await compare(snapshot(batch), { eligible: [check(E), check(D)] })).toEqual({
+      code: 1,
+      report: { decision: "continue", eligible: [D, E], running: [], review: [], ...compared },
+    });
+  });
+
+  test("does not clear missing evidence for a different step", async () => {
+    expect(await compare(snapshot(batch, { dispositions: executable }))).toEqual({
+      code: 2,
+      report: { decision: REVIEW, eligible: [D, E], running: [], review: [A, B, C], ...compared },
+    });
+  });
+
+  test.each([
+    { area: "other" },
+    { holder: "h2" },
+    { app: "claude" },
+    { since: "t2" },
+    { boundary: NEXT },
+    { eligible: [] },
+    { eligible: [check(D), check(D)] },
+    { eligible: [{ ...check(D), fresh: false }] },
+    { eligible: [check("bad id")] },
+    ...["", "unknown", FIRST, D, E].map((evidence) => ({ eligible: [{ ...check(D), evidence }] })),
+    { eligible: [check(D), { ...check(E), evidence: check(D).evidence }] },
+  ])("rejects an invalid comparison without reflecting inputs %j", async (patch) => {
+    expect(await compare(snapshot(batch), patch)).toEqual({
+      code: 2,
+      report: { decision: REVIEW, eligible: [], running: [], review: [] },
+    });
+  });
+
+  test("requires the flag and independent input together", async () => {
+    expect(await runQueue(args, owners, JSON.stringify(snapshot(covered)))).toMatchObject(review);
+    expect(await run({ snapshot: snapshot(covered), review: assessment })).toMatchObject(review);
+  });
+
+  test("rejects evidence belonging to another action across lists", async () => {
+    for (const id of [D, "omitted"]) {
+      expect(
+        await compare(snapshot(batch), {
+          eligible: [{ ...check(id), evidence: completed.evidence }],
+        })
+      ).toEqual({
+        code: 2,
+        report: { decision: REVIEW, eligible: [], running: [], review: [] },
+      });
+    }
+  });
+
+  test("allows both readers to cite the same evidence for the same action", async () => {
+    const item = row(D, ELIGIBLE);
+    expect(
+      await compare(snapshot([item]), { eligible: [{ ...check(D), evidence: item.evidence }] })
+    ).toMatchObject({
+      code: 1,
+      report: { decision: "continue", eligible: [D], compared: true },
+    });
+  });
+
+  test("rejects holder evidence that is an independent action identifier", async () => {
+    expect(await compare(snapshot([row(A, DONE, { evidence: D })]))).toEqual({
+      code: 2,
+      report: { decision: REVIEW, eligible: [], running: [], review: [] },
+    });
+  });
+});
