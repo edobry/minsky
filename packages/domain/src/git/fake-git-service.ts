@@ -58,6 +58,7 @@ import type {
   ConflictPrediction,
   BranchDivergenceAnalysis,
   EnhancedMergeResult,
+  SmartUpdateOptions,
   SmartUpdateResult,
 } from "./conflict-detection-types";
 import { ConflictType, ConflictSeverity } from "./conflict-detection-types";
@@ -420,7 +421,7 @@ export class FakeGitService implements GitServiceInterface {
     _repoPath: string,
     _sessionBranch: string,
     _baseBranch: string,
-    _options?: { skipIfAlreadyMerged?: boolean; autoResolveConflicts?: boolean }
+    _options?: SmartUpdateOptions
   ): Promise<SmartUpdateResult> {
     if (this.smartSessionUpdateOverride !== undefined) {
       return this.smartSessionUpdateOverride;

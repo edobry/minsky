@@ -31,6 +31,7 @@ import {
   AdvancedResolutionStrategy,
   BranchDivergenceAnalysis,
   EnhancedMergeResult,
+  SmartUpdateOptions,
   SmartUpdateResult,
   ConflictType,
   ConflictSeverity,
@@ -61,6 +62,7 @@ export type {
   ConflictPrediction,
   BranchDivergenceAnalysis,
   EnhancedMergeResult,
+  SmartUpdateOptions,
   SmartUpdateResult,
   AdvancedResolutionStrategy,
   ConflictFile,
@@ -124,11 +126,7 @@ export class ConflictDetectionService {
     repoPath: string,
     sessionBranch: string,
     baseBranch: string,
-    options?: {
-      skipIfAlreadyMerged?: boolean;
-      autoResolveConflicts?: boolean;
-      env?: Record<string, string>;
-    },
+    options?: SmartUpdateOptions,
     deps?: ConflictDetectionDeps
   ): Promise<SmartUpdateResult> {
     const service = new ConflictDetectionService(deps);
@@ -372,11 +370,7 @@ export class ConflictDetectionService {
     repoPath: string,
     sessionBranch: string,
     baseBranch: string,
-    options?: {
-      skipIfAlreadyMerged?: boolean;
-      autoResolveConflicts?: boolean;
-      env?: Record<string, string>;
-    }
+    options?: SmartUpdateOptions
   ): Promise<SmartUpdateResult> {
     this.deps.log.debug("Smart session update", {
       repoPath,
@@ -457,7 +451,11 @@ export class ConflictDetectionService {
           repoPath,
           remoteBranch,
           sessionBranch,
-          { autoResolveDeleteConflicts: options?.autoResolveConflicts, env: options?.env }
+          {
+            skipConflictCheck: options?.skipConflictCheck,
+            autoResolveDeleteConflicts: options?.autoResolveConflicts,
+            env: options?.env,
+          }
         );
 
         return {

@@ -276,7 +276,7 @@ export async function updateSessionImpl(
     noStash,
     noPush,
     force,
-    skipConflictCheck: _skipConflictCheck,
+    skipConflictCheck,
     autoResolveDeleteConflicts,
     dryRun,
     skipIfAlreadyMerged,
@@ -571,8 +571,10 @@ export async function updateSessionImpl(
     try {
       // Fetch latest changes
       log.debug("Fetching latest changes", { workdir, remote: remote || "origin" });
-      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-      await deps.gitService.fetchLatest!(workdir, remote || "origin");
+      if (!deps.gitService.fetchLatest) {
+        throw new MinskyError("Cannot update without fetching the latest changes.");
+      }
+      await deps.gitService.fetchLatest(workdir, remote || "origin");
       log.debug("Latest changes fetched");
 
       // Pre-push safety check: detect if origin/<currentBranch> has advanced beyond local.
@@ -650,7 +652,6 @@ export async function updateSessionImpl(
 
       // Determine target branch for merge - use actual default branch from repo instead of hardcoding "main"
       const branchToMerge = branch || (await deps.gitService.fetchDefaultBranch(workdir));
-      const remoteBranchToMerge = `${remote || "origin"}/${branchToMerge}`;
 
       const unpushedQuery: UnpushedQuery = {
         workdir,
@@ -678,11 +679,18 @@ export async function updateSessionImpl(
       if (dryRun) {
         log.cli("🔍 Performing dry run conflict check...");
 
+        // A dry run has no real merge to check the index. Always predict, even when
+        // the caller opted out of prediction for a real update. Merge into the workspace.
+        // smartSessionUpdate always refreshes and merges origin, even when the earlier
+        // fetch and publish target another remote. Force merges the local branch instead.
+        if (!force && remote && remote !== "origin") {
+          await deps.gitService.fetchLatest(workdir, "origin");
+        }
         const predictConflicts = deps.predictConflicts ?? ConflictDetectionService.predictConflicts;
         const conflictPrediction = await predictConflicts(
           workdir,
-          currentBranch,
-          remoteBranchToMerge
+          force ? branchToMerge : `origin/${branchToMerge}`,
+          currentBranch
         );
 
         if (conflictPrediction.hasConflicts) {
@@ -726,6 +734,7 @@ export async function updateSessionImpl(
           normalizedBaseBranch,
           {
             skipIfAlreadyMerged,
+            skipConflictCheck,
             autoResolveConflicts: autoResolveDeleteConflicts,
             ...(heldEnv ? { env: heldEnv } : {}),
           }
