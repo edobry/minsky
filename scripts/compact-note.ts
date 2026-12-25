@@ -53,6 +53,7 @@ import {
   holdsChatLine,
   messageTime,
   moveOldRunning,
+  noteCommand,
   noteState,
   openedBy,
   runningLogPath,
@@ -75,8 +76,8 @@ export interface CompactNoteIo {
   /** The text of a file. Throws when it cannot be read. */
   read(path: string): string;
   exists(path: string): boolean;
-  /** Folder and regular file names. A missing directory has no entries. */
-  list(dir: string): string[];
+  /** Inspect names without following links. Claude project directories can be symlinks. */
+  list(dir: string): Array<{ name: string; isDirectory(): boolean; isFile(): boolean }>;
   /** Write a file only this user can read. */
   writePrivate(path: string, text: string): void;
   /** Add to the end of a file only this user can read, creating it if needed. */
@@ -128,26 +129,29 @@ function codexFiles(chat: string, io: CompactNoteIo): string[] {
     dirs = dirs.flatMap((dir) =>
       io
         .list(dir)
-        .filter((name) => pattern.test(name))
-        .map((name) => join(dir, name))
+        .filter((entry) => entry.isDirectory() && pattern.test(entry.name))
+        .map((entry) => join(dir, entry.name))
     );
   }
   return dirs.flatMap((dir) =>
-    io
-      .list(dir)
-      .filter((name) => parseRolloutName(name)?.conversationId === chat)
-      .map((name) => join(dir, name))
+    io.list(dir).flatMap((entry) => {
+      const name = parseRolloutName(entry.name);
+      if (name?.conversationId !== chat) return [];
+      if (name.continuationId || !entry.isFile())
+        throw new InputError(`Cannot verify a complete primary rollout for chat ${chat}.`);
+      return [join(dir, entry.name)];
+    })
   );
 }
 
 function readTyped(
   chat: string,
   io: CompactNoteIo
-): Pick<Saved, "messages" | "transcripts" | "skipped" | "openedBy"> {
+): Pick<Saved, "host" | "messages" | "transcripts" | "skipped" | "openedBy"> {
   const projects = join(io.env["CLAUDE_CONFIG_DIR"] ?? join(io.home, ".claude"), "projects");
   const files = io
     .list(projects)
-    .map((project) => join(projects, project, `${chat}.jsonl`))
+    .map((project) => join(projects, project.name, `${chat}.jsonl`))
     .filter(io.exists);
   const rollouts = codexFiles(chat, io);
   if (rollouts.length > 1 || (rollouts.length && files.length))
@@ -156,7 +160,7 @@ function readTyped(
   if (rollout) {
     const messages = codexTypedMessages(chat, readTranscript(rollout, io));
     if (!messages) throw new InputError(`Invalid Codex rollout for chat ${chat}.`);
-    return { messages, transcripts: [rollout], skipped: [], openedBy: null };
+    return { host: "codex", messages, transcripts: [rollout], skipped: [], openedBy: null };
   }
   if (!files.length || chat === io.env["CODEX_THREAD_ID"])
     throw new InputError(`No transcript of chat ${chat} in Claude projects or Codex sessions.`);
@@ -174,7 +178,13 @@ function readTyped(
   }
   if (texts.length === 0) throw new InputError(skipped.join("\n"));
   const text = texts.join("\n");
-  return { messages: typedMessages(chat, text), transcripts, skipped, openedBy: openedBy(text) };
+  return {
+    host: "claude",
+    messages: typedMessages(chat, text),
+    transcripts,
+    skipped,
+    openedBy: openedBy(text),
+  };
 }
 
 /** The person's words must not end up in a commit. */
@@ -203,6 +213,7 @@ function pointTo(note: string, chat: string, io: CompactNoteIo): void {
 }
 
 interface Saved extends TypedInNote {
+  host: "claude" | "codex";
   path: string;
   /** The files that hold everything said in the chat, also before a compaction. */
   transcripts: string[];
@@ -323,9 +334,12 @@ function check(chat: string, io: CompactNoteIo): number {
       ...remarks(saved),
       `Note: ${path}`,
       "",
-      "```text",
-      compactLine(io.checkout),
-      "```",
+      ...(saved.host === "codex"
+        ? [
+            `After Codex compacts, run this command and follow the "After" section in ${join(io.checkout, ".minsky/skills/smart-compact/SKILL.md")}`,
+            `${noteCommand(io.checkout)} state --chat ${chat}`,
+          ]
+        : ["```text", compactLine(io.checkout), "```"]),
     ].join("\n")
   );
   return 0;
@@ -377,9 +391,7 @@ const realIo: CompactNoteIo = {
   exists: existsSync,
   list(dir) {
     try {
-      return readdirSync(dir, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory() || entry.isFile())
-        .map((entry) => entry.name);
+      return readdirSync(dir, { withFileTypes: true });
     } catch (err) {
       if ((err as { code?: string }).code === "ENOENT") return [];
       throw new InputError(`Cannot list ${dir}.`);

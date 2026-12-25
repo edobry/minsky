@@ -40,7 +40,13 @@ function fake(files: Record<string, string> = {}) {
     exists: (path) => [...disk.keys()].some((name) => name === path || name.startsWith(`${path}/`)),
     list: (dir) => {
       const inside = [...disk.keys()].filter((path) => path.startsWith(`${dir}/`));
-      return [...new Set(inside.map((path) => path.slice(dir.length + 1).split("/")[0] ?? ""))];
+      return [...new Set(inside.map((path) => path.slice(dir.length + 1).split("/")[0] ?? ""))].map(
+        (name) => ({
+          name,
+          isDirectory: () => !disk.has(`${dir}/${name}`),
+          isFile: () => disk.has(`${dir}/${name}`),
+        })
+      );
     },
     writePrivate(path, text) {
       written.push(path);
@@ -79,6 +85,18 @@ const fillSection = (disk: Map<string, string>, title: string, body: string) =>
   );
 
 describe("saving", () => {
+  test("Claude can still find a transcript through a symlinked project", () => {
+    const { io, run, disk } = fake();
+    const list = io.list;
+    io.list = (dir) =>
+      list(dir).map((entry) =>
+        entry.name === "-garden"
+          ? { ...entry, isDirectory: () => false, isFile: () => false }
+          : entry
+      );
+    expect(run().code).toBe(0);
+    expect(disk.get(NOTE)).toContain(PAINT);
+  });
   test("creates the note of the chat it runs in and prints where it is, not the messages", () => {
     const { disk, run } = fake();
 
@@ -417,6 +435,21 @@ describe("Codex rollouts", () => {
     JSON.stringify({ type: "compacted", payload: { message: excluded } }),
   ].join("\n");
 
+  test.each(["unknown", "developer"])("keeps one send across an intervening %s part", (writer) => {
+    const mixed = record({
+      type: "message",
+      role: "user",
+      content: [PAINT, excluded, DOOR].map((text) => ({ type: "input_text", text })),
+      internal_chat_message_metadata_passthrough: {
+        content_item_metadata: ["user", writer, "user"].map((type) => ({ provenance: { type } })),
+      },
+    });
+    const { run, disk } = fake({ [file]: `${header}\n${mixed}` });
+    expect(run("--chat", id).output).toContain("1 messages typed by the person");
+    expect(disk.get(entry)).toContain(`| typed | ${PAINT}\n  ${DOOR}`);
+    expect(disk.get(entry)).not.toContain(excluded);
+  });
+
   test("updates a linked note once per send, even for identical sends in the same minute", () => {
     const { disk, io, run } = fake({ [file]: rollout, [OWN_NOTE]: "# Shed\n" });
     io.env = ambient;
@@ -436,7 +469,12 @@ describe("Codex rollouts", () => {
           : `${heading}\n\nNone.`
       )
     );
-    expect(run("check").code).toBe(0);
+    const check = run("check", "--chat", id);
+    expect(check.code).toBe(0);
+    expect(check.output).toContain(`bun ${CHECKOUT}/scripts/compact-note.ts state --chat ${id}`);
+    expect(check.output).toContain(`${CHECKOUT}/.minsky/skills/smart-compact/SKILL.md`);
+    expect(check.output).not.toContain("/compact ");
+    expect(check.output).not.toContain(".claude/");
   });
 
   test("requires explicit selection between hosts and uses CODEX_HOME", () => {
@@ -451,6 +489,17 @@ describe("Codex rollouts", () => {
 
   test.each([
     ["missing", {}],
+    [
+      "continuation only",
+      { [file.replace(id, `${id}_019a0000-1234-7000-abcd-1234567890ac`)]: rollout },
+    ],
+    [
+      "primary plus continuation",
+      {
+        [file]: rollout,
+        [file.replace(id, `${id}_019a0000-1234-7000-abcd-1234567890ac`)]: rollout,
+      },
+    ],
     ["wrong header", { [file]: rollout.replace(id, CHAT) }],
     ["no header", { [file]: message }],
     ["conflicting header", { [file]: `${rollout}\n${header.replace(id, CHAT)}` }],

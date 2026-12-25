@@ -12,7 +12,7 @@ import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 
 import { readChats, type AuditMessage } from "../request-audit/messages";
-import { readCodexConversation } from "../transcripts/codex-rollout";
+import { codexRolloutLines } from "../transcripts/codex-rollout";
 import { readPeerMessageOrigin } from "../transcripts/peer-message-origin";
 import { parseJsonlLine, readField } from "../transcripts/transcript-line-fields";
 import {
@@ -20,6 +20,7 @@ import {
   HARNESS_META_ORIGIN,
   OTHER_CHAT_ORIGIN,
   classifyUserLineOrigin,
+  isMarkedAsSentByAPerson,
 } from "../transcripts/user-line-origin";
 
 export type CompactNote =
@@ -86,26 +87,33 @@ export function codexTypedMessages(chat: string, transcript: string): AuditMessa
   const header = readField(records[0], "payload");
   if (readField(header, "id") !== chat || readField(records[0], "type") !== "session_meta")
     return null;
-  if (
-    records
-      .slice(1)
-      .some(
-        (record) =>
-          readField(record, "type") === "session_meta" &&
-          readField(readField(record, "payload"), "id") !== chat
-      )
-  )
-    return null;
-  const { lines } = readCodexConversation([{ records }]);
-  // The audit deduplicates copies across files by timestamp and text. Here
-  // each record in the single rollout is a distinct send, even on a tie.
-  return lines.flatMap((line) =>
-    line.type === "user"
-      ? readChats([{ id: chat, lines: [line] }]).messages.filter(
-          (message) => message.from === "him"
-        )
-      : []
-  );
+  let source: unknown;
+  const messages: AuditMessage[] = [];
+  for (const record of records) {
+    const payload = readField(record, "payload");
+    if (readField(record, "type") === "session_meta") {
+      if (readField(payload, "id") !== chat) return null;
+      source = readField(payload, "source") ?? source;
+      continue;
+    }
+    if (readField(payload, "role") !== "user") continue;
+    const timestamp = readField(record, "timestamp");
+    if (typeof timestamp !== "string" || !Number.isFinite(Date.parse(timestamp))) continue;
+    // Storage can split one send around an unmarked part. Rejoin only the
+    // person's blocks from this response item, never across two sends.
+    const content = Array.from(codexRolloutLines([record], { initialSource: source }))
+      .filter(isMarkedAsSentByAPerson)
+      .flatMap((line) => {
+        const blocks = readField(readField(line, "message"), "content");
+        return Array.isArray(blocks) ? blocks : [];
+      });
+    if (!content.length) continue;
+    const line = { type: "user", origin: { kind: "human" }, timestamp, message: { content } };
+    // Audit one send at a time so two identical sends at the same instant survive.
+    const audit = readChats([{ id: chat, lines: [line] }]);
+    messages.push(...audit.messages.filter((message) => message.from === "him"));
+  }
+  return messages;
 }
 
 /**
