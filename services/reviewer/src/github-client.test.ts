@@ -698,9 +698,24 @@ describe("submitReview body size", () => {
     specVerification: [],
   };
 
-  async function posted(body: string, comments?: { path: string; line: number; body: string }[]) {
+  async function posted(
+    body: string,
+    comments?: { path: string; line: number; body: string }[],
+    summaries?: Parameters<typeof submitReview>[9]
+  ) {
     const { octokit, createReviewMock } = buildFakeCreateReviewOctokit();
-    await submitReview(octokit, "owner", "repo", 1, event, body, undefined, comments);
+    await submitReview(
+      octokit,
+      "owner",
+      "repo",
+      1,
+      event,
+      body,
+      undefined,
+      comments,
+      undefined,
+      summaries
+    );
     expect(createReviewMock).toHaveBeenCalledTimes(1);
     const payload = createReviewMock.mock.calls[0]?.[0] as { body: string; event: string };
     expect(payload.event).toBe(event);
@@ -786,14 +801,16 @@ describe("submitReview body size", () => {
             file: "state.ts",
             line: 8,
             summary: `Reject the invalid state\n${indent}before saving the record.`,
-            details: "x".repeat(limit),
+            details: `First detail\n${"x".repeat(limit)}\n  more rationale`,
           },
         },
         { name: "conclude_review", args: { event, summary: "Invalid state." } },
       ];
       const review = composeReviewBody(calls);
       const result = await posted(
-        annotateReviewBody(review.body, { provider: "openai", model: "example" }, 2, false, calls)
+        annotateReviewBody(review.body, { provider: "openai", model: "example" }, 2, false, calls),
+        undefined,
+        calls.flatMap((call) => (call.name === "submit_finding" ? [call.args] : []))
       );
       expect(result).toContain(
         "[BLOCKING] state.ts:8 — Reject the invalid state before saving the record."
@@ -801,6 +818,40 @@ describe("submitReview body size", () => {
       expect(parseProvenance(result)?.findings.blocking).toBe(1);
     }
   );
+
+  test("keeps the next blocker after an unclosed example inside a finding", async () => {
+    const summaries = [
+      { file: "first.ts", line: 1, summary: "Check input" },
+      { file: "second.ts", line: 2, summary: "Check output" },
+    ];
+    const calls: ReviewToolCall[] = summaries.map((entry, index) => ({
+      name: "submit_finding",
+      args: {
+        ...entry,
+        severity: "BLOCKING",
+        details:
+          index === 0
+            ? `\`\`\`md\n  - [BLOCKING] fake.ts:9 — ${"x".repeat(limit)}`
+            : "Do not persist it.",
+      },
+    }));
+    const review = composeReviewBody(calls);
+    const result = await posted(review.body, undefined, summaries);
+    expect(result).toContain("[BLOCKING] first.ts:1 — Check input");
+    expect(result).toContain("[BLOCKING] second.ts:2 — Check output");
+    expect(result).not.toContain("fake.ts");
+
+    // A legacy prose review can contain the same Markdown without tool calls.
+    const prose = await posted(review.body);
+    expect(prose).toContain("[BLOCKING] second.ts:2 — Check output");
+    expect(prose).not.toContain("fake.ts");
+  });
+
+  test("an empty structured list does not promote blocker examples", async () => {
+    const body = [first, "x".repeat(limit)].join("\n");
+    expect(await posted(body, undefined, [])).not.toContain(first);
+    expect(await posted(first, undefined, [])).toBe(first);
+  });
 
   test("preserves the fallback reviewer disclosure and tier verbatim", async () => {
     const note = "Fallback reviewer: plan exhausted. Same model family as the author (openai).";

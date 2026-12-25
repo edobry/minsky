@@ -20,7 +20,12 @@ import {
   requiresReviewerApproval,
   reviewerHeadMarker,
 } from "@minsky/domain/repository/review-verdict";
-import { submitReview, type ReviewInlineComment, type SubmittedReview } from "./github-client";
+import {
+  submitReview,
+  type BlockingSummary,
+  type ReviewInlineComment,
+  type SubmittedReview,
+} from "./github-client";
 import type { ComposedInlineComment } from "./compose-review";
 import type { ReviewerDb } from "./db/client";
 import {
@@ -44,6 +49,8 @@ export interface GuardedSubmitInput {
   event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
   /** Annotated review body (the unanchored-findings section is appended here). */
   body: string;
+  /** An empty list means no structured blockers. Omitted for prose reviews. */
+  blockingSummaries?: readonly BlockingSummary[];
   /** Composed inline comments (file/line/body/inReplyTo) from compose-review. */
   composedInlineComments: ComposedInlineComment[];
   /** Full PR unified diff, used to resolve RIGHT-side anchors. */
@@ -126,7 +133,8 @@ export async function submitReviewWithGuards(input: GuardedSubmitInput): Promise
       reviewBody,
       timeoutMs,
       inlineCommentsForSubmit,
-      reviewedHead
+      reviewedHead,
+      input.blockingSummaries
     );
   } catch (submitErr) {
     // Part 2: record a non-retryable failure for the sweeper circuit breaker,

@@ -23,6 +23,7 @@ import {
   isBotReviewerEntry,
   type PriorReview,
 } from "./prior-review-summary";
+import type { SubmitFindingArgs } from "./output-tools";
 import {
   parseProvenance,
   PROVENANCE_MARKER_START,
@@ -439,64 +440,50 @@ function shortenReviewText(text: string, limit: number): string {
 // use the same character and be at least as long as the opening delimiter.
 function reviewProse(lines: string[]): string[] {
   let fence: string | undefined;
+  let listIndent = 0;
   return lines.filter((line) => {
+    // In a list item an unclosed example ends with its containing block.
+    // A sibling finding at the outer indentation starts a new item.
+    const indent = line.length - line.trimStart().length;
+    if (line.trim() && indent < listIndent) {
+      fence = undefined;
+      listIndent = 0;
+    }
     const delimiter = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
     if (fence !== undefined) {
       if (delimiter?.startsWith(fence) && line.trim() === delimiter) fence = undefined;
       return false;
     }
+    const bullet = /^(?:[-+*]|\d+[.)])\s+/.exec(line)?.[0];
+    if (bullet) listIndent = bullet.length;
     fence = delimiter;
     return delimiter === undefined;
   });
 }
 
-function compactBlockers(source: string[]) {
-  const blockers: { summary: string; extra: string }[] = [];
-  const prose = reviewProse(source);
-  let inFindings = false;
-  for (const [i, line] of prose.entries()) {
-    if (line.startsWith("## ")) inFindings = line === "## Findings";
-    // Use the reviewer's own definition for legacy headers, including those without paths.
-    if (!countBlockingFindings(line)) continue;
+/** The original blocker fields before the composer mixes summaries and Markdown rationale. */
+export type BlockingSummary = Pick<
+  SubmitFindingArgs,
+  "file" | "line" | "lineEnd" | "side" | "summary"
+>;
 
-    let summary = line;
-    let extra = "";
-    if (inFindings && line.startsWith("- [BLOCKING] ")) {
-      // composeReviewBody adds two spaces to the first line of details. The
-      // summary itself can contain that same indent. Reserve everything up to
-      // the first possible boundary, then include ambiguous lines when they fit.
-      const continuation: string[] = [];
-      let first = -1;
-      let last = -1;
-      for (let j = i + 1; j < prose.length; j++) {
-        const next = prose[j] ?? "";
-        if (
-          next.startsWith("## ") ||
-          next.startsWith("<!--") ||
-          /^- \[(?:NON-BLOCKING|PRE-EXISTING)\]/.test(next) ||
-          countBlockingFindings(next)
-        )
-          break;
-        if (next.startsWith("  ")) {
-          if (first === -1) first = continuation.length;
-          last = continuation.length;
-        }
-        continuation.push(next);
-      }
-      const flatten = (parts: string[]) =>
-        parts
-          .map((part) => part.trim())
-          .filter(Boolean)
-          .join(" ");
-      if (first > 0) summary = flatten([line, ...continuation.slice(0, first)]);
-      if (last > first) extra = flatten(continuation.slice(first, last));
-    }
-    blockers.push({ summary, extra });
-  }
-  return blockers;
+function compactBlocker({ file, line, lineEnd, side, summary }: BlockingSummary): string {
+  const range = lineEnd === undefined ? line : `${line}-${lineEnd}`;
+  const location = `${file}:${range}${side === "LEFT" ? " (LEFT)" : ""}`;
+  const text = summary
+    .split(/[\r\n]+/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join(" ");
+  return `- [BLOCKING] ${location} — ${text}`;
 }
 
-function fitReviewBody(body: string, event: string, degraded: ReviewInlineComment[]): string {
+function fitReviewBody(
+  body: string,
+  event: string,
+  degraded: ReviewInlineComment[],
+  blockingSummaries?: readonly BlockingSummary[]
+): string {
   function formatDegraded(comment: ReviewInlineComment, summaryOnly: boolean): string {
     const where =
       typeof comment.path === "string" && comment.path.length > 0
@@ -548,10 +535,13 @@ function fitReviewBody(body: string, event: string, degraded: ReviewInlineCommen
     ""
   );
 
-  const blockers = compactBlockers(source);
+  // Only legacy prose needs Markdown recognition. Even an empty structured
+  // list is authoritative: examples in the rationale never become findings.
+  const blockers =
+    blockingSummaries?.map(compactBlocker) ??
+    reviewProse(source).filter((line) => countBlockingFindings(line) > 0);
   if (blockers.length) lines.push("## Findings", "");
-  const firstBlocker = lines.length;
-  for (const blocker of blockers) lines.push(blocker.summary);
+  for (const blocker of blockers) lines.push(blocker);
   const heading = "## Unanchored findings";
   const start = source.lastIndexOf(heading);
   const unanchored =
@@ -601,13 +591,6 @@ function fitReviewBody(body: string, event: string, degraded: ReviewInlineCommen
       "Review cannot fit GitHub's body limit without losing required findings or metadata"
     );
   }
-  let spare = remaining();
-  for (const [i, { summary, extra }] of blockers.entries()) {
-    if (extra && extra.length + 1 <= spare) {
-      lines[firstBlocker + i] = `${summary} ${extra}`;
-      spare -= extra.length + 1;
-    }
-  }
   return lines.join("\n");
 }
 
@@ -623,7 +606,8 @@ export async function submitReview(
   timeoutMs: number = DEFAULT_GITHUB_TIMEOUT_MS,
   // mt#1345: optional inline comments with optional in_reply_to wiring.
   inlineComments?: ReviewInlineComment[],
-  reviewedHead?: string
+  reviewedHead?: string,
+  blockingSummaries?: readonly BlockingSummary[]
 ): Promise<SubmittedReview> {
   // mt#3852: split replies out of the review payload BEFORE building it.
   //
@@ -689,7 +673,7 @@ export async function submitReview(
   }
 
   // Fold degraded findings in before checking the final size.
-  const finalBody = fitReviewBody(body, event, degraded);
+  const finalBody = fitReviewBody(body, event, degraded, blockingSummaries);
 
   // mt#1086 PR #969 R2 BLOCKING #1: propagate AbortSignal via request: { signal }.
   const response = await withTimeout("github.pulls.createReview", timeoutMs, (signal) => {

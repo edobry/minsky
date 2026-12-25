@@ -36,7 +36,8 @@ describe("submitReviewWithGuards", () => {
     repo: string,
     baseBranch: string,
     event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT" = "APPROVE",
-    text = body
+    text = body,
+    blockingSummaries?: Parameters<typeof submitReviewWithGuards>[0]["blockingSummaries"]
   ) {
     const requests: { body: string; commit_id?: string }[] = [];
     const octokit = {
@@ -57,6 +58,7 @@ describe("submitReviewWithGuards", () => {
       prNumber: 1,
       event,
       body: text,
+      blockingSummaries,
       composedInlineComments: [],
       diff: "",
       headSha,
@@ -67,6 +69,16 @@ describe("submitReviewWithGuards", () => {
     if (!request) throw new Error("Missing review submission");
     return request;
   }
+
+  test("forwards structured blockers when the head marker tips the body over the limit", async () => {
+    const text = "- [BLOCKING] example.ts:4 — quoted example".padEnd(65_530, " ");
+    const request = await submit("minsky", "main", "REQUEST_CHANGES", text, [
+      { file: "real.ts", line: 12, lineEnd: 14, side: "LEFT", summary: "Keep\n  this part" },
+    ]);
+    expect(request.body.startsWith(reviewerHeadMarker(headSha))).toBe(true);
+    expect(request.body).toContain("[BLOCKING] real.ts:12-14 (LEFT) — Keep this part");
+    expect(request.body).not.toContain("example.ts");
+  });
 
   test("pins approval to the reviewed head and preserves prior-review provenance", async () => {
     const request = await submit("minsky", "main");
