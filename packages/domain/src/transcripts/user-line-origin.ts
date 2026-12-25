@@ -58,7 +58,7 @@
  *   the same precedent `RETAINED_TYPES` and `SYNTHETIC_INTERRUPT_MARKERS` set)
  */
 
-import { PROMPT_WATERMARK } from "../session/prompt-generation";
+import { hasSessionPromptMarker } from "@minsky/shared/dispatch-stamp";
 import { readField } from "./transcript-line-fields";
 
 /**
@@ -176,7 +176,7 @@ export function readWorkerLaunch(line: unknown): DispatchStamp | undefined {
  * `Base directory for this skill:` from the harness emitting it — a versioned
  * HTML comment our own `prompt-generation.ts` writes is not text an operator
  * produces incidentally. INSTABILITY: the harness is a vendor whose prose we do
- * not control, whereas `PROMPT_WATERMARK` is ours, versioned, and any change to
+ * not control, whereas the prompt marker is ours, versioned, and any change to
  * it is a greppable change in this repo. The rule is really *read the
  * provenance the writer recorded, not the shape of the prose*.
  *
@@ -192,7 +192,7 @@ export function readWorkerLaunch(line: unknown): DispatchStamp | undefined {
  * the marked text is written BY, not merely who wrote the marker.
  */
 function carriesDispatchMarker(text: string): boolean {
-  return text.includes(PROMPT_WATERMARK) || text.includes(DISPATCH_STAMP_VERSION);
+  return hasSessionPromptMarker(text) || text.includes(DISPATCH_STAMP_VERSION);
 }
 
 /**

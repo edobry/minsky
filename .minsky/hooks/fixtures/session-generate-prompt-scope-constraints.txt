@@ -30,7 +30,9 @@
     ]
     harness: "claude-code"  (lean/native-harness path — no filesystem skill-loading)
 -->
-You are working in Minsky session at /Users/example/.local/state/minsky/sessions/00000000-0000-0000-0000-000000000000. All file paths MUST be absolute paths under this directory.
+You are working in Minsky session `00000000-0000-0000-0000-000000000000`, checked out at /Users/example/.local/state/minsky/sessions/00000000-0000-0000-0000-000000000000.
+
+Use the session-scoped file tools for every file operation in this session — they take this session id plus a path RELATIVE to the session root, so a path can never silently address the main workspace: `session_read_file` to read, `session_search_replace` for a targeted edit, `session_write_file` to create or fully rewrite. `session_edit_file` is fast-apply-model-based and is NOT the default (it fails when the model provider refuses or lacks its key, which the principal enters hidden in the cockpit credentials form or with `minsky config credentials add morph` in a terminal); reach for it only when a single edit spans many regions. Reserve the harness-native `Read`/`Edit`/`Write` for MAIN-workspace files, which you should not be touching from here.
 
 Task mt#2811: Implementation work
 
@@ -77,10 +79,12 @@ After committing, create a PR using:
 - Tool: `mcp__minsky__session_pr_create`
 - Parameters: `task: "mt#2811"`
 
+When a result carries `waitCommand`, include it in your report.
+
 Do NOT merge the PR.
 
 ## Important
 
-Do NOT run Bash commands for formatting, linting, type-checking, or tests — the pre-commit hooks handle all of that.
+Run requested tests through mcp__minsky__session_exec when your assignment permits them. Respect any narrower limits in the instructions above, including who runs checks, commits, or opens a pull request.
 
-<!-- minsky:prompt:v1 -->
+<!-- minsky:prompt:v1 sha256=775bf70b69543cb3 -->
