@@ -235,6 +235,11 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
           queued("also mt#50 and PR #3, besides mt#60 and #20", 3),
           queued("mt#80 and PR #81", 4, "peer"),
           { ...typed("mt#90 and PR #91", 5), origin: { kind: "peer" } },
+          {
+            ...typed("mt#92 and PR #93", 5),
+            origin: { kind: "peer" },
+            isCompactSummary: true,
+          },
         ];
         await ingest(id, batch, tails);
         await appendWaitingLines(db, id);

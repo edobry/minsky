@@ -257,6 +257,7 @@ describe("extractMetadataFromJsonb", () => {
     expect(
       extractMetadataFromJsonb([
         { type: "user", origin: { kind: "peer" }, message },
+        { type: "user", origin: { kind: "peer" }, isCompactSummary: true, message },
         {
           type: "user",
           origin: { kind: "human" },

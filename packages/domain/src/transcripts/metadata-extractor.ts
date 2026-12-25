@@ -9,7 +9,7 @@
  */
 
 import { queuedAsUserLine } from "./queued-message";
-import { classifyUserLineOrigin, OTHER_CHAT_ORIGIN } from "./user-line-origin";
+import { hasPeerOrigin } from "./user-line-origin";
 import type { RawTurnLine } from "./transcript-source";
 
 // ── Patterns ──────────────────────────────────────────────────────────────────
@@ -97,10 +97,7 @@ export function extractMetadata(transcript: TranscriptLine[] | RawTurnLine[]): E
   const textParts: string[] = [];
 
   for (const line of transcript as Array<Record<string, unknown>>) {
-    if (line["type"] === "user") {
-      const origin = classifyUserLineOrigin(line);
-      if (origin === OTHER_CHAT_ORIGIN || origin.toLowerCase() === "peer") continue;
-    }
+    if (line["type"] === "user" && hasPeerOrigin(line)) continue;
     const turn = queuedAsUserLine(line) ?? line;
     const userText = turn["userText"];
     if (typeof userText === "string" && userText.length > 0) {
