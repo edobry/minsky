@@ -315,7 +315,7 @@ function Provider({
               key={row.label}
               className={cn(
                 "mt-2 text-xs leading-5 first-letter:uppercase",
-                low ? "text-warn-amber" : "text-muted-foreground"
+                row.left === 0 ? "text-warn-red" : low ? "text-warn-amber" : "text-muted-foreground"
               )}
             >
               {scope}

@@ -216,3 +216,22 @@ test("keeps the short balance visible even when the weekly fraction is smaller",
   expect(short.textContent).toContain("4%");
   expect(short.closest("details")).toBeNull();
 });
+
+test("keeps the shared weekly renewal beside a tighter short limit and the separate Fable cap", () => {
+  const claude = showClaude(40, 1);
+  const week = claude.getByText(/Shared week · 40%/);
+  expect(week.closest("details")).toBeNull();
+  expect(week.textContent).toContain("Renews");
+  const short = claude.getByText("Shared 5-hour limit");
+  expect(short.parentElement?.textContent).toContain("Renews");
+  expect(claude.getByText("1%")).toBeDefined();
+  expect(claude.getByText(/Fable can use/).textContent).toContain("16%");
+});
+test("marks both exhausted shared periods as hard stops before disclosure", () => {
+  const claude = showClaude(0, 0);
+  expect(claude.getByText("Claude is out of quota")).toBeDefined();
+  const short = claude.getByText(/Shared 5-hour limit empty/);
+  expect(short.closest("details")).toBeNull();
+  expect(short.textContent).toContain("Renews");
+  expect(short.classList.contains("text-warn-red")).toBe(true);
+});

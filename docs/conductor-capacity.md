@@ -504,7 +504,7 @@ each was observed. A weekly percentage and a five-hour percentage refer to
 different amounts of work. Codex may report only a week.
 
 Claude’s shared limits apply across models. The Fable figure accounts for
-both weekly limits. A short window is shown separately, as are other nearly empty shared windows. A zero
+both weekly limits. The shared week and five-hour balance each show their own renewal. A zero
 balance in either window pauses use. The raw Fable cap appears in the
 expanded readings.
 

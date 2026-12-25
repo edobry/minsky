@@ -55,7 +55,8 @@ export function allowance(rows: PlanRow[], nowMs: number) {
     (row) =>
       row !== lead &&
       !isAged(row, nowMs) &&
-      ((applicable.includes(row) && row.left !== null && row.left <= NEAR_EMPTY) ||
+      (row.scope === shared ||
+        (applicable.includes(row) && row.left !== null && row.left <= NEAR_EMPTY) ||
         (hasFable && fableRows.includes(row) && row.durationMinutes !== WEEK))
   );
   const weeklyAmount = fableUsable(weekly, nowMs);
