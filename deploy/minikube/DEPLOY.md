@@ -55,6 +55,10 @@ can also make Kubernetes reject the replacement. Wait for the rollout to settle 
 the Deployment's image, generation and observed generation with its rollout history. After
 a manual undo, the restored version has a new revision. Preview the change again before retrying.
 
+Before every swap and again before undo, the command looks for one matching ReplicaSet owned
+by this Deployment. It needs read access to ReplicaSets. It also checks the rollout identity
+before reusing a saved target. A missing or ambiguous match stops recovery. An older note without a
+rollout identity can finish a healthy retry, but cannot authorize a replacement or an undo.
 If the command cannot determine a safe rollback revision, it will not guess one for an undo.
 Check the note's image and revision against the available history. If the last working version
 cannot be identified, leave the note intact and stop for operator review.
