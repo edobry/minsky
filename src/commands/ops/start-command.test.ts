@@ -1138,6 +1138,18 @@ describe("required Ops handoff startup", () => {
 });
 
 describe("opsLoopDefinitions", () => {
+  test("passes the daemon state file to the transcript check", async () => {
+    const file = "/state/ops/manual.json";
+    const calls: (string | null)[] = [];
+    const loops = opsLoopDefinitions(file, undefined, async (_container, _execute, state) => {
+      calls.push(state);
+    });
+    await loops
+      .find((loop) => loop.name === "transcript-check")
+      ?.tick({} as AppContainerInterface, { claimedAtMs: 0, execute: false });
+    expect(calls).toEqual([file]);
+  });
+
   test("hands the daemon's state file to the table-writes tick", async () => {
     const stateFile = "/state/ops/loops.json";
     const calls: [boolean, string | null][] = [];
