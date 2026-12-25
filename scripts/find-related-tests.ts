@@ -545,7 +545,7 @@ export function resolveSpecifier(
 }
 
 /**
- * Collect every `.ts`/`.tsx` file under the GRAPH scope, excluding
+ * Collect source files (by default `.ts`/`.tsx`) under the GRAPH scope, excluding
  * EXCLUDE_DIR_PREFIXES (mirrors run-tests-main.ts's walk, but for ALL source files,
  * not just *.test.ts).
  *
@@ -554,19 +554,22 @@ export function resolveSpecifier(
  * is the case where the answers differ. `roots` is injectable for the same reason
  * `discoverTestFiles(roots = ROOTS)` is — so a caller (or a measurement harness) can
  * compare scopes without a second process, where cold-vs-warm cache would confound
- * the comparison.
+ * the comparison. The push gate supplies the dependency reader's pattern and
+ * requests strict traversal so an unreadable subtree triggers a full run.
  */
 export function collectAllProjectFiles(
   repoRoot: string,
   fs: FsLike = realFs,
-  roots: readonly string[] = GRAPH_ROOTS
+  roots: readonly string[] = GRAPH_ROOTS,
+  { sourcePattern = TS_EXT_RE, strict = false }: { sourcePattern?: RegExp; strict?: boolean } = {}
 ): string[] {
   const out: string[] = [];
   const walk = (dir: string): void => {
     let entries: string[];
     try {
       entries = fs.readdirSync(join(repoRoot, dir));
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       return;
     }
     for (const entry of entries) {
@@ -576,17 +579,19 @@ export function collectAllProjectFiles(
       let info: { isFile(): boolean; isDirectory(): boolean };
       try {
         info = fs.statSync(full);
-      } catch {
+      } catch (error) {
+        if (strict) throw error;
         continue;
       }
       if (info.isDirectory()) {
         walk(relPath);
-      } else if (TS_EXT_RE.test(entry)) {
+      } else if (sourcePattern.test(entry)) {
         out.push(relPath);
       }
     }
   };
   for (const root of roots) {
+    if (strict && !fs.existsSync(join(repoRoot, root))) continue;
     walk(toPosix(root.replace(/^\.\//, "")));
   }
   return out;

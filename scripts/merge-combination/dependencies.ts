@@ -17,7 +17,7 @@ import {
   type FsLike,
 } from "../find-related-tests";
 
-const CODE = /\.(ts|tsx|js|mjs)$/;
+export const DEPENDENCY_SOURCE = /\.(ts|tsx|js|mjs)$/;
 export const TEST_FILE = /\.test\.(ts|tsx|js)$/;
 // Consume the entire quoted string before deciding whether it is a bare filename.
 // Otherwise a title with spaces can leave its closing quote paired with the next opener.
@@ -287,7 +287,7 @@ export class Dependencies {
     const all = new Dependencies();
 
     for (const file of files) {
-      if (!CODE.test(file)) continue;
+      if (!DEPENDENCY_SOURCE.test(file)) continue;
       const facts = factsOf(file, () =>
         readFacts(file, String(fs.readFileSync(`${root}/${file}`)))
       );
@@ -308,7 +308,7 @@ export class Dependencies {
         for (const path of [literal, `${folder}${literal}`]) {
           const used = toRepoRelative(path);
           if (!used || used === file || !known.has(used)) continue;
-          if (isTest || !CODE.test(used)) all.add(file, used, "name");
+          if (isTest || !DEPENDENCY_SOURCE.test(used)) all.add(file, used, "name");
         }
       }
       if (inFolder === undefined) continue;
@@ -321,7 +321,7 @@ export class Dependencies {
           for (const used of inFolder.get(named) ?? []) {
             // Not the code in it, for a test neither: one test that names `"scripts/"` would
             // reach every script, and with one of them a computed import that nobody described.
-            if (!CODE.test(used)) all.add(file, used, "folder");
+            if (!DEPENDENCY_SOURCE.test(used)) all.add(file, used, "folder");
           }
         }
       }

@@ -24,7 +24,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { runsAlways } from "./merge-combination/selection";
-import { Dependencies, withRemoved } from "./merge-combination/dependencies";
+import { Dependencies, DEPENDENCY_SOURCE, withRemoved } from "./merge-combination/dependencies";
 import {
   collectAllProjectFiles,
   discoverWorkspacePackageDirs,
@@ -436,7 +436,10 @@ function workspaceConsumers(changed: readonly string[], { root, fs = realFs }: W
     (file) => /\.[cm]?[jt]sx?$/.test(file) && dirs.some((dir) => file.startsWith(`${dir}/`))
   );
   if (!sources.length) return new Set<string>();
-  const files = collectAllProjectFiles(root, fs);
+  const files = collectAllProjectFiles(root, fs, undefined, {
+    sourcePattern: DEPENDENCY_SOURCE,
+    strict: true,
+  });
   const removed = sources.filter((file) => !fs.existsSync(join(root, file)));
   return Dependencies.read(root, files, removed, withRemoved(root, removed, fs)).reachedByImport(
     sources
@@ -471,6 +474,28 @@ export function folderTestsFor(
     }
     return false;
   });
+}
+
+export function selectGateTests(
+  plan: RunPlan,
+  changed: string[],
+  tests: string[],
+  workspace: Workspace
+): Pick<GateRun, "plan" | "folderTests"> {
+  const read = (file: string) =>
+    String((workspace.fs ?? realFs).readFileSync(join(workspace.root, file)));
+  if (plan.base === null) return { plan, folderTests: [] };
+  try {
+    return { plan, folderTests: folderTestsFor(changed, tests, read, workspace) };
+  } catch (error) {
+    return {
+      plan: {
+        base: null,
+        reason: `Could not determine additional tests (${String(error)}) — running the FULL suite.`,
+      },
+      folderTests: [],
+    };
+  }
 }
 
 export interface GateRun {
@@ -528,21 +553,24 @@ if (import.meta.main) {
   const forceFull = process.env.MINSKY_PREPUSH_FULL_SUITE === "1";
   const base = forceFull ? null : resolveChangedBase();
   const changedFiles = base === null ? null : changedFilesSince(base);
-  const plan = planRun({ forceFull, base, changedFiles });
+  const allTests = discoverTestFiles();
+  const { plan, folderTests } = selectGateTests(
+    planRun({ forceFull, base, changedFiles }),
+    changedFiles ?? [],
+    allTests,
+    { root: process.cwd() }
+  );
 
   console.log(`→ ${plan.reason}`);
   console.log("→ Main suite (scripts/run-tests-main.ts)...");
 
   const mainRunner = "scripts/run-tests-main.ts";
   const scopeArgs = plan.base === null ? [] : [`--changed=${plan.base}`];
-  const allTests = discoverTestFiles();
   const leftovers = startLeftoverCheck();
   const failure = await runGate({
     plan,
     allTests,
-    folderTests: folderTestsFor(changedFiles ?? [], allTests, (file) => readTextFileSync(file), {
-      root: process.cwd(),
-    }),
+    folderTests,
     runMain: () =>
       runStep(
         mainRunner,

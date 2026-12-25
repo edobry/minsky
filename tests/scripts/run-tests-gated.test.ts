@@ -12,6 +12,7 @@ import {
   resolveChangedBase,
   changedFilesSince,
   folderTestsFor,
+  selectGateTests,
   planRun,
   runGate,
   type RunPlan,
@@ -140,16 +141,55 @@ describe("additional tests across workspace imports", () => {
     [indirect]: 'import { read } from "./reader"; read();',
     [other]: "export const unaffected = true;",
   };
-  function select(path: string, removed = false) {
-    const files = Object.entries(sources).filter(([name]) => !removed || name !== path);
-    const fs = createMockFilesystem(
+  function filesystem(inputs = sources, deleted?: string) {
+    const files = Object.entries(inputs).filter(([name]) => name !== deleted);
+    return createMockFilesystem(
       Object.fromEntries(files.map(([name, text]) => [join(root, name), text]))
     ) as unknown as FsLike;
+  }
+  function select(path: string, removed = false) {
+    const fs = filesystem(sources, removed ? path : undefined);
     return folderTestsFor([path], [direct, indirect, other], (file) => sources[file] ?? "", {
       root,
       fs,
     });
   }
+
+  test.each(["js", "mjs"])("follows a .%s package facade to TypeScript", (extension) => {
+    const fs = filesystem(
+      {
+        ...sources,
+        "packages/domain/package.json": JSON.stringify({
+          name: "@minsky/domain",
+          exports: { "./facade": `./src/facade.${extension}` },
+        }),
+        [`packages/domain/src/facade.${extension}`]: 'export { value } from "./value.ts";',
+      },
+      "packages/domain/src/facade.ts"
+    );
+    expect(
+      folderTestsFor([changed], [indirect], () => sources[indirect] ?? "", { root, fs })
+    ).toEqual([indirect]);
+  });
+
+  test("runs the full main list if the graph cannot read an importer", () => {
+    const memory = filesystem();
+    const broken: FsLike = {
+      ...memory,
+      readFileSync(path) {
+        if (path.endsWith("/reader.ts")) throw new Error("source disappeared");
+        return memory.readFileSync(path);
+      },
+    };
+    const result = selectGateTests(
+      { base: "HEAD", reason: "scoped" },
+      [changed],
+      [direct, indirect, other],
+      { root, fs: broken }
+    );
+    expect(result.plan.base).toBeNull();
+    expect(result.folderTests).toEqual([]);
+  });
 
   test("includes direct and transitive consumers and leaves unrelated tests out", () => {
     expect(select(changed)).toEqual([direct, indirect]);
