@@ -28,6 +28,7 @@
  * @see ./driven-session-host.ts — `startDrivenSession` / `sendDrivenSessionInput`
  */
 import { log } from "@minsky/shared/logger";
+import { directionLinesFor } from "@minsky/domain/tasks/direction-lines";
 import type { GeneratePromptParams } from "@minsky/domain/session/prompt-generation";
 import { runSupervisionTick } from "@minsky/domain/supervision/supervision-tick";
 import { DrizzleSupervisionStore } from "@minsky/domain/supervision/supervision-store";
@@ -127,12 +128,18 @@ export function buildSupervisedChildInstructions(input: {
   ].join("\n");
 }
 
+type DirectionDeps = Parameters<typeof directionLinesFor>[1];
+
 /** The prompt parameters for a supervised child. */
-export function supervisedChildPromptParams(
+export async function supervisedChildPromptParams(
   input: DispatchChildInput,
-  workspace: { sessionDir: string; minskySessionId: string }
-): GeneratePromptParams {
+  workspace: { sessionDir: string; minskySessionId: string },
+  deps?: DirectionDeps,
+  now = new Date()
+): Promise<GeneratePromptParams> {
+  const directions = deps ? await directionLinesFor(input.taskId, deps, { now }) : undefined;
   return {
+    directions,
     sessionDir: workspace.sessionDir,
     sessionId: workspace.minskySessionId,
     // `generateSubagentPrompt` expects the plain id, matching tasks_dispatch.
@@ -159,12 +166,15 @@ export function supervisedChildPromptParams(
  * `--agent`, so none are preloaded and the instructions name them (mt#6055).
  */
 export async function dispatchSupervisedChild(
-  input: DispatchChildInput
+  input: DispatchChildInput,
+  deps: DirectionDeps
 ): Promise<DispatchChildResult> {
   const workspace = await resolveTaskWorkspace(input.taskId);
 
   const { generateSubagentPrompt } = await import("@minsky/domain/session/prompt-generation");
-  const promptResult = generateSubagentPrompt(supervisedChildPromptParams(input, workspace));
+  const promptResult = generateSubagentPrompt(
+    await supervisedChildPromptParams(input, workspace, deps)
+  );
 
   const { record } = startDrivenSession({
     mcpServerNames: drivenSessionMcpServerNames(),
@@ -246,7 +256,11 @@ export async function buildSupervisionTickDeps(): Promise<SupervisionTickDeps | 
       const live = await listNonTerminalDrivenSessions(db);
       return live.some((row) => row.taskId === taskId);
     },
-    dispatchChild: dispatchSupervisedChild,
+    dispatchChild: (input) =>
+      dispatchSupervisedChild(input, {
+        taskService: taskDeps.taskService,
+        graph: taskDeps.taskGraphService,
+      }),
     now: () => new Date(),
     logWarn: (message) => log.warn(message),
   };

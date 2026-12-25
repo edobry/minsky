@@ -337,7 +337,8 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
       getSessionProvider,
       getTaskService,
       getTracker,
-      getPersistenceProvider
+      getPersistenceProvider,
+      { getDirectionDeps }
     ),
     // Orchestrate (find dispatchable subtasks for a parent)
     createTasksOrchestrateCommand(getTaskGraphService, getTaskService),

@@ -42,7 +42,6 @@ import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
 import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
 import type {
   SubagentInvocationRecord,
-  SubagentInvocationInsert,
   SubagentInvocationOutcome,
 } from "@minsky/domain/storage/schemas/subagent-invocations-schema";
 import { DISPATCH_RECOVERY_STALE_MS } from "@minsky/domain/session/dispatch-recovery-classifier";
@@ -56,7 +55,7 @@ import {
   type PromptType,
 } from "@minsky/domain/session/prompt-generation";
 
-const NOW = new Date("2026-07-17T12:00:00.000Z");
+import { FakeTracker, NOW } from "./fake-dispatch-recovery-tracker";
 const CRASHED_NO_OUTPUT: SubagentInvocationOutcome = "crashed-no-output";
 /** mt#1770: the dispatch-time placeholder a newly-inserted (resumed) row carries. */
 const PENDING: SubagentInvocationOutcome = "pending";
@@ -69,136 +68,6 @@ const DO_NOT_REDISPATCH_WARNING = "Do NOT redispatch";
 const IN_REVIEW_OPEN_PR_ACTIVITY_SOURCE = "in-review-open-pr";
 /** mt#3952: the progress-starvation note's leading token, asserted from multiple tests. */
 const PROGRESS_STARVED_MARKER = "Progress-starved";
-
-// ---------------------------------------------------------------------------
-// Fake tracker — duck-typed, implements only what the command calls.
-// ---------------------------------------------------------------------------
-
-class FakeTracker {
-  private rows = new Map<string, SubagentInvocationRecord>();
-  private nextId = 1;
-  public recordedAttempts: Array<SubagentInvocationInsert & { attemptNumber: number }> = [];
-  /** Every `recordSubagentInvocation` call this fake received (mt#2831 R1 — the original-row closeout). */
-  public recordedInvocationCalls: SubagentInvocationInsert[] = [];
-  /** Every `closeInvocations` call (mt#5610). */
-  public closeCalls: Array<{ ids: string[]; endedAt: Date; note: string }> = [];
-
-  seed(row: Partial<SubagentInvocationRecord> & { taskId: string }): SubagentInvocationRecord {
-    const full: SubagentInvocationRecord = {
-      id: row.id ?? `row-${this.nextId++}`,
-      taskId: row.taskId,
-      sessionId: row.sessionId ?? null,
-      agentSessionId: row.agentSessionId ?? null,
-      parentSessionId: row.parentSessionId ?? null,
-      parentTaskId: row.parentTaskId ?? null,
-      subagentSessionId: row.subagentSessionId ?? null,
-      parentAgentSessionId: row.parentAgentSessionId ?? null,
-      parentToolUseId: row.parentToolUseId ?? null,
-      agentType: row.agentType ?? "implementer",
-      suggestedModel: row.suggestedModel ?? null,
-      actualModel: row.actualModel ?? null,
-      startedAt: row.startedAt ?? NOW,
-      endedAt: row.endedAt ?? null,
-      durationMs: row.durationMs ?? null,
-      toolUseCount: row.toolUseCount ?? null,
-      totalTokens: row.totalTokens ?? null,
-      outcome: row.outcome ?? ("crashed-no-output" as SubagentInvocationOutcome),
-      errorSummary: row.errorSummary ?? null,
-      summary: row.summary ?? null,
-      prUrl: row.prUrl ?? null,
-      lastCommitHash: row.lastCommitHash ?? null,
-      handoffWritten: row.handoffWritten ?? null,
-      resumedFromInvocationId: row.resumedFromInvocationId ?? null,
-      attemptNumber: row.attemptNumber ?? 1,
-    };
-    this.rows.set(full.id, full);
-    return full;
-  }
-
-  async getLatestInvocationForTask(taskId: string): Promise<SubagentInvocationRecord | null> {
-    const matches = Array.from(this.rows.values())
-      .filter((r) => r.taskId === taskId)
-      .sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime());
-    return matches[0] ?? null;
-  }
-
-  async getInvocationChainForTask(taskId: string): Promise<SubagentInvocationRecord[]> {
-    return Array.from(this.rows.values())
-      .filter((r) => r.taskId === taskId)
-      .sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime());
-  }
-
-  async readInvocationChainForTask(taskId: string): Promise<SubagentInvocationRecord[] | null> {
-    return this.getInvocationChainForTask(taskId);
-  }
-
-  /** mt#5610: mirrors the real UPDATE, which only touches rows that are still open. */
-  async closeInvocations(input: {
-    ids: string[];
-    endedAt: Date;
-    note: string;
-  }): Promise<string[] | null> {
-    this.closeCalls.push(input);
-    const closed: string[] = [];
-    for (const id of input.ids) {
-      const existing = this.rows.get(id);
-      if (!existing || existing.endedAt) continue;
-      this.rows.set(id, { ...existing, endedAt: input.endedAt, summary: input.note });
-      closed.push(id);
-    }
-    return closed;
-  }
-
-  async recordDispatchRecoveryAttempt(
-    input: SubagentInvocationInsert & { resumedFromInvocationId: string; attemptNumber: number }
-  ): Promise<string | null> {
-    this.recordedAttempts.push(input);
-    const row = this.seed({
-      ...input,
-      taskId: input.taskId,
-      startedAt:
-        input.startedAt instanceof Date ? input.startedAt : new Date(input.startedAt as never),
-    });
-    return row.id;
-  }
-
-  /**
-   * mt#2831 R1: the command now closes out the ORIGINAL row (by `id`) before
-   * inserting the resumed attempt. This fake mirrors the real tracker's
-   * strong-binding UPDATE-by-id path closely enough for the command's tests:
-   * when `input.id` matches an existing row, update it in place; otherwise
-   * insert (matching the real tracker's fallback-to-insert behavior).
-   */
-  async recordSubagentInvocation(input: SubagentInvocationInsert): Promise<string | null> {
-    this.recordedInvocationCalls.push(input);
-    if (input.id && this.rows.has(input.id)) {
-      const existing = this.rows.get(input.id) as SubagentInvocationRecord;
-      const updated: SubagentInvocationRecord = {
-        ...existing,
-        ...input,
-        id: existing.id,
-        startedAt: existing.startedAt,
-        endedAt:
-          input.endedAt === undefined
-            ? existing.endedAt
-            : input.endedAt instanceof Date
-              ? input.endedAt
-              : input.endedAt
-                ? new Date(input.endedAt as never)
-                : null,
-      } as SubagentInvocationRecord;
-      this.rows.set(existing.id, updated);
-      return existing.id;
-    }
-    const row = this.seed({
-      ...input,
-      taskId: input.taskId,
-      startedAt:
-        input.startedAt instanceof Date ? input.startedAt : new Date(input.startedAt as never),
-    });
-    return row.id;
-  }
-}
 
 // ---------------------------------------------------------------------------
 // Fake git ops
@@ -268,6 +137,7 @@ function makeCommand(opts: {
   staleMs?: number;
   /** mt#3952: override the progress-starvation bound (default DISPATCH_PROGRESS_STALE_MS). */
   progressStaleMs?: number;
+  getDirectionDeps?: () => import("./direction-field").DirectionFieldDeps;
   taskService?: TaskServiceInterface;
   /** mt#5610: the handoff note found outside the workspace. Default: none. */
   findDeclaredHandoff?: FindDeclaredHandoff;
@@ -280,6 +150,7 @@ function makeCommand(opts: {
     async () => opts.tracker as never,
     () => undefined,
     {
+      getDirectionDeps: opts.getDirectionDeps,
       gitOps: opts.gitOps ?? makeGitOps(),
       activityOps: opts.activityOps ?? makeActivityOps(),
       findDeclaredHandoff: opts.findDeclaredHandoff ?? (async () => null),
@@ -721,6 +592,59 @@ describe("tasks.dispatch-recover", () => {
     const result = (await cmd.execute({ taskId: "mt#2831" } as never)) as Record<string, unknown>;
 
     expect(result.status).not.toBe("healthy");
+  });
+
+  describe("direction lines in a continuation", () => {
+    const words = "keep the blue ledger inside the harbour office";
+    const spec = `## Direction (Eugene's words)\n\n2026-03-02, harbour chat: "${words}"`;
+    const graphFor = (parents: string[]) => ({
+      getAncestors: async () => parents,
+      listChildren: async () => [],
+    });
+    async function recover(parents?: string[], fail = false) {
+      const taskId = "mt#2831";
+      const tracker = new FakeTracker();
+      tracker.seed({
+        taskId,
+        subagentSessionId: "sess-1",
+        startedAt: new Date(NOW.getTime() - DISPATCH_RECOVERY_STALE_MS - 1000),
+      });
+      const sessionProvider = new FakeSessionProvider({ initialSessions: [makeSessionRecord()] });
+      const taskService = new FakeTaskService({
+        initialTasks: [
+          { id: taskId, status: "IN-PROGRESS", title: "ledger" },
+          { id: "mt#100", title: "office", status: "IN-PROGRESS", spec },
+        ],
+      });
+      const getDirectionDeps = parents
+        ? () => {
+            if (fail) throw new Error("graph unavailable");
+            return { taskService, graph: graphFor(parents) };
+          }
+        : undefined;
+      const result = (await makeCommand({
+        tracker,
+        sessionProvider,
+        taskService,
+        getDirectionDeps,
+      }).execute({ taskId } as never)) as Record<string, unknown>;
+      expect(result.status).toBe("recover");
+      return result.continuationPrompt as string;
+    }
+    test("includes the ancestor's wording before signing the continuation", async () => {
+      const prompt = await recover(["mt#100"]);
+      expect(prompt).toContain("## Direction this serves");
+      expect(prompt).toContain(words);
+      expect(matchesSessionPrompt(prompt)).toBe(true);
+    });
+    test("preserves a continuation byte for byte without a direction home", async () => {
+      expect(await recover([])).toBe(await recover());
+    });
+    test("delivers a signed continuation even when the graph cannot be opened", async () => {
+      const prompt = await recover([], true);
+      expect(prompt).toContain("could not be read");
+      expect(matchesSessionPrompt(prompt)).toBe(true);
+    });
   });
 
   test("stale, clean tree, no commits -> crashed-no-output, continuation prompt returned, attempt recorded", async () => {
