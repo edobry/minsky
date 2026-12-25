@@ -27,12 +27,18 @@ never enter the daily sample.
 
 ## What the columns mean
 
-- A push is a distinct PR head SHA per UTC day. The clock starts at the first
+- Pair runs by head repository, branch, SHA and, when supplied, PR number.
+  Separate events more than three seconds apart. Three seconds was the largest
+  observed creation skew in the baseline. GitHub has no shared event ID in the
+  listing. Multiple candidate PRs or duplicate gates in one window fail the
+  measurement. Sparse runs outside the window can leave incomplete samples.
+  The clock starts at the first
   eligible workflow creation on GitHub. Run records do not expose the exact push
   timestamp, so time before GitHub creates the workflows is absent. A commit's
   author timestamp could precede its push by hours.
 - The sample includes completed first attempts with success or failure. It excludes
-  cancellations, incomplete runs and reruns. A job can contribute to its own row
+  cancellations and reruns. An outstanding first attempt fails collection with
+  its workflow and run ID. A job can contribute to its own row
   even if another workflow was cancelled. The push row requires all three GitHub
   Actions checks on main to succeed. The all-outcomes row includes failures. Reviewer time and the local pre-push gate are
   outside the measurement. Workflows created on opposite sides of UTC midnight
@@ -60,7 +66,10 @@ duration. Empty days have no weight. A single available day gives zero measured
 spread. A value equal to the limit passes. Smaller regressions can remain below
 the limit, particularly after busy queue days.
 
-The script checks branch protection and applicable rulesets for changes to the
+The script reads the checked-out workflow definitions, compares each gate's
+`needs` with the recorded graph and measures the declared legs, including new
+ones. Changes fail the check until the expected graph and limits are updated.
+It checks branch protection and all pages of applicable rulesets for changes to the
 required contexts, excluding the separate reviewer. A new context fails the run
 by name. Add its workflow, dependencies and baseline before accepting the new
 configuration. An incomplete API response or quota below the 20% reserve also

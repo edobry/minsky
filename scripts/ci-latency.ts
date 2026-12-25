@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 
 const QUALITY = "Prevent Placeholder Tests";
 const COLD = "cold-start-migrate";
@@ -15,6 +15,9 @@ export interface Run {
   id: number;
   node_id: string;
   head_sha: string;
+  head_branch?: string;
+  head_repository?: { id: number } | null;
+  pull_requests?: { number: number }[];
   created_at: string;
   conclusion: string | null;
   run_attempt: number;
@@ -56,7 +59,11 @@ export function client(
   request: (url: string, options: RequestInit) => Promise<Response> = fetch
 ) {
   const usage = { rest: 0, graphql: 0, points: 0 };
-  async function read<T>(path: string, body?: string): Promise<T> {
+  async function read<T>(
+    path: string,
+    body?: string,
+    inspect?: (headers: Headers) => void
+  ): Promise<T> {
     if (body) usage.graphql++;
     else usage.rest++;
     const response = await request(`${API}${path}`, {
@@ -69,6 +76,7 @@ export function client(
     const limit = Number(response.headers.get("x-ratelimit-limit"));
     if (!limit || Number(response.headers.get("x-ratelimit-remaining")) < limit / 5)
       throw Error("GitHub quota below reserve or missing");
+    inspect?.(response.headers);
     return (await response.json()) as T;
   }
   async function required() {
@@ -77,7 +85,19 @@ export function client(
     const main = await read<{ protection: { required_status_checks: { checks: Check[] } } }>(
       `${REPO}/branches/main`
     );
-    const rules = await read<Rule[]>(`${REPO}/rules/branches/main`);
+    const rules: Rule[] = [];
+    for (let page = 1; ; page++) {
+      let next = false;
+      const batch = await read<Rule[]>(
+        `${REPO}/rules/branches/main?per_page=100&page=${page}`,
+        undefined,
+        (h) => {
+          next = Boolean(h.get("link")?.includes('rel="next"'));
+        }
+      );
+      rules.push(...batch);
+      if (!next && batch.length < 100) break;
+    }
     const checks = rules
       .filter((r) => r.type === "required_status_checks")
       .flatMap((r) => r.parameters.required_status_checks);
@@ -139,6 +159,8 @@ export function client(
         for (const run of response.workflow_runs) {
           if (seen.has(run.node_id)) throw Error("Repeated workflow listing");
           seen.add(run.node_id);
+          if (run.run_attempt === 1 && run.conclusion == null)
+            throw Error(`${workflow} run ${run.id} still outstanding`);
           if (!eligible(run)) continue;
           if (workflow === "ci.yml") ci.push(await ciJobs(run));
           else runs.push(run);
@@ -198,25 +220,80 @@ function split(job: Job, ready: number): Split {
   return { waiting, setup, running: total - waiting - setup, total };
 }
 
-function dependency(gate: string, name: string) {
-  if (gate === COLD) return name === "bundle-boot-smoke";
-  return (
-    gate === BUILD && /^(static-checks|lint|test-unit-part|test-unit|test-suites)( |$)/.test(name)
-  );
+type JobDefinition = { name?: string; needs?: string | string[] };
+type Graph = Record<string, string[]>;
+const EXPECTED: Graph = {
+  [BUILD]: ["static-checks", "lint", "test-unit-part", "test-suites"],
+  [COLD]: ["bundle-boot-smoke"],
+  [QUALITY]: [],
+};
+
+export function gateGraph(workflows: Record<string, JobDefinition>[]) {
+  const needs: Graph = {};
+  const changes: string[] = [];
+  for (const jobs of workflows) {
+    for (const [id, job] of Object.entries(jobs)) {
+      const name = job.name ?? id;
+      if (!REQUIRED.includes(name)) continue;
+      const legs = [job.needs ?? []].flat().map((key) => jobs[key]?.name ?? key);
+      needs[name] = legs;
+      for (const leg of legs) {
+        if (!EXPECTED[name]?.includes(leg)) changes.push(`new prerequisite of ${name}: ${leg}`);
+      }
+    }
+  }
+  for (const name of REQUIRED) {
+    if (!needs[name]) changes.push(`missing gate: ${name}`);
+    for (const leg of EXPECTED[name] ?? []) {
+      if (!needs[name]?.includes(leg)) changes.push(`missing prerequisite of ${name}: ${leg}`);
+    }
+  }
+  return { needs, changes };
 }
 
-export function analyze(runs: Observation[], required: string[]): Rows {
-  const groups = new Map<string, Observation[]>();
+// GitHub lists separate workflow runs, not an event id. The largest creation
+// skew across the 14-day calibration was three seconds. Fail closed if two
+// candidates for a gate cannot be distinguished within that window.
+function events(runs: Observation[], required: string[]) {
+  const groups: Observation[][] = [];
+  const latest = new Map<string, Observation[]>();
+  for (const run of runs
+    .filter(eligible)
+    .sort((a, b) => a.created_at.localeCompare(b.created_at))) {
+    const prs = run.pull_requests ?? [];
+    if (prs.length > 1) throw Error(`Ambiguous PR association on run ${run.id}`);
+    const key = JSON.stringify([
+      run.head_sha,
+      prs[0]?.number,
+      run.head_repository?.id,
+      run.head_branch,
+    ]);
+    let group = latest.get(key);
+    const first = group?.[0];
+    if (!group || !first || Date.parse(run.created_at) - Date.parse(first.created_at) > 3000) {
+      group = [];
+      latest.set(key, group);
+      groups.push(group);
+    }
+    for (const gate of required) {
+      if (
+        run.jobs.some((j) => j.name === gate) &&
+        group.some((other) => other.jobs.some((j) => j.name === gate))
+      ) {
+        throw Error(`Ambiguous ${gate} runs near ${run.id}`);
+      }
+    }
+    group.push(run);
+  }
+  return groups;
+}
+
+export function analyze(runs: Observation[], required: string[], needs: Graph = EXPECTED): Rows {
   const rows: Rows = {};
   const add = (key: string, value: Split) => {
     (rows[key] ??= []).push(value);
   };
-  for (const run of runs.filter(eligible)) {
-    const group = groups.get(run.head_sha) ?? [];
-    group.push(run);
-    groups.set(run.head_sha, group);
-  }
-  for (const group of groups.values()) {
+  for (const group of events(runs, required)) {
     const push = Math.min(...group.map((r) => Date.parse(r.created_at)));
     const paths: Split[] = [];
     let green = true;
@@ -226,8 +303,11 @@ export function analyze(runs: Observation[], required: string[]): Rows {
       if (!workflow || !job || !finished(job)) continue;
       if (job.conclusion !== "SUCCESS") green = false;
       const hasMatrix = workflow.jobs.some((j) => j.name.startsWith("test-unit-part"));
+      const names = new Set(needs[gate]);
+      if (gate === BUILD && !hasMatrix && workflow.created_at < "2026-12-23")
+        names.add("test-unit");
       const dependencies = workflow.jobs.filter(
-        (j) => dependency(gate, j.name) && finished(j) && !(hasMatrix && j.name === "test-unit")
+        (j) => finished(j) && names.has(j.name.split(" (")[0] ?? j.name)
       );
       const legs = new Map<string, Job>();
       for (const leg of dependencies) {
@@ -403,13 +483,27 @@ export async function main(args: string[], token: string, nowMs = Date.now()) {
   const records: Rows[] = [];
   const errors: string[] = [];
   try {
-    if (check) errors.push(...requiredChanges(await api.required(), REQUIRED));
+    // The runner pins Bun 1.5.0. The repository's older Bun types omit YAML.
+    const yaml = "YAML" in Bun ? Bun.YAML : null;
+    if (!yaml || typeof yaml !== "object" || !("parse" in yaml) || typeof yaml.parse !== "function")
+      throw Error("CI latency requires Bun's native YAML parser");
+    const parse = yaml.parse;
+    const graph = gateGraph(
+      WORKFLOWS.map((file) => {
+        const source = readFileSync(
+          new URL(`../.github/workflows/${file}`, import.meta.url),
+          "utf8"
+        );
+        return (parse(source) as { jobs: Record<string, JobDefinition> }).jobs;
+      })
+    );
+    if (check) errors.push(...graph.changes, ...requiredChanges(await api.required(), REQUIRED));
     print(
       "Seconds, p50/p95. Push requires every required check to pass. Job rows exclude time spent in prerequisites."
     );
     for (const day of range) {
       const runs = id ? await api.scratch(id) : await api.daily(day);
-      const rows = analyze(runs, id ? [BUILD] : REQUIRED);
+      const rows = analyze(runs, id ? [BUILD] : REQUIRED, graph.needs);
       records.push(rows);
       print(report(day, rows));
       if (check) {

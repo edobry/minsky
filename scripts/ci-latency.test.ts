@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   client,
+  gateGraph,
   dates,
   report,
   analyze,
@@ -205,4 +206,54 @@ test("the report identifies the slowest job and largest phase", () => {
 test("date ranges are inclusive and reject invalid calendar dates", () => {
   expect(dates("2026-12-31", "2027-01-01")).toEqual(["2026-12-31", "2027-01-01"]);
   expect(() => dates("2026-02-30", day)).toThrow("dates");
+});
+
+test("rejects outstanding work instead of reporting an empty or partial day", async () => {
+  const api = client("fixture", async () =>
+    answer({ total_count: 1, workflow_runs: [{ ...run, conclusion: null }] })
+  );
+  await expect(api.daily(day)).rejects.toThrow("ci.yml run 51670101894 still outstanding");
+});
+
+test("reads required contexts after the first rules page", async () => {
+  const api = client("fixture", async (url) => {
+    if (!url.includes("/rules/"))
+      return answer({ protection: { required_status_checks: { checks: [] } } });
+    if (url.endsWith("page=2"))
+      return answer([
+        {
+          type: "required_status_checks",
+          parameters: { required_status_checks: [{ context: "last" }] },
+        },
+      ]);
+    return Response.json([{ type: "deletion" }], {
+      headers: { ...quota, link: '<https://api.github.com/next>; rel="next"' },
+    });
+  });
+  expect(await api.required()).toEqual(["last"]);
+});
+
+test("stays within a PR and a single event when the same SHA is used again", () => {
+  const quality = "Prevent Placeholder Tests";
+  const other = { ...sample, jobs: [{ ...part, name: quality }], pull_requests: [{ number: 2 }] };
+  const first = { ...sample, pull_requests: [{ number: 1 }] };
+  expect(analyze([first, other], ["build", quality])["push"]).toBeUndefined();
+  const repeated = { ...first, created_at: stamp("29:15") };
+  expect(analyze([first, repeated], required)["push"]?.map((s) => s.total)).toEqual([156, 96]);
+  expect(() => analyze([first, { ...first, id: 2 }], required)).toThrow("Ambiguous");
+});
+
+test("new prerequisites contribute their own phase and are not charged to build waiting", () => {
+  const graph = gateGraph([
+    {
+      build: { needs: ["test-unit-part", "extra"] },
+      extra: { name: "Verify files" },
+      "test-unit-part": {},
+    },
+  ]);
+  expect(graph.changes).toContain("new prerequisite of build: Verify files");
+  const extra = { ...part, name: "Verify files", completedAt: stamp("30:46") };
+  const rows = analyze([{ ...sample, jobs: [part, extra, build] }], required, graph.needs);
+  expect(rows["Verify files"]?.[0]?.running).toBe(115);
+  expect(rows["build"]?.[0]?.waiting).toBe(1);
 });
