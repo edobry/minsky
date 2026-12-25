@@ -38,8 +38,10 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { ClaudeCodeTranscriptSource } from "@minsky/domain/transcripts/claude-code-transcript-source";
 import type {
   AgentSessionId,
+  RawTurnLine,
   TranscriptSource,
 } from "@minsky/domain/transcripts/transcript-source";
+import { readJsonlObjects, type JsonlOpenOptions } from "@minsky/domain/transcripts/jsonl-lines";
 import { isSidecarLineType } from "@minsky/domain/transcripts/transcript-source";
 import {
   type AttachmentRow,
@@ -55,7 +57,17 @@ const EXECUTE = "--execute";
 // Match the transcript turn backfill's page size and bound each JSONB insert.
 const BATCH_SIZE = 100;
 
-type Source = Pick<TranscriptSource, "discoverSessions" | "readSession" | "getJsonlTimestamp">;
+interface BackfillDeps {
+  connect: () => Promise<PostgresJsDatabase>;
+  source: Pick<TranscriptSource, "discoverSessions" | "isRetainedLine" | "getJsonlTimestamp">;
+  readLines: (path: string) => AsyncIterable<Record<string, unknown>>;
+}
+
+export function readAttachmentLines(path: string, open?: JsonlOpenOptions["open"]) {
+  // A vanished file must make the preview incomplete. The default reader
+  // treats open failures as empty files to let a later ingest retry them.
+  return readJsonlObjects(path, undefined, { open, throwOnOpenError: true });
+}
 
 async function loadExistingKeys(db: PostgresJsDatabase, ids: AgentSessionId[]) {
   // A parent without attachments produces a null index. A missing parent produces
@@ -82,16 +94,17 @@ async function loadExistingKeys(db: PostgresJsDatabase, ids: AgentSessionId[]) {
 }
 
 async function scanFile(
-  source: Source,
+  { source, readLines }: BackfillDeps,
   agentSessionId: AgentSessionId,
   jsonlPath: string,
   existing: Set<number>
 ) {
   const rows: AttachmentRow[] = [];
   let scanned = 0;
-  for await (const line of source.readSession(agentSessionId, jsonlPath)) {
+  for await (const object of readLines(jsonlPath)) {
+    const line = object as RawTurnLine;
     // Match ingestSession's line indices, including non-attachment content.
-    if (isSidecarLineType(line)) continue;
+    if (!source.isRetainedLine(line) || isSidecarLineType(line)) continue;
     const lineIndex = scanned++;
     if (existing.has(lineIndex)) continue;
 
@@ -121,57 +134,47 @@ interface ScanCounts {
   linesScanned: number;
 }
 
-async function* missingRows(db: PostgresJsDatabase, source: Source, counts: ScanCounts) {
-  // Keep all files for the same id on the same page so duplicate discoveries
-  // share a set of occupied keys, even when their file paths differ.
-  const files = await Array.fromAsync(source.discoverSessions());
-  const groups = [...Map.groupBy(files, (file) => file.agentSessionId)];
+async function* missingRows(db: PostgresJsDatabase, deps: BackfillDeps, counts: ScanCounts) {
+  // Match the original ID lookup: only the first path owns its line indices.
+  // Another copy can contain unrelated content at the same index.
+  const paths = new Map<AgentSessionId, string>();
+  for await (const { agentSessionId, jsonlPath } of deps.source.discoverSessions()) {
+    if (!paths.has(agentSessionId)) paths.set(agentSessionId, jsonlPath);
+  }
 
-  for (let start = 0; start < groups.length; start += BATCH_SIZE) {
-    const page = groups.slice(start, start + BATCH_SIZE);
+  const files = [...paths];
+  for (let start = 0; start < files.length; start += BATCH_SIZE) {
+    const page = files.slice(start, start + BATCH_SIZE);
     const existing = await loadExistingKeys(
       db,
       page.map(([id]) => id)
     );
-    for (const [id, matches] of page) {
+    for (const [id, path] of page) {
       const indices = existing.get(id);
       if (!indices) continue;
-      for (const file of matches) {
-        let result;
-        try {
-          result = await scanFile(source, id, file.jsonlPath, indices);
-        } catch (err) {
-          counts.sessionsErrored++;
-          log.warn(`Backfill failed for conversation ${id}`, {
-            error: getLoggableErrorSummary(err),
-          });
-          continue;
-        }
-
-        counts.sessionsScanned++;
-        counts.linesScanned += result.scanned;
-        for (const row of result.rows) {
-          indices.add(row.lineIndex);
-          yield row;
-        }
+      let result;
+      try {
+        result = await scanFile(deps, id, path, indices);
+      } catch (err) {
+        counts.sessionsErrored++;
+        log.warn(`Backfill failed for conversation ${id}`, {
+          error: getLoggableErrorSummary(err),
+        });
+        continue;
       }
+
+      counts.sessionsScanned++;
+      counts.linesScanned += result.scanned;
+      yield* result.rows;
     }
   }
 }
 
-interface BackfillDeps {
-  connect: () => Promise<PostgresJsDatabase>;
-  source: Source;
-}
-
-export async function runAttachmentBackfill(
-  argv: readonly string[],
-  { connect, source }: BackfillDeps
-) {
+export async function runAttachmentBackfill(argv: readonly string[], deps: BackfillDeps) {
   const execute = argv.length === 1 && argv[0] === EXECUTE;
   let db: PostgresJsDatabase;
   try {
-    db = await connect();
+    db = await deps.connect();
   } catch (err) {
     return { mode: "skip", exitCode: 0, error: getLoggableErrorSummary(err) } as const;
   }
@@ -179,7 +182,7 @@ export async function runAttachmentBackfill(
   const counts = { sessionsScanned: 0, sessionsErrored: 0, linesScanned: 0 };
   const pending: AttachmentRow[] = [];
   let rows = 0;
-  for await (const row of missingRows(db, source, counts)) {
+  for await (const row of missingRows(db, deps, counts)) {
     if (!execute) {
       rows++;
       continue;
@@ -222,6 +225,7 @@ if (import.meta.main) {
   main(process.argv.slice(2), {
     connect: bootstrapDb,
     source: new ClaudeCodeTranscriptSource(),
+    readLines: readAttachmentLines,
   })
     .then((code) => process.exit(code))
     .catch((err) => {

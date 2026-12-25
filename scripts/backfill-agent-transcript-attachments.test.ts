@@ -6,7 +6,10 @@ import type {
   DiscoveredSession,
   RawTurnLine,
 } from "@minsky/domain/transcripts/transcript-source";
-import { runAttachmentBackfill } from "./backfill-agent-transcript-attachments";
+import {
+  readAttachmentLines,
+  runAttachmentBackfill,
+} from "./backfill-agent-transcript-attachments";
 
 const EXECUTE = "--execute";
 const FIRST = "first" as AgentSessionId;
@@ -34,12 +37,13 @@ function fixture(
     async *discoverSessions() {
       yield* files;
     },
-    async *readSession(id: AgentSessionId, path?: string) {
-      reads.push(path ?? id);
-      yield* lines;
-    },
+    isRetainedLine: (line: RawTurnLine) => line.type !== "file-history-snapshot",
     getJsonlTimestamp: (line: RawTurnLine) => line.timestamp,
   };
+  async function* readLines(path: string) {
+    reads.push(path);
+    yield* lines;
+  }
   const db = {
     select() {
       selects++;
@@ -71,7 +75,7 @@ function fixture(
     },
   };
   return {
-    deps: { source, connect: async () => db as unknown as PostgresJsDatabase },
+    deps: { source, readLines, connect: async () => db as unknown as PostgresJsDatabase },
     writes,
     reads,
     selects: () => selects,
@@ -93,7 +97,13 @@ describe("attachment backfill", () => {
     const orphan = "orphan" as AgentSessionId;
     const { deps, reads, writes, selects } = fixture(
       [file(FIRST), file(orphan), file(SECOND), file(FIRST, "duplicate")],
-      [{ type: "last-prompt" }, ATTACHMENT, { type: "user" }, SYSTEM],
+      [
+        { type: "file-history-snapshot" },
+        { type: "last-prompt" },
+        ATTACHMENT,
+        { type: "user" },
+        SYSTEM,
+      ],
       new Map([
         [FIRST, [0]],
         [SECOND, []],
@@ -102,10 +112,27 @@ describe("attachment backfill", () => {
 
     const preview = await runAttachmentBackfill([], deps);
 
-    expect(preview).toMatchObject({ mode: "preview", rows: 3, linesScanned: 9 });
+    // Only the first discovered path defines a conversation's line indices.
+    expect(preview).toMatchObject({ mode: "preview", rows: 3, linesScanned: 6 });
     expect(writes).toEqual([]);
-    expect(reads).toEqual([FIRST, "duplicate", SECOND]);
+    expect(reads).toEqual([FIRST, SECOND]);
     expect(selects()).toBe(1);
+  });
+
+  test("never combines conflicting positions from divergent copies of one conversation", async () => {
+    const copy = "divergent";
+    const { deps, writes } = fixture([file(FIRST), file(FIRST, copy)]);
+    deps.readLines = async function* (path) {
+      yield path === copy ? ATTACHMENT : { type: "user" };
+      yield SYSTEM;
+    };
+
+    const preview = await runAttachmentBackfill([], deps);
+    const execution = await runAttachmentBackfill([EXECUTE], deps);
+
+    expect(preview).toMatchObject({ mode: "preview", sessionsScanned: 1, rows: 1 });
+    expect(execution).toMatchObject({ mode: "execute", sessionsScanned: 1, rows: 1 });
+    expect(writes.flat().map(({ lineIndex }) => lineIndex)).toEqual([1]);
   });
 
   test("executes only missing rows in bulk and submits no writes on a rerun", async () => {
@@ -215,6 +242,29 @@ describe("attachment backfill", () => {
     expect(writes.flat().map((row) => row.lineIndex)).toEqual(lines.map((_, index) => index));
   });
 
+  test.each([{ argv: [] }, { argv: [EXECUTE] }])(
+    "an open failure is not a successful empty scan ($argv)",
+    async ({ argv }) => {
+      const { deps, writes } = fixture();
+      const result = await runAttachmentBackfill(argv, {
+        ...deps,
+        // Exercise the JSONL reader's actual open-error behavior with a fake opener.
+        readLines: (path) =>
+          readAttachmentLines(path, async () => {
+            throw new Error("File disappeared");
+          }),
+      });
+
+      expect(result).toMatchObject({
+        sessionsScanned: 0,
+        sessionsErrored: 1,
+        rows: 0,
+        exitCode: 1,
+      });
+      expect(writes).toEqual([]);
+    }
+  );
+
   test("an interrupted read reports failure and excludes the partial file", async () => {
     const { deps, writes } = fixture(
       [file(FIRST), file(SECOND)],
@@ -224,7 +274,7 @@ describe("attachment backfill", () => {
         [SECOND, []],
       ])
     );
-    deps.source.readSession = async function* (id) {
+    deps.readLines = async function* (id) {
       yield ATTACHMENT;
       if (id === FIRST) throw new Error("Interrupted");
     };
