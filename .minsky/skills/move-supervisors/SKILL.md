@@ -133,9 +133,14 @@ by hand or let the retired chat resume automatically.
 ### Step 10 · What happened after the first result?
 
 After release and confirmed claim, compare the successor's actions with the brief.
-A completed one-off request ends there. For continuing work, follow the first
-completed batch, worker return or clarification through to the next eligible action.
-If the operator asks about a decision, answer first, then continue the existing
+A completed one-off request ends there. For continuing work, record a separate
+verdict after the first completed batch. If authorized work remains eligible,
+verify the start of the next item. Keep this check open until the batch ends,
+even if the successor already continued after a clarification or worker return.
+Record those earlier steps separately. For example, finishing the first task
+after answering a question leaves the start of the second task unproven.
+
+When the operator asks about a decision, answer first, then continue the existing
 assignment within its limits. Respect explicit pauses and communication-only stops.
 
 - Check what is eligible. A wait covers only the items that depend on it. Look
