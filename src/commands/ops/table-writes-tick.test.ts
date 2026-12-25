@@ -207,6 +207,27 @@ describe("table-writes: whose reading is it (mt#6136)", () => {
     }
   );
 
+  test("two daemons with sibling state files keep independent database readings", async () => {
+    const files = new Map<string, string>();
+    async function tick(stateFile: string, database: string, day: number) {
+      const path = readingFile(stateFile);
+      const { deps } = setUp();
+      deps.load = () => files.get(path) ?? null;
+      deps.save = (text) => files.set(path, text);
+      deps.read = async () => ({ ...reading(day, 0), database });
+      return checkTableWrites(deps, true);
+    }
+
+    const first = "/state/ops/loops.json";
+    const second = "/state/ops/other.json";
+    expect(await tick(first, "ours", 21)).toBe("first-reading");
+    expect(await tick(second, "theirs", 21)).toBe("first-reading");
+    expect(await tick(first, "ours", 22)).toBe("nothing-found");
+    expect(await tick(second, "theirs", 22)).toBe("nothing-found");
+    expect(JSON.parse(files.get(readingFile(first)) ?? "").database).toBe("ours");
+    expect(JSON.parse(files.get(readingFile(second)) ?? "").database).toBe("theirs");
+  });
+
   test("the file lies beside the state file, or in the Minsky state folder", () => {
     expect(readingFile("/state/ops/loops.json")).toBe("/state/ops/ops-table-writes.json");
     expect(readingFile(null)).toBe(`${getMinskyStateDir()}/ops-table-writes.json`);

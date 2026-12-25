@@ -113,9 +113,13 @@ export async function checkTableWrites(
   return finish(outcome, figures);
 }
 
-/** Beside `--state-file` when the daemon has one, else in the Minsky state folder. */
-export const readingFile = (stateFile: string | null) =>
-  join(stateFile ? dirname(stateFile) : getMinskyStateDir(), "ops-table-writes.json");
+/** Keep the supervised Mac and cluster readings. Custom daemons each own a separate file. */
+export function readingFile(stateFile: string | null): string {
+  const name = "ops-table-writes.json";
+  if (!stateFile) return join(getMinskyStateDir(), name);
+  if (stateFile === "/state/ops/loops.json") return join(dirname(stateFile), name);
+  return `${stateFile}.table-writes.json`;
+}
 
 /** Which server cluster and which database in it. A restore into a new one changes this. */
 async function databaseName(db: Pick<PostgresJsDatabase, "execute">): Promise<string> {

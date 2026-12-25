@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  deletionCommand,
   deletingPath,
   directoryRemains,
   removeDirectory,
@@ -39,6 +40,13 @@ function fakeFs(present: string[]) {
 const settle = () => Bun.sleep(5);
 
 describe("removeDirectory", () => {
+  test("isolates the deletion from signals to the server process group", () => {
+    expect(deletionCommand(DOOMED)).toMatchObject({
+      cmd: ["rm", "-rf", "--", DOOMED],
+      detached: true,
+    });
+  });
+
   test("takes the directory out of its place before it deletes anything", async () => {
     const { directories, fs, release } = fakeFs([WORKSPACE]);
 

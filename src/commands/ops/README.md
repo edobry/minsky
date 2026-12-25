@@ -101,9 +101,10 @@ too: when the adoption sweeper cannot list the tasks, its run now counts as fail
 ## The `table-writes` job
 
 Once a day it compares how many rows Postgres inserted and updated per table with the reading
-of the day before. The reading is `ops-table-writes.json` beside the daemon's `--state-file`, or
-in the state folder without one. It names the database it came from, and a reading of another
-database is not compared. It names a table with more
+of the day before. Without `--state-file` the reading is `ops-table-writes.json` in the state
+folder. The supervised `/state/ops/loops.json` keeps `/state/ops/ops-table-writes.json`.
+Other daemons append `.table-writes.json` to their own state file path and start with a fresh
+reading. Each reading names its database. A reading of another database is not compared. It names a table with more
 than 50,000 updates a day and more than ten updates per new row. Tables that are updated on
 purpose have their own limit and a reason in
 `packages/domain/src/storage/table-writes.ts`.
