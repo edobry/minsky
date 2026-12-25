@@ -81,6 +81,11 @@ describe("compareReadings", () => {
     expect(threeDays).toEqual({
       status: "compared",
       hours: 72,
+      tables: 2,
+      highest: [
+        { table: SPAWNS, updatesPerDay: 60_000, insertsPerDay: 10, maxUpdatesPerDay: 50_000 },
+        { table: TASKS, updatesPerDay: 40_000, insertsPerDay: 10, maxUpdatesPerDay: 50_000 },
+      ],
       rewritten: [
         { table: SPAWNS, updatesPerDay: 60_000, insertsPerDay: 10, maxUpdatesPerDay: 50_000 },
       ],

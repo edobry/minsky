@@ -20,7 +20,9 @@ function setUp(options: { stored?: string | null; updates?: number; openTasks?: 
   const askedFor: (string[] | undefined)[] = [];
   let failFiling = false;
   const now = reading(22, options.updates ?? 900_000);
+  const events: unknown[] = [];
   const deps: TableWritesDeps = {
+    info: (_message, fields) => events.push(fields),
     read: async () => now,
     load: () => state.file,
     save: (text) => {
@@ -44,6 +46,7 @@ function setUp(options: { stored?: string | null; updates?: number; openTasks?: 
   };
   return {
     deps,
+    events,
     state,
     filed,
     askedFor,
@@ -55,6 +58,62 @@ function setUp(options: { stored?: string | null; updates?: number; openTasks?: 
 }
 
 describe("table-writes job", () => {
+  const finished = { event: "table_writes.tick_finished", execute: true };
+
+  test("a quiet day logs the three highest rates from one reading, including allowed tables", async () => {
+    const job = setUp();
+    let reads = 0;
+    job.deps.read = async () => {
+      reads++;
+      return {
+        ...reading(22, 0),
+        database: "ours",
+        tables: {
+          [TABLE]: { inserts: 15, updates: 40 },
+          quiet: { inserts: 0, updates: 1 },
+          agent_transcripts: { inserts: 0, updates: 90_000 },
+          busy: { inserts: 80, updates: 80 },
+        },
+      };
+    };
+
+    await checkTableWrites(job.deps, true);
+
+    expect(reads).toBe(1);
+    expect(job.events).toEqual([
+      {
+        ...finished,
+        outcome: "nothing-found",
+        hours: 24,
+        tables: 4,
+        highest: [
+          {
+            table: "agent_transcripts",
+            updatesPerDay: 90_000,
+            insertsPerDay: 0,
+            maxUpdatesPerDay: 1_000_000,
+          },
+          { table: "busy", updatesPerDay: 80, insertsPerDay: 80, maxUpdatesPerDay: 50_000 },
+          { table: TABLE, updatesPerDay: 40, insertsPerDay: 5, maxUpdatesPerDay: 50_000 },
+        ],
+      },
+    ]);
+  });
+
+  test.each([
+    { stored: null, outcome: "first-reading" },
+    { stored: JSON.stringify(reading(21, 901_000)), outcome: "restarted" },
+    {
+      stored: JSON.stringify({ ...reading(22, 0), takenAt: "2026-12-22T12:00:00.000Z" }),
+      outcome: "too-early",
+      hours: 2,
+    },
+  ])("logs only available figures for $outcome", async ({ stored, ...details }) => {
+    const job = setUp({ stored });
+    await checkTableWrites(job.deps, true);
+    expect(job.events).toEqual([{ ...finished, ...details }]);
+  });
+
   test("live: files one task and keeps the new reading", async () => {
     const job = setUp();
     expect(await checkTableWrites(job.deps, true)).toBe("filed");
