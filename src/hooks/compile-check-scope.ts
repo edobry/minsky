@@ -16,6 +16,37 @@ import { isCompileCheckInput } from "./compile-check-inputs";
 // The list lives in a module without imports, which a git hook loads before the install.
 export { COMPILE_CHECK_INPUTS, isCompileCheckInput } from "./compile-check-inputs";
 
+const CODEX_SKILLS = "codex-skills";
+const LOCAL_SKILLS = ".agents/skills/";
+
+/** Only the commit gate exempts a never-built ignored tree. A bare compile
+ * still produces it, and a recovery copy means it has existed before. */
+export async function commitCompileTargets(
+  targets: string[],
+  inspect: (path: string) => Promise<unknown>,
+  runGit: (args: string[]) => Promise<string>
+): Promise<string[]> {
+  if (!targets.includes(CODEX_SKILLS)) return targets;
+  for (const path of [".agents/skills", ".agents/.minsky-skills"]) {
+    try {
+      await inspect(path);
+      return targets;
+    } catch (error) {
+      if ((error as { code?: string }).code !== "ENOENT") return targets;
+    }
+  }
+  try {
+    if ((await runGit(["check-ignore", "--", LOCAL_SKILLS])).trim() !== LOCAL_SKILLS)
+      return targets;
+    if (await runGit(["ls-files", "--cached", "--", LOCAL_SKILLS])) return targets;
+  } catch {
+    // A non-ignored directory also returns nonzero. Keep the check on any uncertainty.
+    return targets;
+  }
+  log.cli("Skipping the absent, ignored Codex skills tree. Run minsky compile to populate it.");
+  return targets.filter((target) => target !== CODEX_SKILLS);
+}
+
 /**
  * Whether the staged files can change the result of the compile check. True when git cannot be
  * read, so that the check then runs.

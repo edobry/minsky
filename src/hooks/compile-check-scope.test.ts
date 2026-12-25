@@ -96,6 +96,44 @@ describe("runCompileCheck", () => {
 
   const refused = { success: false, message: expect.stringContaining("is stale") };
 
+  const skillPath = ".minsky/skills/demo/SKILL.md";
+  const skill = "---\nname: demo\ndescription: A demo.\n---\n\nFirst.\n";
+  function stageSkill(ignore = ".agents/\n") {
+    write(CONFIG, "compile:\n  targets: [claude-skills, codex-skills]\n");
+    write(".gitignore", ignore);
+    write(skillPath, skill);
+    git("add", CONFIG, ".gitignore", skillPath);
+  }
+
+  test("a fresh clone needs only the tracked skill when ignored outputs have never existed", async () => {
+    stageSkill();
+    expect((await runStep()).result).toMatchObject(refused);
+    await runMinskyCompile({ workspacePath: root, target: "claude-skills" });
+    expect((await runStep()).result.success).toBe(true);
+  });
+
+  test("missing non-ignored Codex outputs still block a commit", async () => {
+    stageSkill("");
+    await runMinskyCompile({ workspacePath: root, target: "claude-skills" });
+    expect((await runStep()).result).toMatchObject(refused);
+  });
+
+  test("a recovery copy identifies a previously generated tree even if its outputs vanished", async () => {
+    stageSkill();
+    await runMinskyCompile({ workspacePath: root, target: "claude-skills" });
+    write(".agents/.minsky-skills/demo.md", "Saved copy.");
+    expect((await runStep()).result).toMatchObject(refused);
+  });
+
+  test("an existing ignored Codex skill must still be current", async () => {
+    stageSkill();
+    await runMinskyCompile({ workspacePath: root });
+    write(skillPath, skill.replace("First.", "Second."));
+    git("add", skillPath);
+    await runMinskyCompile({ workspacePath: root, target: "claude-skills" });
+    expect((await runStep()).result).toMatchObject(refused);
+  });
+
   test("a source staged without its output is refused", async () => {
     write(RULE, ruleText("Second."));
     git("add", RULE);

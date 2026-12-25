@@ -174,17 +174,21 @@ export class MinskyCompileService {
     // Delegate staleness check to the shared helper. Orphan detection is skipped
     // when the target declares its output directory is shared with hand-authored
     // content (e.g. claude-skills' .claude/skills/).
+    // Recovery files and retired skills do not appear in the expected-content map.
+    // Collect their permission refusals through the same sink as a writing compile.
+    const guardedCheck = target.id === codexSkillsTarget.id ? guardForeignWrites(fs) : undefined;
     const { stale, staleFile } = await checkStaleness(
       target,
       checkOptions,
       workspacePath,
       expectedContents,
-      fs,
+      guardedCheck?.fs ?? fs,
       {
         skipOrphanDetection: target.sharedOutputDirectory === true,
         ignorePaths: foreignPaths.size > 0 ? foreignPaths : undefined,
       }
     );
+    if (guardedCheck) foreignSkips.push(...guardedCheck.skipped);
 
     // The compiled text has done its job above — it was what the staleness
     // comparison ran over — and it is not part of what a check reports (mt#5115).

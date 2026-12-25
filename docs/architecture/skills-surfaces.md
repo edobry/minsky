@@ -86,6 +86,10 @@ Run `minsky compile` in a fresh checkout
 to populate them and again after changing a source. The repository declares
 `codex-skills` in its compile target list. The target shares the renderer for
 `.claude/skills/`, so both outputs for a Minsky skill have the same contents.
+The commit hook checks tracked skills even in a fresh clone. It skips the
+ignored Codex target only while both the output and recovery directories
+are absent and Git lists no tracked files there. An explicit freshness
+check still reports missing outputs.
 
 Keep unrelated skills in place. If the compiler reports a file it cannot
 replace, check who owns it. Do not delete the directory to clear a conflict.
@@ -154,7 +158,8 @@ What `init` does with them:
   for Claude Code (target `claude-skills`), `.agents/skills/` for Codex (target
   `codex-skills`). Both targets come from one function and write the same
   content. Under any other client the sources are written and `init` says that
-  nothing was compiled.
+  nothing was compiled. Projects that omit `codex-skills` from their target
+  list can still run `minsky compile --target codex-skills` explicitly.
 - It records a hash of every installed file in `.minsky/shipped-skills.json`.
 
 Changing the set later:
@@ -179,8 +184,6 @@ compile --target claude-skills` (or `codex-skills`). Once `SKILL.md` differs
 
 Not handled yet:
 
-- Projects that omit `codex-skills` from their target list can still run
-  `minsky compile --target codex-skills` explicitly.
 - Skills are installed but no guard hooks are. The rules that name guards are
   still guidance only in a managed project.
 - The shipped skills are written for this repository. They cite its tasks, its

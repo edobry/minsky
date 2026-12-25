@@ -23,6 +23,7 @@ import { createHash } from "crypto";
 import { basename, dirname, join } from "path";
 import { COMPILE_GENERATED_BANNER } from "../../rules/compile/banner-constants";
 import { readDeclaredCompileTargets } from "../declared-targets";
+import { destinationPermissionError, destinationPermissionReason } from "../foreign-file-guard";
 import type { MinskyCompileFsDeps } from "../types";
 import {
   makeSkillsTarget,
@@ -43,6 +44,22 @@ function snapshot(name: string, content: string): string {
   return `<!-- minsky codex skill ${digest} -->\n${content}`;
 }
 
+// Only destination operations go through this boundary. Never turn a source
+// permission failure into apparent evidence that the source has been removed.
+async function destination<T>(
+  fs: MinskyCompileFsDeps,
+  path: string,
+  operation: () => Promise<T>
+): Promise<T | undefined> {
+  try {
+    return await operation();
+  } catch (error) {
+    if (!destinationPermissionError(error)) throw error;
+    fs.reportDestinationSkip?.(path, destinationPermissionReason(path));
+    return undefined;
+  }
+}
+
 async function entry(fs: MinskyCompileFsDeps, path: string) {
   try {
     return await fs.lstat?.(path);
@@ -52,28 +69,36 @@ async function entry(fs: MinskyCompileFsDeps, path: string) {
   }
 }
 
+async function readSkill(fs: MinskyCompileFsDeps, path: string) {
+  return destination(fs, path, async () => {
+    if (!(await entry(fs, dirname(path)))?.isDirectory() || !(await entry(fs, path))?.isFile()) {
+      return undefined;
+    }
+    return fs.readFile(path, "utf-8");
+  });
+}
+
 async function saveSnapshot(
   fs: MinskyCompileFsDeps,
   archive: string,
   path: string,
   content: string
 ): Promise<void> {
-  if (!(await entry(fs, dirname(path)))?.isDirectory() || !(await entry(fs, path))?.isFile()) {
-    return;
-  }
-  // The service may have declined this write as foreign.
-  if ((await fs.readFile(path, "utf-8")) !== content) return;
+  // The service may have declined this write as foreign or inaccessible.
+  if ((await readSkill(fs, path)) !== content) return;
   const name = basename(dirname(path));
   const copy = join(archive, `${name}.md`);
-  const previous = await entry(fs, copy);
-  const next = snapshot(name, content);
-  if (previous) {
-    if (!previous.isFile()) return;
-    const saved = await fs.readFile(copy, "utf-8");
-    const body = saved.slice(saved.indexOf("\n") + 1);
-    if (saved === next || saved !== snapshot(name, body)) return;
-  }
-  await fs.writeFile(copy, next, "utf-8");
+  await destination(fs, copy, async () => {
+    const previous = await entry(fs, copy);
+    const next = snapshot(name, content);
+    if (previous) {
+      if (!previous.isFile()) return;
+      const saved = await fs.readFile(copy, "utf-8");
+      const body = saved.slice(saved.indexOf("\n") + 1);
+      if (saved === next || saved !== snapshot(name, body)) return;
+    }
+    await fs.writeFile(copy, next, "utf-8");
+  });
 }
 
 // Discovery treats failed access checks as absence, and a source can emit a skill
@@ -115,18 +140,23 @@ async function reconcileSkills(
   }
   const agents = join(root, AGENTS);
   const output = join(agents, SKILLS);
-  if (!(await entry(fs, agents))?.isDirectory() || !(await entry(fs, output))?.isDirectory()) {
-    return [];
+  for (const dir of [agents, output]) {
+    if (!(await destination(fs, dir, () => entry(fs, dir)))?.isDirectory()) return [];
   }
   const archive = join(agents, ARCHIVE);
-  if (writing && !(await entry(fs, archive))) await fs.mkdir(archive, { recursive: true });
-  if (!(await entry(fs, archive))?.isDirectory()) return [];
+  const ready = await destination(fs, archive, async () => {
+    if (writing && !(await entry(fs, archive))) await fs.mkdir(archive, { recursive: true });
+    return (await entry(fs, archive))?.isDirectory();
+  });
+  if (!ready) return [];
 
   for (const [path, content] of writing ?? []) {
     await saveSnapshot(fs, archive, path, content);
   }
 
-  const candidates = (await fs.readdir(archive)).filter(
+  const files = await destination(fs, archive, () => fs.readdir(archive));
+  if (!files) return [];
+  const candidates = files.filter(
     (file) =>
       /^[a-z0-9][a-z0-9-]*\.md$/.test(file) &&
       !expected.has(join(output, basename(file, ".md"), SKILL_MD_SOURCE))
@@ -139,22 +169,23 @@ async function reconcileSkills(
     const name = basename(file, ".md");
     const path = join(output, name, SKILL_MD_SOURCE);
     const copy = join(archive, file);
-    if (!(await entry(fs, copy))?.isFile() || !(await entry(fs, dirname(path)))?.isDirectory()) {
-      continue;
-    }
-    if (!(await entry(fs, path))?.isFile()) continue;
-    const saved = await fs.readFile(copy, "utf-8");
-    const current = await fs.readFile(path, "utf-8");
+    const saved = await destination(fs, copy, async () => {
+      if (!(await entry(fs, copy))?.isFile()) return undefined;
+      return fs.readFile(copy, "utf-8");
+    });
+    if (saved === undefined) continue;
+    const current = await readSkill(fs, path);
     if (
-      !current.startsWith(`---\n${COMPILE_GENERATED_BANNER}\n`) ||
+      !current?.startsWith(`---\n${COMPILE_GENERATED_BANNER}\n`) ||
       saved !== snapshot(name, current)
     ) {
       continue;
     }
     leftovers.push(path);
     if (writing) {
-      if (!fs.unlink) throw new Error(`Cannot retire ${path}: unlink unavailable`);
-      await fs.unlink(path);
+      const unlink = fs.unlink;
+      if (!unlink) throw new Error(`Cannot retire ${path}: unlink unavailable`);
+      await destination(fs, path, () => unlink.call(fs, path));
     }
   }
   return leftovers;

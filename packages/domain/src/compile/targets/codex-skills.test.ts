@@ -130,6 +130,59 @@ describe("retired Codex skills in a populated checkout", () => {
     return { fakeFs, compile, before, changed };
   }
 
+  const denied = () => Object.assign(new Error("inaccessible"), { code: "EACCES" });
+
+  it("reports an inaccessible directory while compiling and checking other skills", async () => {
+    const { fakeFs, compile, before } = await populated();
+    const fakeStat = fakeFs.stat;
+    fakeFs.stat = async (path) => {
+      if (path === `${outputs}/plan-work`) throw denied();
+      return fakeStat(path);
+    };
+
+    for (const check of [false, true]) {
+      const result = await compile(check);
+
+      expect(result.skippedForeignOutputs?.map((file) => file.path)).toEqual([
+        original,
+        `${outputs}/plan-work/references/gates.md`,
+      ]);
+      expect(result.filesWritten).toEqual([edited]);
+      expect(fakeFs.files.get(original)).toBe(before);
+    }
+    expect((await compile(true)).stale).toBe(false);
+  });
+
+  it("reports a recovery copy it cannot read without retiring the skill", async () => {
+    const { fakeFs, compile, before } = await populated();
+    const fakeRead = fakeFs.readFile;
+    fakeFs.readFile = async (path, encoding) => {
+      if (path === recovery) throw denied();
+      return fakeRead(path, encoding);
+    };
+
+    expect((await compile()).skippedForeignOutputs?.map((file) => file.path)).toEqual([recovery]);
+    await fakeFs.unlink(originalSource);
+    for (const check of [true, false]) {
+      const result = await compile(check);
+      expect(result.skippedForeignOutputs?.map((file) => file.path)).toEqual([recovery]);
+      expect(fakeFs.files.get(original)).toBe(before);
+    }
+  });
+
+  it("reports a refused retirement and preserves the original", async () => {
+    const { fakeFs, compile, before } = await populated();
+    await fakeFs.unlink(originalSource);
+    fakeFs.unlink = async () => {
+      throw denied();
+    };
+
+    const result = await compile();
+
+    expect(result.skippedForeignOutputs?.map((file) => file.path)).toEqual([original]);
+    expect(fakeFs.files.get(original)).toBe(before);
+  });
+
   it("flags retired skills without writing, then retires only unchanged generated files", async () => {
     const { fakeFs, compile, before, changed } = await populated();
     await fakeFs.unlink(originalSource);
