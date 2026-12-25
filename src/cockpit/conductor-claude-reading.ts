@@ -12,18 +12,19 @@
  * A cockpit request is neither the CLI nor stdio MCP, so it never impersonates
  * either: this route is its own, narrower, access decision.
  *
- * ## One bounded subprocess, only when the executable changes
+ * ## Local version probe and optional visit check
  *
  * Assessing Claude needs the installed Claude Code version, which
  * `readClaudeVersion()` (adapters/shared/commands/capacity.ts) reads by
  * running `claude --version`: a fixed argv with no shell, killed at its 2 s
- * deadline, at most 256 bytes of stdout. That is the ONLY process this route
- * starts. It is not the Minsky CLI and requests nothing from the provider.
+ * deadline, at most 256 bytes of stdout. Ordinary polls stay local. On an explicit
+ * owner visit, an eligible old reading can request the enrolled check through
+ * refresh-claude-usage.ts --request. No program or arguments come from the browser.
  * The page re-reads while visible, so a successful version is reused while the
  * executable's identity is unchanged (`conductor-claude-version.ts`); a path or
  * stamp that cannot be read yields no version rather than a remembered one.
  * It does require `claude` on the PATH of the daemon process; when it is absent
- * or fails, the version is unknown and the route answers `not-signed-in`. Whether the deployed daemon's PATH resolves it has to be
+ * or fails, the version is unknown. The deployed daemon's PATH must be
  * checked on that machine; nothing in this repository can establish it.
  *
  * ## Who may call it (decided before any collection)
@@ -49,7 +50,9 @@
  * `unknown`), computed by the assessment from the same local ledger read it
  * already makes plus `ops.json`, and bound to the signed-in account: another
  * account's ledger is `unknown`. No halt code, diagnosis, account or rearm
- * control leaves, and reading it starts no check.
+ * control leaves. Only an authorized `X-Minsky-Conductor-Refresh: visit` can
+ * request an eligible check. `refresh` reports the request state and, where
+ * known, the earliest allowed time. A request never advances an observation.
  *
  * It may also carry `notice` (mt#5799): a usage boost that Claude Code announces in
  * its local state file and the assessed account has not decided. Only its end and
@@ -97,6 +100,15 @@ import {
 import { readMarkerOutcome } from "../commands/ops/conductor-marker";
 import { readClaudeVersion, refreshPolicyOf } from "../adapters/shared/commands/capacity";
 import { log } from "../utils/logger";
+import {
+  createVisitRefresh,
+  reportRefreshFailure,
+  requestVisitRefresh,
+  visitTiming,
+  type RequestRefresh,
+  type VisitAssessment,
+  type VisitRefresh,
+} from "./conductor-claude-refresh";
 import {
   claudeExecutableStamp,
   createCachedVersionReader,
@@ -193,6 +205,7 @@ export type ClaudeReadingResult =
       status: "ok";
       reading: ClaudeReading;
       automaticChecks: ConductorAutomaticChecks;
+      refresh?: VisitRefresh;
       notice?: ConductorPromotionNotice;
       /** The stored reading of unused limit resets, with its age. Absent when not looked for. */
       resetOffers?: ResetOfferReport;
@@ -473,7 +486,8 @@ function warnReadingFailure(event: ClaudeReadingFailure): void {
 }
 
 export interface ConductorClaudeReadingDeps extends ConductorAccessContext {
-  readonly assess: () => Promise<ProviderAssessment>;
+  readonly assess: () => Promise<VisitAssessment>;
+  readonly requestRefresh?: RequestRefresh;
   readonly onFailure?: (event: ClaudeReadingFailure) => void;
   /** The stored readings of unused limit resets. Absent = none is reported. */
   readonly resetOffers?: ResetOfferLookup;
@@ -490,26 +504,40 @@ const cachedClaudeVersion = createCachedVersionReader({
 });
 
 /** Fixed inputs; no request field reaches the assessment. */
-export function liveClaudeAssessment(): Promise<ProviderAssessment> {
-  return assessProviderCapacity(
+export async function liveClaudeAssessment(): Promise<VisitAssessment> {
+  let policy: ReturnType<typeof refreshPolicyOf> = null;
+  let liveFetchedAt: number | null = null;
+  const assessment = await assessProviderCapacity(
     { provider: "anthropic", model: "fable" },
     {
       caller: { kind: "local", env: process.env },
       claudeVersion: cachedClaudeVersion,
-      collect: (request) => collectCapacityLive(request),
+      collect: async (request) => {
+        const result = await collectCapacityLive(request);
+        if (result.kind === "collected" && result.liveFetch?.workerPath) {
+          liveFetchedAt = result.liveFetch.fetchedAt;
+        }
+        return result;
+      },
       // The Ops enrollment is read to verify `automaticChecks`; diagnostics are not read.
-      refreshPolicy: async () =>
-        refreshPolicyOf(readMarkerOutcome("claude-refresh.json"), {
+      refreshPolicy: async () => {
+        policy = refreshPolicyOf(readMarkerOutcome("claude-refresh.json"), {
           ops: readMarkerOutcome("ops.json"),
-        }),
+        });
+        return policy;
+      },
       now: () => Date.now(),
       resetLedger: createFileResetLedger(defaultCapacityStateDir()),
     }
   );
+  return visitTiming(assessment, policy, liveFetchedAt);
 }
 
 export function createConductorClaudeReadingHandler(deps: ConductorClaudeReadingDeps) {
   const report = deps.onFailure ?? warnReadingFailure;
+  const refresh = deps.requestRefresh
+    ? createVisitRefresh(deps.requestRefresh, reportRefreshFailure)
+    : null;
   return async (req: ConductorAccessRequest, res: ResponseLike): Promise<void> => {
     res.setHeader("Cache-Control", "no-store");
     const access = evaluateConductorAccess(req, deps);
@@ -526,7 +554,12 @@ export function createConductorClaudeReadingHandler(deps: ConductorClaudeReading
         report({ stage: failureStage(assessment) });
       }
       res.status(result.status === "ok" ? 200 : 503);
-      res.json(result);
+      if (result.status === "ok" && refresh) {
+        const visit = req.headers["x-minsky-conductor-refresh"] === "visit";
+        res.json({ ...result, refresh: refresh(assessment, visit) });
+      } else {
+        res.json(result);
+      }
     } catch {
       report({ stage: "unexpected" });
       res.status(500);
@@ -544,6 +577,7 @@ export function mountConductorClaudeReadingRoute(
     ...deps,
     // An injected assessment never mixes with this machine's own notice.
     ...(deps.assess === undefined && {
+      requestRefresh: requestVisitRefresh,
       promotionNotice: livePromotionNotice,
       resetOffers: fileResetOfferLookup(defaultCapacityStateDir()),
     }),
