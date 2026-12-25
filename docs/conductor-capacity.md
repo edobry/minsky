@@ -593,6 +593,8 @@ heading "Work out another plan" ("Work out a plan" when no plan is set).
   the target lies inside a closed range, the verdict says when the plan sets
   it. With a reset left, a week level's forecast and a verdict that quotes
   that forecast say "if no reset is used" where that is what the read assumes.
+  When overlapping run-out ranges come from different reset scenarios, the
+  verdict gives the times separately.
 - **Reset loss.** While a reset is left, the Reset row says what using it now
   would give up. A whole-week reset names the unused part of each week. A
   Fable reset gives one loss and its equivalent in shared-week points. The

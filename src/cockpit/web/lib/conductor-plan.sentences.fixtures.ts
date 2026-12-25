@@ -17,6 +17,9 @@ const wholeWeek = {
   sharedPercentAfter: p.K(0),
 };
 const bothLosses = { fablePoints: p.K(8), sharedPoints: p.K(39) };
+const NO_READINGS = "readings-unknown";
+const sharedWithoutReset = p.range(p.at(2, 0, 5), p.at(2, 0, 15));
+const sharedWithReset = p.range(p.at(2, 0, 20), p.at(2, 0, 45));
 
 export const sentenceFixtures = {
   "whole-week-loss": withChange({
@@ -47,8 +50,28 @@ export const sentenceFixtures = {
     },
   },
   "no-usage-reading": withChange({
-    verdict: { value: "unknown", code: "no-reading", reason: "readings-unknown" },
-    levels: [{ level: "shared-week", state: "unknown", reason: "readings-unknown" }],
+    verdict: { value: "unknown", code: "no-reading", reason: NO_READINGS },
+    levels: read.levels.map((level) =>
+      level.level === "shared-week"
+        ? { level: level.level, state: "unknown", reason: NO_READINGS }
+        : level
+    ),
+  }),
+  "shared-with-reset-overlap": withChange({
+    endsFirst: p.K("shared-week"),
+    levels: read.levels.map((level) =>
+      level.level === "shared-week" && level.state === "read"
+        ? { ...level, emptyAt: sharedWithoutReset }
+        : level
+    ),
+    forecast: {
+      ...read.forecast,
+      measured: {
+        ...read.forecast.measured,
+        withoutReset: p.scenario(sharedWithoutReset),
+        withReset: p.scenario(sharedWithReset),
+      },
+    },
   }),
   "shared-run-out-fallback": withChange({
     endsFirst: p.K("shared-week"),

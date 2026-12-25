@@ -123,6 +123,9 @@ function subText(read: PaceRead, point: VerdictPoint | null, clock: Clock): stri
         const lastRead = last === null ? "" : ` Usage was last read ${moment(last, clock)}.`;
         return `The verdict can't be read: ${reason}.${lastRead}`;
       }
+      if (verdict.code === "no-reading") {
+        return `The shared week's usage could not be read: ${reason}.`;
+      }
       if (last === null) return `Usage could not be read: ${reason}.`;
       return isOld(read)
         ? `No reading for ${duration(clock.now - last)}: ${reason}. Everything below is from ${moment(last, clock)}.`

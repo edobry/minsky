@@ -5,6 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import type { PaceRead } from "./conductor-plan";
 import { fixtureParts } from "./conductor-plan.fixtures";
+import { sentenceFixtures } from "./conductor-plan.sentences.fixtures";
 import { fixtures } from "./conductor-plan.states.fixtures";
 import { planView, type PlanView } from "./conductor-plan-words";
 import { rangeFixtures } from "./conductor-plan.ranges.fixtures";
@@ -73,19 +74,22 @@ describe("unknown verdicts and levels", () => {
     });
   });
 
-  test("uses complete sentences when usage could not be read", () => {
-    const view = viewOf(
-      {
-        ...read,
-        levels: [],
-        verdict: { value: "unknown", code: "no-reading", reason: "readings-unknown" },
-      },
-      now
-    );
+  test("reports missing shared usage when Fable still has a reading", () => {
+    const partial = sentenceFixtures["no-usage-reading"];
+    const view = viewOf(partial.read, partial.now);
     expect(view).toMatchObject({
       verdict: "Can't tell.",
-      sub: "Usage could not be read: the stored readings can't be read.",
+      sub: "The shared week's usage could not be read: the stored readings can't be read.",
     });
+    expect(view.levels[1]?.text).toStartWith("92% used");
+  });
+
+  test("uses the same missing shared usage wording without any surviving readings", () => {
+    const partial = sentenceFixtures["no-usage-reading"];
+    const view = viewOf({ ...partial.read, levels: [] }, partial.now);
+    expect(view.sub).toBe(
+      "The shared week's usage could not be read: the stored readings can't be read."
+    );
   });
 
   test("uses complete sentences when the plan has no expected level", () => {
@@ -135,6 +139,27 @@ describe("the run-out condition while a reset is left", () => {
   test("qualifies the shared fallback but leaves the with-reset verdict as written", () => {
     expect(viewOf(fallback, now).verdict).toContain(NO_RESET_CONDITION);
     expect(viewOf(onShared, now).verdict).not.toContain(NO_RESET_CONDITION);
+  });
+
+  test("keeps the other week's condition when its range overlaps the with-reset range", () => {
+    const overlap = sentenceFixtures["shared-with-reset-overlap"];
+    const view = viewOf(overlap.read, overlap.now);
+    expect(view.verdict).not.toContain(NO_RESET_CONDITION);
+    expect(view.sub).toContain(
+      `Fable runs out Thursday between 12:10 AM and 12:30 AM ${NO_RESET_CONDITION}.`
+    );
+    expect(view.sub).not.toContain("both run out in these times");
+  });
+
+  test("keeps the forecasts separate when the heading names Fable's own range", () => {
+    const overlap = sentenceFixtures["shared-with-reset-overlap"];
+    const view = viewOf(
+      { ...overlap.read, endsFirst: fixtureParts.K("fable-week" as const) },
+      overlap.now
+    );
+    expect(view.verdict).toContain(NO_RESET_CONDITION);
+    expect(view.sub).toContain("The week is used up Thursday between 12:20 AM and 12:45 AM.");
+    expect(view.sub).not.toContain("both run out in these times");
   });
 
   test("omits the condition without a reset or without the forecast field", () => {

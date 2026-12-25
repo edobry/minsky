@@ -11,9 +11,16 @@ import {
   type PaceRead,
   type WhenAt,
 } from "./conductor-plan";
-import { levelOf, readLevel, scenarioOf, type VerdictPoint } from "./conductor-plan-facts";
+import {
+  levelOf,
+  readLevel,
+  runOutForLevel,
+  scenarioOf,
+  type VerdictPoint,
+} from "./conductor-plan-facts";
 import {
   duration,
+  IF_NO_RESET,
   isGap,
   moment,
   momentLong,
@@ -44,16 +51,21 @@ export function runOutGap(read: PaceRead): string | null {
     : null;
 }
 
-/** Both weeks may run out at once: their times, and what holds once the shared week is gone. */
-function overlapWords(overlap: Overlap, renews: string | null, clock: Clock): string[] {
+/** Overlapping ranges, and what holds once the shared week is gone. */
+function overlapWords(
+  overlap: Overlap,
+  renews: string | null,
+  clock: Clock,
+  noReset: { named: boolean; other: boolean }
+): string[] {
   const { other, range, open, weekOpen } = overlap;
-  const when = `${FULL[other].then} ${rangeWords(range, clock, true)}`;
-  // With an open range a level may renew before it runs out, so no run-out is promised.
-  const parts = [
-    open
-      ? `${when}; which of the two comes first can't be told.`
-      : `${when}: both run out in these times, and which comes first can't be told.`,
-  ];
+  const condition = noReset.other ? IF_NO_RESET : "";
+  const when = `${FULL[other].then} ${rangeWords(range, clock, true)}${condition}`;
+  const comparison = open
+    ? "; which of the two comes first can't be told."
+    : ": both run out in these times, and which comes first can't be told.";
+  // Only compare run-out order when both forecasts carry the same reset condition.
+  const parts = [`${when}${noReset.named === noReset.other ? comparison : "."}`];
   if (renews) {
     parts.push(
       weekOpen
@@ -130,7 +142,12 @@ export function afterRunOut(read: PaceRead, point: VerdictPoint | null, clock: C
     // "The reset is due now" claims no order; "comes next" would.
     const due = read.reset.state === "now" ? RESET_WORDS.now.next : null;
     if (due) parts.push(due);
-    parts.push(...overlapWords(overlap, renews, clock));
+    parts.push(
+      ...overlapWords(overlap, renews, clock, {
+        named: runsOut?.assumesNoReset ?? false,
+        other: runOutForLevel(read, overlap.other)?.assumesNoReset ?? false,
+      })
+    );
     if (resetUnread(read)) parts.push(`Whether a reset is left is ${unknownWith(UNREAD)}.`);
     return parts;
   }

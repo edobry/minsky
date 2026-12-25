@@ -116,23 +116,27 @@ const runsOut = (level: LevelId, range: WhenAt): Extract<VerdictPoint, { kind: "
   open: range.open,
 });
 
-function levelRunOut(read: PaceRead, level: ReadLevel, range: WhenAt): VerdictPoint {
-  const point = runsOut(level.level, range);
+/** The preferred run-out for this level, carrying the condition of its own forecast. */
+export function runOutForLevel(
+  read: PaceRead,
+  id: LevelId
+): Extract<VerdictPoint, { kind: "runs-out" }> | null {
+  if (id === "shared-week") {
+    // The measured scenario takes precedence, even if its times equal the level's own range.
+    const forecast = scenarioOf(read).empty;
+    if (forecast.state === "at") return runsOut(id, forecast);
+  }
+  const level = readLevel(read, id);
+  if (level?.emptyAt.state !== "at") return null;
+  const point = runsOut(id, level.emptyAt);
   return assumesNoReset(read, level) ? { ...point, assumesNoReset: true } : point;
 }
 
 function firstRunOut(read: PaceRead): VerdictPoint | null {
-  const first = read.endsFirst.known ? read.endsFirst.value : null;
-  const firstLevel = first ? readLevel(read, first) : null;
-  if (firstLevel && firstLevel.level !== "shared-week" && firstLevel.emptyAt.state === "at") {
-    return levelRunOut(read, firstLevel, firstLevel.emptyAt);
-  }
-  // The measured scenario is with the reset while one is due. Keep its source distinct
-  // from the level's forecast, even when both ranges name the same times.
-  const forecast = scenarioOf(read).empty;
-  if (forecast.state === "at") return runsOut("shared-week", forecast);
-  const shared = readLevel(read, "shared-week");
-  return shared?.emptyAt.state === "at" ? levelRunOut(read, shared, shared.emptyAt) : null;
+  const first = read.endsFirst.known ? read.endsFirst.value : "shared-week";
+  const firstPoint = runOutForLevel(read, first);
+  // The shared week is the fallback when the first level has no forecast of its own.
+  return firstPoint ?? (first === "shared-week" ? null : runOutForLevel(read, "shared-week"));
 }
 
 export function verdictPoint(read: PaceRead): VerdictPoint | null {

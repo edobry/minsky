@@ -34,9 +34,15 @@ const verdict = () => screen.getByRole("heading", { level: 1 }).textContent;
 describe("the plan view, one reading per state", () => {
   test("on plan with a planned run-out tonight", () => {
     const plan = show("tonight");
-    // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
-    expect(verdict()).toBe("On plan. Fable runs out Thursday between 12:10 AM and 12:30 AM.");
-    expect(within(plan).getByText(/^That is planned\. The reset comes next\./)).toBeDefined();
+    // The forecast names its reset assumption and the target time inside the range.
+    expect(verdict()).toBe(
+      "On plan. Fable runs out Thursday between 12:10 AM and 12:30 AM if no reset is used."
+    );
+    expect(
+      within(plan).getByText(
+        /^The plan sets that for Thu 12:30 AM, inside these times\. The reset comes next\./
+      )
+    ).toBeDefined();
     expect(row(plan, "You").textContent).toBe("Nothing needs you.");
     expect(row(plan, "Plan").textContent).toContain("Fable first: Fable's week is used up first");
     expect(row(plan, "Pace").textContent).toContain("15% of its week an hour over the last hour");
@@ -112,7 +118,12 @@ describe("the plan view, one reading per state", () => {
     const plan = show("noplan");
     expect(verdict()).toBe("No plan set.");
     const you = row(plan, "You");
-    expect(you.textContent).toBe("Choose a plan: tell Conductor what you want this week.");
+    // Even without a named question, the row routes the reader to Open questions.
+    expect(you.textContent).toContain("Choose a plan: tell Conductor what you want this week.");
+    expect(within(you).getByText("It is not named in the plan.")).toBeDefined();
+    expect(within(you).getByRole("link", { name: "Open questions" }).getAttribute("href")).toBe(
+      "/asks"
+    );
     expect(you.dataset.need).toBe("true");
     expect(row(plan, "Working").textContent).toBe(`No plan says who works.${NO_CHECK}`);
   });
