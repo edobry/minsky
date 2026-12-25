@@ -406,7 +406,7 @@ export async function mergeSessionPr(
   // All of this is best-effort: any failure degrades gracefully to the
   // default (no trailers, default token) — it must never break the merge.
   const mergeOptions: MergePROptions = {};
-  let labelProvider: Pick<TokenProvider, "getServiceToken"> | undefined;
+  let labelProvider: Pick<TokenProvider, "getUserToken" | "getServiceToken"> | undefined;
   if (reviewPrecondition) mergeOptions.reviewPrecondition = reviewPrecondition;
   try {
     const prNumber =

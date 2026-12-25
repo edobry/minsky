@@ -187,14 +187,16 @@ export async function addAuthorshipLabel(
 /** A label failure must not turn a completed merge into a failed operation. */
 export async function applyMergeAuthorshipLabel(
   target: { owner: string; repo: string; prNumber: number; tier: AuthorshipTier | undefined },
-  provider: Pick<TokenProvider, "getServiceToken">,
+  provider: Pick<TokenProvider, "getUserToken" | "getServiceToken">,
   createClient: (token: string) => OctokitLabelClient
 ): Promise<void> {
   const { owner, repo, prNumber, tier } = target;
   if (tier == null) return;
 
   try {
-    const token = await provider.getServiceToken(`${owner}/${repo}`);
+    // A configured App may cover only a subset of the repositories the user can label.
+    const token =
+      (await provider.getUserToken()) || (await provider.getServiceToken(`${owner}/${repo}`));
     if (!token) return;
     const client = createClient(token);
     await ensureAuthorshipLabelsExist(client, owner, repo);
