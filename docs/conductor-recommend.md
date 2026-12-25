@@ -76,7 +76,9 @@ assessed, as before.
 
 Run `bun --no-env-file scripts/report-planning-balance.ts --since 2026-12-20T12:00Z --until 2026-12-25T12:00Z`
 with the start and end of the period to check. Use timestamps with a zone. The start is included
-and the end excluded. The command reads the local decision ledger and the signed-in Claude
+and the end excluded for both decisions and pairs. A decision can still have a later outcome
+after the end, up to that allowance's renewal or the present, whichever comes first.
+The command reads the local decision ledger and the signed-in Claude
 account's stored weekly history. It contacts no provider and prints only aggregates.
 
 `decisions` counts the last attempt of each decision in the range that used an older reading.
@@ -159,9 +161,7 @@ points and by more than 2 points in 3.8% of pairs. With the projection the large
 1.5 points and no pair was short by more than 2.
 
 Rerun that comparison over the stored quota history before changing any of the three numbers.
-Signs that they are wrong: an `assign` followed by a reading of 98% or more, or planned balances
-that fall short of the next reading by more than 2 points in more than 5% of pairs. Then lower the
-age limit or raise the floor.
+Use the [two checks above](#checking-the-advice-afterwards) before changing these numbers.
 
 ### What the answer does not know
 

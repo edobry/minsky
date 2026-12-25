@@ -7,6 +7,7 @@ import { readDecisionTelemetry } from "../packages/domain/src/capacity/decision-
 import { signedInClaudeAccount } from "../packages/domain/src/capacity/live";
 import {
   buildBalanceReport,
+  FOLLOW_UP_MS,
   type BalanceRange,
 } from "../packages/domain/src/capacity/planning-balance-report";
 import {
@@ -48,7 +49,8 @@ function parseRange(args: readonly string[], now: number): BalanceRange | null {
 }
 
 export async function runBalanceReport(args: readonly string[], deps: BalanceSources) {
-  const range = parseRange(args, deps.now());
+  const now = deps.now();
+  const range = parseRange(args, now);
   if (!range) return { code: 2, error: usage } as const;
   try {
     const account = await deps.account();
@@ -56,7 +58,8 @@ export async function runBalanceReport(args: readonly string[], deps: BalanceSou
       return { code: 1, error: "The local Claude account could not be verified." } as const;
     const rows = await deps.readings(account.nativeId, {
       sinceMs: range.sinceMs - RECENT_WINDOW_MS,
-      untilMs: range.untilMs,
+      // Outcomes can follow a selected decision through the end of that same weekly allowance.
+      untilMs: Math.min(now, range.untilMs + FOLLOW_UP_MS),
     });
     if (rows === null)
       return {

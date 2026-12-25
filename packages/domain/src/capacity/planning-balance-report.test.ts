@@ -213,6 +213,42 @@ describe("aged decisions", () => {
     expect(decisions).toMatchObject({ unknown: 1, nearLimit: 0 });
   });
 
+  test("keeps matching endpoints across an unknown renewal, but not a confirmed different one", () => {
+    const rows = [reading(0, 20), reading(10, 35, { resetAt: null }), reading(20, 60)];
+    expect(buildBalanceReport([], rows, range).pairs.planned).toMatchObject({
+      count: 1,
+      maximum: 36,
+    });
+  });
+
+  test("includes later outcomes for selected decisions but neither later decisions nor pairs", () => {
+    const rows = [reading(0, 90), reading(20, 98), reading(35, 98)];
+    const short = { sinceMs: TIME, untilMs: TIME + 15 * MINUTE };
+    const report = buildBalanceReport([assign(10), assign(15)], rows, short);
+    expect(report.decisions).toMatchObject({
+      count: 1,
+      unknown: 0,
+      nearLimit: 1,
+      shortfall: { maximum: 6 },
+    });
+    expect(report.pairs.planned.count).toBe(0);
+  });
+
+  test("a conflict received after the decision cannot erase its anchor or change its pace", () => {
+    const late = { receivedAt: TIME + 11 * MINUTE };
+    const rows = [
+      reading(-10, 84),
+      reading(0, 85),
+      reading(-10, 30, late),
+      reading(0, 80, late),
+      reading(20, 90),
+    ];
+    expect(buildBalanceReport([assign()], rows, range).decisions).toMatchObject({
+      unknown: 0,
+      shortfall: { maximum: 4 },
+    });
+  });
+
   test("uses only the final attempt and counts near-limit assignments in a rolling five days", () => {
     const times = [10, 80, 10 + 5 * 24 * 60 + 80];
     const events = times.map((minute) => assign(minute));

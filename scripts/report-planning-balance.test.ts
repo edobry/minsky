@@ -53,6 +53,22 @@ test("reads the signed-in account once with the extra pace history, returning ag
     expect(output).not.toContain(String(value));
 });
 
+test("bounds the follow-up query by the next week even for a historical period", async () => {
+  const week = 7 * 24 * 3_600_000;
+  const calls: number[] = [];
+  await runBalanceReport(
+    ARGS,
+    sources({
+      now: () => NOW + 2 * week,
+      readings: async (_, period) => {
+        calls.push(period.untilMs);
+        return [];
+      },
+    })
+  );
+  expect(calls).toEqual([NOW + week]);
+});
+
 test("rejects missing, ambiguous, reversed and future ranges before reading any state", async () => {
   let reads = 0;
   const deps = sources({

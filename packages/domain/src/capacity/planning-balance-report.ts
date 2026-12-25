@@ -17,6 +17,7 @@ const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const FIVE_DAYS_MS = 5 * 24 * HOUR_MS;
 const WEEK_MINUTES = 10_080;
+export const FOLLOW_UP_MS = WEEK_MINUTES * MINUTE_MS;
 const MIN_PAIR_MS = 5 * MINUTE_MS;
 const MAX_PAIR_MS = 30 * MINUTE_MS;
 const NEAR_LIMIT = 98;
@@ -32,8 +33,13 @@ export interface BalanceRange {
   readonly untilMs: number;
 }
 
-type Point = RecentReading & { readonly usedPercent: number; readonly resetAt: number };
-type Series = readonly RecentReading[];
+type Sample = RecentReading & { readonly conflictAt?: number };
+type Point = Sample & { readonly usedPercent: number; readonly resetAt: number };
+type Series = readonly Sample[];
+
+/** A later source cannot retroactively make a reading ambiguous. */
+const available = (sample: Sample, at: number) =>
+  sample.receivedAt <= at && (sample.conflictAt === undefined || sample.conflictAt > at);
 
 function usable(point: RecentReading | undefined): point is Point {
   return (
@@ -47,7 +53,7 @@ function usable(point: RecentReading | undefined): point is Point {
 }
 
 function seriesFor(rows: Series, scope: string, untilMs: number) {
-  const points: RecentReading[] = [];
+  const points: Sample[] = [];
   const byTime = new Map<number, number>();
   const ordered = rows
     .filter(
@@ -64,8 +70,8 @@ function seriesFor(rows: Series, scope: string, untilMs: number) {
       byTime.set(r.observedAt, points.length);
       points.push(r);
     } else if (last.usedPercent !== r.usedPercent || last.resetAt !== r.resetAt) {
-      // A conflict at a single instant cannot establish a value or a renewal boundary.
-      points[points.length - 1] = { ...last, usedPercent: null, resetAt: null };
+      // Rows at one instant are ordered by receipt. Remember when the first conflict arrived.
+      points[points.length - 1] = { ...last, conflictAt: last.conflictAt ?? r.receivedAt };
     }
   }
   return { points, byTime };
@@ -79,7 +85,7 @@ function rates(points: Series, index: number, at: number) {
   for (let i = index; i >= 0; i--) {
     const point = points[i];
     if (!point || point.observedAt < at - RECENT_WINDOW_MS) break;
-    if (i === index || point.receivedAt <= at) history.push(point);
+    if (i === index || available(point, at)) history.push(point);
   }
   return {
     recent: recentPaceFrom(history, at, LAST_READING_MAX_AGE_MS),
@@ -108,20 +114,23 @@ function summarize(gaps: number[]) {
   };
 }
 
-function backtest(timelines: readonly Timeline[], sinceMs: number) {
+function backtest(timelines: readonly Timeline[], { sinceMs, untilMs }: BalanceRange) {
   const planned: number[] = [];
   const unprojected: number[] = [];
   const lastHour: number[] = [];
   for (const { points } of timelines) {
     for (const [i, base] of points.entries()) {
-      if (!usable(base) || base.observedAt < sinceMs) continue;
+      if (base.observedAt >= untilMs) break;
+      if (!usable(base) || base.observedAt < sinceMs || base.conflictAt !== undefined) continue;
       const pace = rates(points, i, base.observedAt);
       for (let j = i + 1; j < points.length; j++) {
         const next = points[j];
         if (!next) break;
         const age = next.observedAt - base.observedAt;
-        if (age > MAX_PAIR_MS || base.resetAt !== next.resetAt || next.observedAt >= base.resetAt)
+        if (age > MAX_PAIR_MS || next.observedAt >= untilMs || next.observedAt >= base.resetAt)
           break;
+        if (next.resetAt === null || next.conflictAt !== undefined) continue;
+        if (base.resetAt !== next.resetAt) break;
         if (age < MIN_PAIR_MS || !usable(next)) continue;
         const estimate = project(base, pace.recent, next.observedAt);
         const hourly = project(base, pace.hour, next.observedAt);
@@ -143,7 +152,7 @@ function follow({ points, byTime }: Timeline, at: number, observedAt: number) {
   const i = byTime.get(observedAt);
   if (i === undefined) return null;
   const base = points[i];
-  if (!usable(base) || base.receivedAt > at) return null;
+  if (!usable(base) || !available(base, at)) return null;
   const plan = project(base, rates(points, i, at).recent, at);
   if (plan === null) return null;
 
@@ -153,7 +162,10 @@ function follow({ points, byTime }: Timeline, at: number, observedAt: number) {
   let nearLimit = false;
   for (let j = i + 1; j < points.length; j++) {
     const later = points[j];
-    if (!later || later.resetAt !== base.resetAt || later.observedAt >= base.resetAt) break;
+    if (!later || later.observedAt >= base.resetAt) break;
+    if (later.observedAt <= at && !available(later, at)) continue;
+    if (later.resetAt === null || later.conflictAt !== undefined) continue;
+    if (later.resetAt !== base.resetAt) break;
     if (later.observedAt <= at) continue;
     if (!sawNext) {
       sawNext = true;
@@ -237,10 +249,11 @@ export function buildBalanceReport(
   rows: Series,
   range: BalanceRange
 ) {
-  const shared = seriesFor(rows, SHARED, range.untilMs);
-  const fable = seriesFor(rows, FABLE, range.untilMs);
+  const through = range.untilMs + FOLLOW_UP_MS;
+  const shared = seriesFor(rows, SHARED, through);
+  const fable = seriesFor(rows, FABLE, through);
   return {
     decisions: compareDecisions(agedDecisions(events, range), shared, fable),
-    pairs: backtest([shared, fable], range.sinceMs),
+    pairs: backtest([shared, fable], range),
   };
 }
