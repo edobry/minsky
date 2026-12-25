@@ -18,6 +18,7 @@
 import type { Octokit } from "@octokit/rest";
 import {
   requiresReviewerApproval,
+  reviewedHeadFromBody,
   reviewerHeadMarker,
 } from "@minsky/domain/repository/review-verdict";
 import {
@@ -89,6 +90,22 @@ export async function submitReviewWithGuards(input: GuardedSubmitInput): Promise
   const { octokit, owner, repo, prNumber, event, headSha, timeoutMs, db } = input;
   const prUrl = `https://github.com/${owner}/${repo}/pull/${prNumber}`;
 
+  // GitHub can move a review's commit_id after a push with the same diff.
+  // Pin the original POST and keep its SHA outside any model-generated text,
+  // for every kind of review: the approval check reads it on approvals, the
+  // sweeper on all of them (mt#6041).
+  let reviewedHead: string | undefined;
+  let reviewBody = input.body;
+  if (requiresReviewerApproval(owner, repo, input.baseBranch)) {
+    const marker = reviewerHeadMarker(headSha);
+    // A missing pin would let GitHub attach the review to a newer head.
+    if (!headSha || reviewedHeadFromBody(marker) !== headSha) {
+      throw new Error(`Cannot submit review without a valid reviewed head for ${prUrl}`);
+    }
+    reviewedHead = headSha;
+    reviewBody = `${marker}\n${input.body}`;
+  }
+
   const mappedInlineComments = mapComposedToReviewInlineComments(input.composedInlineComments);
 
   // Part 1: pre-validate anchors. A single unresolvable RIGHT-side anchor 422s
@@ -106,15 +123,6 @@ export async function submitReviewWithGuards(input: GuardedSubmitInput): Promise
       demoted: unanchored.map((c) => `${c.path}:${c.line}`),
     });
   }
-  // GitHub can move a review's commit_id after a push with the same diff.
-  // Pin the original POST and keep its SHA outside any model-generated text,
-  // for every kind of review: the approval check reads it on approvals, the
-  // sweeper on all of them (mt#6041).
-  const reviewedHead = requiresReviewerApproval(owner, repo, input.baseBranch)
-    ? headSha
-    : undefined;
-  const marker = reviewedHead ? `${reviewerHeadMarker(reviewedHead)}\n` : "";
-  const reviewBody = marker + input.body;
   const inlineCommentsForSubmit: ReviewInlineComment[] | undefined =
     anchored.length > 0 ? anchored : undefined;
 
