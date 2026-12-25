@@ -42,7 +42,7 @@ const KIND_LABEL: Record<LineKind, { label: string; style: string }> = {
   "stands-still": { label: "still", style: AMBER },
   "waits-for-answer": { label: "waits", style: QUIET },
   blocked: { label: "blocked", style: QUIET },
-  "cannot-reach": { label: "no chat", style: AMBER },
+  "cannot-reach": { label: "cannot reach", style: AMBER },
   "chat-idle": { label: "idle", style: AMBER },
   "messages-off": { label: "not told", style: AMBER },
   "could-not-look": { label: "unread", style: AMBER },

@@ -128,6 +128,32 @@ describe("StandingGoalsCard", () => {
     expect(screen.queryByText("Nothing stands still")).toBeNull();
   });
 
+  test("an ambiguous chat shows why the goal message cannot reach its recipient", async () => {
+    const text = 'More than one running chat is called "Area supervisor".';
+    show(
+      fresh(
+        list({
+          lines: [
+            {
+              kind: "cannot-reach",
+              goalId: "mt#10",
+              title: "Move the services",
+              chat: "Area supervisor",
+              sinceMs: LOOKED_AT - 5 * 3_600_000,
+              toldMs: null,
+              text,
+              steps: [],
+              askIds: [],
+            },
+          ],
+        })
+      )
+    );
+    await screen.findByText(text);
+    expect(screen.getByText("cannot reach").textContent).toBe("cannot reach");
+    expect(screen.queryByText("no chat")).toBeNull();
+  });
+
   test("a step that waits for an answer links to the question", async () => {
     show(
       fresh(
