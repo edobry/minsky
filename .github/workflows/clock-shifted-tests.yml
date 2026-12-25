@@ -121,3 +121,9 @@ jobs:
       - name: Component suite under CPU load
         if: ${{ !cancelled() && steps.loaded-main.outcome != 'skipped' }}
         run: bun scripts/run-tests-loaded.ts components
+      # The broad run missed the former typing-loop failure three times.
+      # Bound this extra case by the existing single-shard watchdog budget.
+      - name: Typing loop under concentrated CPU load
+        timeout-minutes: 5
+        if: ${{ !cancelled() && steps.loaded-main.outcome != 'skipped' }}
+        run: bun scripts/run-tests-loaded.ts typing

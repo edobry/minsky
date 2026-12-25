@@ -701,6 +701,15 @@ independently at the main runner's 15-minute watchdog limit. The usual shard
 and per-test deadlines still apply. A passing run cannot exclude failures under
 heavier contention.
 
+On Linux, the job also runs `bun scripts/run-tests-loaded.ts typing`. The old
+typing test passed three ordinary loaded runs. To expose it, this short pass
+pins all the workers and just that test to the first CPU in the allowed mask.
+The owner stays unpinned. Only the test child has lower scheduling priority
+(`nice -n 10`). The test still uses its own fake clock and the seed that
+exposed the old real-time assertion. A filter miss, a different passing test
+or a missing seed fails the job. This extra pressure applies only to the
+typing case, so other tests can still need more load to reveal a failure.
+
 ## The clock-shifted nightly (`bun run test:clock-shifted`)
 
 A test pinned to an absolute instant and compared against a real-clock window passes until the

@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test";
-import { runLoaded, suiteCommand, type Child } from "./run-tests-loaded";
+import {
+  firstCpu,
+  typingPassed,
+  typingCommand,
+  runLoaded,
+  suiteCommand,
+  type Child,
+} from "./run-tests-loaded";
 
 function child() {
   const done = Promise.withResolvers<number>();
@@ -136,4 +143,24 @@ test("reports both a failed launch and failed cleanup without skipping other wor
   );
   await expect(run).rejects.toBeInstanceOf(AggregateError);
   expect(second.stopped()).toBe(true);
+});
+
+test("selects the first allowed CPU, including nonzero masks, before narrowing affinity", () => {
+  expect(firstCpu("Cpus_allowed_list:\t2-5,7\n")).toBe("2");
+  expect(firstCpu("Cpus_allowed_list:\t0\n")).toBe("0");
+  expect(() => firstCpu("Cpus_allowed: 0000000f")).toThrow("allowed CPU");
+});
+
+test("requires a real pass of the selected case with the control seed", () => {
+  const name = "keeps refreshing for as long as it runs";
+  const seed = "--seed=2644715256";
+  const summary = "Ran 1 test across 1 file. [9.61s]";
+  const output = `(pass) startTypingLoop > ${name} [127.97ms]\n ${seed}\n 1 pass\n 0 fail\n ${summary}`;
+  expect(typingCommand()).toContain(seed);
+  expect(typingCommand()).toContain(name);
+  expect(typingPassed(output)).toBe(true);
+  expect(typingPassed(output.replace(name, "different case"))).toBe(false);
+  expect(typingPassed(output.replace(seed, "--seed=1"))).toBe(false);
+  expect(typingPassed(output.replace("1 test", "2 tests"))).toBe(false);
+  expect(typingPassed(`${seed}\n 0 pass\n 0 fail\nRan 0 tests across 1 file.`)).toBe(false);
 });
