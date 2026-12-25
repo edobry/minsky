@@ -764,6 +764,10 @@ describe("AskDetail takes an answer in words (mt#6344)", () => {
     global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
   });
 
+  afterEach(() => {
+    window.sessionStorage.clear();
+  });
+
   test("an empty or blank answer has no send control", () => {
     renderAsk(baseAsk({ state: "routed" }));
     expect(send()).toBeNull();

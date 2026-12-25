@@ -6,6 +6,7 @@
 import {
   RESET_WORDS,
   UNREAD,
+  type Known,
   type PaceMeasure,
   type PaceRead,
   type ReadPart,
@@ -17,6 +18,7 @@ import {
   lastResetUse,
   levelOf,
   readLevel,
+  resetIsLeft,
   resetUseThisWeek,
   scenarioOf,
   todayLimit,
@@ -127,16 +129,25 @@ function emptyWords(empty: When | undefined, word: string, clock: Clock): string
 /** The parts with no row of their own whose "unknown" is said in the Pace row. */
 const PACE_PARTS: ReadPart[] = ["today", "forecast", "behindPlan", "endsFirst", "series"];
 
+function plannedPaceWords(planned: Known<number> | undefined): string {
+  if (!planned) return "";
+  if (planned.known) return ` The plan's pace is ${pct(planned.value)} of the week an hour.`;
+  return isGap(planned.reason) ? ` The plan's pace can't be given: ${why(planned.reason)}.` : "";
+}
+
 export function paceLine(read: PaceRead, clock: Clock): Line {
   const old = isOld(read);
   const shared = readLevel(read, "shared-week");
   const fable = readLevel(read, "fable-week");
   const fableFirst = read.endsFirst.known && read.endsFirst.value === "fable-week" && fable;
   const primary = fableFirst ? fable : shared;
+  const planned = read.plan.state === "active" ? read.plan.pacePerHourNow : undefined;
+  const planPace = plannedPaceWords(planned);
   if (!primary) {
     const level = levelOf(read, "shared-week");
+    const reason = level?.state === "unknown" ? level.reason : "not-in-the-read";
     return line(
-      `Unknown: ${why(level?.state === "unknown" ? level.reason : "not-in-the-read")}.`,
+      `Unknown: ${why(reason)}.${planned?.known ? "" : planPace}`,
       withUnread(null, read, PACE_PARTS)
     );
   }
@@ -147,12 +158,8 @@ export function paceLine(read: PaceRead, clock: Clock): Line {
   // The plan's pace stands beside the measured one whenever the read gives it: the page works
   // none out. It is a pace of the shared week, so when the row leads with Fable the shared
   // week's pace is added.
-  const planned = read.plan.state === "active" ? read.plan.pacePerHourNow : undefined;
-  const planPace = planned?.known
-    ? ` The plan's pace is ${pct(planned.value)} of the week an hour.`
-    : "";
   let beside = planPace;
-  if (fableFirst && planPace && shared) {
+  if (fableFirst && planned?.known && shared) {
     const { pace } = shared;
     const sharedWords = paceWords(pace.lastHour, pace.today, "of the week", calendar);
     const reason = shared.pace.lastHour.known ? "no-readings" : shared.pace.lastHour.reason;
@@ -162,7 +169,7 @@ export function paceLine(read: PaceRead, clock: Clock): Line {
   if (words === null) {
     const reason = why(lastHour.known ? "no-readings" : lastHour.reason);
     const since = old && last !== null ? ` since ${moment(last, clock)}` : "";
-    text = `Unknown${since}: ${reason}.${old ? "" : beside}`;
+    text = `Unknown${since}: ${reason}.${old && planned?.known ? "" : beside}`;
   } else {
     text = `${fableFirst ? "Fable: " : ""}${words}.${beside}`;
   }
@@ -220,6 +227,51 @@ function resetState(reset: StatedReset, clock: Clock): string {
   return `${lead}: wait until ${condition}${moreWhen}.`;
 }
 
+const lossAmount = (points: Known<number>) =>
+  points.known && points.value > 0 ? pct(points.value) : null;
+const lossGap = (points: Known<number>) =>
+  !points.known && isGap(points.reason) ? points.reason : null;
+
+function knownResetLoss(
+  clears: StatedReset["clears"],
+  shared: string | null,
+  fable: string | null
+): string | null {
+  if (shared === null && fable === null) return null;
+  const sharedWeek = shared === null ? null : `${shared} of the shared week`;
+  const fableWeek = fable === null ? null : `${fable} of Fable's week`;
+  if (!clears.known && fableWeek && shared) {
+    return `Used now, the loss is ${fableWeek} and ${shared} in shared-week points.`;
+  }
+  if (clears.known && clears.value === "fable") {
+    if (!fableWeek) return `Used now, the loss is equivalent to ${sharedWeek}.`;
+    const equivalent = sharedWeek ? ` (equivalent to ${sharedWeek})` : "";
+    return `Used now, the reset would lose ${fableWeek}${equivalent}.`;
+  }
+  const parts = [sharedWeek, fableWeek].filter(Boolean);
+  return `Used now, ${parts.join(" and ")} not yet used ${parts.length === 1 ? "is" : "are"} lost.`;
+}
+
+function resetLossWords(read: PaceRead, reset: StatedReset): string | null {
+  const loss = reset.lostIfUsedNow;
+  if (!loss || !resetIsLeft(read)) return null;
+  const sharedGap = lossGap(loss.sharedPoints);
+  const fableGap = lossGap(loss.fablePoints);
+  if (sharedGap && sharedGap === fableGap) {
+    return `What a reset used now would lose is ${unknownWith(sharedGap)}.`;
+  }
+  const known = knownResetLoss(
+    reset.clears,
+    lossAmount(loss.sharedPoints),
+    lossAmount(loss.fablePoints)
+  );
+  const sharedUnknown = sharedGap
+    ? `The loss in shared-week points is ${unknownWith(sharedGap)}.`
+    : null;
+  const fableUnknown = fableGap ? `The loss in Fable points is ${unknownWith(fableGap)}.` : null;
+  return [known, sharedUnknown, fableUnknown].filter(Boolean).join(" ") || null;
+}
+
 /** What the reset changes in both levels and, before its moment, what using it now loses. */
 function resetChanges(read: PaceRead, reset: StatedReset): string | null {
   if (reset.state === "used") {
@@ -238,25 +290,7 @@ function resetChanges(read: PaceRead, reset: StatedReset): string | null {
     const from = shared ? `from ${pct(shared.usedPercent)} ` : "";
     changes = `It sets Fable back to 0 and the shared week ${from}to ${pct(reset.sharedPercentAfter.value)} used.`;
   }
-  // What is given up is the read's own number (`lostIfUsedNow`): the page works none out, and
-  // says nothing where the read gives none or does not say which week the reset clears.
-  const lost = reset.lostIfUsedNow;
-  if (reset.state !== "not-yet" || !lost || !reset.clears.known) return changes;
-  const lostWords = (points: number, week: string, also = "") =>
-    `${changes} Used now, the ${pct(points)} of ${week} not yet used is lost${also}.`;
-  // A whole-week reset clears the shared week itself, so that week's own points are named.
-  // Fable's unused part is another quantity and is not set beside them as if it were the same.
-  if (reset.clears.value === "whole-week") {
-    const { sharedPoints } = lost;
-    return sharedPoints.known && sharedPoints.value > 0
-      ? lostWords(sharedPoints.value, "the shared week")
-      : changes;
-  }
-  if (!lost.fablePoints.known || lost.fablePoints.value <= 0) return changes;
-  const inShared = lost.sharedPoints.known
-    ? ` (${pct(lost.sharedPoints.value)} of the shared week)`
-    : "";
-  return lostWords(lost.fablePoints.value, "Fable's week", inShared);
+  return [changes, resetLossWords(read, reset)].filter(Boolean).join(" ");
 }
 
 /**

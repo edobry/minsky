@@ -18,7 +18,12 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- the parent of that scratch directory.
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findProcessListingReads, run, OVERRIDE_ENV_VAR } from "./block-secret-file-read";
+import {
+  findForCall,
+  findProcessListingReads,
+  run,
+  OVERRIDE_ENV_VAR,
+} from "./block-secret-file-read";
 import { GUARD_REGISTRY, getGuardsForEvent } from "./registry";
 import type { DispatchContext } from "./registry";
 import { canonicalMinskyToolName } from "./types";
@@ -486,6 +491,49 @@ const minskyCall = (tool: string, toolInput: Record<string, unknown>, server = "
   outcome(input(canonicalMinskyToolName(`mcp__${server}__${tool}`), toolInput, "/repo"));
 
 type Call = [tool: string, toolInput: Record<string, unknown>];
+
+describe.each(["Read", SESSION_READ, REPO_READ])("%s direct path checks", (reader) => {
+  const classify = (path: string) =>
+    findForCall(
+      reader === "Read"
+        ? input(reader, { file_path: path })
+        : input(`mcp__minsky__${reader}`, { path, sessionId: WORKSPACE })
+    );
+
+  test.each([
+    ["certs/key.pem", "certs/KEY.Pem"],
+    [THROWAWAY_ENV, `${THROWAWAY_ENV}//`],
+    [".env.local", ".env.local/./."],
+    [".aws/credentials", ".AWS/tmp/../Credentials"],
+    [".npmrc", ".NPMRC/."],
+    [".mcp.json", ".MCP.JSON"],
+    [`${FOLDER}/notes.pub`, `${FOLDER.toUpperCase()}/notes.PUB`],
+  ])("denies %s and reports the original spelling of %s", (canonical, variant) => {
+    for (const path of [canonical, variant]) {
+      expect(classify(path)).toEqual([{ segment: path, reader, path, kind: "file-read" }]);
+    }
+  });
+
+  test.each([
+    THROWAWAY_EXAMPLE,
+    ".ENV.SAMPLE",
+    ".MCP.JSON.Template",
+    ".mcp.json.template/.",
+    ".MCP.JSON.Template//./",
+    "certs/ID_RSA.PUB",
+    "certs/id_rsa.pub/",
+    "certs/ID_RSA.PUB/./.",
+    "src/../src/main.ts",
+    "docs/environment.md",
+  ])("allows %s", (path) => {
+    expect(classify(path)).toEqual([]);
+  });
+
+  test("keeps an existing denial even when the normalized path looks ordinary", () => {
+    expect(classify(".npmrc/../notes.md")).toHaveLength(1);
+    expect(classify(".NPMRC/../notes.md")).toHaveLength(1);
+  });
+});
 
 describe("round three: a protected file read through Minsky's file readers", () => {
   const refused: Call[] = [

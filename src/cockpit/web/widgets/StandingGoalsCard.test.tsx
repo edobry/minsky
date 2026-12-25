@@ -3,14 +3,17 @@
  * states in which nobody looked. All data is made up.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { StandingGoalsList } from "@minsky/domain/watch/standing-goals-look";
 import { StandingGoalsCard, type StandingGoalsResponse } from "./StandingGoalsCard";
+import { ProjectProvider } from "../lib/project-context";
 
 const LOOKED_AT = Date.parse("2026-12-22T16:00:00Z");
 const originalFetch = globalThis.fetch;
+const PROJECT_STORAGE_KEY = "cockpit.project.v1";
+const STANDING_GOALS_URL = "/api/standing-goals";
 
 function list(overrides: Partial<StandingGoalsList> = {}): StandingGoalsList {
   return {
@@ -26,22 +29,27 @@ function list(overrides: Partial<StandingGoalsList> = {}): StandingGoalsList {
 }
 
 function show(body: StandingGoalsResponse) {
+  const goalRequests: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL) => {
-    if (!String(input).includes("/api/standing-goals"))
-      throw new Error(`Unexpected fetch in test: ${String(input)}`);
-    return new Response(JSON.stringify(body), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
+    const url = String(input);
+    if (url === "/api/projects") {
+      return Response.json({ projects: [{ id: "p-1", slug: "harbor", displayName: "Harbor" }] });
+    }
+    if (!url.startsWith(STANDING_GOALS_URL)) throw new Error(`Unexpected fetch in test: ${url}`);
+    goalRequests.push(url);
+    return Response.json(body);
   }) as unknown as typeof fetch;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <StandingGoalsCard />
+        <ProjectProvider>
+          <StandingGoalsCard />
+        </ProjectProvider>
       </MemoryRouter>
     </QueryClientProvider>
   );
+  return goalRequests;
 }
 
 const fresh = (found: StandingGoalsList | null): StandingGoalsResponse => ({
@@ -53,13 +61,43 @@ const fresh = (found: StandingGoalsList | null): StandingGoalsResponse => ({
 afterEach(() => {
   cleanup();
   globalThis.fetch = originalFetch;
+  localStorage.removeItem(PROJECT_STORAGE_KEY);
 });
 
 describe("StandingGoalsCard", () => {
+  test("loads the instance snapshot without a project parameter when Harbor is selected", async () => {
+    localStorage.setItem(PROJECT_STORAGE_KEY, "harbor");
+    const requests = show(fresh(list()));
+
+    await screen.findByText("Nothing stands still");
+    expect(requests).toEqual([STANDING_GOALS_URL]);
+  });
+
+  test.each([
+    { state: "empty", body: fresh(list()), stateText: /Nothing stands still/ },
+    {
+      state: "no snapshot",
+      body: fresh(null),
+      stateText: /Nobody has looked at the main goals yet/,
+    },
+    {
+      state: "failed snapshot",
+      body: fresh(list({ state: "could-not-look", reason: "the marked tasks: no database" })),
+      stateText: /Could not look at the main goals/,
+    },
+  ])("shows the project scope cue for $state", async ({ body, stateText }) => {
+    localStorage.setItem(PROJECT_STORAGE_KEY, "harbor");
+    show(body);
+
+    await screen.findByText(stateText);
+    expect(await screen.findByText(/not filtered by the Harbor project selection/)).toBeTruthy();
+  });
+
   test("an empty list says that nothing stands still, and how many goals were looked at", async () => {
     show(fresh(list({ toldWaiting: 1 })));
     expect(await screen.findByText("Nothing stands still")).toBeTruthy();
     expect(screen.getByText(/3 goals · 1 told, waiting for its chat/)).toBeTruthy();
+    expect(screen.queryByTestId("instance-scope-cue")).toBeNull();
   });
 
   test("a goal that stands still is one line with its steps, linked to the task", async () => {
@@ -146,10 +184,9 @@ describe("StandingGoalsCard", () => {
       )
     );
     const lines = await screen.findAllByTestId("standing-goal-mt#10");
-    expect(lines.map((line) => line.querySelector("span")?.textContent)).toEqual([
-      "waits",
-      "still",
-    ]);
+    expect(lines).toHaveLength(2);
+    expect(within(lines[0]!).getByText("waits")).toBeTruthy();
+    expect(within(lines[1]!).getByText("still")).toBeTruthy();
     expect(lines[0]?.querySelector('a[href="/ask/ask%237"]')).not.toBeNull();
     expect(lines[1]?.textContent).toContain("Since then it asked ask#7");
   });
@@ -175,7 +212,7 @@ describe("StandingGoalsCard", () => {
       )
     );
     const line = await screen.findByTestId("standing-goal-mt#10");
-    expect(line.querySelector("span")?.textContent).toBe("blocked");
+    expect(within(line).getByText("blocked")).toBeTruthy();
     expect(line.textContent).toContain("the supplier has not answered");
   });
 

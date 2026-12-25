@@ -42,6 +42,7 @@ import {
   type AsksListResponse,
   composeResolvePayload,
   composeWordsPayload,
+  clearAskWordsDraft,
   WORDS_ANSWER,
 } from "../widgets/AskDetail";
 import { isTerminal } from "@minsky/domain/ask/state-machine";
@@ -176,7 +177,11 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
           : composeWordsPayload(words, resolvedIn)
       );
     },
-    onSuccess: settle,
+    // A mutation-level callback still runs if the operator leaves while sending.
+    onSuccess: (_result, { target, words }) => {
+      if (words !== undefined) clearAskWordsDraft(target.id);
+      settle();
+    },
     onError: onFailure,
     onSettled: release,
   });

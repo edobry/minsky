@@ -354,12 +354,16 @@ const WIDTH_TITLES: Record<Width, string> = {
   wide: "Wide (same file)",
 };
 
+const MATCH_NOTE =
+  "A location match can concern a different issue. A finding elsewhere can describe the same " +
+  "issue. Neither width sets a lower or upper bound on actual detection.";
+
 const VERDICT_TITLES: Record<MissedFaultVerdict, string> = {
-  "REAL-SERIOUS": "serious faults found",
-  "REAL-MINOR": "minor faults found",
-  FALSE: "false claims repeated",
-  UNDECIDED: "undecided claims repeated",
-  "PRE-EXISTING": "older faults found",
+  "REAL-SERIOUS": "serious faults",
+  "REAL-MINOR": "minor faults",
+  FALSE: "false claims",
+  UNDECIDED: "undecided claims",
+  "PRE-EXISTING": "older faults",
 };
 
 const REPORTED_VERDICTS = Object.keys(VERDICT_TITLES) as MissedFaultVerdict[];
@@ -369,13 +373,13 @@ function tallyText(verdict: MissedFaultVerdict, tally: Tally): string {
   const missing = tally.inCorpus - tally.scored;
   const note = missing > 0 ? `, ${missing} of ${tally.inCorpus} not scored` : "";
   return (
-    `${VERDICT_TITLES[verdict]}: ${tally.found} of ${tally.scored}` +
+    `Location matches for ${VERDICT_TITLES[verdict]}: ${tally.found} of ${tally.scored}` +
     ` (${tally.foundAsBlocking} as blocking${note})`
   );
 }
 
 export function formatScore(score: ReplayScore): string {
-  const lines: string[] = [];
+  const lines = [MATCH_NOTE];
   const models = [...new Set(score.rows.map((o) => o.row.firstReviewModel))].sort();
 
   for (const width of WIDTHS) {
@@ -410,7 +414,7 @@ export function formatComparison(
   comparison: ReplayComparison,
   names: { first: string; second: string }
 ): string {
-  const lines = [`Rows scored in both runs: ${comparison.compared.length}`];
+  const lines = [MATCH_NOTE, `Rows scored in both runs: ${comparison.compared.length}`];
   const describe = (row: MissedFaultRow) =>
     `    ${row.id} (${row.check.verdict}) ${row.finding.file}:${row.finding.line}`;
 
@@ -425,7 +429,7 @@ export function formatComparison(
         );
       const first = count("first");
       lines.push(
-        `  ${VERDICT_TITLES[verdict]}: ${names.first} ${first.found}, ` +
+        `  Location matches for ${VERDICT_TITLES[verdict]}: ${names.first} ${first.found}, ` +
           `${names.second} ${count("second").found}, of ${first.scored}`
       );
     }
