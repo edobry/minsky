@@ -34,6 +34,20 @@ test("selects only the two full sharded runners", () => {
   expect(() => suiteCommand("other")).toThrow("main or components");
 });
 
+test("replays the failed shard under load with the recorded order and split", () => {
+  const replay = ["--seed=1427660801", "--only-shard=2"];
+  expect(suiteCommand("main", ["--ci-shards", ...replay])).toEqual([
+    "scripts/run-tests-main-sharded.ts",
+    "--ci-shards",
+    ...replay,
+  ]);
+  expect(suiteCommand("components", ["--shards=4", ...replay])).toEqual([
+    "scripts/run-tests-components.ts",
+    "--shards=4",
+    ...replay,
+  ]);
+});
+
 test("waits for every core, preserves suite failure and reaps the load", async () => {
   const workers = [child(), child()];
   const suite = child();

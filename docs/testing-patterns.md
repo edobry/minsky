@@ -683,14 +683,24 @@ A main-suite failure still lets the component step run. Neither job gates PRs.
 Open the failed step's log in Actions for the seed, shard heading, failing test
 name and repeat command. The existing `main-watch` workflow opens or updates
 the P0 issue for a failed workflow on main. A failure under load is a lead.
-Repeat with the recorded seed and look for a verdict that depends on elapsed time.
+The printed repeat command runs without load. To repeat under load, check out
+the same revision and replace only the script path in that command. Use
+`scripts/run-tests-loaded.ts main` for `scripts/run-tests-main-sharded.ts`
+or `scripts/run-tests-loaded.ts components` for `scripts/run-tests-components.ts`.
+Keep the printed seed, shard number and shard count. The nightly main run uses
+`--ci-shards` so local duration history cannot change the split.
 
-To reproduce on an otherwise idle machine, run one of these at a time.
+For example, run one command at a time on an otherwise idle machine, replacing
+the example numbers with those in the log.
 
 ```sh
-bun scripts/run-tests-loaded.ts main
-bun scripts/run-tests-loaded.ts components
+TEST_SHARD_COUNT=4 bun scripts/run-tests-loaded.ts main --ci-shards --seed=1427660801 --only-shard=2
+bun scripts/run-tests-loaded.ts components --shards=4 --seed=2978152891 --only-shard=2
 ```
+
+Omit `--only-shard` to run every shard. The number of load workers still follows
+the host's CPU count. Compare with the unloaded replay to investigate whether
+elapsed time affects the verdict.
 
 The helper starts one CPU-bound process per available logical CPU. This gives
 the suite a competitor for every CPU without adding a memory, disk or network

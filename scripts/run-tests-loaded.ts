@@ -12,9 +12,9 @@ interface Load extends Child {
   ready: Promise<void>;
 }
 
-export function suiteCommand(suite: string | undefined) {
-  if (suite === "main") return ["scripts/run-tests-main-sharded.ts"];
-  if (suite === "components") return ["scripts/run-tests-components.ts"];
+export function suiteCommand(suite: string | undefined, replay: readonly string[] = []) {
+  if (suite === "main") return ["scripts/run-tests-main-sharded.ts", ...replay];
+  if (suite === "components") return ["scripts/run-tests-components.ts", ...replay];
   throw Error("Choose main or components");
 }
 
@@ -194,7 +194,7 @@ async function main() {
   const focus = Bun.argv[2] === "typing";
   if (focus && process.platform !== "linux") throw Error("Typing control requires Linux taskset");
   const cpu = focus ? firstCpu(await Bun.file("/proc/self/status").text()) : undefined;
-  const args = focus ? [] : suiteCommand(Bun.argv[2]);
+  const args = focus ? [] : suiteCommand(Bun.argv[2], Bun.argv.slice(3));
   const cores = availableParallelism();
   const control = new AbortController();
   const cancel = () => control.abort();

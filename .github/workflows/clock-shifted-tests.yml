@@ -117,7 +117,7 @@ jobs:
           done
       - name: Main suite under CPU load
         id: loaded-main
-        run: bun scripts/run-tests-loaded.ts main
+        run: bun scripts/run-tests-loaded.ts main --ci-shards
       - name: Component suite under CPU load
         if: ${{ !cancelled() && steps.loaded-main.outcome != 'skipped' }}
         run: bun scripts/run-tests-loaded.ts components
