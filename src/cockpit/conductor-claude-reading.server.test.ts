@@ -313,6 +313,22 @@ describe("Conductor Codex reading through the assembled server", () => {
 describe("Antigravity quota on the private Conductor page", () => {
   const path = "/api/conductor/antigravity-reading";
   const auth = { Authorization: `Bearer ${TOKEN}` };
+  async function checkDenials(s: Started, pub: Started) {
+    for (const [port, url, headers] of [
+      [s.port, path, localHeaders(s.port)],
+      [s.port, path, localHeaders(s.port, { ...auth, Origin: "http://localhost:9" })],
+      [s.identityPort, path, serveHeaders({ [LOGIN]: OTHER_LOGIN })],
+      [s.identityPort, `${path}?account=other`, serveHeaders()],
+      [s.port, `${path}/`, localHeaders(s.port, auth)],
+      [pub.port, path, localHeaders(pub.port, auth)],
+    ] as const) {
+      const denied = await send(port, "POST", url, headers);
+      expect(denied.status).toBeGreaterThanOrEqual(400);
+      expect(denied.body).not.toContain("remainingFraction");
+      expect(denied.body).not.toContain('"groups"');
+    }
+  }
+
   test("denies public, unsigned, wrong owner, cross-origin and parameterized reads before collecting", async () => {
     let calls = 0;
     const overrideConductorUsage = async () => {
@@ -321,15 +337,7 @@ describe("Antigravity quota on the private Conductor page", () => {
     };
     const s = await start({ overrideConductorUsage });
     const pub = await start({ overrideConductorUsage, isPublicDeployment: true });
-    for (const [port, url, headers] of [
-      [s.port, path, localHeaders(s.port)],
-      [s.port, path, localHeaders(s.port, { ...auth, Origin: "http://localhost:9" })],
-      [s.identityPort, path, serveHeaders({ [LOGIN]: OTHER_LOGIN })],
-      [s.identityPort, `${path}?account=other`, serveHeaders()],
-      [s.port, `${path}/`, localHeaders(s.port, auth)],
-      [pub.port, path, localHeaders(pub.port, auth)],
-    ] as const)
-      expect((await send(port, "POST", url, headers)).status).toBeGreaterThanOrEqual(400);
+    await checkDenials(s, pub);
     expect(calls).toBe(0);
   });
 
@@ -347,28 +355,30 @@ describe("Antigravity quota on the private Conductor page", () => {
     const started = Promise.withResolvers<void>();
     const first = Promise.withResolvers<string>();
     let calls = 0;
-    const s = await start({
-      overrideConductorUsage: async () => {
-        calls++;
-        started.resolve();
-        return calls === 1 ? first.promise : quota(0.2);
-      },
-    });
+    const overrideConductorUsage = async () => {
+      calls++;
+      started.resolve();
+      return calls === 1 ? first.promise : quota(0.2);
+    };
+    const s = await start({ overrideConductorUsage });
+    const pub = await start({ overrideConductorUsage, isPublicDeployment: true });
     if (!s.identityServer) throw new Error("missing identity listener for test");
     const desktop = send(s.port, "POST", path, localHeaders(s.port, auth));
     await started.promise;
     // The JSON request has reached the phone listener before we send the
-    // independent denial. No sleep or assumed network round-trip time.
+    // independent denials. No sleep or assumed network round-trip time.
     const arrived = Promise.withResolvers<void>();
     s.identityServer.once("request", (request) => request.once("end", () => arrived.resolve()));
     const phone = send(s.identityPort, "POST", path, serveHeaders());
     await arrived.promise;
-    const denied = await send(s.identityPort, "POST", path, serveHeaders({ [LOGIN]: OTHER_LOGIN }));
-    first.resolve(quota(0.8));
+    try {
+      await checkDenials(s, pub);
+      expect(calls).toBe(1);
+    } finally {
+      first.resolve(quota(0.8));
+    }
     const [a, b] = await Promise.all([desktop, phone]);
 
-    expect(denied.status).toBeGreaterThanOrEqual(400);
-    expect(denied.body).not.toContain("remainingFraction");
     expect([a.status, b.status]).toEqual([200, 200]);
     for (const response of [a, b]) expect(response.caching).toBe("no-store");
     expect(calls).toBe(1);
