@@ -69,9 +69,12 @@ import { setLoadedWidgetCount } from "./widgets/basic-health";
 import type { WidgetModule } from "./types";
 import { SseBroker } from "./sse-broker";
 import type { ProviderAssessment } from "@minsky/domain/capacity/provider-assessment";
+import { antigravityPlan } from "@minsky/domain/capacity/antigravity";
+import { readAntigravityUsage } from "../adapters/shared/commands/capacity-plans";
 import { liveCodexReading } from "./conductor-codex-reading";
 import {
   evaluateConductorAccess,
+  ANTIGRAVITY_READING_PATH,
   CONDUCTOR_CODEX_READING_PATH,
   CONDUCTOR_CLAUDE_READING_PATH,
   CONDUCTOR_PACE_PATH,
@@ -507,6 +510,7 @@ export interface CockpitServerOptions {
    */
   overrideConductorAssess?: () => Promise<ProviderAssessment>;
   overrideConductorCodex?: typeof liveCodexReading;
+  overrideConductorUsage?: typeof readAntigravityUsage;
   /**
    * Test-only: replaces the read behind `POST /api/conductor/pace` (mt#6285), so tests exercise
    * the real route and its access rule without reading any local state. Never set in production.
@@ -666,9 +670,10 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
             });
             return true;
           }
-          // The pace read (mt#6285) is read-only like the two readings and re-verifies likewise.
+          // The pace read (mt#6285) is read-only like the quota readings and re-verifies likewise.
           return [
             CONDUCTOR_CLAUDE_READING_PATH,
+            ANTIGRAVITY_READING_PATH,
             CONDUCTOR_CODEX_READING_PATH,
             CONDUCTOR_PACE_PATH,
           ].some((path) => evaluateTailscaleOwnerForPath(req, identityPolicy, path).allowed);
@@ -676,9 +681,26 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
       : undefined;
     app.use(mutationAuthMiddleware(cockpitToken, trustedHttpsOrigins, identityAuth));
 
-    // Read-only Claude and Codex limits for the Conductor page (mt#5628). Mounted only
+    // Read-only provider limits for the Conductor page (mt#5628). Mounted only
     // behind the mutation auth above, never on a public deployment.
     if (!opts.isPublicDeployment) {
+      const usage = opts.overrideConductorUsage ?? readAntigravityUsage;
+      app.post(ANTIGRAVITY_READING_PATH, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        if (!evaluateConductorAccess(req, { identityPolicy }, ANTIGRAVITY_READING_PATH).allowed) {
+          res.status(403).json({ status: "denied" });
+          return;
+        }
+        const stdout = await usage();
+        const observedAt = Date.now();
+        // No sign-in, recorded plan name or free text crosses this boundary.
+        const { groups } = antigravityPlan(stdout, false, observedAt);
+        if (!groups.length) {
+          res.status(503).json({ status: "unavailable" });
+          return;
+        }
+        res.json({ observedAt, groups });
+      });
       const readCodex = opts.overrideConductorCodex ?? liveCodexReading;
       app.post(CONDUCTOR_CODEX_READING_PATH, async (req, res) => {
         res.setHeader("Cache-Control", "no-store");
