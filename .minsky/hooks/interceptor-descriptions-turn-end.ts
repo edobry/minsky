@@ -12,7 +12,10 @@ import type { InterceptorDescription } from "./interceptor-descriptions";
 import { HOOK_OBSERVERS_RULE, KNOWN_NAMES, hook } from "./interceptor-provenance-paths";
 
 const STAGE_HEALTH_NOTE =
-  "Both UserPromptSubmit and Stop call the same scanner. These records track provider health independently of any reminder the scanner sends.";
+  "UserPromptSubmit scans the prior assistant turn and Stop scans the completed turn. " +
+  "The separate current-prompt correction check emits neither label. " +
+  "Failed dependencies send skips to guard-health. Clean runs write a RetrospectiveTriggerScan " +
+  "fire-log row that clears the stage’s failure streak.";
 
 /**
  * Spread into `INTERCEPTOR_DESCRIPTIONS` by the main module, so there is still exactly one
@@ -23,7 +26,7 @@ export const TURN_END_DESCRIPTIONS: readonly (readonly [string, InterceptorDescr
     "retrospective-trigger-confirm",
     {
       description:
-        "Tracks the retrospective scanner’s confirmation provider. A failed dependency records a skip. A clean confirmation run clears the failure streak.",
+        "Tracks provider health during assistant-turn confirmation of retrospective triggers (Rung 3).",
       failureClasses: ["blind-enforcement"],
       provenance: [hook("retrospective-trigger-scanner")],
       note: STAGE_HEALTH_NOTE,
@@ -35,7 +38,7 @@ export const TURN_END_DESCRIPTIONS: readonly (readonly [string, InterceptorDescr
     "retrospective-trigger-nomination",
     {
       description:
-        "Tracks the provider that nominates possible retrospective triggers. A failed dependency records a skip. A clean nomination run clears the failure streak.",
+        "Tracks provider health during assistant-turn nomination of retrospective triggers (Rung 2).",
       failureClasses: ["blind-enforcement"],
       provenance: [hook("retrospective-trigger-scanner")],
       note: STAGE_HEALTH_NOTE,

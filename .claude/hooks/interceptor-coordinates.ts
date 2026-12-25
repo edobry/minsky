@@ -326,7 +326,7 @@ const retrospectiveStageHealth: InterceptorCoordinates = {
   mechanism: "structural",
   role: "infrastructure",
   point: "UserPromptSubmit",
-  note: "The retrospective scanner records stage health on UserPromptSubmit. The Stop hook turn-end-retro-scan calls the same recorder. Neither stage has its own registration.",
+  note: "UserPromptSubmit scans the prior assistant turn. The Stop hook turn-end-retro-scan uses the same recorder. Neither stage has its own registration.",
 };
 
 /** A calibration-first detector that injects an advisory and records evidence. */

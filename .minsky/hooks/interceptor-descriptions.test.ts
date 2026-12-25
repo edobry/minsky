@@ -157,6 +157,9 @@ describe("AT2 — population check: zero silent drops", () => {
     expect(entries.filter((e) => e.undescribed).map((e) => e.guardName)).toEqual([names[3]]);
     for (const stage of entries.slice(0, 2)) {
       expect(stage.subject).toBe("system");
+      expect(stage.description).toContain("assistant-turn");
+      expect(stage.note).toContain("RetrospectiveTriggerScan");
+      expect(stage.note).toContain("guard-health");
       expect(stage.registered).toBe(false);
       expect(stage.provenance[0]).toBe(".minsky/hooks/retrospective-trigger-scanner.ts");
     }
