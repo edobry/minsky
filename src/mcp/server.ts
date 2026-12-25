@@ -2660,13 +2660,9 @@ export class MinskyMCPServer {
       if (typeof value === "string") terminalContext[key] = value;
     }
 
-    // pid: local stdio MCP servers are spawned AS A CHILD of the calling
-    // harness process, so process.ppid is the caller's pid (OS-level fact,
-    // no terminal-app introspection). This assumption does not hold for the
-    // hosted-HTTP transport; process.ppid there is not a meaningful "who is
-    // attached" signal, but recording it is still harmless (host/ccConversationId
-    // remain the primary identifying context for that path).
-    const pid = process.ppid;
+    // Only stdio is spawned by the caller. For shared HTTP, leave the PID unknown
+    // so the upsert also clears any previous daemon parent stamp on this claim.
+    const pid = this.options.transportType === "stdio" ? process.ppid : undefined;
 
     try {
       await repo.upsertClaim({
