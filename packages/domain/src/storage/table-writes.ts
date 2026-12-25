@@ -9,12 +9,38 @@
  * Does NOT see: many reads, rows written twice within the limit, a table whose counters
  * were lost with a crash between two readings.
  */
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { z } from "zod";
 
+const counter = z.number().int().nonnegative().safe();
+const identifier = z.string().min(1);
+const observation = z.object({ takenAt: z.string().datetime(), scans: counter });
+const indexSchema = z.object({
+  table: identifier,
+  name: identifier,
+  tableOid: identifier,
+  oid: identifier,
+  file: identifier,
+  bytes: counter,
+  scans: counter,
+  valid: z.boolean(),
+  unique: z.boolean(),
+  constraint: z.enum(["primary", "unique", "exclusion"]).nullable(),
+  /** Keep the initial count as well as yesterday's so intermediate drops are observable. */
+  baseline: observation.optional(),
+});
+const snapshotSchema = z.object({
+  takenAt: z.string().datetime(),
+  database: identifier,
+  resetAt: identifier.nullable(),
+  indexes: z.array(indexSchema),
+});
+export type IndexSnapshot = z.infer<typeof snapshotSchema>;
+
 const readingSchema = z.object({
   takenAt: z.string().datetime(),
+  indexStats: snapshotSchema.optional().catch(undefined),
   /** Rows inserted and updated since the counters started, per table. */
   tables: z.record(z.string(), z.object({ inserts: z.number(), updates: z.number() })),
 });
@@ -188,5 +214,118 @@ Filed by the Ops job \`table-writes\`. How to repair it: rule \`efficient-databa
 
 Duplicate check: the job files no new task while one with the tag \`${TABLE_WRITES_TAG}\` is open.
 `,
+  };
+}
+
+const FIVE_DAYS_HOURS = 5 * 24;
+const INDEX_BYTES_FLOOR = 40 * 1024 * 1024;
+
+const databaseCounter = z.union([
+  counter,
+  z.string().regex(/^\d+$/).transform(Number).pipe(counter),
+]);
+const indexRow = indexSchema.extend({ bytes: databaseCounter, scans: databaseCounter });
+const emptyIndexRow = z.object({ oid: z.null() });
+const sourceSchema = snapshotSchema.pick({ database: true, resetAt: true });
+
+/** Optional, never called by the normal table collection. One statement includes
+ * database identity and reset time even when there are no public indexes. */
+export async function readIndexStats(
+  db: { execute(query: SQL): PromiseLike<readonly unknown[]> },
+  now: Date
+): Promise<IndexSnapshot> {
+  const rows = await db.execute(sql`
+    SELECT cluster.system_identifier || '/' || d.datid AS database,
+      extract(epoch from d.stats_reset)::text AS "resetAt", i.*
+    FROM pg_stat_database d CROSS JOIN pg_control_system() cluster
+    LEFT JOIN (
+      SELECT s.relname AS "table", s.indexrelname AS name, s.relid::text AS "tableOid",
+        s.indexrelid::text AS oid, pg_relation_filenode(s.indexrelid)::text AS file,
+        pg_relation_size(s.indexrelid)::text AS bytes, s.idx_scan::text AS scans,
+        p.indisvalid AS valid, p.indisunique AS "unique",
+        CASE WHEN p.indisprimary THEN 'primary' WHEN p.indisexclusion THEN 'exclusion'
+          WHEN c.oid IS NOT NULL THEN 'unique' END AS "constraint"
+      FROM pg_stat_user_indexes s
+      JOIN pg_index p ON p.indexrelid = s.indexrelid
+      LEFT JOIN pg_constraint c ON c.conindid = s.indexrelid AND c.contype = 'u'
+      WHERE s.schemaname = 'public'
+    ) i ON true
+    WHERE d.datname = current_database() AND current_setting('track_counts') = 'on'
+  `);
+  if (!rows.length) throw new Error("table_writes: no index statistics source, check track_counts");
+  const source = sourceSchema.parse(rows[0]);
+  const indexes = Array.from(rows).flatMap((row) =>
+    emptyIndexRow.safeParse(row).success ? [] : [indexRow.parse(row)]
+  );
+  return { ...source, takenAt: now.toISOString(), indexes };
+}
+
+type IndexEntry = IndexSnapshot["indexes"][number];
+type IndexFigure = Pick<IndexEntry, "name" | "table" | "bytes" | "unique" | "constraint"> & {
+  hours: number | null;
+  scans: number | null;
+};
+
+/**
+ * Compare each uninterrupted five-day window independently. Database stats_reset
+ * cannot reveal a single-index reset whose counter catches up between readings.
+ * Zero observed scans say nothing about whether an index is required.
+ */
+export function compareIndexStats(previous: IndexSnapshot | undefined, current: IndexSnapshot) {
+  // A delayed snapshot must not move the comparison start back past a known counter.
+  const stale =
+    previous?.database === current.database &&
+    Date.parse(previous.takenAt) > Date.parse(current.takenAt);
+  const comparable =
+    !stale && previous?.database === current.database && previous.resetAt === current.resetAt;
+  const prior = new Map((comparable ? previous.indexes : []).map((row) => [row.oid, row]));
+  const invalid: IndexFigure[] = [];
+  const idle: IndexFigure[] = [];
+  const active: IndexFigure[] = [];
+  let compared = 0;
+  const indexes = current.indexes.map((row) => {
+    const { table, name, bytes, unique, constraint } = row;
+    const figure = { table, name, bytes, unique, constraint };
+    const old = prior.get(row.oid);
+    const fresh = { ...row, baseline: undefined };
+    if (!row.valid) {
+      invalid.push({ ...figure, scans: null, hours: null });
+      return fresh;
+    }
+    if (
+      !previous ||
+      !old?.valid ||
+      old.table !== table ||
+      old.name !== name ||
+      old.tableOid !== row.tableOid ||
+      old.file !== row.file ||
+      row.scans < old.scans
+    )
+      return fresh;
+
+    const baseline = old.baseline ?? { takenAt: previous.takenAt, scans: old.scans };
+    if (baseline.scans > old.scans || Date.parse(baseline.takenAt) > Date.parse(previous.takenAt))
+      return fresh;
+    const hours = (Date.parse(current.takenAt) - Date.parse(baseline.takenAt)) / HOUR_MS;
+    if (hours < FIVE_DAYS_HOURS) return { ...row, baseline };
+    compared++;
+    const scans = row.scans - baseline.scans;
+    if (bytes >= INDEX_BYTES_FLOOR) (scans === 0 ? idle : active).push({ ...figure, hours, scans });
+    return fresh;
+  });
+  const largest = (figures: IndexFigure[]) =>
+    figures.sort((a, b) => b.bytes - a.bytes).slice(0, HIGHEST_TABLES);
+  return {
+    snapshot: stale ? previous : { ...current, indexes },
+    report: {
+      ...(stale ? { stale: true } : {}),
+      total: indexes.length,
+      compared,
+      invalid: invalid.length,
+      noScans: idle.length,
+      largestInvalid: largest(invalid),
+      largestIdle: largest(idle),
+      largestActive: largest(active),
+    },
   };
 }

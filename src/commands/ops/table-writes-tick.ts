@@ -16,6 +16,7 @@ import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { isSqlCapable } from "@minsky/domain/persistence/types";
 import { describePersistenceUnavailability } from "@minsky/domain/persistence/unconfigured-provider";
 import {
+  compareIndexStats,
   compareReadings,
   parseReading,
   readTableWrites,
@@ -54,19 +55,43 @@ export async function checkTableWrites(
   deps: TableWritesDeps,
   execute: boolean
 ): Promise<TableWritesOutcome> {
-  const finish = (outcome: TableWritesOutcome, figures: Record<string, unknown> = {}) => {
-    const event = "table_writes.tick_finished";
-    deps.info(event, { event, outcome, execute, ...figures });
-    return outcome;
-  };
   const reading = await deps.read();
   if (Object.keys(reading.tables).length === 0) {
     throw new Error("table_writes: Postgres listed no tables, so there is nothing to compare");
   }
-  const keep = () => deps.save(`${JSON.stringify(reading)}\n`);
 
   const stored = deps.load();
   const before = stored === null ? null : parseReading(stored);
+  const from =
+    before && stored !== null ? (JSON.parse(stored) as StoredReading).database : undefined;
+  const switched = from !== undefined && from !== reading.database;
+  // Missing outer IDs are not evidence of an index source change. Reject a
+  // baseline if either known table source contradicts its nested database ID.
+  const prior = before?.indexStats;
+  const retained =
+    prior &&
+    (from === undefined || from === prior.database) &&
+    (reading.database === undefined || reading.database === prior.database)
+      ? prior
+      : undefined;
+  const supplied = reading.indexStats;
+  const mismatch =
+    supplied && reading.database !== undefined && supplied.database !== reading.database;
+  const indexes = supplied && !mismatch ? compareIndexStats(retained, supplied) : undefined;
+  const diagnostics = mismatch
+    ? { indexes: { compared: 0, noScans: 0, unavailable: true } }
+    : indexes
+      ? { indexes: indexes.report }
+      : {};
+  const indexStats = supplied ? indexes?.snapshot : retained;
+  const keep = (base: StoredReading = reading) =>
+    deps.save(`${JSON.stringify({ ...base, indexStats })}\n`);
+  const finish = (outcome: TableWritesOutcome, figures: Record<string, unknown> = {}) => {
+    const event = "table_writes.tick_finished";
+    deps.info(event, { event, outcome, execute, ...figures, ...diagnostics });
+    return outcome;
+  };
+
   if (!before) {
     if (stored !== null && deps.readingPath) {
       throw new Error(`Refusing to replace an unrecognized file at ${deps.readingPath}`);
@@ -76,12 +101,14 @@ export async function checkTableWrites(
   }
 
   // The counters of two databases have nothing to do with each other: start again.
-  const from = stored === null ? undefined : (JSON.parse(stored) as StoredReading).database;
-  const comparison =
-    from !== undefined && from !== reading.database
-      ? ({ status: "restarted" } as const)
-      : compareReadings(before, reading);
-  if (comparison.status === "too-early") return finish("too-early", { hours: comparison.hours });
+  const comparison = switched
+    ? ({ status: "restarted" } as const)
+    : compareReadings(before, reading);
+  if (comparison.status === "too-early") {
+    // Index and table windows may close on different ticks.
+    if (supplied) keep({ ...before, database: from });
+    return finish("too-early", { hours: comparison.hours });
+  }
   if (comparison.status === "restarted") {
     keep();
     return finish("restarted");
