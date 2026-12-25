@@ -33,6 +33,12 @@ from peer messages, automation prompts and summaries.
    direction audit in `/handoff` step 0 across the predecessor chain. Use a manual
    inventory for any unsupported source and label that coverage separately. Never put
    private transcripts, receipts, operator text or live register data into git.
+   Check the operator's latest direction at source. Record whether the assignment
+   ends with one result or continues, its end condition, and any later limits or
+   pauses. For continuing work, name who takes the next step and what actually
+   brings them back after a turn ends. Check the destination, trigger and scope
+   of that mechanism. Record a missing trigger as a gap. The move creates no goal
+   or permission.
 4. **Inventory work independently.** Compare the brief with tasks filed, delegated,
    touched and mentioned, including never-started work. Check current task status,
    workspaces, PR heads, reviews, outstanding questions, watches, workers and running
@@ -121,8 +127,45 @@ by hand or let the retired chat resume automatically.
     first unattended turn and its recorded result separately from registration.
     Show the retired chat the first proposed live change for review only. Check
     again after a few hours and the next morning. Track sleep and restart separately.
-    Finish the audit, compare an independent sample and report losses, remaining
-    gaps and unproven checks. A successful claim alone does not close the audit.
+    At these checks the mover also verifies the next step below. Finish the audit,
+    compare an independent sample and report losses, remaining gaps and unproven
+    checks. A successful claim alone does not close the audit.
+
+### Step 10 · What happened after the first result?
+
+After release and confirmed claim, compare the successor's actions with the brief.
+A completed one-off request ends there. For continuing work, record a separate
+verdict after the first completed batch. If authorized work remains eligible,
+verify the start of the next item. Keep this check open until the batch ends,
+even if the successor already continued after a clarification or worker return.
+Record those earlier steps separately. For example, finishing the first task
+after answering a question leaves the start of the second task unproven.
+
+When the operator asks about a decision, answer first, then continue the existing
+assignment within its limits. Respect explicit pauses and communication-only stops.
+
+- Check what is eligible. A wait covers only the items that depend on it. Look
+  for other authorized work. For an area hold or an exhausted queue, record the
+  reason and what would allow work to restart, including who acts then. Do not
+  invent work to pass this check. For a running worker, verify its assignment
+  and return path. Recheck at its return without duplicating the work.
+- In the private record, identify the boundary, the next eligible action and
+  executor, and direct evidence of the start, such as a task-specific tool result
+  or a worker actually beginning that assignment. Record any intervention and its
+  timing separately. Count independent continuation only when the successor takes
+  that step without a new prompt to resume. A prompted restart is assisted recovery.
+  A later unprompted step proves only the boundary it crosses.
+- Leave continuation unproven if all you see is a promise, receipt, registered
+  timer, decision-only check, unrelated activity or more checks within the same
+  batch. Record who will verify the next boundary and when.
+
+If a request joined a status-only automation, inspect the receiving turn through
+completion. If it only checked status, record delivery only. Before following up,
+recheck the current holder, later turns, active workers, queued messages and actual
+task progress. If the request is still authorized and outstanding, the holder is
+idle and duplicate work is ruled out, make at most one authorized follow-up in
+an ordinary turn. Verify the action there. On another miss, diagnose the route,
+trigger and turn handling before any further contact.
 
 ## Contact and receipts
 
