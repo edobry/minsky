@@ -78,7 +78,7 @@ import {
 async function startPrincipalWorkspace(
   taskId: string,
   sessionProvider: NonNullable<Awaited<ReturnType<typeof getServerSessionProvider>>>
-): Promise<{ sessionId: string }> {
+): Promise<{ sessionId: string; taskId?: string }> {
   const taskService = await getServerTaskService();
   if (!taskService) {
     throw new Error(
@@ -200,7 +200,11 @@ export async function resolveTaskWorkspace(
     throw new Error(`session_start returned no sessionId for ${taskId}`);
   }
 
-  await emitSessionStartedEvent(() => deps, { sessionId: session.sessionId, taskId }, null);
+  await emitSessionStartedEvent(
+    () => deps,
+    { sessionId: session.sessionId, taskId: session.taskId },
+    null
+  );
   const { resolveSessionDirectory } = await import(
     "@minsky/domain/session/resolve-session-directory"
   );

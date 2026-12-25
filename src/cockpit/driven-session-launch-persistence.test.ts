@@ -51,18 +51,25 @@ function principalLaunch() {
       repoUrl: "u",
       createdAt: "2026-12-20T00:00:00Z",
     });
-    return { sessionId };
+    return { sessionId, taskId };
   };
   const resolve = (
-    getDatabaseConnection: () => Promise<unknown> = provider.getDatabaseConnection
+    getDatabaseConnection: () => Promise<unknown> = provider.getDatabaseConnection,
+    requestedId = taskId
   ) =>
-    resolveTaskWorkspace(taskId, {
+    resolveTaskWorkspace(requestedId, {
       getSessionProvider: async () => sessions,
       getDatabaseConnection,
       startWorkspace: restoreRecord,
     });
   return { events, taskId, sessionId, restoreRecord, resolve };
 }
+
+test("a numeric launch alias records the workspace under its persisted task id", async () => {
+  const { resolve, events, taskId, sessionId } = principalLaunch();
+  await resolve(undefined, "9001");
+  expect(events).toMatchObject([{ relatedTaskId: taskId, payload: { taskId, sessionId } }]);
+});
 
 test("a repaired workspace record is reused without reporting a new start", async () => {
   const { restoreRecord, resolve, events, sessionId } = principalLaunch();

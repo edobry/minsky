@@ -20,7 +20,7 @@ import { ValidationError } from "@minsky/domain/errors";
 import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
 import { captureWorkspaceEvents } from "../../../../utils/test-utils/workspace-events.ts";
-import { peerActivityFor } from "./peer-activity";
+import { peerActivityFor, peerSourcesFrom } from "./peer-activity";
 import { FakePersistenceProvider } from "@minsky/domain/persistence/fake-persistence-provider";
 import { SessionStatus } from "@minsky/domain/session/types";
 import type { SessionRecord } from "@minsky/domain/session/types";
@@ -391,7 +391,7 @@ describe("tasks_dispatch existing-task mode: type default + crash-safety resume 
     const cmd = makeCommandWithFixtures(taskService, sessionProvider, provider);
 
     const result = (await cmd.execute({
-      taskId: "mt#9102",
+      taskId: "9102",
       instructions: "do the thing",
       type: "implementation",
       ...validPremise,
@@ -770,11 +770,11 @@ describe("tasks_dispatch title mode (mt#6105)", () => {
         return taskService.getTask(taskId);
       },
     });
-    return { taskService, sessionProvider, dispatch, specWrites, events };
+    return { taskService, sessionProvider, dispatch, specWrites, events, provider };
   }
 
   test("records one workspace that another conversation sees without a claim", async () => {
-    const { dispatch, events, sessionProvider } = makeFixtures();
+    const { dispatch, events, sessionProvider, provider } = makeFixtures();
     const actor = CLAUDE_CALLER;
     const { success, taskId, sessionId } = await dispatch({ callerActorId: actor });
     expect(success).toBe(true);
@@ -796,12 +796,11 @@ describe("tasks_dispatch title mode (mt#6105)", () => {
     const peers = await peerActivityFor({
       taskId,
       callerActorId: "com.openai.codex:conv:b5984143-9714-4286-9f26-209ee58c2607",
-      resolveSources: async () => ({
-        claims: async () => [],
-        startedSessions: async (id) => events.filter((e) => e.relatedTaskId === id),
-      }),
+      resolveSources: peerSourcesFrom(() => provider),
       sessionRecords: () => sessionProvider.listSessions(),
     });
+    expect(peers?.unread).toBeUndefined();
+    expect(peers?.claims).toEqual([]);
     expect(peers?.sessions).toEqual([
       { actorId: actor, sessionId, startedAt: startedEvent.createdAt },
     ]);

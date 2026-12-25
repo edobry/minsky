@@ -197,7 +197,7 @@ describe("tasks.prepare-claude-handoff adapter", () => {
       const prepare = () =>
         cmd.execute(
           {
-            taskId,
+            taskId: "#9001",
             instructions: "do the work",
             type: "implementation",
             ...validPremise,
