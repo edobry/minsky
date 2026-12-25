@@ -185,6 +185,8 @@ describe("Workspace operations through the registry", () => {
 
     expect(update).toHaveBeenCalledWith(workdir, branch, params.branch, {
       skipIfAlreadyMerged: true,
+      // The registered command supplies false when the caller leaves prediction enabled.
+      skipConflictCheck: false,
       autoResolveConflicts: true,
     });
     expect(gitService.pushConfigs).toEqual([{ pushTimeoutMs: params.pushTimeoutMs, callSignal }]);
