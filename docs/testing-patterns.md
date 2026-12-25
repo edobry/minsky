@@ -673,6 +673,53 @@ it. Both forms report the same `Ran 2781 tests across 209 files`, so the run cou
 apart — only a file the pattern is supposed to exclude can (a probe that returns the same
 result when the thing is broken is not verification).
 
+## The CPU-loaded nightly
+
+[Clock-Shifted Tests](../.github/workflows/clock-shifted-tests.yml) has an independent
+`loaded` job. It runs daily at 07:37 UTC and on manual dispatch. It leaves the clock
+alone. The main and component suites each run under load, in separate steps.
+A main-suite failure still lets the component step run. Neither job gates PRs.
+
+Open the failed step's log in Actions for the seed, shard heading, failing test
+name and repeat command. The existing `main-watch` workflow opens or updates
+the P0 issue for a failed workflow on main. A failure under load is a lead.
+The printed repeat command runs without load. To repeat under load, check out
+the same revision and replace only the script path in that command. Use
+`scripts/run-tests-loaded.ts main` for `scripts/run-tests-main-sharded.ts`
+or `scripts/run-tests-loaded.ts components` for `scripts/run-tests-components.ts`.
+Keep the printed seed, shard number and shard count. The nightly main run uses
+`--ci-shards` so local duration history cannot change the split.
+
+For example, run one command at a time on an otherwise idle machine, replacing
+the example numbers with those in the log.
+
+```sh
+TEST_SHARD_COUNT=4 bun scripts/run-tests-loaded.ts main --ci-shards --seed=1427660801 --only-shard=2
+bun scripts/run-tests-loaded.ts components --shards=4 --seed=2978152891 --only-shard=2
+```
+
+Omit `--only-shard` to run every shard. The number of load workers still follows
+the host's CPU count. Compare with the unloaded replay to investigate whether
+elapsed time affects the verdict.
+
+The helper starts one CPU-bound process per available logical CPU. This gives
+the suite a competitor for every CPU without adding a memory, disk or network
+workload. The suite starts after every worker signals readiness. Losing a worker
+invalidates the run. On completion, error or interruption the helper stops and
+awaits its own children. Workers check that their owner still exists and stop
+independently at the main runner's 15-minute watchdog limit. The usual shard
+and per-test deadlines still apply. A passing run cannot exclude failures under
+heavier contention.
+
+On Linux, the job also runs `bun scripts/run-tests-loaded.ts typing`. The old
+typing test passed three ordinary loaded runs. To expose it, this short pass
+pins all the workers and just that test to the first CPU in the allowed mask.
+The owner stays unpinned. Only the test child has lower scheduling priority
+(`nice -n 10`). The test still uses its own fake clock and the seed that
+exposed the old real-time assertion. A filter miss, a different passing test
+or a missing seed fails the job. This extra pressure applies only to the
+typing case, so other tests can still need more load to reveal a failure.
+
 ## The clock-shifted nightly (`bun run test:clock-shifted`)
 
 A test pinned to an absolute instant and compared against a real-clock window passes until the

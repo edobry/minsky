@@ -90,3 +90,40 @@ jobs:
       # run itself is broken; exit 1 means a real fixture is going to expire.
       - name: Run the suite with the clock shifted forward
         run: bun scripts/run-tests-clock-shifted.ts --days=${{ github.event.inputs.days || '30' }}
+
+  # Same schedule and manual trigger, on its own runner and the real clock.
+  # Failures go through main-watch. Keep both suites' original exit status.
+  loaded:
+    runs-on: ubuntu-latest
+    # Install and ripgrep limits above plus two 15-minute runner watchdogs.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.5.0"
+      - name: Install dependencies
+        timeout-minutes: 15
+        run: bun install --frozen-lockfile --no-progress
+      - name: Install ripgrep (required by session.grep_search)
+        timeout-minutes: 12
+        run: |
+          for i in 1 2 3; do
+            if sudo timeout 90 apt-get update && sudo timeout 90 apt-get install -y ripgrep; then break; fi
+            if [ "$i" = 3 ]; then exit 1; fi
+            echo "ripgrep install failed or hung (mt#4300) - retry $i"; sleep 10
+          done
+      - name: Main suite under CPU load
+        id: loaded-main
+        run: bun scripts/run-tests-loaded.ts main --ci-shards
+      - name: Component suite under CPU load
+        if: ${{ !cancelled() && steps.loaded-main.outcome != 'skipped' }}
+        run: bun scripts/run-tests-loaded.ts components
+      # The broad run missed the former typing-loop failure three times.
+      # Bound this extra case by the existing single-shard watchdog budget.
+      - name: Typing loop under concentrated CPU load
+        timeout-minutes: 5
+        if: ${{ !cancelled() && steps.loaded-main.outcome != 'skipped' }}
+        run: bun scripts/run-tests-loaded.ts typing
