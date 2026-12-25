@@ -22,7 +22,8 @@ Check the proposed fields together. Use explicit option values `approve` and `de
 From the repo root, pipe the proposed public fields as JSON on stdin to this local check. Leave out receipts, credentials and private records. Fix any reported field before filing. This runs the input checks only and grants nothing.
 
 ```bash
-bun --preload reflect-metadata -e '
+# Replace this synthetic example with the proposed public fields.
+cat <<'JSON' | bun --preload reflect-metadata -e '
   import { validateAsksCreateParams, validateAuthorizationApproveOptions } from "./src/adapters/shared/commands/asks";
   import { validatePermissionQuestionNamesDownside } from "./src/adapters/shared/commands/asks-downside-check";
   const input = await Bun.stdin.json();
@@ -31,13 +32,35 @@ bun --preload reflect-metadata -e '
     catch { console.error(check.name, "rejected the proposed request"); process.exitCode = 1; }
   }
 '
+{
+  "kind": "authorization.approve",
+  "title": "Allow one overlapping edit?",
+  "question": "Allow one exception to the overlap guard? A merge conflict could discard the rollback fix.",
+  "downsideIfWrong": "A merge conflict could discard the rollback fix.",
+  "options": [
+    {
+      "label": "Allow one exception",
+      "value": "approve"
+    },
+    {
+      "label": "Wait for the other change",
+      "value": "decline"
+    }
+  ]
+}
+JSON
 ```
 
 ## When filing fails
 
 In Codex, inspect `isError` and retain the original diagnostic privately **before** trying to parse any text as JSON. Prefer structured content. Treat malformed output, a thrown transport error or a result without a confirmed Ask ID as unconfirmed. Never print the raw envelope, receipt or private request. A parser exception can hide the server's explanation.
 
-Stop the gated action. Follow the single receipt lookup in `work-completion.mdc §Blocking operator Asks` for an uncertain filing. Never refile or repeat recovery. Continue read-only diagnosis, including the local input checks above, and independent work. Report the specific failure and what still needs a decision in plain language. An offline rejection establishes an input defect, not whether the server stored a request.
+Stop the gated action in either case. Never refile or repeat recovery.
+
+- **Confirmed rejection.** Only an explicit server validation error identifying a failed pre-write check establishes rejection. Name the rejected fields and test corrections offline. A receipt lookup cannot recover a write that never ran.
+- **Uncertain filing.** A timeout, transport error, unreadable reply or generic error flag alone leaves the write outcome unknown. Follow the single receipt lookup in `work-completion.mdc §Blocking operator Asks`. An empty lookup is inconclusive.
+
+Continue read-only diagnosis, including the local input checks above, and independent work. Report the specific failure and what still needs a decision in plain language. An offline rejection establishes an input defect, not whether the server stored a request.
 
 ## Content checklist
 
