@@ -336,7 +336,7 @@ export class PerTurnEmbeddingPipeline {
  * Build the text input for embedding generation from a turn's user and assistant
  * text. Concatenates non-null parts separated by a double newline.
  */
-function buildEmbedText(userText: string | null, assistantText: string | null): string {
+export function buildEmbedText(userText: string | null, assistantText: string | null): string {
   const parts: string[] = [];
   if (userText) parts.push(userText);
   if (assistantText) parts.push(assistantText);
