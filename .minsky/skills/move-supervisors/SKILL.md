@@ -96,16 +96,35 @@ bun scripts/supervisor-handover/owner.ts check example --by old
 bun scripts/supervisor-handover/owner.ts prepare example --by old --to new --app codex
 ```
 
-9. **Release, then claim.** In preparation the incumbent still holds the area.
-   Check the exact next ID and app. If the switch cannot proceed before release,
-   the holder previews `bun scripts/supervisor-handover/owner.ts cancel example --by old`,
-   executes the cancellation, verifies active ownership and restores its checks.
-   After release there is a vacancy. The old holder verifies its check fails and
-   retires. The learner reads the note and verifies the vacancy and nomination
-   before claiming. The final check must succeed for the successor alone.
+9. **Release, then claim, or cancel before release.** The incumbent still holds
+   the area during preparation. Compare the `next` conversation ID and app in
+   `status` with the agreed learner. For both `release` and `cancel`, supply
+   `--to ID --app APP` in the preview and keep both values when adding `--execute`.
+   If either flag is missing or either value differs, the CLI refuses the
+   command and leaves the register and history unchanged. It cannot distinguish
+   a later preparation of the same ID and app.
+
+If the preview is stale or the CLI refuses release or cancellation, stop and
+read `status` again.
+Reconcile the holder, phase and intended learner with the mover. Never copy a
+changed nomination into the old command just to make it pass. Once the intended
+action and pair are confirmed, run a fresh preview before executing.
+
+If the switch cannot proceed and the area is still preparing, the incumbent
+previews and executes cancellation for the confirmed pair. Verify active
+ownership, restore the incumbent's checks and stop here.
 
 ```sh
-bun scripts/supervisor-handover/owner.ts release example --by old --note "$RELEASE_NOTE"
+bun scripts/supervisor-handover/owner.ts cancel example --by old --to new --app codex
+```
+
+To proceed instead, the incumbent previews and executes release. During the
+vacancy the old holder verifies its check fails and retires. The learner reads
+the note and verifies the vacancy and nomination before claiming. The final
+check must succeed for the successor alone.
+
+```sh
+bun scripts/supervisor-handover/owner.ts release example --by old --to new --app codex --note "$RELEASE_NOTE"
 bun scripts/supervisor-handover/owner.ts check example --by old
 bun scripts/supervisor-handover/owner.ts claim example --by new
 bun scripts/supervisor-handover/owner.ts check example --by new
