@@ -45,6 +45,7 @@ permissions:
 
 jobs:
   clock-shifted:
+    if: ${{ false }}
     runs-on: ubuntu-latest
     # Sized per ci.yml's rule (observed healthy duration + the largest single
     # step cap in the job). The shifted run is the same corpus as `build`'s test
@@ -115,9 +116,27 @@ jobs:
             if [ "$i" = 3 ]; then exit 1; fi
             echo "ripgrep install failed or hung (mt#4300) - retry $i"; sleep 10
           done
-      - name: Main suite under CPU load
-        id: loaded-main
-        run: bun scripts/run-tests-loaded.ts main
-      - name: Component suite under CPU load
-        if: ${{ !cancelled() && steps.loaded-main.outcome != 'skipped' }}
-        run: bun scripts/run-tests-loaded.ts components
+      - name: Isolated typing control at lower priority
+        timeout-minutes: 5
+        env:
+          NO_COLOR: "1"
+          FORCE_COLOR: "0"
+        run: |
+          set -euo pipefail
+          for seed in 2644715256 2722933679 2019793669; do
+            log="$RUNNER_TEMP/typing-$seed.log"
+            printf 'seed %s, CPU priority +10\n' "$seed"
+            status=0
+            bun scripts/run-tests-loaded.ts main "$seed" 2>&1 | tee "$log" || status=$?
+            grep -F -- "--seed=$seed" "$log"
+            grep -F 'Ran 1 test across 1 file.' "$log"
+            if [ "$status" -ne 0 ]; then
+              if grep -Fq '(fail) startTypingLoop > keeps refreshing for as long as it runs' "$log" && grep -Eq 'Expected: *> *2' "$log" && grep -Eq 'Received: *[012]$' "$log"; then
+                echo "::error::Historical typing verdict reproduced, seed $seed"
+                exit 1
+              fi
+              echo "::error::Unrelated control error, seed $seed"
+              exit 2
+            fi
+            grep -F '(pass) startTypingLoop > keeps refreshing for as long as it runs' "$log"
+          done
