@@ -17,6 +17,9 @@ function cluster(options: { replicas?: number; revision?: string } = {}) {
     time: 0,
     live: renderService("reviewer", OLD),
     generation: 1,
+    observed: undefined as number | undefined,
+    version: "v1",
+    onTrial: undefined as (() => void) | undefined,
     /** When the old pod is gone. */
     oldGone: 0,
     reviewEnds: 0,
@@ -83,13 +86,18 @@ function cluster(options: { replicas?: number; revision?: string } = {}) {
         return ok({
           ...s.live,
           metadata: {
-            ...{ name: "reviewer", generation: s.generation },
+            ...{
+              name: "reviewer",
+              generation: s.generation,
+              resourceVersion: `${s.version}-${s.generation}`,
+            },
             annotations: {
-              "deployment.kubernetes.io/revision": options.revision ?? String(s.generation),
+              "deployment.kubernetes.io/revision":
+                options.revision ?? String(s.observed ?? s.generation),
             },
           },
           status: {
-            observedGeneration: s.generation,
+            observedGeneration: s.observed ?? s.generation,
             updatedReplicas: runs() ? 1 : 0,
             readyReplicas: works() ? 1 : 0,
           },
@@ -112,9 +120,16 @@ function cluster(options: { replicas?: number; revision?: string } = {}) {
         return ok({ status: { phase, containerStatuses: [{ state }] } });
       }
       if (verb === "replace" && line.includes("--dry-run")) return ok(input);
-      if (verb === "replace") swap(JSON.parse(input));
+      if (verb === "replace") {
+        const next = JSON.parse(input);
+        if (next.metadata.resourceVersion !== `${s.version}-${s.generation}`) return bad;
+        swap(next);
+      }
       if (verb === "rollout") undo(Number(argv.at(-1)?.split("=")[1]));
-      if (verb === "create") s.trialStarted = true;
+      if (verb === "create") {
+        s.trialStarted = true;
+        s.onTrial?.();
+      }
       if (verb === "exec") {
         const up = kind === "reviewer-trial" ? !s.crashesInTrial : works();
         return up ? ok({ service: "minsky-reviewer", commit: "abc" }) : bad;
@@ -246,6 +261,90 @@ test.each(["", "0", "invalid"])("refuses to swap with rollback revision %j", asy
 
   await expect(lab.deploy()).rejects.toThrow("rollback revision");
   expect(lab.swaps).toEqual([]);
+  expect(lab.note).toBeUndefined();
+});
+
+test.each([true, false])(
+  "cutting off the next replace preserves the verified baseline (crashes: %s)",
+  async (crashesLater) => {
+    const lab = await interruptedSwap(OLDER);
+    lab.cutOffAt = "replace -f";
+    await expect(lab.deploy()).rejects.toThrow("cut off");
+    expect(lab.swaps).toEqual([OLDER]);
+    Object.assign(lab, { cutOffAt: "", crashesLater });
+
+    expect(await lab.deploy()).toBe(!crashesLater);
+    if (crashesLater) expect(lab.swaps).toEqual([OLDER, NEW, OLD]);
+    else {
+      expect(lab.images).toContain(OLD);
+      expect(lab.images).not.toContain(OLDER);
+    }
+    expect(lab.note).toBeUndefined();
+  }
+);
+
+test("a later manual restore of the replaced image uses its new generation", async () => {
+  const lab = await interruptedSwap(OLDER);
+  lab.cutOffAt = "exec deployment/reviewer";
+  await expect(lab.deploy()).rejects.toThrow("cut off");
+  lab.undo(2);
+  Object.assign(lab, { cutOffAt: "", crashesLater: true });
+
+  expect(await lab.deploy()).toBe(false);
+  expect(lab.swaps).toEqual([OLDER, NEW, OLDER, NEW, OLDER]);
+  expect(lab.note).toBeUndefined();
+});
+
+test("an undo not yet observed by the controller prevents replacement", async () => {
+  const lab = await interruptedSwap(OLDER);
+  lab.observed = lab.generation;
+  lab.undo(1);
+  const note = lab.note;
+
+  await expect(lab.deploy()).rejects.toThrow("generation");
+  expect(lab.swaps).toEqual([OLDER, OLD]);
+  expect(lab.note).toEqual(note);
+});
+
+test("an undo reconciled during the trial supplies the new rollback revision", async () => {
+  const lab = await interruptedSwap(OLDER);
+  lab.observed = lab.generation;
+  lab.undo(1);
+  lab.onTrial = () => {
+    lab.observed = undefined;
+  };
+  lab.crashesLater = true;
+
+  expect(await lab.deploy()).toBe(false);
+  expect(lab.swaps).toEqual([OLDER, OLD, NEW, OLD]);
+  expect(lab.note).toBeUndefined();
+});
+
+test("a status update during the trial binds the swap to the latest resource version", async () => {
+  const lab = cluster();
+  lab.onTrial = () => {
+    lab.version = "v2";
+  };
+
+  expect(await lab.deploy()).toBe(true);
+  expect(lab.swaps).toEqual([NEW]);
+});
+
+test("a change during the trial stops the swap", async () => {
+  const lab = cluster();
+  lab.onTrial = () => lab.swap(renderService("reviewer", OLDER));
+
+  await expect(lab.deploy()).rejects.toThrow("generation");
+  expect(lab.swaps).toEqual([OLDER]);
+  expect(lab.note).toBeUndefined();
+});
+
+test("a healthy retry clears a legacy note without needing its rollback revision", async () => {
+  const lab = await interruptedSwap(NEW);
+  lab.note = { image: NEW, before: OLD, revision: "0" };
+
+  expect(await lab.deploy()).toBe(true);
+  expect(lab.swaps).toEqual([NEW]);
   expect(lab.note).toBeUndefined();
 });
 

@@ -44,8 +44,20 @@ bun deploy.ts --home ~/.local/share/minsky/cluster --profile local-minsky \
    `prepare` has ended, the version from before the swap starts again. The migrations and
    `prepare` together may take 20 minutes. A migration that is applied stays applied.
 
-The command ends with 0 only when the new version runs, and names its commit. If it was cut off,
-repeat it: it wrote down what it replaced, in `deploy-<service>.json` in the cluster's folder.
+The command ends with 0 only when the new version runs, and names its commit. If interrupted,
+it records the way back in `deploy-<service>.json` in the cluster's folder. Retrying the same
+version checks its health again. A healthy retry clears the note even if it lacks a usable
+rollback revision.
+
+After the trial, the command refuses to swap if the Deployment changed, the controller has
+not observed its current generation, or the rollback revision is unclear. A concurrent change
+can also make Kubernetes reject the replacement. Wait for the rollout to settle and compare
+the Deployment's image, generation and observed generation with its rollout history. After
+a manual undo, the restored version has a new revision. Preview the change again before retrying.
+
+If the command cannot determine a safe rollback revision, it will not guess one for an undo.
+Check the note's image and revision against the available history. If the last working version
+cannot be identified, leave the note intact and stop for operator review.
 Afterwards the cluster keeps this image and the one before it. The cluster can also
 [remove old images by itself](INSTALL.md#old-images-in-the-cluster), after a day without a pod. Then
 the image before this one is fetched again when it is needed.

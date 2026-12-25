@@ -48,6 +48,8 @@ export interface Result {
 /** A swap that began and has not been judged yet. */
 export interface Swap {
   image: string;
+  /** The unverified image still selected if the next replace never reached Kubernetes. */
+  replacing?: { image: string; generation: number };
   /** What ran before: its image, and the revision of the Deployment to go back to. */
   before: string;
   revision: string;
@@ -271,17 +273,25 @@ export class Deploy {
     }
     // An unfinished image has not proved itself. If someone restored another image
     // instead, its ReplicaSet now has a new revision and the old note is stale.
-    const pending = unfinished?.image === running ? unfinished : undefined;
+    const replacing = unfinished?.replacing;
+    const pending =
+      unfinished?.image === running ||
+      (replacing?.image === running && replacing.generation === live.metadata.generation)
+        ? unfinished
+        : undefined;
     if (!changes.length && !pending) {
       const answer = await this.answers(`deployment/${service}`);
       world.say(answer ? `It runs already.` : `It is in use, but does not answer.`);
       return Boolean(answer);
     }
     const before = pending ? pending.before : running;
-    const revision = pending ? pending.revision : live.metadata.annotations?.[REVISION];
-    // Revision zero asks kubectl to choose a previous version, possibly an untested one.
-    if (!revision || !/^[1-9]\d*$/.test(revision) || !Number.isSafeInteger(Number(revision)))
-      throw new Error(`Cannot determine a safe rollback revision for ${service}`);
+    let revision = pending?.revision;
+    // Zero asks kubectl to choose a previous version, possibly an untested one.
+    const rollbackRevision = () => {
+      if (!revision || !/^[1-9]\d*$/.test(revision) || !Number.isSafeInteger(Number(revision)))
+        throw new Error(`Cannot determine a safe rollback revision for ${service}`);
+      return revision;
+    };
     const began = world.now();
     const seconds = (from: number) => Math.round((world.now() - from) / SECOND);
     if (changes.length > 0) {
@@ -290,9 +300,26 @@ export class Deploy {
         world.say(`Not deployed: ${fault}. ${running} stays in use, nothing was changed.`);
         return false;
       }
+      const current = await this.read<Deployment>("deployment", service);
+      const generation = current?.metadata.generation;
+      const resourceVersion = current?.metadata.resourceVersion;
+      if (
+        !current ||
+        !generation ||
+        generation !== live.metadata.generation ||
+        current.status?.observedGeneration !== generation ||
+        !Bun.deepEquals(current.spec, live.spec) ||
+        typeof resourceVersion !== "string" ||
+        !resourceVersion
+      )
+        throw new Error(`Cannot confirm the current generation of ${service} after the trial`);
+      if (!pending) revision = current.metadata.annotations?.[REVISION];
+      const swap = { before, revision: rollbackRevision(), image };
+      // Bind replace to the object just checked. Until it succeeds either image can be live.
+      manifest.metadata.resourceVersion = resourceVersion;
       world.say(`The trial start worked after ${seconds(began)} s. Swapping now.`);
-      world.remember({ before, revision, image });
-      await this.run(this.kubectl("replace", "-f", "-"), text);
+      world.remember(pending ? { ...swap, replacing: { image: running, generation } } : swap);
+      await this.run(this.kubectl("replace", "-f", "-"), JSON.stringify(manifest));
     }
     const swapped = world.now();
     const grace = live.spec.template.spec.terminationGracePeriodSeconds ?? 30;
@@ -310,7 +337,12 @@ export class Deploy {
     }
     await this.sayLastLines(`deployment/${service}`);
     world.say(`${image} does not answer. Going back to ${before}.`);
-    const back = ["rollout", "undo", `deployment/${service}`, `--to-revision=${revision}`];
+    const back = [
+      "rollout",
+      "undo",
+      `deployment/${service}`,
+      `--to-revision=${rollbackRevision()}`,
+    ];
     await this.run(this.kubectl(...back));
     world.remember(undefined);
     const stop = manifest.spec.template.spec.terminationGracePeriodSeconds ?? 30;
