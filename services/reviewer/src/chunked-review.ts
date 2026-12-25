@@ -8,6 +8,7 @@
  * chunks before composition.
  */
 
+import type { PassEvidence } from "./review-evidence";
 import type { PrFileEntry } from "./github-client";
 import type { ReviewPromptInput } from "./prompt";
 import {
@@ -266,7 +267,11 @@ export function chunkFiles(fileEntries: PrFileEntry[]): ChunkInfo[] {
  * Falls back to extracting from the full diff when a file's patch is
  * missing (GitHub omits patch for files >1MB).
  */
-export function buildChunkDiff(chunk: ChunkInfo, fullDiff: string): string {
+export function buildChunkDiff(
+  chunk: ChunkInfo,
+  fullDiff: string,
+  observed?: PassEvidence
+): string {
   const sections: string[] = [];
   let parsedFullDiff: ReturnType<typeof parseUnifiedDiff> | null = null;
 
@@ -274,6 +279,7 @@ export function buildChunkDiff(chunk: ChunkInfo, fullDiff: string): string {
     const header = `### ${file.filename} (${file.status}, +${file.additions} -${file.deletions})`;
 
     if (file.patch) {
+      if (file.patch.length > MAX_FILE_PATCH_CHARS) observed?.markTruncated();
       sections.push(`${header}\n\`\`\`diff\n${capDiffText(file.patch, file)}\n\`\`\``);
       continue;
     }
@@ -293,11 +299,14 @@ export function buildChunkDiff(chunk: ChunkInfo, fullDiff: string): string {
         sections.push(`${header}\n(Rename only — no content changes.)`);
       } else {
         const reconstructed = reconstructFileDiff(diffFile);
+        if (!diffFile.hunks.length || reconstructed.length > MAX_FILE_PATCH_CHARS)
+          observed?.markTruncated();
         sections.push(`${header}\n\`\`\`diff\n${capDiffText(reconstructed, file)}\n\`\`\``);
       }
       continue;
     }
 
+    observed?.markTruncated();
     // Ultimate fallback: note the file for tool-based review
     sections.push(
       `${header}\n(Patch unavailable from GitHub API. ` +
@@ -469,6 +478,7 @@ export interface RunChunkedReviewInput {
    * are unaffected. Mirrors `callReviewerWithRetry`'s `callReviewerFn` seam.
    */
   callReviewerFn?: CallReviewerFn;
+  observed?: PassEvidence;
 }
 
 /**
@@ -519,11 +529,12 @@ export async function runChunkedReview(input: RunChunkedReviewInput): Promise<Ca
       systemPrompt,
       userPrompt,
       tools,
-      callReviewerFn,
+      input.observed?.observe(callReviewerFn) ?? callReviewerFn,
       outputToolsActive
     );
   }
 
+  input.observed?.chunks(chunks.length);
   const chunkConcurrency = config.chunkConcurrency ?? DEFAULT_CHUNK_CONCURRENCY;
   log.info("reviewer.chunked_review_start", {
     event: "reviewer.chunked_review_start",
@@ -538,7 +549,7 @@ export async function runChunkedReview(input: RunChunkedReviewInput): Promise<Ca
   });
 
   const reviewChunk = async (chunk: ChunkInfo): Promise<ReviewOutput> => {
-    const chunkDiff = buildChunkDiff(chunk, diff);
+    const chunkDiff = buildChunkDiff(chunk, diff, input.observed);
     const chunkPrompt = buildChunkedReviewPrompt(basePromptInput, chunk, chunkDiff);
 
     const { output: chunkOutput } = await callReviewerWithRetry(
@@ -546,7 +557,7 @@ export async function runChunkedReview(input: RunChunkedReviewInput): Promise<Ca
       systemPrompt,
       chunkPrompt,
       tools,
-      callReviewerFn,
+      input.observed?.observe(callReviewerFn, chunk.index) ?? callReviewerFn,
       outputToolsActive
     );
 

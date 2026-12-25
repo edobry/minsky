@@ -889,6 +889,48 @@ describe("runChunkedReview — plan billing (mt#5904)", () => {
 // ---------------------------------------------------------------------------
 const PARTS_MODEL = "claude-opus-5-6";
 
+import { PassEvidence } from "./review-evidence";
+
+test("overlapping fallback and retries cannot fill an unreturned chunk", async () => {
+  const config = { provider: "anthropic", providerModel: "planned" } as ReviewerConfig;
+  const primary = new PassEvidence(0, "primary", null);
+  const fallback = new PassEvidence(1, "fallback", 0);
+  for (const pass of [primary, fallback]) {
+    pass.plan("initial", "full", true, false);
+    pass.chunks(3);
+    const send = pass.observe(async () => answerOf(0), 0);
+    await send(config, "system", "prompt");
+    await send(config, "system", "prompt");
+    const interrupted = pass.observe(async () => {
+      throw new Error("interrupted");
+    }, 1);
+    await expect(interrupted(config, "system", "prompt")).rejects.toThrow("interrupted");
+    expect(pass.snapshot()).toMatchObject({
+      coverage: "partial",
+      unit: "chunks",
+      supplied: 1,
+      total: 3,
+      calls: 3,
+      model: PARTS_MODEL,
+      outcome: "interrupted",
+    });
+  }
+  expect(fallback.snapshot()).toMatchObject({ role: "fallback", parentIndex: 0 });
+});
+
+test("unknown scope and truncated input never report complete coverage", async () => {
+  for (const known of [true, false]) {
+    const pass = new PassEvidence(0, "primary", null);
+    pass.plan("initial", "full", known, known);
+    await pass.observe(async () => answerOf(0))({} as ReviewerConfig, "", "diff");
+    expect(pass.snapshot()).toMatchObject(
+      known
+        ? { coverage: "partial", truncated: true, total: 1 }
+        : { coverage: "unknown", total: null }
+    );
+  }
+});
+
 function filesForParts(parts: number): PrFileEntry[] {
   const files = Array.from({ length: FILES_PER_CHUNK * (parts - 1) + 1 }, (_, i) => ({
     filename: `f-${i}.ts`,

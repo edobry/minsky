@@ -245,6 +245,7 @@ function baseDeps(
     },
     // Tails that would otherwise reach GitHub / the MCP event bus.
     checkRunPublisher: async () => undefined,
+    evidenceRecorder: async () => {},
     timingRecorder: async () => {},
     metricsRecorder: async () => {},
     eventEmitter: async () => {},

@@ -125,6 +125,7 @@ import {
   startMarkerHeartbeat,
 } from "./inflight-marker";
 import { log } from "./logger";
+import { ReviewRunEvidence, type PassEvidence, type ReviewEvidence } from "./review-evidence";
 import { providerDeadline, providerReview } from "./review-drain";
 import { reconcileApprovalCheck } from "./approval-check";
 import { extractPgErrorContext } from "./webhook-events";
@@ -300,6 +301,9 @@ export interface ReviewResult {
  * defaults to real production implementations when absent.
  */
 export interface RunReviewDeps {
+  routeResolver?: typeof resolveReviewRoute;
+  evidenceRecorder?: (row: ReviewEvidence) => Promise<void>;
+  evidenceUnavailable?: (fields: Pick<ReviewEvidence, "prOwner" | "prRepo" | "prNumber">) => void;
   /**
    * Test seam for prior-review fetch. When provided, replaces the real
    * fetchPriorReviews call. Receives the same (octokit, owner, repo, prNumber)
@@ -496,6 +500,46 @@ export async function runReview(
   headSha?: string,
   deps: RunReviewDeps = {}
 ): Promise<ReviewResult> {
+  const evidence = new ReviewRunEvidence();
+  evidence.headSha = headSha ?? null;
+  try {
+    const result = await executeReview(
+      evidence,
+      baseConfig,
+      owner,
+      repo,
+      prNumber,
+      prAuthorLogin,
+      deliveryId,
+      headSha,
+      deps
+    );
+    if (result.status === "skipped") evidence.passes[0].outcome = "skipped";
+    return result;
+  } finally {
+    await evidence.save(
+      owner,
+      repo,
+      prNumber,
+      deliveryId,
+      deps.db,
+      deps.evidenceRecorder,
+      deps.evidenceUnavailable
+    );
+  }
+}
+
+async function executeReview(
+  evidence: ReviewRunEvidence,
+  baseConfig: ReviewerConfig,
+  owner: string,
+  repo: string,
+  prNumber: number,
+  prAuthorLogin: string,
+  deliveryId: string = "unknown",
+  headSha?: string,
+  deps: RunReviewDeps = {}
+): Promise<ReviewResult> {
   // mt#4569: resolve this PR's configuration arm BEFORE anything reads the
   // config. Every downstream consumer — the model call, `review_timing.model`,
   // and `fingerprintForReview` — reads it through `config`, so substituting
@@ -550,6 +594,7 @@ export async function runReview(
     prNumber,
     config.githubTimeoutMs
   );
+  evidence.headSha = pr.headSha;
   const tier = await resolveTier(prNumber, pr.body, deps.persistenceProvider ?? null);
 
   // Classify the PR scope (mt#1188): drives prompt-variant selection to
@@ -717,9 +762,13 @@ export async function runReview(
     });
   };
   try {
+    let previous: PassEvidence | undefined;
     const runBody = async (bodyConfig: ReviewerConfig) => {
       modelCallFailed = false;
+      previous = previous ? evidence.next("fallback", previous.index) : evidence.passes[0];
       const result = await runReviewBody(
+        evidence,
+        previous,
         bodyConfig,
         owner,
         repo,
@@ -754,7 +803,13 @@ export async function runReview(
     // Per-PR routing. Every provider attempt runs inside this one lease and against the
     // pull request context fetched above, so a fallback cannot be overtaken by another
     // review of the same head and cannot land on a different head than the first attempt.
-    const route = await resolveReviewRoute(baseConfig, config, octokit, pr, deps);
+    const route = await (deps.routeResolver ?? resolveReviewRoute)(
+      baseConfig,
+      config,
+      octokit,
+      pr,
+      deps
+    );
     const result =
       route === null
         ? await runBody(config)
@@ -873,6 +928,8 @@ async function resolveReviewRoute(
  * avoid re-fetching.
  */
 async function runReviewBody(
+  evidence: ReviewRunEvidence,
+  observed: PassEvidence,
   config: ReviewerConfig,
   owner: string,
   repo: string,
@@ -976,6 +1033,7 @@ async function runReviewBody(
       });
   // Timing and metric rows carry the round of the pull request, also for the second review.
   const recordedIngestion = secondReview?.priorReviewIngestion ?? priorReviewIngestion;
+  if (!secondReview) evidence.iterationIndex = recordedIngestion.iterationCount + 1;
 
   // mt#2836: fetch commit messages pushed since the most recent prior review
   // for author-response context (refutation evidence the model should weigh
@@ -1220,6 +1278,25 @@ async function runReviewBody(
   const useChunkedReview =
     outputToolsActive && shouldChunkReview(promptFileEntries, totalDiffLines, promptDiff.length);
 
+  const chunked = useChunkedReview && promptFileEntries.length > 0;
+  const expectedFiles = incrementalDiffApplied ? promptFileEntries.length : pr.changedFilesCount;
+  // A file list can be incomplete even when the whole diff is available.
+  // Count the source actually used for this prompt, discarding names immediately.
+  const representedFiles = chunked
+    ? new Set(promptFileEntries.map((file) => file.filename)).size
+    : new Set(promptDiff.match(/^diff --git .+$/gm) ?? []).size;
+  const known = expectedFiles > 0 && representedFiles > 0;
+  const missingFiles = representedFiles < expectedFiles;
+  observed.plan(
+    priorReviewsPresent ? "verification" : "initial",
+    incrementalDiffApplied ? "incremental" : "full",
+    known,
+    missingFiles ||
+      (!chunked &&
+        (promptDiff.length > MAX_SINGLE_PASS_DIFF_CHARS ||
+          (!incrementalDiffApplied && pr.reconstructedWithGaps === true)))
+  );
+
   let output: ReviewOutput;
   let validation: { ok: true } | { ok: false; reason: string };
   let attempt: ReviewAttemptTrace;
@@ -1245,6 +1322,7 @@ async function runReviewBody(
         prNumber,
         totalDiffLines,
         callReviewerFn: callModel,
+        observed,
       }));
     } else {
       // Single-pass mode (existing behavior for small PRs)
@@ -1253,7 +1331,7 @@ async function runReviewBody(
         systemPrompt,
         userPrompt,
         toolsActive ? toolContext : undefined,
-        callModel,
+        observed.observe(callModel),
         outputToolsActive
       );
       output = result.output;
@@ -1261,6 +1339,7 @@ async function runReviewBody(
       attempt = result.attempt;
       retryAttempted = result.retryAttempted;
     }
+    observed.outcome = "returned";
   } catch (err) {
     onModelCallFailed();
     // mt#4281: the ONLY place an unrecovered model failure can be recorded.
@@ -1405,6 +1484,8 @@ async function runReviewBody(
       // into parts or not, structured or prose, with the same tools.
       review: () =>
         runReviewBody(
+          evidence,
+          evidence.next("second", observed.index),
           config,
           owner,
           repo,

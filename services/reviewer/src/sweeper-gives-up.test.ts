@@ -284,6 +284,7 @@ function world({ config, model, review }: World) {
         return { provider: "anthropic", model: "claude-sonnet-5", text: answer, toolCalls: [] };
       },
       checkRunPublisher: async () => undefined,
+      evidenceRecorder: async () => {},
       timingRecorder: async () => {},
       metricsRecorder: async () => {},
       eventEmitter: async () => {},

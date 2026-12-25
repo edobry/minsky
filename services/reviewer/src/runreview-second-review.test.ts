@@ -207,6 +207,219 @@ interface Recorded {
   checks: Array<string | undefined>;
 }
 
+import type { ReviewEvidence } from "./review-evidence";
+import { SubscriptionUsageLimitError } from "./subscription-limit-error";
+
+describe("review evidence", () => {
+  test("fallback resends one chunk and stops before the third, without merging coverage", async () => {
+    const rows: ReviewEvidence[] = [];
+    const exhausted = new SubscriptionUsageLimitError("anthropic", "exhausted");
+    const files = Array.from({ length: 41 }, (_, i) => ({
+      filename: `source-${i}.ts`,
+      status: "modified",
+      additions: 1,
+      deletions: 0,
+      patch: "+change",
+    }));
+    const config = { ...SUBSCRIPTION, chunkConcurrency: 1 };
+    const { run, recorded } = scenario({
+      model: [APPROVING_CALLS, exhausted, APPROVING_CALLS, new Error("interrupted")],
+      extra: {
+        routeResolver: async () => [config, { ...config, providerModel: "planned" }],
+        prContextFetcher: async () => ({
+          ...prContext(PLAIN_DIFF),
+          fileEntries: files,
+          filesChanged: files.map((f) => f.filename),
+          changedFilesCount: files.length,
+        }),
+        evidenceRecorder: async (row) => {
+          rows.push(row);
+        },
+      },
+    });
+    await expect(run(config)).rejects.toThrow("interrupted");
+    expect(recorded.reviews).toEqual([]);
+    const common = {
+      unit: "chunks",
+      supplied: 1,
+      total: 3,
+      calls: 2,
+      coverage: "partial",
+      outcome: "interrupted",
+      model: "claude-sonnet-5",
+    };
+    expect(only(rows).passes).toMatchObject([
+      { ...common, role: "primary", index: 0, parentIndex: null },
+      { ...common, role: "fallback", index: 1, parentIndex: 0 },
+    ]);
+  });
+
+  test("unknown deliveries on the same head remain distinct, even after a timeout retry", async () => {
+    const rows: ReviewEvidence[] = [];
+    const { deps } = scenario({
+      model: [timeout(), OBJECTING, OBJECTING],
+      extra: {
+        evidenceRecorder: async (row) => {
+          rows.push(row);
+        },
+      },
+    });
+    const review = () =>
+      runReview(CONFIG, OWNER, REPO, PR_NUMBER, PR_AUTHOR, undefined, EARLIER_COMMIT, deps());
+    await review();
+    await review();
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.runId).not.toBe(rows[1]?.runId);
+    expect(rows[0]?.headSha).toBe(HEAD);
+    expect(rows[0]?.passes).toMatchObject([{ calls: 2, supplied: 1, coverage: "complete" }]);
+  });
+
+  test("repeated delivery uses one identity and only reports observed pass fields", async () => {
+    const rows: ReviewEvidence[] = [];
+    const { run } = scenario({
+      model: [APPROVING, APPROVING, APPROVING, APPROVING],
+      extra: {
+        evidenceRecorder: async (row) => {
+          rows.push(row);
+        },
+      },
+    });
+    await run({ ...CONFIG, providerModel: "planned" });
+    await run();
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.runId).toMatch(/^[a-f0-9]{64}$/);
+    const [first, repeated] = rows;
+    if (!first || !repeated) throw new Error("missing delivery evidence");
+    expect(repeated).toEqual(first);
+    const common = {
+      provider: "anthropic",
+      model: "claude-sonnet-5",
+      mode: "initial",
+      scope: "full",
+      coverage: "complete",
+      unit: "diff",
+      supplied: 1,
+      total: 1,
+      calls: 1,
+      outcome: "returned",
+      truncated: false,
+    } as const;
+    expect(rows[0]).toEqual({
+      runId: repeated.runId,
+      iterationIndex: 1,
+      prOwner: OWNER,
+      prRepo: REPO,
+      prNumber: PR_NUMBER,
+      headSha: HEAD,
+      passes: [
+        { ...common, index: 0, parentIndex: null, role: "primary" },
+        { ...common, index: 1, parentIndex: 0, role: "second" },
+      ],
+    });
+  });
+
+  test("one returned prompt with fewer file sections than the PR is partial", async () => {
+    const rows: ReviewEvidence[] = [];
+    const { run } = scenario({
+      model: [OBJECTING],
+      extra: {
+        prContextFetcher: async () => ({ ...prContext(PLAIN_DIFF), changedFilesCount: 2 }),
+        evidenceRecorder: async (row) => {
+          rows.push(row);
+        },
+      },
+    });
+    await run();
+    expect(only(only(rows).passes)).toMatchObject({
+      coverage: "partial",
+      supplied: 1,
+      total: 1,
+      truncated: true,
+    });
+  });
+
+  test("a database with only legacy timing records still gets the verdict and timing", async () => {
+    const writes: ReviewEvidence[] = [];
+    const db = Object.assign(makeGrantingDb(), {
+      insert: () => ({
+        values: (row: ReviewEvidence) => ({
+          onConflictDoUpdate: async () => {
+            writes.push(row);
+            throw new Error("missing evidence table");
+          },
+        }),
+      }),
+    });
+    const { run, recorded } = scenario({
+      model: [OBJECTING],
+      extra: { db, evidenceRecorder: undefined },
+    });
+    expect((await run()).result.status).toBe("reviewed");
+    expect(only(recorded.reviews).event).toBe(REQUEST_CHANGES);
+    expect(only(recorded.timings).iterationIndex).toBe(1);
+    expect(only(writes).iterationIndex).toBe(1);
+  });
+
+  test("failed collection cannot change or repeat a post", async () => {
+    const failures: unknown[] = [];
+    const { recorded, run } = scenario({
+      model: [OBJECTING],
+      extra: {
+        evidenceUnavailable: (fields) => failures.push(fields),
+        evidenceRecorder: async () => {
+          throw new Error("storage unavailable");
+        },
+      },
+    });
+    expect((await run()).result.status).toBe("reviewed");
+    expect(only(recorded.reviews).event).toBe(REQUEST_CHANGES);
+    expect(failures).toEqual([{ prOwner: OWNER, prRepo: REPO, prNumber: PR_NUMBER }]);
+  });
+
+  test("failure before the prompt preserves the error and unknowns", async () => {
+    const rows: ReviewEvidence[] = [];
+    const { run } = scenario({
+      model: [],
+      extra: {
+        evidenceRecorder: async (row) => {
+          rows.push(row);
+        },
+        prContextFetcher: async () => {
+          throw new Error("no context");
+        },
+      },
+    });
+    await expect(run()).rejects.toThrow("no context");
+    expect(only(only(rows).passes)).toMatchObject({
+      outcome: "interrupted",
+      calls: 0,
+      coverage: "unknown",
+      total: null,
+      provider: null,
+      model: null,
+      mode: null,
+    });
+  });
+
+  test("routing skip records no supplied diff", async () => {
+    const rows: ReviewEvidence[] = [];
+    const { run } = scenario({
+      model: [],
+      extra: {
+        evidenceRecorder: async (row) => {
+          rows.push(row);
+        },
+        prContextFetcher: async () => ({
+          ...prContext(PLAIN_DIFF),
+          body: "<!-- minsky:tier=2 -->",
+        }),
+      },
+    });
+    expect((await run()).result.status).toBe("skipped");
+    expect(only(only(rows).passes)).toMatchObject({ coverage: "skipped", calls: 0, model: null });
+  });
+});
+
 function scenario({ model, diff = NAMED_DIFF, priorReviews = [], extra }: Scenario) {
   const script = [...model];
   const recorded: Recorded = {
@@ -221,6 +434,8 @@ function scenario({ model, diff = NAMED_DIFF, priorReviews = [], extra }: Scenar
   const submitted = { id: 1, htmlUrl: "https://github.com/edobry/minsky/pull/6157#review" };
   const deps = (): RunReviewDeps => ({
     db: makeGrantingDb(),
+    evidenceRecorder: async () => {},
+    evidenceUnavailable: () => {},
     octokitFactory: async () => ({}) as unknown as Octokit,
     prContextFetcher: async () => prContext(diff),
     appIdentityFetcher: async () => ({ login: REVIEWER_LOGIN }),
@@ -338,11 +553,15 @@ describe("runReview: a named change that the first review approves", () => {
 
     // A later round: one earlier review of an older commit, and only the commits since it
     // are sent to the model.
+    const evidence: ReviewEvidence[] = [];
     const laterRound = scenario({
       model: [APPROVING, APPROVING],
       diff: TWO_FILE_DIFF,
       priorReviews: [priorReview(EARLIER_COMMIT, OBJECTING, CHANGES_REQUESTED_STATE)],
       extra: {
+        evidenceRecorder: async (row) => {
+          evidence.push(row);
+        },
         incrementalDiffFetcher: async () => ({
           diff: DELTA_DIFF,
           fileEntries: [{ filename: LATER_FILE, status: "modified", additions: 1, deletions: 1 }],
@@ -358,6 +577,10 @@ describe("runReview: a named change that the first review approves", () => {
       else process.env[INCREMENTAL_FLAG] = before;
     }
 
+    expect(only(evidence).passes).toMatchObject([
+      { mode: "verification", scope: "incremental", role: "primary" },
+      { mode: "initial", scope: "full", role: "second" },
+    ]);
     const [first, second] = laterRound.recorded.prompts;
     expect(laterRound.recorded.prompts).toHaveLength(2);
     // The approving review was a later round: it saw the delta, not the dangerous line.
