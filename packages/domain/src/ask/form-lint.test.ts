@@ -561,6 +561,16 @@ describe("computeFormLintMatches — missing-decision-options check (mt#3477)", 
     expect(matches.some((m) => m.check === CHECK_MISSING_DECISION_OPTIONS)).toBe(true);
   });
 
+  test("explains where free-text answers are sent and how to offer choices", () => {
+    const matches = computeFormLintMatches({ kind: DIRECTION_DECIDE, question: CLEAN_QUESTION });
+
+    const warning = matches.find((match) => match.check === CHECK_MISSING_DECISION_OPTIONS);
+
+    expect(warning?.message).toContain("answers in their own words on the question's page");
+    expect(warning?.message).toContain("options array");
+    expect(warning?.message).not.toMatch(/\b(?:CLI|terminal)\b/i);
+  });
+
   test("fires for direction.decide when options is an empty array", () => {
     const matches = computeFormLintMatches({
       kind: DIRECTION_DECIDE,
