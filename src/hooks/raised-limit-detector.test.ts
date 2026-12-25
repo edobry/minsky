@@ -277,6 +277,7 @@ describe("evaluateRaisedLimits", () => {
     ],
     ["only that the operation exceeded its budget", "the operation exceeded its budget"],
     ["vague scheduling jitter without a cause", "macOS scheduling jitter"],
+    ["a bare scheduling sluggishness restatement", "macOS scheduler was very sluggish"],
     ["a bare scheduling subsystem label", "macOS scheduling"],
     ["a bare background scheduling label", "macOS background scheduling"],
     ["an unknown cause", "the exact cause stays unconfirmed"],

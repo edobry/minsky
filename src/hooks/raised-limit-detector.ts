@@ -258,7 +258,7 @@ export function findRaisedLimits(diff: string): RaisedLimit[] {
 const REASON_LINE = /^Limit raised:[ \t]*(.*)$/im;
 /** Disallowed excuses that name no real cause; require a follow-up task unless a concrete cause follows `because`/`since`. */
 const NON_CAUSE_EXCUSE =
-  /\b(?:busy|slow\w*|load(?:ed)?|overload\w*|contention|flak\w+|unknown|unclear|unconfirmed|unexplained|schedul(?:ing|er)\s+(?:jitter|delay|variance|noise|overhead|slowness))\b/i;
+  /\b(?:busy|slow\w*|sluggish\w*|laggy|lagging|crawling|bogged\s+down|unresponsive|load(?:ed)?|overload\w*|contention|congest(?:ed|ion)|saturat(?:ed|ion)|flak\w+|unknown|unclear|unconfirmed|unexplained|schedul(?:ing|er)\s+(?:jitter|delay|variance|noise|overhead|slowness))\b/i;
 /** Symptom and limit-change restatements that do not explain why the work needs longer. */
 const SYMPTOM_OR_RESTATEMENT =
   /\b(?:tim(?:e[ds]?|ing)\s+out|took\s+(?:too\s+)?long(?:er)?|tak(?:e[sn]?|ing)\s+(?:too\s+)?long(?:er)?|(?:needs?|more|out\s+of)\s+time|not\s+enough|too\s+(?:short|low|tight)|(?:exceed(?:ed|s|ing)?|hit(?:ting|s)?|blew|overran)\s+(?:the\s+|its\s+|old\s+)?(?:budget|limit|timeout|deadline)|(?:fail(?:ed|s|ing)?|unable|didn['’]t|did\s+not|could(?:n['’]t|\s+not)?|can(?:not|['’]t)?|to|could|can)\s+(?:to\s+)?(?:finish|complete)|(?:rais|increas|bump|extend|adjust|chang)(?:ed|ing|e|s)?\s+(?:the\s+|this\s+|its\s+)?(?:time\s+)?(?:limit|timeout|deadline|budget))\b/i;
@@ -267,26 +267,45 @@ const CAUSE_FOLLOWS = /\b(?:because|since)\b/i;
 const CLAUSE_SPLIT = /(?:[;,.]|\s+[-—–]\s+|\b(?:so|therefore|thus|because|since)\b)/i;
 const STOP_WORDS = new Set([
   "a",
+  "always",
   "an",
   "are",
   "be",
+  "extremely",
   "for",
+  "frequently",
   "in",
   "is",
   "it",
+  "just",
+  "merely",
   "min",
   "minutes",
   "ms",
+  "occasionally",
   "of",
+  "often",
+  "only",
+  "particularly",
   "per",
+  "pretty",
+  "quite",
+  "really",
   "s",
   "sec",
   "seconds",
   "see",
+  "simply",
+  "sometimes",
+  "still",
   "that",
   "the",
   "this",
   "to",
+  "too",
+  "unusually",
+  "usually",
+  "very",
   "was",
   "we",
   "were",
