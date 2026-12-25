@@ -62,7 +62,12 @@ interface ReplicaSet {
     ownerReferences?: { uid: string; controller?: boolean }[];
     deletionTimestamp?: string;
   };
-  spec: { template: { spec: PodSpec } };
+  spec: {
+    template: {
+      metadata?: { labels?: Record<string, string> };
+      spec: PodSpec;
+    };
+  };
 }
 
 export interface World {
@@ -274,7 +279,7 @@ export class Deploy {
   }
 
   /** A revision number alone is not enough. An undo can renumber a ReplicaSet. */
-  private async verifyPredecessor(uid: string, revision: string, before: string): Promise<void> {
+  private async verifyPredecessor(uid: string, revision: string, before: string) {
     const history = await this.read<{ items: ReplicaSet[] }>("replicasets");
     const matches = history?.items.filter(
       ({ metadata }) =>
@@ -287,6 +292,10 @@ export class Deploy {
       imageOf(matches[0].spec.template.spec) !== before
     )
       throw new Error(`Cannot verify rollback revision ${revision} for ${this.target.service}`);
+    const { template } = matches[0].spec;
+    // The ReplicaSet controller adds this label. The Deployment template must not inherit it.
+    delete template.metadata?.labels?.["pod-template-hash"];
+    return template;
   }
 
   async once(execute: boolean): Promise<boolean> {
@@ -388,7 +397,10 @@ export class Deploy {
     await this.sayLastLines(`deployment/${service}`);
     const targetRevision = rollbackRevision(active?.revision);
     const failed = await this.read<Deployment>("deployment", service);
+    const failedVersion = failed?.metadata.resourceVersion;
     if (
+      typeof failedVersion !== "string" ||
+      !failedVersion ||
       !active?.rollout ||
       !failed ||
       imageOf(failed.spec.template.spec) !== image ||
@@ -396,10 +408,24 @@ export class Deploy {
       failed.status?.observedGeneration !== failed.metadata.generation
     )
       throw new Error(`Cannot verify the failed rollout of ${service} before undo`);
-    await this.verifyPredecessor(active.rollout.uid, targetRevision, before);
+    const failedUid = active.rollout.uid;
+    const template = await this.verifyPredecessor(failedUid, targetRevision, before);
     world.say(`${image} does not answer. Going back to ${before}.`);
-    const back = ["rollout", "undo", `deployment/${service}`, `--to-revision=${targetRevision}`];
-    await this.run(this.kubectl(...back));
+    // The API server tests both fields in the same operation that restores the template.
+    const patch = [
+      { op: "test", path: "/metadata/uid", value: failedUid },
+      { op: "test", path: "/metadata/resourceVersion", value: failedVersion },
+      { op: "replace", path: "/spec/template", value: template },
+    ];
+    const command = this.kubectl(
+      "patch",
+      `deployment/${service}`,
+      "--type=json",
+      "--patch-file=/dev/stdin"
+    );
+    // kubectl errors can echo the patch. Keep the template out of argv and diagnostics.
+    const result = await world.shell(command, JSON.stringify(patch));
+    if (result.code !== 0) throw new Error(`Rollback of ${service} failed`);
     world.remember(undefined);
     const stop = manifest.spec.template.spec.terminationGracePeriodSeconds ?? 30;
     const returned = await this.arrives(stop);

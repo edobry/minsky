@@ -59,6 +59,10 @@ Before every swap and again before undo, the command looks for one matching Repl
 by this Deployment. It needs read access to ReplicaSets. It also checks the rollout identity
 before reusing a saved target. A missing or ambiguous match stops recovery. An older note without a
 rollout identity can finish a healthy retry, but cannot authorize a replacement or an undo.
+Rollback requires permission to patch the Deployment. It restores the verified pod template
+only if the Deployment still has the identity and resource version that the command checked.
+If another write wins the race, the command leaves the note and stops. Check which version
+is running before retrying, especially if someone restored a version by hand.
 If the command cannot determine a safe rollback revision, it will not guess one for an undo.
 Check the note's image and revision against the available history. If the last working version
 cannot be identified, leave the note intact and stop for operator review.

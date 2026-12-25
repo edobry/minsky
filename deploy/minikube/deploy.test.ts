@@ -20,6 +20,8 @@ function cluster(options: { replicas?: number; revision?: string } = {}) {
     revision: 1,
     uid: "original",
     history: "normal" as "normal" | "foreign" | "missing" | "duplicate" | "wrong image",
+    onHistory: undefined as (() => void) | undefined,
+    restoredRevision: undefined as number | undefined,
     afterReplace: undefined as (() => void) | undefined,
     observed: undefined as number | undefined,
     version: "v1",
@@ -113,15 +115,19 @@ function cluster(options: { replicas?: number; revision?: string } = {}) {
           const fault = revision === 1 ? s.history : "normal";
           if (fault === "missing") return [];
           const uid = fault === "foreign" ? "other" : s.uid;
+          const { template } = fault === "wrong image" ? s.live.spec : deployment.spec;
+          const metadata = template.metadata as { labels: Record<string, string> };
+          const labels = { ...metadata.labels, "pod-template-hash": "controller" };
           const replicaSet = {
             metadata: {
               ownerReferences: [{ controller: true, uid, kind: "Deployment", name: "reviewer" }],
               annotations: { "deployment.kubernetes.io/revision": String(revision) },
             },
-            spec: fault === "wrong image" ? s.live.spec : deployment.spec,
+            spec: { template: { ...template, metadata: { ...metadata, labels } } },
           };
           return fault === "duplicate" ? [replicaSet, replicaSet] : [replicaSet];
         });
+        s.onHistory?.();
         return ok({ items });
       }
       if (verb === "get" && kind === "pods") {
@@ -148,7 +154,32 @@ function cluster(options: { replicas?: number; revision?: string } = {}) {
         swap(next);
         s.afterReplace?.();
       }
-      if (verb === "rollout") undo(Number(argv.at(-1)?.split("=")[1]));
+      if (verb === "rollout") {
+        s.restoredRevision = Number(argv.at(-1)?.split("=")[1]);
+        undo(s.restoredRevision);
+      }
+      if (verb === "patch") {
+        if (!argv.includes("--type=json") || !argv.includes("--patch-file=/dev/stdin")) return bad;
+        const [uid, version, template] = JSON.parse(input);
+        if (
+          uid.op !== "test" ||
+          uid.path !== "/metadata/uid" ||
+          uid.value !== s.uid ||
+          version.op !== "test" ||
+          version.path !== "/metadata/resourceVersion" ||
+          version.value !== `${s.version}-${s.generation}` ||
+          template.op !== "replace" ||
+          template.path !== "/spec/template"
+        )
+          return { ...bad, err: `conflict ${input}` };
+        const restored = [...revisions].find(([, prior]) =>
+          Bun.deepEquals(prior.spec.template, template.value)
+        );
+        if (!restored) return bad;
+        s.restoredRevision = restored[0];
+        revisions.delete(restored[0]);
+        swap({ ...s.live, spec: { ...s.live.spec, template: template.value } });
+      }
       if (verb === "create") {
         s.trialStarted = true;
         s.onTrial?.();
@@ -263,7 +294,7 @@ test("after a manual undo the next failure restores the renumbered revision", as
   lab.crashesLater = true;
 
   expect(await lab.deploy()).toBe(false);
-  expect(lab.commands.find((line) => line.includes("rollout undo"))).toEndWith("--to-revision=3");
+  expect(lab.restoredRevision).toBe(3);
   expect(imageOf(lab.live.spec.template.spec)).toBe(OLD);
   expect(lab.note).toBeUndefined();
 });
@@ -275,7 +306,7 @@ test("undoing twice restores the pending image as a new rollback target", async 
   lab.crashesLater = true;
 
   expect(await lab.deploy()).toBe(false);
-  expect(lab.commands.find((line) => line.includes("rollout undo"))).toEndWith("--to-revision=4");
+  expect(lab.restoredRevision).toBe(4);
   expect(imageOf(lab.live.spec.template.spec)).toBe(OLDER);
   expect(lab.note).toBeUndefined();
 });
@@ -321,8 +352,36 @@ test("losing the predecessor after replace stops the undo and retains the note",
   };
 
   await expect(lab.deploy()).rejects.toThrow(ROLLBACK_ERROR);
-  expect(lab.commands.some((line) => line.includes("rollout undo"))).toBe(false);
+  expect(lab.commands.some((line) => / rollout undo | patch /.test(line))).toBe(false);
   expect(lab.note?.before).toBe(OLD);
+});
+
+test("an operator restore during rollback verification wins and leaves the note intact", async () => {
+  const lab = await interruptedSwap(OLDER);
+  lab.crashesLater = true;
+  let saved: Swap | undefined;
+  lab.afterReplace = () => {
+    saved = lab.note;
+    lab.onHistory = () => lab.undo(2);
+  };
+
+  await expect(lab.deploy()).rejects.toThrow(/^Rollback of reviewer failed$/);
+  expect(lab.swaps).toEqual([OLDER, NEW, OLDER]);
+  expect(lab.note).toEqual(saved);
+  expect(lab.note?.before).toBe(OLD);
+});
+
+test("rollback restores the full prior template without putting it in arguments or messages", async () => {
+  const lab = cluster();
+  const marker = "synthetic-prior-setting";
+  const prior = lab.live.spec.template;
+  prior.spec.containers[0].env.push({ name: "TEST_SETTING", value: marker });
+  lab.crashesLater = true;
+
+  expect(await lab.deploy()).toBe(false);
+  expect(lab.live.spec.template).toEqual(prior);
+  expect(lab.restoredRevision).toBe(1);
+  expect([...lab.commands, ...lab.said].join("\n")).not.toContain(marker);
 });
 
 test("a controller generation bump keeps the same pending revision", async () => {
@@ -342,7 +401,7 @@ test("a different Deployment selected after replace is never undone", async () =
   };
 
   await expect(lab.deploy()).rejects.toThrow("failed rollout");
-  expect(lab.commands.some((line) => line.includes("rollout undo"))).toBe(false);
+  expect(lab.commands.some((line) => / rollout undo | patch /.test(line))).toBe(false);
   expect(lab.note?.before).toBe(OLD);
 });
 
@@ -455,7 +514,7 @@ test("a retry refuses an unspecified rollback target from an old note", async ()
   lab.crashesLater = true;
 
   await expect(lab.deploy()).rejects.toThrow(ROLLBACK_ERROR);
-  expect(lab.commands.some((line) => line.includes("rollout undo"))).toBe(false);
+  expect(lab.commands.some((line) => / rollout undo | patch /.test(line))).toBe(false);
   expect(lab.note).toEqual({ image: NEW, before: OLD, revision: "0" });
 });
 
