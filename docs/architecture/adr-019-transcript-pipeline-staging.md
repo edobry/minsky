@@ -256,6 +256,13 @@ to prevent. `ExtractAllTurnsResult` aggregates `orphansDeleted` across the sweep
 verdict from the shared `classifyWriteOutcome` rather than restating its conditions, which is how
 a restated copy can fall out of step with a newly-added error condition.
 
+## Implementation note (2026-12-25) — explicitly supplied Codex parts
+
+The delayed append described above still applies to Claude Code. When a caller explicitly
+supplies ordered Codex parts, `ingestCodexConversation` commits the projected lines, readable
+transcript and turns together in one transaction. Each append supplies the whole history
+again so the writer can check the stored prefix. This entry starts no background collection.
+
 ## Cross-references
 
 - Related work: the cockpit-daemon transcript capture (owns and implements this split); the

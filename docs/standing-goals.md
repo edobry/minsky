@@ -29,6 +29,18 @@ new one takes the mark off the earlier task, and the answer names that task. The
 written first. If the old one then cannot be taken off, the error says that both tasks carry it,
 and the same command again repairs it. A task that is DONE or CLOSED cannot be marked.
 
+After a successful `set`, including a repeat, the reply can suggest a narrower
+goal. It counts groups of open work connected by recorded parent or dependency
+links below the marked task. Sharing the marked task alone does not join two
+groups. For example, two branches count as one group if a task in one depends
+on a task in the other. A blocked task still counts as open.
+
+The suggestion describes the links on file. A missing link can make related
+work look separate. The mark stays where you put it, even if the check times
+out or cannot read the whole graph. In the structured reply, `advisory` gives
+the number of groups, a candidate task and the message. If the check could
+not finish, `advisoryUnavailable: true` means the grouping is unknown.
+
 The steps of a goal are the tasks below it that could be started themselves. An umbrella, a
 work package and a task with an open child task are never started themselves: their open child
 tasks are the steps, at every depth. Work on such a task in between counts for the goal. Work
@@ -46,6 +58,22 @@ The exit code is 0 only if every marked goal was read. It is 1 if a look failed 
 2 if a look worked but a goal in it could not be read: too many tasks below it, or a task below
 it that could not be read. The goal is named. A replay counts such goals and uses the same
 codes.
+
+## When the last step merges
+
+The chat that calls `session_pr_merge` can learn about a missing next task before
+the hourly check. If the merge finishes the last open task below a marked goal
+and the goal itself stays open, the reply names it in `goalsWithoutSteps`.
+A blocked task still counts as open, even under a closed parent.
+
+The check compares the task just before the merge with its state afterward.
+This excludes tasks already done and catches a webhook that finishes the task
+before the merge command updates it. A manual completion during that same
+interval can look like a webhook completion.
+
+If the read fails or times out, `goalCheckError` means the check could not tell
+whether work remains. Neither message changes the merge result, moves the mark
+or starts another task. The hourly check continues as usual.
 
 ## What the check says
 

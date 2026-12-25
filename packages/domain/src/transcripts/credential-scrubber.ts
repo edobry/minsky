@@ -75,52 +75,83 @@ export interface CredentialShape {
   precisionBasis: string;
 }
 
-// ── The parts of the postgres URL shape (mt#5981) ──────────────────────────
+// ── The parts of the database URL shape (mt#5981) ──────────────────────────
 //
 // The host used to be `[^\s/]+`, which ran over a quote or comma into the NEXT
 // address and swallowed its scheme, so that address kept its password.
 
-/** Where another postgres address begins. */
-const PG_NEXT = String.raw`postgres(?:ql)?:\/\/`;
+/** Where another database address begins. */
+const DB_NEXT = String.raw`(?:postgresql|postgres|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp):\/\/`;
 /**
  * Another address with a password of its own. It is redacted by itself, so whatever stands
  * before it can end here without leaving a password behind, however the two are separated.
  */
-const PG_NEXT_WITH_PASSWORD = String.raw`${PG_NEXT}[^:\s\/@]*:[^@\s]{0,500}@`;
+const withPassword = (scheme: string) => String.raw`${scheme}[^:\s\/@]*:[^@\s]{0,500}@`;
 /** Behind a line break or tab that is written as two characters, as in JSON inside JSON. */
 const AFTER_ESCAPED_BREAK = String.raw`(?<=\\[nrt])`;
+const JSON_BOUNDARY = String.raw`["'][,}\]:]`;
+// In JSON the closing quote has the same number of backslashes as the opening
+// quote, even when the JSON is itself a string. A quote inside the password has
+// more. Match both ends instead of guessing what kind of JSON value follows.
+// The opening quote must belong to an object or array. Two adjacent raw URLs
+// can be separated by quotes and commas without belonging to any container.
+// The address can follow prose. Walk back over escaped quotes to the value's opener.
+// Only double quotes delimit JSON strings. An apostrophe can be literal userinfo.
+// Whitespace can itself be escaped when the document is a string in another one.
+// A comma can start another key or element in a container opened on an earlier line.
+const JSON_SPACE = String.raw`(?:\s|\\+[nrt])*`;
+const JSON_POSITION = String.raw`(?:"${JSON_SPACE}:|[\[{](?:[\s\S]*?,)?)`;
+const JSON_OPEN = String.raw`(?<=${JSON_POSITION}${JSON_SPACE}(\\*)"(?:[^"\\]|\\.)*?)`;
+const JSON_CLOSE = String.raw`(?<!\\)\1"${JSON_SPACE}[,}\]:]`;
+// Without an @ before the end of this string there is no inline password.
+// Counting hosts or parsing ports here would miss replica sets and IPv6.
+// Only search backwards for an opener at a possible closing quote.
+const BARE_JSON_URL = String.raw`(?:[^@\s"\\]|\\[^@\s])*?(?=["\\])${JSON_OPEN}${JSON_CLOSE}`;
 /**
  * The username, which may be empty. It ends before another address, so an address with neither
  * password nor port keeps its text and the text after it. Names such as `postgres` and
  * `my-postgres`, with a password that starts with two slashes, look like another address too.
  * So one without a password of its own counts only behind a character that no name holds.
  */
-const PG_USERNAME =
-  String.raw`(?:(?!${PG_NEXT_WITH_PASSWORD})` +
-  String.raw`(?!(?:(?<![\w\/.~%+-])|${AFTER_ESCAPED_BREAK})${PG_NEXT})[^:\s\/@])*:`;
+const DB_USERNAME =
+  String.raw`(?!${BARE_JSON_URL})` +
+  String.raw`(?:(?!"[,}\]:]|${withPassword(DB_NEXT)})` +
+  String.raw`(?!(?:(?<![\w\/.~%+-])|${AFTER_ESCAPED_BREAK})${DB_NEXT})[^:\s\/@])*:`;
 /**
- * The password, up to the first `@`. It may hold quotes and commas, but ends before another
- * address, so an address WITHOUT userinfo does not reach into the following one.
+ * A port before another address is not a password.
+ * Else keep reading until @, even across a scheme inside the password.
  */
-const PG_PASSWORD =
-  String.raw`(?:(?!${PG_NEXT_WITH_PASSWORD})` +
-  String.raw`(?!(?:(?<![A-Za-z0-9])|${AFTER_ESCAPED_BREAK})${PG_NEXT})[^@\s])*@`;
+// A number, a list separator and a new scheme are read as two URLs even if the
+// second has only a username. A raw password with that exact prefix is ambiguous:
+// encode the separator. A hyphen, slash or dot alone is never a list separator.
+const AFTER_PORT = String.raw`(?:[,;|&"']|<br>|\)\(|\\r\\n|\\[rnt])`;
+const portGuards = (next: string) =>
+  // A path, query or fragment can stand between the port and a list separator.
+  String.raw`(?!\d+[\/?#][^@\s]*${AFTER_PORT}${withPassword(next)})` +
+  String.raw`(?!\d+(?:${AFTER_PORT}|["'],["'][^@\s]*)${next})`;
+
+// A Postgres password can contain what looks exactly like a port, path, comma
+// and a second URL. Keep the old Postgres-only boundary in that ambiguous case:
+// recognizing a new scheme must never expose the beginning of an old password.
+const POSTGRES = String.raw`postgres(?:ql)?:\/\/`;
+const AFTER_PG_USER = String.raw`(?<=${POSTGRES}[^:\s\/@]*:)`;
+const DB_PASSWORD = String.raw`(?:${AFTER_PG_USER}${portGuards(POSTGRES)}|${portGuards(DB_NEXT)})[^@\s]*@`;
 /**
  * More of a password that holds a literal `@`. It stops at a slash, at a space, and at `",`
  * `"}` `"]` `":` (and the single-quoted forms), where a JSON value ends and a later `@`
  * belongs to something else.
  */
-const PG_PASSWORD_REST = String.raw`(?:(?:(?!["'][,}\]:])[^\s\/@])*@)*`;
+const DB_PASSWORD_REST = String.raw`(?:(?:(?!${JSON_BOUNDARY})[^\s\/@])*@)*`;
 /**
  * The host list: ends at a space, slash, quote, backslash or closing bracket, and
  * before another address. `[IPv6]`, `<placeholder>` and `${VARIABLE}` pairs are
  * kept whole. It may be empty: userinfo alone already holds the password.
  */
-const PG_HOSTS =
-  String.raw`(?:(?![,;|&]?${PG_NEXT})` +
+const DB_HOSTS =
+  String.raw`(?:(?![,;|&]?${DB_NEXT})` +
   String.raw`(?:[^\s\/"'\x60\\<>(){}\[\]?]|\[[^\s\/"'\[\]]*\]|<[^\s\/"'<>]*>|\{[^\s\/"'{}]*\}))*`;
 /** A query directly after the host (no path), which may carry `password=`. */
-const PG_QUERY = String.raw`(?:\?(?:(?!${PG_NEXT})[^\s\/"'\x60\\<>])*)?`;
+const DB_QUERY = String.raw`(?:\?(?:(?!${DB_NEXT})[^\s\/"'\x60\\<>])*)?`;
 
 // ── Where the `sk-` prefix may begin (mt#6224) ─────────────────────────────
 //
@@ -402,19 +433,12 @@ export const CREDENTIAL_SHAPES: readonly CredentialShape[] = [
     // 2026-07-18 scrub cutoff carried an empty-half URL this shape did not see,
     // against 0 unredacted both-halves-non-empty URLs in the same window.
     regex: new RegExp(
-      String.raw`postgres(?:ql)?:\/\/` +
-        PG_USERNAME +
-        PG_PASSWORD +
-        PG_PASSWORD_REST +
-        PG_HOSTS +
-        PG_QUERY,
+      DB_NEXT + DB_USERNAME + DB_PASSWORD + DB_PASSWORD_REST + DB_HOSTS + DB_QUERY,
       "g"
     ),
     precisionBasis:
       "Mirrors this repo's existing `.gitleaks.toml` `database-url-credentials` custom rule " +
-      "(scoped here to postgres/postgresql per the mt#2763 spec's enumerated shape list) — " +
-      "reusing an already-vetted regex keeps the two independent secret-detection layers " +
-      "(pre-commit gitleaks, this ingest-time scrubber) aligned on the same precision bar. " +
+      "for database schemes. The historical shape name stays stable for existing callers. " +
       "mt#4963 widened BOTH layers together, on the same axis, so they stay aligned: the " +
       "shared ancestor required a non-empty username AND password, which is a false negative " +
       "on a URL Postgres itself accepts. Note the two layers had been hardened twice before " +

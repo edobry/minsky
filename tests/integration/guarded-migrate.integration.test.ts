@@ -92,6 +92,28 @@ function folderOf(...migrations: Migration[]): string {
 
 const LOCK_ASKS = "LOCK TABLE asks IN ACCESS EXCLUSIVE MODE";
 
+/** Run the cancellation check only after PostgreSQL confirms the table lock. */
+async function withAsksLocked(holder: ReturnType<typeof postgres>, check: () => Promise<void>) {
+  const locked = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const held = holder.begin(async (tx) => {
+    await tx.unsafe(LOCK_ASKS);
+    locked.resolve();
+    await release.promise;
+  });
+  let completion;
+  try {
+    // BEGIN or LOCK can reject before the signal. The transaction cannot commit until release.
+    await Promise.race([locked.promise, held]);
+    await check();
+  } finally {
+    release.resolve();
+    // Always join the holder. A teardown error must not replace a failed lookup or assertion.
+    [completion] = await Promise.allSettled([held]);
+  }
+  if (completion.status === "rejected") throw completion.reason;
+}
+
 /** A lock request that is not granted yet: `advisory` is the run lock, `relation` a table. */
 const WAITER = (locktype: "advisory" | "relation") =>
   `SELECT pid FROM pg_locks WHERE locktype = '${locktype}' AND NOT granted LIMIT 1`;
@@ -454,10 +476,46 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
     }
   });
 
+  test("a failed table lock rejects before the cancellation check starts", async () => {
+    const db = await newDatabase();
+    const holder = postgres(db.url, { max: 1, onnotice: () => {} });
+    try {
+      // Hide the table from just this connection so the real LOCK fails.
+      await holder.unsafe("SET search_path TO pg_catalog");
+      let started = false;
+      const run = withAsksLocked(holder, async () => {
+        started = true;
+      });
+      await expect(run).rejects.toMatchObject({ code: "42P01" });
+      expect(started).toBe(false);
+    } finally {
+      await holder.end({ timeout: 5 });
+      await db.close();
+    }
+  });
+
+  test("a waiter lookup failure releases the table and keeps the original error", async () => {
+    const db = await newDatabase();
+    const holder = postgres(db.url, { max: 1, onnotice: () => {} });
+    try {
+      const failure = new Error("waiter lookup failed");
+      const run = withAsksLocked(holder, async () => {
+        throw failure;
+      });
+      await expect(run).rejects.toBe(failure);
+      await db.sql.begin((tx) => tx.unsafe(`${LOCK_ASKS} NOWAIT`));
+    } finally {
+      await holder.end({ timeout: 5 });
+      await db.close();
+    }
+  });
+
   test("a cancel from outside during either wait is a refusal that says so (mt#6311)", async () => {
     const db = await newDatabase();
     const holder = postgres(db.url, { max: 1, onnotice: () => {} });
     const observer = postgres(db.url, { max: 1, onnotice: () => {} });
+    let pending: Promise<string> | undefined;
+    let closed;
     try {
       const folder = folderOf(BASE, NULLABLE);
       const refusal = (run: Promise<unknown>) =>
@@ -467,30 +525,30 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
         );
 
       await holder.unsafe(`SELECT pg_advisory_lock(${MIGRATION_RUN_LOCK_KEY})`);
-      const atRunLock = refusal(db.run(folder, { approvalFreeKinds: RECOMMENDED }));
+      pending = refusal(db.run(folder, { approvalFreeKinds: RECOMMENDED }));
       await observer.unsafe(`SELECT pg_cancel_backend(${await waitingPid(observer, "advisory")})`);
-      expect(await atRunLock).toContain("MigrationRefusedError: Stopped on the database db_");
-      expect(await atRunLock).toContain("cancelled from outside while it waited for the run lock");
+      expect(await pending).toContain("MigrationRefusedError: Stopped on the database db_");
+      expect(await pending).toContain("cancelled from outside while it waited for the run lock");
 
-      // The run lock is still held, so the early read is tried again and again: a waiter is there.
-      let release = () => {};
-      const held = holder.begin(async (tx) => {
-        await tx.unsafe(LOCK_ASKS);
-        await new Promise<void>((resolve) => (release = resolve));
+      await withAsksLocked(holder, async () => {
+        pending = refusal(db.run(folder, { approvalFreeKinds: RECOMMENDED }));
+        const pid = await waitingPid(observer, "relation");
+        await observer.unsafe(`SELECT pg_cancel_backend(${pid})`);
+        expect(await pending).toContain("MigrationRefusedError: Stopped on the database db_");
+        expect(await pending).toContain(
+          "cancelled from outside while it waited to read the asks table"
+        );
       });
-      const atAsks = refusal(db.run(folder, { approvalFreeKinds: RECOMMENDED }));
-      await observer.unsafe(`SELECT pg_cancel_backend(${await waitingPid(observer, "relation")})`);
-      expect(await atAsks).toContain("MigrationRefusedError: Stopped on the database db_");
-      expect(await atAsks).toContain(
-        "cancelled from outside while it waited to read the asks table"
-      );
-      release();
-      await held;
       expect(await db.columns()).toEqual(["a", "b"]);
     } finally {
-      await observer.end({ timeout: 5 });
-      await holder.end({ timeout: 5 });
-      await db.close();
+      // A failed lookup can leave a contender waiting on the advisory lock. Disconnect the
+      // holder before draining the contender, then close its pool.
+      closed = await Promise.allSettled([observer.end({ timeout: 5 }), holder.end({ timeout: 5 })]);
+      await pending;
+      closed.push(...(await Promise.allSettled([db.close()])));
+    }
+    for (const result of closed) {
+      if (result.status === "rejected") throw result.reason;
     }
   });
 
