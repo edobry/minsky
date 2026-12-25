@@ -11,16 +11,9 @@
 //   2. The owner-first and status-only directive is present in the source rule and in both
 //      compiled roots.
 
-/* eslint-disable custom/no-real-fs-in-tests -- this test's PURPOSE is to verify the real
-   sources and generated artifacts on disk. */
-
 import { describe, test, expect } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import mergeCoordinationSkill from "../../.minsky/skills/merge-coordination/skill.ts";
-
-const REPO_ROOT = join(import.meta.dir, "../..");
-const read = (relPath: string): string => readFileSync(join(REPO_ROOT, relPath), "utf8") as string;
+import { flat, missingFrom, read, SHORT_TEXT_ON, SHORT_TEXTS } from "./always-loaded-text";
 
 const RULE_SOURCE = ".minsky/rules/work-completion.mdc";
 
@@ -31,6 +24,7 @@ const SCANNED: Array<[string, () => string]> = [
     () => read("docs/rules-rationale/work-completion.md"),
   ],
   [".minsky/skills/merge-coordination/skill.ts", () => mergeCoordinationSkill.content as string],
+  ...SHORT_TEXTS.map(([name, text]): [string, () => string] => [name, () => text]),
   ["CLAUDE.md", () => read("CLAUDE.md")],
   ["AGENTS.md", () => read("AGENTS.md")],
   [".cursor/rules/work-completion.mdc", () => read(".cursor/rules/work-completion.mdc")],
@@ -136,10 +130,46 @@ const REQUIREMENTS: Array<[string, string]> = [
   ["status only", "A status wait reads status only"],
 ];
 
-/** Whitespace-normalized so a rewrap does not fail the test; the wording stays pinned. */
-const flat = (text: string): string => text.replace(/\s+/g, " ");
-const missingRequirements = (text: string): string[] =>
-  REQUIREMENTS.filter(([, sentence]) => !flat(text).includes(sentence)).map(([name]) => name);
+// The short text says these in its own words, and adds what to do when the create of an ask timed
+// out.
+const SHORT_REQUIREMENTS: Array<[string, string]> = [
+  ["owner first", "First check that nothing else already reports that event;"],
+  [
+    "no second watcher, cancel redundant ones",
+    "if something does, start no second watcher and cancel redundant ones, running tool calls included;",
+  ],
+  ["bounded one-shot reminder", "a reminder is one single check."],
+  ["status only", "Read only the status, at its source, never the whole PR."],
+  [
+    "a create that timed out",
+    "if the create timed out, call `asks_list` once with only the `waiterId` and go on only with the one id it matches",
+  ],
+  [
+    "where the rest is",
+    '| wait for something, write "temporary", use the same workaround a second time, specify a retry, sweep, job or handler, or end a behavior something may rely on | `work-completion` |',
+  ],
+];
+
+const missingRequirements = (text: string, requirements = REQUIREMENTS): string[] =>
+  requirements
+    .filter(([, sentence]) => missingFrom(text, [sentence]).length > 0)
+    .map(([name]) => name);
+
+/** The files that must state the requirements, each with the set for what it holds. */
+const STATING: Array<[string, string, Array<[string, string]>]> = [
+  ...[RULE_SOURCE, "CLAUDE.md", "AGENTS.md"].map(
+    (surface): [string, string, Array<[string, string]>] => [
+      surface,
+      read(surface),
+      SHORT_TEXT_ON && surface !== RULE_SOURCE ? SHORT_REQUIREMENTS : REQUIREMENTS,
+    ]
+  ),
+  ...SHORT_TEXTS.map(([name, text]): [string, string, Array<[string, string]>] => [
+    name,
+    text,
+    SHORT_REQUIREMENTS,
+  ]),
+];
 
 const fenced = (code: string): string => `Wait for it:\n\n\`\`\`bash\n${code}\n\`\`\`\n`;
 
@@ -205,17 +235,21 @@ describe("wait examples never poll with a full-PR read (mt#5771)", () => {
 });
 
 describe("the owner-first wait directive is always loaded (mt#5771)", () => {
-  for (const surface of [RULE_SOURCE, "CLAUDE.md", "AGENTS.md"]) {
-    test(`${surface} states every requirement`, () => {
-      expect(missingRequirements(read(surface))).toEqual([]);
+  for (const [surface, content, requirements] of STATING) {
+    const which =
+      requirements === SHORT_REQUIREMENTS
+        ? "every requirement the short text holds"
+        : "every requirement";
+    test(`${surface} states ${which}`, () => {
+      expect(missingRequirements(content, requirements)).toEqual([]);
     });
 
-    for (const [name, sentence] of REQUIREMENTS) {
+    for (const [name, sentence] of requirements) {
       test(`${surface} fails when "${name}" is removed`, () => {
-        const source = flat(read(surface));
+        const source = flat(content);
         const without = source.replaceAll(sentence, "");
         expect(without).not.toBe(source);
-        expect(missingRequirements(without)).toEqual([name]);
+        expect(missingRequirements(without, requirements)).toEqual([name]);
       });
     }
   }

@@ -1,7 +1,14 @@
-if git diff --name-only ORIG_HEAD HEAD | grep -q "bun.lock"; then
-  echo "bun.lock changed, running bun install..."
-  bun install
-fi
+# After a pull or merge.
+#
+# 1. Regenerate the files Minsky compiles from .minsky/ (rules, skills, agents, hooks), when the
+#    merge changed something the compile reads.
+# 2. Install the dependencies, when a bun.lock changed.
+# 3. Compile once more if step 1 failed (it may have needed the new dependencies) or step 2 ran
+#    (the install's own `prepare` leaves its compile to this hook). At most two compiles.
+#
+# All three are in src/hooks/compile-after-move.ts. A compile that still fails prints the command
+# to run by hand; it stops this hook only in CI.
+bun run src/hooks/compile-after-move.ts post-merge
 
 # In the background: the hook that pulls main after a merge stops git after some seconds.
 if git diff --name-only ORIG_HEAD HEAD | grep -qE "^(src|packages)/"; then

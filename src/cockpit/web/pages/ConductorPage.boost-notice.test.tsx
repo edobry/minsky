@@ -53,7 +53,7 @@ function open(props: ComponentProps<typeof ConductorPage>) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
-      <ConductorPage loadCodex={null} now={() => NOW} {...props} />
+      <ConductorPage loadCodex={null} loadPlan={null} now={() => NOW} {...props} />
     </QueryClientProvider>
   );
 }

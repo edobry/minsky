@@ -112,6 +112,8 @@ import { sanitizeReviewBody, redactForLog } from "./sanitize";
 import { extractFixCommitDiff, type FixCommitLineRangeMap } from "./diff-scoper";
 import { resolveDiffScope } from "./incremental-diff-scope";
 import { submitReviewWithGuards } from "./guarded-submit";
+import { classifyFailedReview, type FailedReviewClass } from "./failed-review";
+import { recordFailedReview } from "./submission-failure-tracker";
 import { fetchAndVerifyDocImpact } from "./doc-impact-verifier";
 import {
   fetchAndApplyStructuralClaimVerification,
@@ -126,7 +128,7 @@ import {
   startMarkerHeartbeat,
 } from "./inflight-marker";
 import { log } from "./logger";
-import { providerReview } from "./review-drain";
+import { providerDeadline, providerReview } from "./review-drain";
 import { reconcileApprovalCheck } from "./approval-check";
 import { extractPgErrorContext } from "./webhook-events";
 import type { PublishCheckRunOptions } from "./check-run-publisher";
@@ -161,13 +163,26 @@ import {
 } from "./review-finalize";
 import { logRecoveryOutcomes } from "./review-recovery-logging";
 import { buildBypassedLocatorSet } from "./findings";
-import { ingestPriorReviews } from "./prior-review-ingestion";
+import { ingestPriorReviews, type IngestPriorReviewsResult } from "./prior-review-ingestion";
 import {
   ingestCommitMessagesSinceLastReview,
   type CommitMessageFetcherFn,
 } from "./commit-ingestion";
 import type { ChangedFilesFetcherFn } from "./resolution-classifier";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { assessDiffRisk } from "./diff-risk";
+import {
+  SECOND_REVIEW_NOTE_MARKER,
+  buildSecondReviewSettledNote,
+  decideSecondReview,
+  outcomeOfEvent,
+  secondReviewAlreadyPassedLine,
+  secondReviewHeader,
+  withSecondReviewHeader,
+  type SecondReviewDecision,
+} from "./second-review";
+import { runSecondReview, type SecondReviewPass } from "./second-review-run";
+import { updateStatusCommentIfPresent, upsertStatusComment } from "./status-comment";
 
 export {
   buildEmptyOutputSkipNotice,
@@ -264,6 +279,11 @@ export interface ReviewResult {
    * null when extraction failed or review was not posted (error/skipped paths).
    */
   blockingCount?: number | null;
+  /**
+   * On an error result of a failed second review: what it failed of, or null when the try is not
+   * to be counted for the commit. Absent on every other result.
+   */
+  failedReview?: { errorClass: FailedReviewClass; detail: string } | null;
 }
 
 /**
@@ -422,7 +442,40 @@ export interface RunReviewDeps {
   bodySanitizer?: typeof sanitizeReviewBody;
   reviewSubmitter?: typeof submitReview;
   guardedSubmitter?: typeof submitReviewWithGuards;
+
+  /**
+   * Test seam for the comment that says a second review could not run
+   * (`second-review-run.ts`). Defaults to an upsert of that one comment on the pull request.
+   */
+  secondReviewNotePoster?: (note: {
+    owner: string;
+    repo: string;
+    prNumber: number;
+    body: string;
+  }) => Promise<void>;
+
+  /**
+   * Test seam for changing that comment once a review has been posted after all. Defaults to
+   * an update of the comment when the pull request has one, and to nothing when it has none.
+   */
+  secondReviewNoteSettler?: (note: {
+    owner: string;
+    repo: string;
+    prNumber: number;
+    body: string;
+  }) => Promise<void>;
 }
+
+/**
+ * What the second review starts from in place of the earlier reviews: nothing, as on a first
+ * round. Its prompt, its diff and its recovery passes all read this.
+ */
+const FIRST_ROUND_CONTEXT: IngestPriorReviewsResult = {
+  ingestion: { iterationCount: 0, staleCount: 0, priorBlockingCounts: [] },
+  markdown: "",
+  flatFindings: [],
+  sanitizedBodies: [],
+};
 
 export async function runReview(
   baseConfig: ReviewerConfig,
@@ -641,8 +694,22 @@ export async function runReview(
   // Wrap the rest of runReview in try/finally to release the marker on completion
   // (success or error). When markerId is null (DB absent or acquire failed),
   // release is a no-op.
+  let modelCallFailed = false;
+  // A review that is broken off by a shutdown says nothing about the commit.
+  const countFailedReview = async (errorClass: FailedReviewClass, message: string) => {
+    if (deps.db === undefined || providerDeadline()?.aborted === true) return;
+    await recordFailedReview(deps.db, {
+      owner,
+      repo,
+      prNumber,
+      headSha: pr.headSha,
+      errorClass,
+      message,
+    });
+  };
   try {
     const runBody = async (bodyConfig: ReviewerConfig) => {
+      modelCallFailed = false;
       const result = await runReviewBody(
         bodyConfig,
         owner,
@@ -656,7 +723,11 @@ export async function runReview(
         tier,
         prScope,
         scopeBucket,
-        routing
+        routing,
+        null,
+        () => {
+          modelCallFailed = true;
+        }
       );
       if (result.status === "reviewed") {
         // Cover webhook delivery loss, including reviews submitted by this
@@ -675,18 +746,34 @@ export async function runReview(
     // pull request context fetched above, so a fallback cannot be overtaken by another
     // review of the same head and cannot land on a different head than the first attempt.
     const route = await resolveReviewRoute(baseConfig, config, octokit, pr, deps);
-    if (route === null) return await runBody(config);
-    return await runWithFallback(route, runBody, ({ from, to, error }) => {
-      log.warn("reviewer_route_fallback", {
-        event: "reviewer_route_fallback",
-        owner,
-        repo,
-        pr: prNumber,
-        exhaustedProvider: from.provider,
-        nextProvider: to?.provider ?? null,
-        error: error.message,
-      });
-    });
+    const result =
+      route === null
+        ? await runBody(config)
+        : await runWithFallback(route, runBody, ({ from, to, error }) => {
+            log.warn("reviewer_route_fallback", {
+              event: "reviewer_route_fallback",
+              owner,
+              repo,
+              pr: prNumber,
+              exhaustedProvider: from.provider,
+              nextProvider: to?.provider ?? null,
+              error: error.message,
+            });
+          });
+    if (result.status === "error" && result.failedReview !== null) {
+      const { errorClass, detail } = result.failedReview ?? {
+        errorClass: "review_no_usable_output",
+        detail: result.reason,
+      };
+      await countFailedReview(errorClass, detail);
+    }
+    return result;
+  } catch (err: unknown) {
+    // Only what the model call threw. A posting that GitHub refused is counted where it is
+    // posted (`submitReviewWithGuards`), and a GitHub read that failed cost no review.
+    const errorClass = modelCallFailed ? classifyFailedReview(err) : null;
+    if (errorClass !== null) await countFailedReview(errorClass, getLoggableErrorSummary(err));
+    throw err;
   } finally {
     // mt#4993: stop the lease BEFORE releasing, not after. A beat landing in
     // the window between the DELETE and the stop would find no row, report
@@ -789,7 +876,11 @@ async function runReviewBody(
   tier: AuthorshipTier,
   prScope: PRScope,
   scopeBucket: ScopeBucket,
-  _routing: TierRoutingDecision
+  _routing: TierRoutingDecision,
+  /** Set when this run is the second review of a commit that the first review approved. */
+  secondReview: SecondReviewPass | null = null,
+  /** Called when the review ends because the model call threw, before the error is passed on. */
+  onModelCallFailed: () => void = () => {}
 ): Promise<ReviewResult> {
   const reviewStartTime = Date.now();
   // The model call and the guarded submit each have one boundary, used by every branch
@@ -799,7 +890,10 @@ async function runReviewBody(
     providerReview.run(`${owner}/${repo}#${prNumber} delivery=${deliveryId}`, () =>
       reviewerCaller(...args)
     );
-  const submitGuarded = deps.guardedSubmitter ?? submitReviewWithGuards;
+  const submitGuarded: typeof submitReviewWithGuards = (input) => {
+    if (secondReview !== null) secondReview.postingStarted = true;
+    return (deps.guardedSubmitter ?? submitReviewWithGuards)(input);
+  };
   // Confirm the reviewer identity is distinct from the PR author. If they
   // happen to match (misconfiguration, same App used for both roles), we
   // cannot APPROVE and must fall back to COMMENT — GitHub blocks
@@ -859,15 +953,20 @@ async function runReviewBody(
     sanitizedBodies: priorReviewSanitizedBodies,
     latestSubmittedAt: latestPriorReviewSubmittedAt,
     latestCommitId: latestPriorReviewCommitId,
-  } = await ingestPriorReviews({
-    fetcher: deps.priorReviewFetcher,
-    octokit,
-    owner,
-    repo,
-    prNumber,
-    timeoutMs: config.githubTimeoutMs,
-    headSha: pr.headSha,
-  });
+    secondReviewAtHead,
+  } = secondReview !== null
+    ? FIRST_ROUND_CONTEXT
+    : await ingestPriorReviews({
+        fetcher: deps.priorReviewFetcher,
+        octokit,
+        owner,
+        repo,
+        prNumber,
+        timeoutMs: config.githubTimeoutMs,
+        headSha: pr.headSha,
+      });
+  // Timing and metric rows carry the round of the pull request, also for the second review.
+  const recordedIngestion = secondReview?.priorReviewIngestion ?? priorReviewIngestion;
 
   // mt#2836: fetch commit messages pushed since the most recent prior review
   // for author-response context (refutation evidence the model should weigh
@@ -893,7 +992,8 @@ async function runReviewBody(
   // thread context is informational but not yet wired into the prompt.
   let reviewThreads: ReviewThread[] = [];
   try {
-    reviewThreads = await fetchReviewThreads(octokit, owner, repo, prNumber);
+    reviewThreads =
+      secondReview !== null ? [] : await fetchReviewThreads(octokit, owner, repo, prNumber);
   } catch (err: unknown) {
     // fetchReviewThreads already degrades gracefully internally; this outer
     // catch is a safety net for any unexpected throw from the wiring.
@@ -937,7 +1037,7 @@ async function runReviewBody(
   // is in RECOVERY_FLAG_ENV_VARS in config-fingerprint.ts.
   const incrementalDiffFetcher = deps.incrementalDiffFetcher ?? fetchIncrementalDiffSince;
   const diffScope = await resolveDiffScope({
-    enabled: readRecoveryFlag("incremental_diff"),
+    enabled: secondReview === null && readRecoveryFlag("incremental_diff"),
     priorReviewCommitId: latestPriorReviewCommitId,
     headSha: pr.headSha,
     fullDiff: pr.diff,
@@ -1153,6 +1253,7 @@ async function runReviewBody(
       retryAttempted = result.retryAttempted;
     }
   } catch (err) {
+    onModelCallFailed();
     // mt#4281: the ONLY place an unrecovered model failure can be recorded.
     // Every `recordReviewTiming` call site sits downstream of this throw — the
     // two skip paths run before the model is reached, and `writeMainPathTiming`
@@ -1170,7 +1271,7 @@ async function runReviewBody(
       prRepo: repo,
       prNumber: pr.number,
       headSha: pr.headSha,
-      iterationIndex: priorReviewIngestion.iterationCount + 1,
+      iterationIndex: recordedIngestion.iterationCount + 1,
       totalWallClockMs: Date.now() - reviewStartTime,
       partialTiming: extractPartialTiming(err),
       scopeClassification: prScope ?? null,
@@ -1205,7 +1306,7 @@ async function runReviewBody(
     attempt,
     retryAttempted,
     taskSpecFetch,
-    priorReviewIngestion,
+    priorReviewIngestion: recordedIngestion,
     totalWallClockMs,
     outputToolsActive,
     // mt#4556: modelCalled is true on every path that reaches here — this
@@ -1218,6 +1319,117 @@ async function runReviewBody(
     emitReviewPosted,
   };
 
+  // The second review (second-review.ts), asked at both places below where a verdict is about
+  // to be posted: the structured path and the prose path.
+  const askSecondReview = (event: string): SecondReviewDecision =>
+    decideSecondReview({
+      enabled: config.secondReviewEnabled === true,
+      isSecondReview: secondReview !== null,
+      event,
+      diff: pr.diff,
+      outcomeAtHead: secondReviewAtHead ?? null,
+    });
+  const secondReviewHeaderFor = (event: string, decision: SecondReviewDecision): string | null => {
+    if (secondReview !== null)
+      return secondReviewHeader(pr.headSha, outcomeOfEvent(event), secondReview.risk);
+    return !decision.run && decision.why === "passed-for-this-commit"
+      ? secondReviewAlreadyPassedLine(pr.headSha)
+      : null;
+  };
+  // A comment that says a second review did not run must not go on saying so under a review
+  // that was posted after it. Such a comment is only ever written for a change the rule names,
+  // so GitHub is asked for it only then: a later commit that the rule no longer names keeps
+  // the comment, which speaks of its own commit. Failing here costs a stale comment, never
+  // the review that was just posted.
+  //
+  // With the setting off nothing is asked at all: switched off, the reviewer makes the calls
+  // it made before this existed. A comment left from a time when it was on then stays.
+  const settleSecondReviewNote = async (event: string): Promise<void> => {
+    if (config.secondReviewEnabled !== true) return;
+    if (assessDiffRisk(pr.diff).reasons.length === 0) return;
+    const body = buildSecondReviewSettledNote(
+      pr.headSha,
+      outcomeOfEvent(event),
+      secondReview !== null
+    );
+    try {
+      if (deps.secondReviewNoteSettler !== undefined) {
+        await deps.secondReviewNoteSettler({ owner, repo, prNumber, body });
+        return;
+      }
+      await updateStatusCommentIfPresent(
+        octokit,
+        owner,
+        repo,
+        prNumber,
+        body,
+        reviewerIdentity.login,
+        config.githubTimeoutMs,
+        SECOND_REVIEW_NOTE_MARKER
+      );
+    } catch (err: unknown) {
+      log.warn("reviewer.second_review_note_not_settled", {
+        event: "reviewer.second_review_note_not_settled",
+        pr_owner: owner,
+        pr_repo: repo,
+        pr_number: prNumber,
+        head_sha: pr.headSha,
+        error: getLoggableErrorSummary(err),
+      });
+    }
+  };
+  const startSecondReview = (
+    risk: SecondReviewPass["risk"],
+    settled: Pick<SecondReviewPass, "threadResolves" | "reviewThreads">
+  ): Promise<ReviewResult> => {
+    const pass: SecondReviewPass = {
+      risk,
+      priorReviewIngestion,
+      postingStarted: false,
+      posted: null,
+      ...settled,
+    };
+    return runSecondReview({
+      firstReview: reviewRunContext,
+      pass,
+      // The same function, so the second review takes every path a first review takes: split
+      // into parts or not, structured or prose, with the same tools.
+      review: () =>
+        runReviewBody(
+          config,
+          owner,
+          repo,
+          prNumber,
+          prAuthorLogin,
+          deliveryId,
+          deps,
+          octokit,
+          pr,
+          tier,
+          prScope,
+          scopeBucket,
+          _routing,
+          pass
+        ),
+      postNote: async (body) => {
+        if (deps.secondReviewNotePoster !== undefined) {
+          await deps.secondReviewNotePoster({ owner, repo, prNumber, body });
+          return;
+        }
+        await upsertStatusComment(
+          octokit,
+          owner,
+          repo,
+          prNumber,
+          body,
+          reviewerIdentity.login,
+          config.githubTimeoutMs,
+          SECOND_REVIEW_NOTE_MARKER
+        );
+      },
+    });
+  };
+
   // Empty-output guard: GPT-5 reasoning models can exhaust max_completion_tokens
   // on reasoning before producing visible output, yielding empty content.
   // Posting that empty content as an adversarial review would look like
@@ -1228,6 +1440,9 @@ async function runReviewBody(
   // The retry path (mt#1131) tries once with reasoningEffort="low" before
   // giving up; if that also fails we land here with attempt="retry-failed".
   if (!validation.ok) {
+    // The second review posts no notice of its own: a posted review would make the sweeper
+    // take the commit for reviewed. runSecondReview reports the failure instead.
+    if (secondReview !== null) return finalizeReviewError(reviewRunContext, validation.reason);
     const skipNotice = buildEmptyOutputSkipNotice(output);
     // submitReview failure shouldn't mask the original empty-output error —
     // catch defensively and continue to the error return below. Log the
@@ -1331,7 +1546,7 @@ async function runReviewBody(
     // context when DB rows are not yet populated.
     let priorBlockingCountsForConvergence: ReadonlyArray<number> =
       priorReviewIngestion.priorBlockingCounts;
-    if (compositionConvergenceEnabled && deps.db !== undefined) {
+    if (compositionConvergenceEnabled && deps.db !== undefined && secondReview === null) {
       const dbCounts = await fetchPriorBlockingCountsFromDb(
         deps.db,
         owner,
@@ -1522,6 +1737,14 @@ async function runReviewBody(
     // platform level — same rule as the prose path).
     const event = isSelfReview ? "COMMENT" : composed.event;
 
+    const secondReviewDecision = askSecondReview(event);
+    if (secondReviewDecision.run) {
+      return startSecondReview(secondReviewDecision.risk, {
+        threadResolves: composed.threadResolves,
+        reviewThreads,
+      });
+    }
+
     // Defensive sanitizer logging: run the sanitizer on output.text (the
     // free-text scratch channel). If it fires, emit a structured log event
     // so operators can see CoT leakage via the scratch channel — but do NOT
@@ -1541,13 +1764,16 @@ async function runReviewBody(
       });
     }
 
-    const annotatedBody = annotateReviewBody(
-      composed.body,
-      output,
-      tier,
-      isSelfReview,
-      recoveryResult.toolCalls,
-      config.route?.note
+    const annotatedBody = withSecondReviewHeader(
+      annotateReviewBody(
+        composed.body,
+        output,
+        tier,
+        isSelfReview,
+        recoveryResult.toolCalls,
+        config.route?.note
+      ),
+      secondReviewHeaderFor(event, secondReviewDecision)
     );
 
     // mt#2350: submit with anchor pre-validation + circuit-breaker recording.
@@ -1575,6 +1801,9 @@ async function runReviewBody(
     // a real code change. Cheap (data already computed by
     // applyRecoveryAndCompose above); passed through to persistFindings via
     // finalizeReviewSuccess.
+    if (secondReview !== null) secondReview.posted = outcomeOfEvent(event);
+    await settleSecondReviewNote(event);
+
     const bypassedFindingLocators = buildBypassedLocatorSet(
       recoveryResult.downgrades,
       recoveryResult.convergenceDowngrades,
@@ -1593,8 +1822,13 @@ async function runReviewBody(
       blockingCount,
       acknowledgedBody: composed.body,
       checkRunToolCalls: recoveryResult.toolCalls,
-      threadResolves: composed.threadResolves,
-      reviewThreads,
+      // The second review was shown no threads. When it approves as well, the threads the
+      // first review found settled are closed, against the threads the first review read.
+      threadResolves:
+        secondReview !== null && event === "APPROVE"
+          ? secondReview.threadResolves
+          : composed.threadResolves,
+      reviewThreads: secondReview !== null ? secondReview.reviewThreads : reviewThreads,
       status: "reviewed",
       reason: `Posted ${event} review as ${reviewerIdentity.login} (provider=${output.provider}, model=${output.model}, attempt=${attempt}) [output-tools]`,
       bypassedFindingLocators,
@@ -1644,6 +1878,8 @@ async function runReviewBody(
   // On the reviewed path, let submitReview failures bubble up so the webhook
   // retries the delivery (same behavior as the pre-mt#1212 normal path).
   if (outcome.status === "error") {
+    // As for empty output above: the second review posts no notice of its own.
+    if (secondReview !== null) return finalizeReviewError(reviewRunContext, outcome.reason);
     try {
       await (deps.reviewSubmitter ?? submitReview)(
         octokit,
@@ -1684,6 +1920,14 @@ async function runReviewBody(
     return finalizeReviewError(reviewRunContext, outcome.reason);
   }
 
+  const proseSecondReviewDecision = askSecondReview(outcome.event);
+  if (proseSecondReviewDecision.run) {
+    return startSecondReview(proseSecondReviewDecision.risk, {
+      threadResolves: [],
+      reviewThreads: [],
+    });
+  }
+
   // mt#2350 PR #1621 R2: route the prose-path final submission through the same
   // guard as the output-tools path so the circuit-breaker record/clear chokepoint
   // covers BOTH paths (a non-retryable 4xx here — closed PR, permission edge —
@@ -1696,13 +1940,9 @@ async function runReviewBody(
     baseBranch: pr.baseBranch,
     prNumber,
     event: outcome.event,
-    body: annotateReviewBody(
-      sanitized.body,
-      output,
-      tier,
-      isSelfReview,
-      undefined,
-      config.route?.note
+    body: withSecondReviewHeader(
+      annotateReviewBody(sanitized.body, output, tier, isSelfReview, undefined, config.route?.note),
+      secondReviewHeaderFor(outcome.event, proseSecondReviewDecision)
     ),
     composedInlineComments: [],
     diff: pr.diff,
@@ -1714,6 +1954,8 @@ async function runReviewBody(
   // Best-effort count of BLOCKING findings in the submitted review body.
   // Enables "prior-blocker count / new-blocker count" convergence metric in logs.
   // Shares countBlockingFindings with the prior-review counts above.
+  if (secondReview !== null) secondReview.posted = outcomeOfEvent(outcome.event);
+  await settleSecondReviewNote(outcome.event);
   const blockingCount: number = countBlockingFindings(sanitized.body);
 
   // mt#2731: shared success finalize — no structured tool calls on the prose

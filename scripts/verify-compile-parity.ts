@@ -38,6 +38,7 @@ import "reflect-metadata";
 import realFs from "fs/promises";
 import { join } from "path";
 
+import { MANUAL_COMPILE_COMMAND } from "@minsky/domain/compile/run-checkout-compile";
 import { RuleService } from "@minsky/domain/rules";
 import { compileRules } from "@minsky/domain/rules/rules-command-operations";
 import type { CompileRulesResult } from "@minsky/domain/rules/rules-command-operations";
@@ -84,10 +85,28 @@ async function checkSourceBreadth(workspacePath: string): Promise<CheckResult> {
   const cursorOnly = [...cursorIds].filter((id) => !minskyIds.has(id));
   const aiOnly = [...aiIds].filter((id) => !minskyIds.has(id));
 
+  // With no IDs on one side nothing was compared, which is not a pass. `.cursor/rules/` is
+  // written by the compile; `.ai/rules/` is normally absent, so it is not required.
+  const empty = [
+    ...(minskyIds.size === 0 ? [".minsky/rules"] : []),
+    ...(cursorIds.size === 0 ? [".cursor/rules"] : []),
+  ];
+
   return {
     name: "source-breadth: .cursor/rules/ and .ai/rules/ contribute no rule ID absent from .minsky/rules/",
-    pass: cursorOnly.length === 0 && aiOnly.length === 0,
-    details: { minskyCount: minskyIds.size, cursorOnly, aiOnly },
+    pass: empty.length === 0 && cursorOnly.length === 0 && aiOnly.length === 0,
+    details: {
+      minskyCount: minskyIds.size,
+      cursorOnly,
+      aiOnly,
+      ...(empty.length > 0
+        ? {
+            nothingToCompare: `No rule files in: ${empty.join(", ")}. A generated folder is written by: ${
+              MANUAL_COMPILE_COMMAND
+            }`,
+          }
+        : {}),
+    },
   };
 }
 

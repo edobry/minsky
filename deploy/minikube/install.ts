@@ -43,6 +43,8 @@ const USAGE = `Usage: bun install.ts <command> [options] [--execute]
                              rehearsals only: where start looks for the same service on this Mac,
                              and the folder for local-service-ownership.json
   --reviewer-secrets FOLDER  one file per secret of the Reviewer, named like its variable
+  --remove-old-images        install only: a cluster that exists also drops images that no pod has
+                             used for a day. A new cluster does so anyway. Restarts its kubelet
 
 Without --execute nothing is changed.`;
 
@@ -101,6 +103,7 @@ export function parse(argv: string[], home = homedir()): Request {
       record: { type: "string" },
       "mac-port": { type: "string" },
       state: { type: "string" },
+      "remove-old-images": { type: "boolean", default: false },
       execute: { type: "boolean", default: false },
     },
   });
@@ -109,6 +112,8 @@ export function parse(argv: string[], home = homedir()): Request {
   const about = command === "start" || command === "stop";
   if (!command || positionals.length > (about ? 2 : 1)) throw Error(USAGE);
   if (about && !service) throw Error(`${command} needs one of ${SERVICES.join(", ")}.`);
+  if (values["remove-old-images"] && command !== "install")
+    throw Error("--remove-old-images belongs to install.");
   // A rehearsal must not look at or write what belongs to the live services, and the live
   // cluster must not look anywhere else.
   const own = [values.state, values["mac-port"]];
@@ -161,6 +166,7 @@ export function parse(argv: string[], home = homedir()): Request {
         ops: values["ops-image"],
       },
       reviewerSecrets: values["reviewer-secrets"],
+      removeOldImages: values["remove-old-images"],
     },
   };
 }

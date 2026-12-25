@@ -255,3 +255,24 @@ describe("formatResult — all-suppressed records are printed (mt#4049, PR #3630
     expect(out).not.toContain("New records (");
   });
 });
+
+describe("formatResult — permission questions at a turn end (mt#6201)", () => {
+  const PERMISSION_LABEL = "Permission questions:";
+
+  test("questions sent back and questions that passed are printed apart", () => {
+    const out = formatResult(
+      [
+        {
+          ...resultWith("recoverable", 8, 8),
+          permissionQuestionsSinceLastReview: { sentBack: 2, passed: 5, other: 1 },
+        },
+      ],
+      []
+    );
+    expect(out).toContain(`${PERMISSION_LABEL}   2 sent back, 5 passed as real, 1 other`);
+  });
+
+  test("a log without such records prints no line for them", () => {
+    expect(formatResult([resultWith("recoverable", 8, 8)], [])).not.toContain(PERMISSION_LABEL);
+  });
+});

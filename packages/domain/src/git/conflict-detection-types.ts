@@ -52,24 +52,6 @@ export interface BranchSwitchWarning {
   stashStrategy?: StashStrategy;
 }
 
-export interface RebaseConflictPrediction {
-  baseBranch: string;
-  featureBranch: string;
-  conflictingCommits: ConflictingCommit[];
-  overallComplexity: "simple" | "moderate" | "complex";
-  estimatedResolutionTime: string;
-  canAutoResolve: boolean;
-  recommendations: string[];
-}
-
-export interface ConflictingCommit {
-  sha: string;
-  message: string;
-  author: string;
-  conflictFiles: string[];
-  complexity: "simple" | "moderate" | "complex";
-}
-
 export interface StashStrategy {
   type: "full" | "partial" | "keep_index";
   description: string;
@@ -158,7 +140,6 @@ export enum ConflictType {
   MODE_CONFLICT = "mode_conflict",
   ALREADY_MERGED = "already_merged",
   UNCOMMITTED_CHANGES = "uncommitted_changes",
-  REBASE_CONFLICT = "rebase_conflict",
 }
 
 export enum ConflictSeverity {

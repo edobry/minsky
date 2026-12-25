@@ -36,6 +36,15 @@ export interface AddCredentialResult {
   validate: CredentialCheckResult;
   stored?: { configFilePath: string };
   test?: CredentialCheckResult;
+  /** Set when the replaced key is still in a backup of the config file. */
+  note?: string;
+}
+
+/** What `DELETE /api/credentials/:provider` returns. */
+export interface RemoveCredentialResponse {
+  removed: boolean;
+  /** What else was unset, and which files still hold the removed key. */
+  note?: string;
 }
 
 /** Provider registry metadata, as served to the browser. */
@@ -257,12 +266,12 @@ export async function addCredential(provider: string, token: string): Promise<Ad
   return res.json() as Promise<AddCredentialResult>;
 }
 
-export async function removeCredential(provider: string): Promise<{ removed: boolean }> {
+export async function removeCredential(provider: string): Promise<RemoveCredentialResponse> {
   const res = await fetch(`/api/credentials/${encodeURIComponent(provider)}`, {
     method: "DELETE",
   });
   if (!res.ok) {
     throw await parseApiError(res, "Could not remove credential.");
   }
-  return res.json() as Promise<{ removed: boolean }>;
+  return res.json() as Promise<RemoveCredentialResponse>;
 }

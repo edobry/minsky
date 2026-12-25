@@ -5,10 +5,11 @@
  * citation, produce a ClosedAsk with state="closed", routingTarget="policy",
  * and the citation in the response payload.
  *
- * This is Phase 1 of the router's two-phase decision (ADR-008 §Router).
- * The router calls `closeWithPolicy` after `isCovered` returns a citation;
- * transport adapters for inbox/AG-UI/mesh/subagent are separate (mt#454,
- * mt#700, mt#1001, mt#1070).
+ * This was Phase 1 of the router's decision (ADR-008 §Router). The router no
+ * longer calls `closeWithPolicy`: mt#6154 removed the policy phase and its
+ * matcher, because no stored close cited a statement that granted anything.
+ * The function stays for the stored rows it describes and for the disposer
+ * registry's census (`../disposer-registry.ts`); it has no production caller.
  *
  * Reference: docs/architecture/adr-008-attention-allocation-subsystem.md §Router
  */

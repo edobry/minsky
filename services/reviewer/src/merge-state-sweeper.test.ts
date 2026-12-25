@@ -18,6 +18,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import {
   runMergeStateSweep,
   loadMergeStateSweeperConfig,
@@ -445,18 +446,27 @@ describe("runMergeStateSweep — merged PR triggers sync", () => {
     } as unknown as Parameters<typeof runMergeStateSweep>[0];
 
     const SHORT_TIMEOUT_MS = 50;
-    const start = performance.now();
-    const result = await runMergeStateSweep(
+    clock.useFakeTimers();
+    let settled = false;
+    const sweep = runMergeStateSweep(
       hangingOctokit,
       OWNER,
       REPO,
       makeDeps(sessions),
       SHORT_TIMEOUT_MS
-    );
-    const elapsed = performance.now() - start;
+    ).finally(() => {
+      settled = true;
+    });
+    try {
+      await pass(SHORT_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      await pass(1);
+      expect(settled).toBe(true);
+    } finally {
+      clock.useRealTimers();
+    }
+    const result = await sweep;
 
-    // Timeout must fire well within a couple multiples of the configured budget.
-    expect(elapsed).toBeLessThan(SHORT_TIMEOUT_MS * 20);
     // The hung session is recorded as an error rather than silently dropped or
     // hanging the cycle. The parent Promise.all releases and the function
     // returns normally — this IS the regression assertion: function-returns =

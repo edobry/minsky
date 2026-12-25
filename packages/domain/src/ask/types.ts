@@ -31,7 +31,54 @@ export type AnswerPath =
   | "principal-channel"
   | "mcp"
   | "cli"
-  | "client-dialog";
+  | "client-dialog"
+  | "chat";
+
+/**
+ * Proof of an answer the operator typed in a chat (`answeredVia: "chat"`).
+ *
+ * Written only after Minsky itself found the words in the chat's file, in a
+ * message a person sent after the ask and its last change. It proves that he
+ * wrote the words, not what he meant by them: the ask as it stood and his words
+ * are kept together so a reader can compare them. His answer covers what the
+ * question asked and nothing it only mentions beside it.
+ */
+export interface InChatAnswer {
+  /** Id of the chat he typed in. */
+  chat: string;
+  /** When his message was written. */
+  at: string;
+  /** Id of the line in the chat's file. */
+  lineId: string;
+  /** The words the recorder named. */
+  quote: string;
+  /** His whole message. A long one is cut to the part around the quoted words. */
+  message: string;
+  /** True when `message` is only a part of what he typed. */
+  messageCut?: boolean;
+  /**
+   * For a reply with numbered parts: the part that answered this ask, and the
+   * chat's numbered question it was tied to. `message` then holds the whole
+   * reply, and the answer covers this part only.
+   */
+  part?: { number: number; text: string; question: string };
+  /** Who wrote the answer onto the ask. */
+  recordedBy: string;
+  /** What the recorder added. An agent's text, not his. */
+  note?: string;
+  /** The ask as it stood when the answer was recorded. */
+  title: string;
+  question: string;
+  options?: { label: string; value: string }[];
+  /** The option his words were recorded as picking. */
+  option?: string;
+  /** False when the chat had not named this ask just before his message. */
+  questionShownBefore: boolean;
+  /** The end of what the chat had said to him before his message. */
+  saidBefore: string;
+  /** True when `saidBefore` leaves out the beginning. */
+  saidBeforeCut?: boolean;
+}
 
 /**
  * Seven-kind taxonomy for Ask routing.
@@ -389,6 +436,8 @@ export interface Ask {
     responder: AgentId | "operator" | "policy" | "timeout";
     /** Which way the answer came in. Absent on older answers and on automatic closes. */
     answeredVia?: AnswerPath;
+    /** Set with `answeredVia: "chat"`: where he typed the answer, beside the ask as it stood. */
+    inChat?: InChatAnswer;
     /** Kind-specific response payload. */
     payload: unknown;
     /** Attention cost, computed and written when the Ask closes. */

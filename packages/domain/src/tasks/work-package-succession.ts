@@ -14,6 +14,7 @@ import {
 import {
   renderMembersSection,
   renderTransferLog,
+  triedAndRejectedFailure,
   upsertBriefingSection,
 } from "./work-package-briefing";
 import { readSpec, readTransferLog, writeSpec } from "./work-package-transfers-projection";
@@ -88,7 +89,15 @@ export type WorkPackageSuccessionOutcome =
       status: string | null;
       message: string;
     }
-  | { ok: false; taskId: string; reason: "empty-members"; message: string };
+  | { ok: false; taskId: string; reason: "empty-members"; message: string }
+  | {
+      ok: false;
+      taskId: string;
+      reason: "no-tried-and-rejected";
+      /** Whether the kept briefing lacks the section or has it with nothing under it. */
+      problem: "missing-section" | "empty-section";
+      message: string;
+    };
 
 /**
  * Why a succession was refused, from the locked row. Pure, like its siblings
@@ -176,6 +185,33 @@ export function emptyMembersRefusal(taskId: string): WorkPackageSuccessionOutcom
   };
 }
 
+/**
+ * A succession that passes no replacement briefing hands on the stored one, so the stored
+ * one is asked the question a replacement is asked: what was tried and rejected? Returns the
+ * refusal, or null when the briefing answers it. Pure. Applies whatever the briefing's
+ * origin: a groomed bundle had no conversation behind it when it was made, but the
+ * conversation that now hands it on has worked on it.
+ */
+export function keptBriefingRefusal(
+  taskId: string,
+  keptBriefing: string
+): WorkPackageSuccessionOutcome | null {
+  const failure = triedAndRejectedFailure(keptBriefing);
+  if (!failure || (failure.code !== "missing-section" && failure.code !== "empty-section")) {
+    return null;
+  }
+  return {
+    ok: false,
+    taskId,
+    reason: "no-tried-and-rejected",
+    problem: failure.code,
+    message:
+      `Work package ${taskId} would be handed on with the briefing it has now. ${failure.detail} ` +
+      `Pass the full briefing as spec (Origin: succession) with that section; a member list ` +
+      `or the notes alone do not carry it. Nothing was written.`,
+  };
+}
+
 // readTransferLog, readSpec, writeSpec and refreshTransfersSection moved to
 // work-package-transfers-projection.ts (mt#5143), where every transfer writer
 // shares them; this module keeps the in-transaction render it always did.
@@ -183,7 +219,9 @@ export function emptyMembersRefusal(taskId: string): WorkPackageSuccessionOutcom
 /**
  * Succeed a claimed work package: rewrite its member set and briefing, append
  * the `succession` transfer, render the transfer log into the spec, then
- * release the claim when asked. Refusals write nothing.
+ * release the claim when asked. Refusals write nothing. All three forms of the command
+ * end here, and each is held to the same list of what was tried and rejected: a replacement
+ * briefing by the create seam before this call, a kept one by `keptBriefingRefusal` below.
  */
 export async function succeedWorkPackage(
   db: PostgresJsDatabase,
@@ -208,6 +246,14 @@ export async function succeedWorkPackage(
     const row = rows[0];
     if (!isSucceedableRow(row)) {
       return explainSuccessionRefusal(taskId, row);
+    }
+
+    // Read once, before any write: a kept briefing that does not say what was tried and
+    // rejected refuses the succession, and a refusal writes nothing.
+    const keptBriefing = spec === null ? await readSpec(tx, taskId) : null;
+    if (keptBriefing !== null) {
+      const refusal = keptBriefingRefusal(taskId, keptBriefing);
+      if (refusal) return refusal;
     }
 
     const currentMembers = await tx
@@ -264,7 +310,7 @@ export async function succeedWorkPackage(
 
     // The briefing: a full replacement when given; otherwise the current text,
     // with `## Members` rewritten when only a member list was given.
-    let briefing = spec ?? (await readSpec(tx, taskId));
+    let briefing = spec ?? keptBriefing ?? "";
     if (spec === null && nextMembers) {
       briefing = upsertBriefingSection(briefing, renderMembersSection(nextMembers));
     }

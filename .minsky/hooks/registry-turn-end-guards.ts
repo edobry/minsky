@@ -205,6 +205,12 @@ export const TURN_END_GUARDS: readonly GuardRegistration[] = [
     // once per dispatch, and the sibling `turn-end-unwalked-task-scan` already
     // requests it on this same Stop event.
     needsTranscript: true,
+    // One number for both sides. The phrase side renders at most 443 (the
+    // worstCaseCanary below); the permission-question arm's note (mt#6190)
+    // renders at most 448 and is a fixed text. The two never add up: a turn
+    // gets one note. The arm's longest form is compared with this number in
+    // permission-question.test.ts. It is not a `renderProbe`: that field marks
+    // a guard that renders without injecting, and this arm injects.
     attentionCost: { denialMessageSizeChars: 450, optionCount: 2 },
     canary: {
       input: {
@@ -477,6 +483,44 @@ export const TURN_END_GUARDS: readonly GuardRegistration[] = [
           message: { role: "assistant", content: [{ type: "text", text: "The fix is merged." }] },
         },
       ],
+      expects: "calibration",
+    },
+  },
+  {
+    // mt#6323 — one hold when a chat stops while an ask it filed is open, with the operator,
+    // and no background wait for it runs. Reads the ask table and the Stop input's
+    // `background_tasks`; the chat's words play no part. LIVE (`HOLD_ENABLED` in the module).
+    //
+    // `renderProbe` here does NOT mean "renders without injecting", as it does elsewhere:
+    // this guard injects. A hold needs an open ask in the database, which no canary input
+    // can supply, so the canary below takes the branch that needs none and the probe is what
+    // measures the text against `attentionCost`. The budget model that leaves probed guards
+    // out is over `UserPromptSubmit` only, so nothing is undercounted for this `Stop` guard.
+    name: "turn-end-unwaited-ask-check",
+    effects: [advisoryEffect(), recorderEffect()],
+    tuningOwnership: "preference",
+    event: "Stop",
+    module: () => import("./turn-end-unwaited-ask-check").then((m) => ({ run: m.run })),
+    renderProbe: () => import("./turn-end-unwaited-ask-check").then((m) => m.renderWorstCase()),
+    // The lookup gives up after 2.5 s on its own (`LOOKUP_DEADLINE_MS`), so that a stop is
+    // never held up for more than 3.
+    timeoutMs: 3000,
+    calibrationLog: "unwaited-ask",
+    denyCapable: false,
+    needsTranscript: true,
+    contextPriority: 20,
+    // Measured with `renderProbe`, at five asks (the cap), each with the longer command (the
+    // one for an ask without a usable receipt), plus the "…and N more" line: 1644.
+    attentionCost: { denialMessageSizeChars: 1650, optionCount: 2 },
+    canary: {
+      // An input without the list of background commands: the check cannot tell whether a
+      // wait is running and says so in its log. No database, nothing written to the store.
+      input: {
+        session_id: "mt6323-unwaited-ask-canary",
+        transcript_path: "/nonexistent/mt6323-canary.jsonl",
+        last_assistant_message: "Filed the ask.",
+      },
+      transcriptLines: [],
       expects: "calibration",
     },
   },

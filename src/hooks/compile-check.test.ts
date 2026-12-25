@@ -33,6 +33,42 @@ function staleMarker(target: string): string {
   return `[compile --check] Target "${target}" is STALE`;
 }
 
+describe("a target that is stale because a rule source cannot be read (mt#6318)", () => {
+  const UNREADABLE =
+    'rule source "made-up-rule" cannot be read. Repair that source, then compile. ' +
+    "Reason: made-up reason";
+
+  test("the commit step names the source and does not say to regenerate", () => {
+    const error = makeExecError({
+      stderr: "",
+      stdout: [
+        staleMarker("claude-rules"),
+        `  Stale file: ${UNREADABLE}`,
+        '  Run "minsky compile --target claude-rules" to regenerate.',
+      ].join("\n"),
+    });
+
+    const result = classifyCompileCheckError(error, "claude-rules");
+
+    expect(result.errorKind).toBe("stale");
+    expect(result.logLines).toEqual([
+      `❌ Compile output for target "claude-rules" cannot be generated: ${UNREADABLE}`,
+    ]);
+  });
+
+  test("a target that is stale for a file keeps the hint to regenerate", () => {
+    const error = makeExecError({
+      stderr: "",
+      stdout: `${staleMarker("claude-rules")}\n  Stale file: /made-up/.claude/rules/a.md`,
+    });
+
+    const result = classifyCompileCheckError(error, "claude-rules");
+
+    expect(result.errorKind).toBe("stale");
+    expect(result.logLines.join("\n")).toContain("to regenerate");
+  });
+});
+
 /** Build the exact EXCEEDS SIZE BUDGET marker line the CLI emits for a target (mt#2802). */
 function budgetExceededMarker(target: string): string {
   return `[compile --check] Target "${target}" EXCEEDS SIZE BUDGET`;

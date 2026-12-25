@@ -41,8 +41,22 @@ import { existsSync, readdirSync, readFileSync, statSync } from "fs";
 import { homedir } from "os";
 import { join, resolve } from "path";
 import { detectTriggerPhrases as detectFromSource } from "../.minsky/hooks/retrospective-trigger-scanner";
-import { detectTriggerPhrases as detectFromGenerated } from "../.claude/hooks/retrospective-trigger-scanner";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { ensureGenerated } from "./lib/ensure-generated";
+
+type ScannerModule = typeof import("../.minsky/hooks/retrospective-trigger-scanner");
+
+/**
+ * The generated copy, loaded at run time and typed as its source, so that this script typechecks
+ * where no compile has written it.
+ */
+async function loadGeneratedScanner(): Promise<ScannerModule["detectTriggerPhrases"]> {
+  const root = resolve(import.meta.dir, "..");
+  const copy = ".claude/hooks/retrospective-trigger-scanner.ts";
+  ensureGenerated(root, [copy]);
+  const compiled: ScannerModule = await import(join(root, copy));
+  return compiled.detectTriggerPhrases;
+}
 
 const DEFAULT_FILE_COUNT = 60;
 
@@ -212,7 +226,8 @@ function readAssistantTurns(corpusDir: string, fileCount: number): string[] {
   return turns;
 }
 
-function runProbe(json: boolean): number {
+async function runProbe(json: boolean): Promise<number> {
+  const detectFromGenerated = await loadGeneratedScanner();
   const results = PROBE_FIXTURES.map((fx) => {
     const source = detectFromSource(fx.text);
     const generated = detectFromGenerated(fx.text);
@@ -912,11 +927,9 @@ async function main(): Promise<number> {
   return runReplay(files, projectsDir, json, corpusDir);
 }
 
-// Deliberately NOT a top-level await. `--rung2` is the only async path; the
-// long-standing `--probe` and default replay paths are synchronous, and a
-// top-level await would make the entire module async for every invocation
-// style regardless of which path runs. Keeping the entry point a `.then` leaves
-// those two paths' execution shape exactly as it was before --rung2 existed.
+// Deliberately NOT a top-level await, which would make the module itself async
+// however it is run. Several paths are async (`--probe` and `--rung2` among
+// them); `main` returns their promise and the exit code is taken from it here.
 main().then(
   (code) => process.exit(code),
   (error: unknown) => {

@@ -7,8 +7,7 @@ tags:
 ---
 # User Preferences
 
-Incidents, worked examples, and extended rationale live in
-`docs/rules-rationale/user-preferences.md`; this rule carries the directives.
+Detail: `docs/rules-rationale/user-preferences.md`.
 
 - **Take direct action without asking:** When the next step is clear, proceed immediately without asking for confirmation. Do not end responses with questions unless ambiguity cannot be resolved by a reasonable assumption.
 
@@ -22,7 +21,7 @@ Incidents, worked examples, and extended rationale live in
 
   **Canonical probe sequence** (in order; first hit unblocks): 1. **CLI** — `which <cli> && <cli> whoami` (or an equivalent auth check). 2. **Skill** — search the available-skills list for `<service>:*` (e.g., `railway:use-railway`). 3. **Repo** — `scripts/<service>/`, `services/<service>/<service>.config.ts`, or similar declarative config. 4. **Memory** — `mcp__minsky__memory_search` for the service keyword.
 
-  **For a standing instruction the probe is: ASK, in this turn.** A restriction is a default, not a wall. **Filing a follow-up task to own work you were not actually blocked on is the failure, not the mitigation.** The restriction is real for an action that is destructive or falls under a nameable category in `principal-context.mdc §Decisions Eugene reserves`; if the principal would plausibly just say yes, it is a question, not a boundary. This licenses asking, not acting through real boundaries.
+  **For a standing instruction the probe is `humility.mdc §Stakes filter`.** A habit or inferred default is no limit: do a harmless, undoable step you would recommend and report in one line. **Filing a follow-up task to own work you were not actually blocked on is the failure, not the mitigation.** A limit the principal set, a guard's or permission check's refusal, and that section's list stay: never act through one or around it; ask, naming the downside, when the work cannot go on without it.
 
   **"Tooling is available" does NOT override scope or safety.** Proceed only when the action is in-scope under the task's acceptance criteria and carries no destructive side-effect the spec hasn't authorized, and no scope beyond what was planned. **When you do defer, name the probe results AND the scope/safety basis inline** ("Probed: which gh → not on PATH. Deferred: needs org-admin access.").
 
@@ -45,7 +44,7 @@ Incidents, worked examples, and extended rationale live in
 
 - **No echo for progress summaries:** Execute actions directly. Use `echo` only for legitimate shell scripting, not to generate status reports or avoid real work.
 
-- **Fix or track all identified issues:** When a problem is found, either fix it immediately if in scope, or create a task. Never just describe problems without taking action.
+- **Fix or track all identified issues:** When a problem is found, fix it immediately if it is in scope, or is a clear, small fault with no decision in it (any agent may; name it in the report). Everything else becomes a task. Never just describe problems without taking action.
 
 - **Auto-commit and push all changes:** Commit and push after implementing any code fixes, feature additions, documentation updates, or task management operations. Never consider a task complete until changes are committed and pushed.
 

@@ -3,6 +3,7 @@ import { getErrorMessage, getLoggableErrorSummary } from "../errors/index";
 import { log } from "@minsky/shared/logger";
 
 import type { CloneOptions, CloneResult } from "./types";
+import { safeShellQuote } from "@minsky/shared/exec";
 
 // Declared in ./types; re-exported for importers of this module
 export type { CloneOptions, CloneResult };
@@ -48,14 +49,15 @@ export async function cloneImpl(
     }
 
     // Clone the repository with verbose logging FIRST
-    const refFlag = options.referenceRepo ? `--reference "${options.referenceRepo}" ` : "";
-    const cloneCmd = `git clone ${refFlag}${options.repoUrl} ${workdir}`;
-    log.debug(`Executing: ${cloneCmd}`);
-
+    const refFlag = options.referenceRepo
+      ? `--reference ${safeShellQuote(options.referenceRepo)} `
+      : "";
     // Ensure parent directory exists (handle undefined workdir)
     if (!workdir) {
       throw new Error("Workdir is required for git clone operation");
     }
+    const cloneCmd = `git clone ${refFlag}${safeShellQuote(options.repoUrl)} ${safeShellQuote(workdir)}`;
+    log.debug(`Executing: ${cloneCmd}`);
     await deps.mkdir(dirname(workdir), { recursive: true });
     log.debug("Session parent directory created", { parentDir: dirname(workdir) });
 

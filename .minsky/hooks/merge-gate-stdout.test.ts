@@ -13,6 +13,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { extractMergeFromGhApiCommand } from "./block-out-of-band-merge";
+import { makeStandInCli } from "./test-support/stand-in-cli";
+import {
+  privateHomeEnvironment,
+  TRANSPILER_CACHE_OFF,
+} from "../../src/utils/test-utils/private-home";
 
 const FORGE = join(import.meta.dir, "../../tests/fixtures/merge-gate-forge.ts");
 const REVIEW_GATE = "require-review-before-merge";
@@ -29,6 +34,8 @@ const REQUIRED_CHECK_REFUSAL = "fixture-required";
 
 let repo: string;
 let otherRepo: string;
+// What a refusing check starts in place of the installed CLI: see `makeStandInCli`.
+const standInCli = makeStandInCli();
 
 function git(cwd: string, ...args: string[]): void {
   const r = Bun.spawnSync(["git", ...args], { cwd, stderr: "pipe" });
@@ -55,6 +62,7 @@ beforeAll(() => {
 afterAll(() => {
   // eslint-disable-next-line custom/no-real-fs-in-tests -- cleanup of the real dirs created above
   for (const d of [repo, otherRepo]) if (d) rmSync(d, { recursive: true, force: true });
+  standInCli.remove();
 });
 
 function run(
@@ -63,7 +71,7 @@ function run(
   toolInput: Record<string, unknown>,
   env: Record<string, string> = {},
   cwd: string = repo
-): { stdout: string; stderr: string } {
+): { stdout: string; stderr: string; stateDir: string } {
   const stateDir = mkdtempSync(join(tmpdir(), "mt6007-state-"));
   try {
     const input = {
@@ -77,15 +85,14 @@ function run(
       stdin: new TextEncoder().encode(JSON.stringify(input)) as unknown as "ignore",
       stdout: "pipe",
       stderr: "pipe",
-      env: {
-        PATH: process.env.PATH,
-        HOME: stateDir,
+      env: privateHomeEnvironment(stateDir, {
+        PATH: standInCli.path(),
         GH_CONFIG_DIR: stateDir,
         MINSKY_STATE_DIR: stateDir,
         ...env,
-      },
+      }),
     });
-    return { stdout: result.stdout.toString(), stderr: result.stderr.toString() };
+    return { stdout: result.stdout.toString(), stderr: result.stderr.toString(), stateDir };
   } finally {
     // eslint-disable-next-line custom/no-real-fs-in-tests -- cleanup of the isolated state dir
     rmSync(stateDir, { recursive: true, force: true });
@@ -155,6 +162,21 @@ describe("a refusal is the only thing on stdout", () => {
     });
     expectRefusal(r.stdout, "src/fixture.ts");
     expect(r.stderr).toContain("'scope' parameter");
+  });
+});
+
+describe("the CLI call that a refusing check does not wait for", () => {
+  test("reaches the stand-in, and inherits the setting that switches Bun's cache off", async () => {
+    const r = run(REVIEW_GATE, MERGE_TOOL, { task: "mt#5" });
+    expectRefusal(r.stdout, REQUIRED_CHECK_REFUSAL);
+
+    const call = await standInCli.callFrom(r.stateDir);
+    expect(call.args).toStartWith("events emit hook.fired");
+    // The installed CLI, where a hook finds it before the stand-in, writes Bun's cache under HOME
+    // after the state folder's removal and so makes the folder again. With the cache off it has
+    // nothing to write. That a Bun child then leaves its home empty is shown with a real child in
+    // src/utils/test-utils/private-home.test.ts.
+    expect(call.cacheSetting).toBe(TRANSPILER_CACHE_OFF);
   });
 });
 

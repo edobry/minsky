@@ -144,7 +144,8 @@ export class ConfigWriter {
       // Write updated configuration
       await this.writeConfigFile(configFile, currentConfig);
 
-      log.debug(`Config value set: ${keyPath} = ${JSON.stringify(value)}`);
+      // The path only: any value can be, or can hold, a credential.
+      log.debug(`Config value set: ${keyPath}`);
 
       return {
         success: true,

@@ -7,7 +7,9 @@ import {
   PostgresPersistenceProvider,
   PostgresVectorPersistenceProvider,
   buildListenPostgresClient,
+  buildMigrationPostgresClient,
   buildPostgresClient,
+  withMigrationClient,
   CLOSE_TIMEOUT_SECONDS,
   createBoundedSocket,
   TLS_RECEIVE_ONLY_BOUND_FACTOR,
@@ -40,6 +42,7 @@ import { join } from "node:path";
 import { existsSync } from "node:fs";
 import type { PersistenceConfig } from "../../configuration/types";
 import { first } from "@minsky/shared/array-safety";
+import { clock, untilTrue } from "@minsky/shared/test-support/fake-clock";
 import { persistenceConfigSchema } from "../../configuration/schemas/persistence";
 
 // Mock SQL client — injected via initialize({ sqlClient: mockSql })
@@ -847,6 +850,16 @@ function ignoreSocketError(): void {
   // intentional-swallow: the destroy path under test is asserted via 'close'.
 }
 
+/** How far the test's clock moves between two bytes on a socket that has traffic. */
+const BEAT_MS = 40;
+
+/** Writes one byte and waits, without moving the clock, until the socket has counted it. */
+async function writeCounted(socket: net.Socket): Promise<void> {
+  const seen = socket.bytesWritten;
+  socket.write(".");
+  await untilTrue(() => socket.bytesWritten > seen);
+}
+
 /** A TCP listener that accepts connections and then says nothing — a peer that
  *  has stopped responding without closing, which is the condition being bounded. */
 async function startSilentServer(): Promise<{
@@ -1096,30 +1109,30 @@ describe("createBoundedSocket (mt#3592)", () => {
     // The regression this guards: if the timer measured connection AGE rather
     // than inactivity, every healthy pooled connection would be torn down every
     // idle_timeout seconds mid-use.
-    const chatter: net.Socket[] = [];
-    const server = net.createServer((socket) => {
-      chatter.push(socket);
-      const beat = setInterval(() => socket.write("."), 40);
-      socket.on("close", () => clearInterval(beat));
-      socket.on("error", ignoreSocketError);
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-    const address = server.address();
-    if (address === null || typeof address === "string") {
-      throw new Error("expected a TCP address from a TCP listener");
-    }
+    const server = await startSilentServer();
+    clock.useFakeTimers();
     try {
-      const socket = createBoundedSocket(200, { host: ["127.0.0.1"], port: [address.port] });
+      const boundMs = 400;
+      const socket = createBoundedSocket(boundMs, { host: ["127.0.0.1"], port: [server.port] });
       socket.on("error", ignoreSocketError);
       socket.resume();
       await once(socket, "connect");
+      const peer = await server.accepted;
 
-      await new Promise<void>((resolve) => setTimeout(resolve, 700));
+      for (let age = 0; age < 4 * boundMs; age += BEAT_MS) {
+        const seen = socket.bytesRead;
+        peer.write(".");
+        await untilTrue(() => socket.bytesRead > seen);
+        clock.advanceTimersByTime(BEAT_MS);
+      }
       expect(socket.destroyed).toBe(false);
-      socket.destroy();
+
+      // Once the traffic ends, the same socket is given up.
+      clock.advanceTimersByTime(3 * boundMs);
+      expect(socket.destroyed).toBe(true);
     } finally {
-      for (const socket of chatter) socket.destroy();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      clock.useRealTimers();
+      await server.close();
     }
   });
 });
@@ -1233,6 +1246,7 @@ describe("buildPostgresClient socket wiring (mt#3592)", () => {
     // bytesWritten never moves. So the rule must not depend on it either way.
     // Here the counter does move (no TLS in this test) and must be ignored.
     const server = await startSilentServer();
+    clock.useFakeTimers();
     try {
       const boundMs = 200;
       const socket = createBoundedSocket(boundMs, {
@@ -1242,33 +1256,43 @@ describe("buildPostgresClient socket wiring (mt#3592)", () => {
       });
       socket.on("error", ignoreSocketError);
       await once(socket, "connect");
-      const startedAt = performance.now();
-      const writer = setInterval(() => !socket.destroyed && socket.write("."), 40);
-      try {
-        await once(socket, "close");
-      } finally {
-        clearInterval(writer);
+      const closed = once(socket, "close");
+
+      const doubled = boundMs * TLS_RECEIVE_ONLY_BOUND_FACTOR;
+      let givenUpAt = 0;
+      while (!socket.destroyed && givenUpAt < 2 * doubled) {
+        await writeCounted(socket);
+        clock.advanceTimersByTime(BEAT_MS);
+        givenUpAt += BEAT_MS;
       }
-      const elapsed = performance.now() - startedAt;
-      expect(elapsed).toBeGreaterThanOrEqual(boundMs * TLS_RECEIVE_ONLY_BOUND_FACTOR * 0.9);
-      expect(elapsed).toBeLessThan(boundMs * TLS_RECEIVE_ONLY_BOUND_FACTOR * 2);
+      await closed;
+      expect(givenUpAt).toBeGreaterThanOrEqual(doubled);
+      expect(givenUpAt).toBeLessThan(2 * doubled);
     } finally {
+      clock.useRealTimers();
       await server.close();
     }
   });
 
   test("without TLS, bytes written still count: a writing socket is not destroyed", async () => {
     const server = await startSilentServer();
+    clock.useFakeTimers();
     try {
-      const socket = createBoundedSocket(200, { host: ["127.0.0.1"], port: [server.port] });
+      const boundMs = 400;
+      const socket = createBoundedSocket(boundMs, { host: ["127.0.0.1"], port: [server.port] });
       socket.on("error", ignoreSocketError);
       await once(socket, "connect");
-      const writer = setInterval(() => !socket.destroyed && socket.write("."), 40);
-      await new Promise<void>((resolve) => setTimeout(resolve, 900));
-      clearInterval(writer);
+      for (let age = 0; age < 4 * boundMs; age += BEAT_MS) {
+        await writeCounted(socket);
+        clock.advanceTimersByTime(BEAT_MS);
+      }
       expect(socket.destroyed).toBe(false);
-      socket.destroy();
+
+      // Once it stops writing, the same socket is given up.
+      clock.advanceTimersByTime(3 * boundMs);
+      expect(socket.destroyed).toBe(true);
     } finally {
+      clock.useRealTimers();
       await server.close();
     }
   });
@@ -1420,5 +1444,35 @@ describe("verified TLS opt-in (mt#5605)", () => {
       )
     ).toThrow(PostgresTlsConfigError);
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("withMigrationClient (mt#6081)", () => {
+  const config = { connectionString: "postgresql://u@127.0.0.1:1/d" };
+
+  test("closes its client when the work fails, and passes the failure on", async () => {
+    let ended = 0;
+    const client = { end: async () => void ended++ } as unknown as ReturnType<typeof postgres>;
+    const failing = withMigrationClient(
+      config,
+      async () => {
+        throw new Error("refused");
+      },
+      () => client
+    );
+    await expect(failing).rejects.toThrow("refused");
+    expect(ended).toBe(1);
+  });
+
+  test("the migration client has one connection and no inactivity bound", () => {
+    let options: Record<string, unknown> = {};
+    const factory = ((_: string, given: Record<string, unknown>) => {
+      options = given;
+      return {};
+    }) as unknown as typeof postgres;
+    buildMigrationPostgresClient({ ...config, idleTimeout: 1 }, factory, { env: {} });
+    expect(options.max).toBe(1);
+    expect(options.idle_timeout).toBe(0);
+    expect(options.socket).toBeUndefined();
   });
 });

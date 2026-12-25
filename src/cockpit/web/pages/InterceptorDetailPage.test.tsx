@@ -18,6 +18,7 @@ import { render, cleanup, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { InterceptorDetail, InterceptorDetailPage } from "./InterceptorDetailPage";
+import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
 import type { InterceptorEntry, InterceptorsPayload } from "../hooks/useInterceptors";
 import type { InterceptorDetailPayload } from "../hooks/useInterceptorAggregates";
 import type { InterceptorAggregateRow } from "@minsky/domain/guard-events/aggregates";
@@ -27,8 +28,18 @@ const originalFetch = global.fetch;
 
 afterEach(() => {
   cleanup();
+  stopFakeClock();
   global.fetch = originalFetch;
 });
+
+/**
+ * Lets the requests under way be answered and the page draw the answers. The clock stays where
+ * it is, so no retry comes due here.
+ */
+async function settle(client: QueryClient): Promise<void> {
+  for (let turn = 0; turn < 50 && client.isFetching() > 0; turn++) await passTime(0);
+  await passTime(0);
+}
 
 function entry(overrides: Partial<InterceptorEntry> = {}): InterceptorEntry {
   return {
@@ -442,7 +453,14 @@ describe("InterceptorDetailPage — figures missing with the snapshot (mt#6058)"
     expect(screen.queryByTestId(MISSING)).toBeNull();
   });
 
+  // The note is on the page from the first answer to the third: two retry periods, about 20 ms on
+  // the real clock. `waitFor` sees a state that short only when the DOM reports the change, and
+  // happy-dom stops reporting after a garbage collection (it holds the observer's callback by a
+  // weak reference). What is left is a look every 50 ms, which misses the note (mt#6208). Here
+  // the test moves the clock, so each state lasts until the next step.
   test("asks again until it has them, then stops", async () => {
+    const RETRY_MS = 10;
+    startFakeClock();
     let asked = 0;
     global.fetch = mock(async (input: unknown) => {
       const url = String(input);
@@ -459,14 +477,29 @@ describe("InterceptorDetailPage — figures missing with the snapshot (mt#6058)"
     render(
       <QueryClientProvider client={client}>
         <MemoryRouter>
-          <InterceptorDetail name={GUARD} missingRetryMs={10} />
+          <InterceptorDetail name={GUARD} missingRetryMs={RETRY_MS} />
         </MemoryRouter>
       </QueryClientProvider>
     );
 
-    await waitFor(() => expect(screen.getByTestId(MISSING)).toBeTruthy());
-    await waitFor(() => expect(screen.queryByTestId(MISSING)).toBeNull());
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await settle(client);
+    expect(asked).toBe(1);
+    expect(screen.getByTestId(MISSING)).toBeTruthy();
+
+    // The second answer equals the first. The page must ask a third time all the same.
+    await passTime(RETRY_MS);
+    await settle(client);
+    expect(asked).toBe(2);
+    expect(screen.getByTestId(MISSING)).toBeTruthy();
+
+    await passTime(RETRY_MS);
+    await settle(client);
+    expect(asked).toBe(3);
+    expect(screen.queryByTestId(MISSING)).toBeNull();
+    expect(screen.getByTestId("interceptor-detail-sources")).toBeTruthy();
+
+    await passTime(100 * RETRY_MS);
+    await settle(client);
     expect(asked).toBe(3);
   });
 

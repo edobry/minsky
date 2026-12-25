@@ -1358,6 +1358,11 @@ export async function runDispatcher(
     if (outcome.calibration && primaryLog) {
       logCalibration(primaryLog, outcome.calibration);
     }
+    // mt#6190: a guard with more than one side returns one record per side. Each
+    // is its own line in the same log, after the main one.
+    if (primaryLog) {
+      for (const record of outcome.extraCalibration ?? []) logCalibration(primaryLog, record);
+    }
     if (outcome.deny && reg.denyCapable) {
       // mt#3802: the 2-strikes tracker was registered PostToolUse only, and a
       // denial means the tool never runs — so the class an agent is MOST likely

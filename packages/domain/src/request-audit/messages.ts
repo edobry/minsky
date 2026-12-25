@@ -15,6 +15,7 @@ import { tagBlockSource } from "@minsky/shared/harness-markup";
 
 import { QUESTION_TOOL, codexRolloutLines, isCodexRollout } from "../transcripts/codex-rollout";
 import { principalAuthoredText } from "../transcripts/principal-authored-text";
+import { promptLine } from "../transcripts/queued-message";
 import { readField } from "../transcripts/transcript-line-fields";
 import { isInterruptMarker } from "../transcripts/turn-extractor";
 import {
@@ -82,7 +83,7 @@ function questions(input: unknown): string {
 const messageOf = (line: unknown): unknown => readField(line, "message");
 
 /** A message's text. A picture shows as `[image]`, so a message that is only a picture is not lost. */
-function contentText(content: unknown): string {
+export function contentText(content: unknown): string {
   if (!Array.isArray(content)) return asText(content);
   const parts = content.map((block) => {
     const type = readField(block, "type");
@@ -100,7 +101,7 @@ function contentText(content: unknown): string {
  * What an assistant line says to him. A note between two tool calls is not
  * meant for him, except for a question card: that call waits for his answer.
  */
-function saidToHim(line: unknown): string {
+export function saidToHim(line: unknown): string {
   const message = messageOf(line);
   const content = readField(message, "content");
   if (readField(message, "stop_reason") !== "tool_use" || !Array.isArray(content)) {
@@ -118,26 +119,6 @@ const holdsQuestion = (text: string): boolean =>
     .replace(/```[\s\S]*?```/g, "")
     .split("\n")
     .some(endsOnQuestion);
-
-/**
- * The part of a line that carries a prompt, in the shape `classifyUserLineOrigin`
- * reads, or null for a line that carries none.
- *
- * Decided by the line's `type`, never by `message.role` alone: Claude Code also
- * writes copies of the requests it sends (`api-request-blob`), and those have a
- * `user` role too.
- */
-function promptLine(line: unknown): unknown {
-  if (readField(line, "type") === "user") return line;
-  const attachment = readField(line, "attachment");
-  if (readField(attachment, "type") !== "queued_command") return null;
-  // Older versions name the writer only in `commandMode`.
-  const mode = asText(readField(attachment, "commandMode"));
-  const origin =
-    readField(attachment, "origin") ?? (mode && mode !== "prompt" ? { kind: mode } : undefined);
-  const content = readField(attachment, "prompt");
-  return { ...(attachment as Record<string, unknown>), origin, message: { content } };
-}
 
 /** What he wrote, with the marks a message carries. */
 type HisWords = Pick<AuditMessage, "text" | "own" | "how">;
@@ -179,6 +160,21 @@ const TYPED_COMMAND = /^\s*<(?:command-name|command-message|bash-input)\b/i;
 const bodyOf = (tag: string, text: string): string | undefined =>
   new RegExp(tagBlockSource(tag, true), "i").exec(text)?.[1]?.trim();
 
+/**
+ * All he sent in a prompt, with nothing told apart or taken out: a paste and a
+ * passage he replied to stay in it, inside the app's marks. "" when the app
+ * wrote all of it. For a reader that must not lose a part of his message.
+ */
+export function sentText(raw: string): string {
+  if (TYPED_COMMAND.test(raw)) {
+    const shell = bodyOf("bash-input", raw);
+    if (shell !== undefined) return `! ${shell}`;
+    const parts = [bodyOf("command-name", raw), bodyOf("command-args", raw)];
+    return parts.join(" ").trim();
+  }
+  return isInterruptMarker(raw) ? "" : principalAuthoredText(raw);
+}
+
 /** His answers to questions the agent sent him outside a card, as the app records them. */
 function sentAnswers(raw: string): HisWords | null {
   const tag = "send_user_message_question_reply";
@@ -203,13 +199,8 @@ const QUOTED_PASSAGE = /<!-- (?:reply|attach)\b[^>]*-->\s*((?:^>.*(?:\n|$))+)/gm
 
 /** His own words in a prompt, or null when the app wrote all of it. */
 function hisWords(raw: string): HisWords | null {
-  if (TYPED_COMMAND.test(raw)) {
-    const shell = bodyOf("bash-input", raw);
-    if (shell !== undefined) return { text: `! ${shell}` };
-    const parts = [bodyOf("command-name", raw), bodyOf("command-args", raw)];
-    return { text: parts.join(" ").trim() };
-  }
-  const written = isInterruptMarker(raw) ? "" : principalAuthoredText(raw);
+  const written = sentText(raw);
+  if (TYPED_COMMAND.test(raw)) return { text: written };
   if (!written) return null;
   const answers = sentAnswers(written);
   if (answers) return answers;

@@ -23,6 +23,12 @@ afterAll(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+/** The real filesystem, with every wait recorded instead of slept. */
+function recordedSleeps() {
+  const { tryExclusiveCreate, unlinkSync, lockAgeMs } = defaultSyncFileLockDeps;
+  return makeDeps({ tryExclusiveCreate, unlinkSync, lockAgeMs });
+}
+
 /** Scripted deps: records calls and lets each test decide who holds the lock. */
 function makeDeps(overrides: Partial<SyncFileLockDeps> = {}): {
   deps: SyncFileLockDeps;
@@ -162,12 +168,12 @@ describe("withSyncFileLock (real filesystem)", () => {
     const old = new Date(Date.now() - 60_000);
     fs.utimesSync(lockPath, old, old);
 
-    const started = Date.now();
-    const ran = withSyncFileLock(storePath, () => "acquired", { label: "stale", retries: 3 });
+    const { deps, sleeps } = recordedSleeps();
+    const ran = withSyncFileLock(storePath, () => "acquired", { label: "stale", retries: 3 }, deps);
 
     expect(ran).toBe("acquired");
     // Broken immediately: no retry sleeps were spent waiting on it.
-    expect(Date.now() - started).toBeLessThan(500);
+    expect(sleeps).toEqual([]);
     expect(fs.existsSync(lockPath)).toBe(false);
   });
 
@@ -187,15 +193,16 @@ describe("withSyncFileLock (real filesystem)", () => {
 
   test("an absent parent directory throws at once instead of spinning as 'held' (EEXIST-only)", () => {
     const storePath = path.join(dir, "no-such-dir", "store.json");
-    const started = Date.now();
+    const { deps, sleeps } = recordedSleeps();
     expect(() =>
-      withSyncFileLock(storePath, () => 1, {
-        label: "missing-dir",
-        retries: 1000,
-        retryDelayMs: 25,
-      })
+      withSyncFileLock(
+        storePath,
+        () => 1,
+        { label: "missing-dir", retries: 1000, retryDelayMs: 25 },
+        deps
+      )
     ).toThrow(/ENOENT/);
-    expect(Date.now() - started).toBeLessThan(500);
+    expect(sleeps).toEqual([]);
   });
 
   test("default tryExclusiveCreate reports false only for an existing file", () => {

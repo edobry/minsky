@@ -7,7 +7,7 @@
 
 import { existsSync } from "fs";
 import { dirname, join } from "path";
-import { execAsync } from "@minsky/shared/exec";
+import { safeShellQuote, execAsync } from "@minsky/shared/exec";
 import {
   createGitTimeoutErrorMessage,
   createMergeConflictErrorMessage,
@@ -126,7 +126,8 @@ export async function execGitWithTimeout(
   } = options;
 
   const startTime = Date.now();
-  const fullCommand = workdir ? `git -C ${workdir} ${command}` : `git ${command}`;
+  // eslint-disable-next-line custom/no-unquoted-git-argument -- `command` is the rest of a command line: its arguments are quoted where it is built
+  const fullCommand = workdir ? `git -C ${safeShellQuote(workdir)} ${command}` : `git ${command}`;
 
   try {
     const { stdout, stderr } = await execAsync(fullCommand, {
@@ -269,14 +270,18 @@ export async function gitCloneWithTimeout(
   targetDir: string,
   options: GitExecOptions = {}
 ): Promise<GitExecResult> {
-  return execGitWithTimeout("clone", `clone ${repoUrl} ${targetDir}`, {
-    ...options,
-    context: [
-      ...(options.context || []),
-      { label: "Repository URL", value: repoUrl },
-      { label: "Target directory", value: targetDir },
-    ],
-  });
+  return execGitWithTimeout(
+    "clone",
+    `clone ${safeShellQuote(repoUrl)} ${safeShellQuote(targetDir)}`,
+    {
+      ...options,
+      context: [
+        ...(options.context || []),
+        { label: "Repository URL", value: repoUrl },
+        { label: "Target directory", value: targetDir },
+      ],
+    }
+  );
 }
 
 export async function gitFetchWithTimeout(
@@ -284,7 +289,9 @@ export async function gitFetchWithTimeout(
   branch?: string,
   options: GitExecOptions = {}
 ): Promise<GitExecResult> {
-  const command = branch ? `fetch ${remote} ${branch}` : `fetch ${remote}`;
+  const command = branch
+    ? `fetch ${safeShellQuote(remote)} ${safeShellQuote(branch)}`
+    : `fetch ${safeShellQuote(remote)}`;
   return execGitWithTimeout("fetch", command, {
     ...options,
     context: [
@@ -300,7 +307,9 @@ export async function gitPushWithTimeout(
   branch?: string,
   options: GitExecOptions = {}
 ): Promise<GitExecResult> {
-  const command = branch ? `push ${remote} ${branch}` : `push ${remote}`;
+  const command = branch
+    ? `push ${safeShellQuote(remote)} ${safeShellQuote(branch)}`
+    : `push ${safeShellQuote(remote)}`;
   return execGitWithTimeout("push", command, {
     ...options,
     context: [
@@ -316,7 +325,9 @@ export async function gitPullWithTimeout(
   branch?: string,
   options: GitExecOptions = {}
 ): Promise<GitExecResult> {
-  const command = branch ? `pull ${remote} ${branch}` : `pull ${remote}`;
+  const command = branch
+    ? `pull ${safeShellQuote(remote)} ${safeShellQuote(branch)}`
+    : `pull ${safeShellQuote(remote)}`;
   return execGitWithTimeout("pull", command, {
     ...options,
     context: [
@@ -331,7 +342,7 @@ export async function gitMergeWithTimeout(
   branch: string,
   options: GitExecOptions = {}
 ): Promise<GitExecResult> {
-  return execGitWithTimeout("merge", `merge ${branch}`, {
+  return execGitWithTimeout("merge", `merge ${safeShellQuote(branch)}`, {
     ...options,
     context: [...(options.context || []), { label: "Branch to merge", value: branch }],
   });

@@ -11,6 +11,13 @@ import {
   type ConnectorCallTool,
 } from "@minsky/shared/connector-call-record";
 
+/**
+ * The workspace file tools also receive the caller, to remember which path-scoped
+ * rules a chat was shown (mt#6159). Passed on from here because `server.ts` is at
+ * its line limit and already imports this module.
+ */
+export { SCOPED_RULE_TOOL_NAMES } from "@minsky/domain/session/scoped-rule-delivery";
+
 export const CONNECTOR_CLIENT_NAME = "Anthropic/ClaudeAI";
 
 /**
@@ -24,6 +31,18 @@ const WORKER_TOOLS: ReadonlySet<string> = new Set<ConnectorCallTool>([
   "tasks.dispatch-recover",
 ]);
 const PROMPT_TOOL = "session.generate_prompt";
+
+/**
+ * The ask tools that are told who calls them, beside `asks.create`. An answer goes back to
+ * the chat that filed the Ask, and only that chat is given a new receipt with its own edit.
+ * Kept here because `server.ts` is at its length limit.
+ */
+export const ASK_TOOLS_NEEDING_CALLER = [
+  "asks.list",
+  "asks.respond",
+  "asks.wait-for-response",
+  "asks.edit",
+] as const;
 
 export const CONNECTOR_REFUSAL =
   "This chat cannot start or recover workers, so nothing was created or changed. Through " +
@@ -43,6 +62,24 @@ export interface ConnectorCallerInput {
 
 function isWorkerTool(tool: string): tool is ConnectorCallTool {
   return WORKER_TOOLS.has(tool);
+}
+
+export interface ConnectorListing {
+  /** Listed instead of a tool's `inputSchema` to a caller through the connector (mt#6191). */
+  connectorInputSchema?: object;
+}
+
+/**
+ * The schema `tools/list` shows this client. Every chat on the connector reports
+ * one client name, Code chats too, and listing leaves no record to tell them
+ * apart, so all of them get the connector's list.
+ */
+export function listedSchema(
+  tool: ConnectorListing & { inputSchema?: object },
+  client: { name?: string } | undefined
+): object | undefined {
+  const connector = client?.name === CONNECTOR_CLIENT_NAME;
+  return (connector ? tool.connectorInputSchema : undefined) ?? tool.inputSchema;
 }
 
 export interface ConnectorCaller {

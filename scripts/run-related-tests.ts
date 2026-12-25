@@ -48,6 +48,11 @@
  *     cockpit-web incident, one exclusion pattern over). Running from the
  *     service directory sidesteps the root bunfig entirely (no bunfig.toml
  *     there) and resolves the service's own dependencies.
+ *   - A related test that only works with a preload of its own (the files in
+ *     `OWN_PRELOAD_TESTS`, which `test:evals-vercel` and
+ *     `test:evals-vercel-harbor` start) runs in a separate `bun test`
+ *     invocation with that preload, as its package script starts it. A test
+ *     checks the list against `package.json`.
  *
  * Wired into pre-commit via src/hooks/pre-commit.ts's `runFastRelatedTests`
  * step (spawns this script and gates the commit on its exit code).
@@ -166,11 +171,18 @@ export async function runBunTest(
    * `min(per-partition budget, time left in the total budget)` so the sum over
    * partitions stays bounded — see RELATED_TESTS_TOTAL.
    */
-  budgetMsOverride?: number
+  budgetMsOverride?: number,
+  /**
+   * The test order of this run (`bun test --seed`), for a caller that must get the same order
+   * each time. Without it bun draws a seed of its own, because `bunfig.toml` sets
+   * `randomize = true`, and prints it above the counts.
+   */
+  seed?: number
 ): Promise<BunTestRunResult> {
   const ignoreArgs = pathIgnorePatterns
     ? [`--path-ignore-patterns=${pathIgnorePatterns}`]
     : ([] as string[]);
+  const seedArgs = seed === undefined ? [] : [`--seed=${seed}`];
   // mt#3765: bounded by spawnWithWatchdog, not Bun.spawnSync's `timeout`
   // option. That option does not enforce — mt#3156 measured a child that
   // ignores SIGTERM running to completion under `timeout: 2000` and being
@@ -193,6 +205,7 @@ export async function runBunTest(
         "--timeout=15000",
         ...reportArgs,
         ...ignoreArgs,
+        ...seedArgs,
         ...files,
       ],
       {
@@ -270,6 +283,18 @@ function describeSelection(related: string[]): string {
   const args = related.map(toBunTestPath).join(" ");
   return `${related.length} related test file(s) selected: ${args}`;
 }
+
+/**
+ * Test files that only work with a preload of their own, the one their package script names
+ * (`test:evals-vercel`, `test:evals-vercel-harbor`). Under the general setup the first of them
+ * fails by design: it checks that its stub for the credential stores is loaded. The gate starts
+ * each with its own preload, so a commit that changes one of them can pass.
+ */
+export const OWN_PRELOAD_TESTS: Readonly<Record<string, string>> = {
+  "evals/feasibility/vercel/unit.test.ts": "./evals/feasibility/vercel/keychain-stub.ts",
+  "evals/feasibility/vercel_harbor/unit.test.ts":
+    "./evals/feasibility/vercel_harbor/ci-adapter-stub.mjs",
+};
 
 export async function runFastRelatedTestGate(
   changedFiles: string[],
@@ -410,13 +435,24 @@ export async function runFastRelatedTestGate(
   }
   const serviceFileSet = new Set(serviceFiles);
   const regularFiles = related.filter(
-    (f) => !f.startsWith("src/cockpit/web/") && !serviceFileSet.has(f)
+    (f) => !f.startsWith("src/cockpit/web/") && !serviceFileSet.has(f) && !(f in OWN_PRELOAD_TESTS)
   );
 
   if (regularFiles.length > 0) {
     const terminal = await runPartition(
       regularFiles.map(toBunTestPath),
       "related tests FAILED (fail-closed)"
+    );
+    if (terminal) return terminal;
+  }
+
+  for (const f of related) {
+    const ownPreload = OWN_PRELOAD_TESTS[f];
+    if (ownPreload === undefined) continue;
+    const terminal = await runPartition(
+      [toBunTestPath(f)],
+      `related test ${f} FAILED (fail-closed, its own preload)`,
+      ownPreload
     );
     if (terminal) return terminal;
   }

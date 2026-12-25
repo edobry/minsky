@@ -33,6 +33,9 @@ const PARTIAL_UNCOMMITTED: SubagentInvocationOutcome = "partial-uncommitted-no-h
 const PARTIAL_COMMITTED_HANDOFF: SubagentInvocationOutcome = "partial-committed-handoff-written";
 const COMPLETED_WITH_PR: SubagentInvocationOutcome = "completed-with-pr";
 
+/** A session id in the shape workers are given: a uuid, unrelated to the task id. */
+const SESSION_ID = "11111111-2222-3333-4444-555555555555";
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -170,6 +173,19 @@ describe("classifyWorkspaceOutcome", () => {
     expect(result.handoffWritten).toBe(true);
   });
 
+  // The repo ignores a root handoff.md, so a note that is the workspace's only
+  // new file leaves `git status` clean: all the work is committed.
+  test("ignored handoff.md at root as the only new file → committed-no-pr (handoffWritten=true)", async () => {
+    gitInit(tmpDir, true);
+    writeFileSync(join(tmpDir, ".gitignore"), "/handoff.md\n");
+    execSync("git add .gitignore", { cwd: tmpDir, stdio: "pipe" });
+    execSync('git commit -m "ignore root handoff"', { cwd: tmpDir, stdio: "pipe" });
+    writeFileSync(join(tmpDir, "handoff.md"), "handoff content");
+    const result = await classify(tmpDir);
+    expect(result.outcome).toBe(COMMITTED_NO_PR);
+    expect(result.handoffWritten).toBe(true);
+  });
+
   test("uncommitted changes + no handoff.md → partial-uncommitted-no-handoff", async () => {
     gitInit(tmpDir, true);
     addUncommittedFile(tmpDir);
@@ -196,6 +212,31 @@ describe("classifyWorkspaceOutcome", () => {
     const result = await classify(tmpDir, "mt#1737");
     expect(result.outcome).toBe(PARTIAL_COMMITTED_HANDOFF);
     expect(result.handoffWritten).toBe(true);
+  });
+
+  // Workers are told to write the note under their SESSION id
+  // (`.minsky/sessions/<sessionId>/handoff.md`); the classifier is handed a
+  // task id, so the folder name never matches it.
+  test("uncommitted changes + handoff.md under a session-id folder → partial-committed-handoff-written", async () => {
+    gitInit(tmpDir, true);
+    addUncommittedFile(tmpDir);
+    const sessionDir = join(tmpDir, ".minsky", "sessions", SESSION_ID);
+    mkdirp(sessionDir, { recursive: true });
+    writeFileSync(join(sessionDir, "handoff.md"), "handoff content");
+    const result = await classify(tmpDir, "mt#1737");
+    expect(result.outcome).toBe(PARTIAL_COMMITTED_HANDOFF);
+    expect(result.handoffWritten).toBe(true);
+  });
+
+  test("uncommitted changes + a session folder holding no handoff.md → partial-uncommitted-no-handoff", async () => {
+    gitInit(tmpDir, true);
+    addUncommittedFile(tmpDir);
+    const sessionDir = join(tmpDir, ".minsky", "sessions", SESSION_ID);
+    mkdirp(sessionDir, { recursive: true });
+    writeFileSync(join(sessionDir, "notes.md"), "not a handoff");
+    const result = await classify(tmpDir, "mt#1737");
+    expect(result.outcome).toBe(PARTIAL_UNCOMMITTED);
+    expect(result.handoffWritten).toBe(false);
   });
 
   test("PR exists for task → completed-with-pr", async () => {

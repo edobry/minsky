@@ -23,6 +23,47 @@ letters, premise-audit labels, or criterion tables (\`user-preferences.mdc §Pla
 
 **All gate criteria pass:**
 
+**First, a second reading for a plan that carries a sign.** Whoever wrote a plan cannot see its
+gaps; a model that thinks differently can, and a gap found now costs a spec edit instead of the
+work built on it. A reading costs a model run, so it goes to few plans, chosen by signs and not by
+how hard the work feels. Run \`bun scripts/plan-reading-signs.ts mt#X\`. It reads the spec text and
+prints the signs and \`read: yes\` or \`read: no\`:
+
+- \`several-prs\`: the plan itself (not its Context, its out-of-scope text or a quotation) says the
+  work lands as more than one pull request or phase;
+- \`all-agents-rule\`: In scope changes a rule every agent loads (\`.minsky/rules/\`, \`CLAUDE.md\`,
+  \`AGENTS.md\`);
+- \`live-data\`: In scope changes stored data (a migration, a backfill, an \`--execute\` run).
+
+If the command cannot run, apply the three signs to the spec by hand. A reading the principal asked
+for counts as a sign. **On \`read: no\`, skip the rest of this paragraph and write nothing about it.**
+
+On \`read: yes\`:
+
+- **The reader is a model that did not write the plan:** \`fable\` for a plan by Opus or Sonnet,
+  \`opus\` for a plan by Fable or by any other model.
+- **In Claude Code:** one \`Agent\` call, \`subagent_type: "general-purpose"\`, \`model\` as above. **Elsewhere**
+  (Codex, or no \`Agent\` tool): \`claude -p --model <reader> '<brief>'\` from a shell. Never a metered API
+  key for this.
+- **The brief is fixed, and carries none of your conclusions:** "Read the spec of task mt#X
+  (\`mcp__minsky__tasks_spec_get\`, or \`minsky tasks spec get\`). You did not write it. Find what its
+  author could not see: a premise nobody checked, a simpler way, a case the criteria miss, a step
+  whose failure nobody would notice. At most five findings, the costliest first, each with the spec
+  line it is about. Change nothing. If you find nothing, say so."
+- **Act on each finding:** change the spec, or say in one clause why not. A change to \`## Scope\` or
+  \`## Success Criteria\` re-runs the gates it touches.
+- **Record it in the task**, a few lines, in its own section:
+
+\`\`\`
+## Second reading
+Reader: <model>; plan by <model>. Signs: <signs>.
+- Found: <finding>. Changed: <what changed in the spec | nothing, because ...>
+\`\`\`
+
+**A missing reader never stops the work.** One attempt: if the tool or the model is not there, the
+call errors, or no answer comes, write \`## Second reading\` with \`Not done: <reason>\` and go on to
+item 1. Do not retry in a loop, and do not ask the principal to arrange a reader.
+
 1. Append a \`## Planning Audit (READY)\` section to the spec via \`mcp__minsky__tasks_spec_patch\`,
    with the full premise-audit answers and per-criterion verdicts.
 2. Report in chat: 1-2 sentences on what was checked and why the task is ready, plus the deeplink.
@@ -35,7 +76,9 @@ letters, premise-audit labels, or criterion tables (\`user-preferences.mdc §Pla
    (i) \`tasks_status_set\` READY → IN-PROGRESS (a legal direct transition for this kind);
    (ii) do the investigation / state operation; (iii) record the deliverable in the spec via
    \`tasks_spec_patch\` under \`## Findings\`, \`## Outcome\`, or \`## Closeout evidence\`;
-   (iv) \`tasks_status_set\` → DONE, which is refused unless that evidence section is populated. Then
+   (iv) \`tasks_status_set\` → DONE, which is refused unless that evidence section is populated. It
+   is also refused while the spec has open boxes: the refusal lists them, and the same call with
+   \`accounting\` (\`{"rest": "delivered: <where>"}\`, dropped or moved boxes by id) passes. Then
    continue the conversation's next step as usual.
 
 4. **Continue the lifecycle: invoke \`/implement-task mt#X\` directly.** Do NOT stop and hand the
@@ -84,7 +127,8 @@ letters, premise-audit labels, or criterion tables (\`user-preferences.mdc §Pla
    is self-citation (\`claim-confidence.mdc §The corpus is agent-authored\`).
 
    **An open question that itself falls in a category is the principal's even without such an act,
-   unless a wrong answer costs only a quick edit** (\`humility.mdc §Stakes filter\`). File the Ask
+   unless a wrong answer costs only a quick edit** or no downside can be named (\`humility.mdc
+   §Stakes filter\`). File the Ask
    BEFORE anything is built on it; its answer is the act. An agent's note that something is reserved
    counts neither way: judge the question itself.
 
@@ -203,16 +247,16 @@ item 6. A LATER list may be appended; do not renumber this one.)
 
 4. **Choose how to route a principal-owned decision before filing.** For a direct in-chat choice use
    \`AskUserQuestion\` (options inline). For an operator Ask follow
-   \`work-completion.mdc §Blocking operator Asks\`. If independent work remains, file asynchronously and
-   retain the receipt. If the decision gates all remaining work, use \`blocking: true\` with a fresh
-   receipt. For an existing Ask, keep its id and original receipt instead of filing again. Use
-   \`mcp__minsky__asks_create\` for a new Ask, packaged per \`humility.mdc §Escalation packaging\`. Do NOT
-   bury the decision as a bullet inside the spec's "Required actions" (mt#3369).
+   \`work-completion.mdc §Blocking operator Asks\`. For an existing Ask, keep its id and original
+   receipt instead of filing again. Use \`mcp__minsky__asks_create\` for a new Ask, packaged per
+   \`humility.mdc §Escalation packaging\`. Do NOT bury the decision as a bullet inside the spec's
+   "Required actions" (mt#3369).
 
 5. **Emit a plain-language chat message**: 2-3 sentences naming what the task is trying to do and
    what actually blocks it, with the deeplink to the recorded gap report. If step 4 filed an ask, cite
    the ask id (\`[ask#N](minsky://ask/<uuid>)\`) so the principal knows a decision is queued for them.
-   While work or a supported wait remains, send this as a progress update and keep the turn active.
+   While work or a supported wait remains, send this as a progress update. How to wait meanwhile (it
+   differs for Claude and Codex): \`work-completion.mdc §Blocking operator Asks\`.
 
 6. **Handle each gap in the same turn.** Apply every relevant branch.
 
@@ -230,11 +274,11 @@ item 6. A LATER list may be appended; do not renumber this one.)
      did.** Repair the stale ref, write the missing criterion, do the reconciliation, make the call.
      If discharging it changes what the task needs, re-run the gate on the repaired spec rather than
      ending on a report about it.
-   - **Any gap operator-actionable → pause the gated action** once the citation holds. When only the
-     decision remains, adopt the same Ask with its id and receipt per
-     \`work-completion.mdc §Blocking operator Asks\`. Keep the turn active and renew pending waits.
-     After successfully claiming the answer, honor the decision and re-run the gate if authorized. If
-     the wait is unarmed, report the gap and the existing Ask without filing another.
+   - **Any gap operator-actionable → pause the gated action** once the citation holds. For the decision,
+     adopt the same Ask with its id and receipt per
+     \`work-completion.mdc §Blocking operator Asks\`. After successfully claiming the answer, honor the
+     decision and re-run the gate if authorized. If the wait is unarmed, report the gap and the
+     existing Ask without filing another.
 
    **Why this step exists:** mem#641 (the watcher), mt#4694 (the three kinds).
 

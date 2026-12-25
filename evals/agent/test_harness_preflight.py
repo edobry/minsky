@@ -171,14 +171,23 @@ class Digest(unittest.TestCase):
 
     def test_covers_every_codex_arm_input_and_no_untracked_one(self):
         """mt#5459: the Codex arm's skills and hook manifest are tracked inputs, and the report digest covers
-        everything the arm stages. The gitignored .agents/skills and the per-checkout .codex/hooks.json are not
-        inputs: a pinned checkout has neither."""
+        everything the arm stages. The gitignored .agents/skills is not an input: a pinned checkout has none."""
         self.assertLessEqual(set(client.MINSKY_FILES['luna']), set(hp.INPUTS))
         self.assertIn(client.CODEX_SKILLS, hp.INPUTS)
+        self.assertEqual(client.CODEX_HOOKS, '.codex/hooks.json')
         self.assertIn(client.CODEX_HOOKS, hp.INPUTS)
-        for p in ('.agents/skills', '.codex/hooks.json'):
-            self.assertNotIn(p, hp.INPUTS)
-            self.assertNotIn(p, client.MINSKY_FILES['luna'])
+        self.assertIn(client.CODEX_HOOKS, client.MINSKY_FILES['luna'])
+        self.assertNotIn('.agents/skills', hp.INPUTS)
+        self.assertNotIn('.agents/skills', client.MINSKY_FILES['luna'])
+
+    def test_the_generated_list_names_the_codex_edit_tool_on_both_checked_hooks(self):
+        """Without the literal name, registration() reports the edit checks as unsupported."""
+        hooks = json.loads((hp.ROOT/client.CODEX_HOOKS).read_text())
+        for event, script in (('PostToolUse', 'typecheck-on-edit.ts'),
+                              ('PreToolUse', 'require-session-for-main-workspace-edits.ts')):
+            matcher, command = hp.configured(hooks, event, script)
+            self.assertIsNotNone(command, script)
+            self.assertTrue(hp.names(matcher, hp.EDIT_TOOL['codex']), matcher)
 
 
 class Gate(unittest.TestCase):

@@ -117,6 +117,7 @@ export async function commitImpl(
     // PR #1058 R1: extended workdir quoting per class-not-instance — same
     // shell-safety treatment for every interpolation in this template.
     ({ stdout, stderr } = await execAsync(
+      // eslint-disable-next-line custom/no-unquoted-git-argument -- `flags` are the two fixed flags chosen above, or nothing
       `git -C ${safeShellQuote(workdir)} commit ${flags} -m ${safeShellQuote(message)}`
     ));
   } catch (err: unknown) {

@@ -57,6 +57,8 @@ import { basename, delimiter, dirname, join } from "path";
 // records (a copy that failed to mask an EMPTY username, `://:pass@host`) is
 // exactly what a fresh local regex here would have reproduced.
 import { maskConnectionString } from "@minsky/domain/persistence/connection-string";
+import { resolveProviderKey } from "@minsky/domain/ai/provider-connection";
+import type { ProviderKeySettings } from "@minsky/domain/ai/provider-connection";
 
 // ---------------------------------------------------------------------------
 // The six contamination channels (mt#5012 §The contamination problem)
@@ -788,7 +790,7 @@ export async function resolveHarnessCredential(): Promise<HarnessCredential> {
   );
   await initializeConfiguration(new CustomConfigFactory(), { workingDirectory: process.cwd() });
   const cfg = getConfiguration() as {
-    ai?: { providers?: { anthropic?: { apiKey?: string; authToken?: string } } };
+    ai?: { providers?: { anthropic?: ProviderKeySettings & { authToken?: string } } };
   };
 
   const token = cfg?.ai?.providers?.anthropic?.authToken;
@@ -812,8 +814,8 @@ export async function resolveHarnessCredential(): Promise<HarnessCredential> {
     return { kind: "subscription", value: token };
   }
 
-  const key = cfg?.ai?.providers?.anthropic?.apiKey;
-  if (typeof key === "string" && key.length >= 20) {
+  const key = resolveProviderKey(cfg?.ai?.providers?.anthropic);
+  if (key && key.length >= 20) {
     return { kind: "api-key", value: key };
   }
 

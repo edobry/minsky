@@ -15,6 +15,10 @@ import type { CompileRulesResult } from "@minsky/domain/rules/rules-command-oper
 import { rulesCompileCommandParams, rulesMigrateCommandParams } from "./rules-parameters";
 import type { MemoryLoadingMode } from "@minsky/domain/configuration/schemas/memory";
 import { formatTopContributors } from "@minsky/domain/compile/size-budget";
+import {
+  PACKAGES_NOT_INSTALLED,
+  codeCheckoutNotInstalled,
+} from "@minsky/domain/compile/run-checkout-compile";
 
 /**
  * Log per-target compile diagnostics (size report, staleness, and mt#2802
@@ -123,9 +127,17 @@ export function reportSingleTargetCompile(
   return undefined;
 }
 
-export function registerCompileMigrateCommands(targetRegistry: {
-  registerCommand: <T extends CommandParameterMap>(cmd: CommandDefinition<T>) => void;
-}): void {
+export interface RulesCompileDeps {
+  notInstalled: () => boolean;
+  compileRules: typeof compileRules;
+}
+
+export function registerCompileMigrateCommands(
+  targetRegistry: {
+    registerCommand: <T extends CommandParameterMap>(cmd: CommandDefinition<T>) => void;
+  },
+  deps: RulesCompileDeps = { notInstalled: codeCheckoutNotInstalled, compileRules }
+): void {
   targetRegistry.registerCommand({
     id: "rules.compile",
     category: CommandCategory.RULES,
@@ -134,6 +146,8 @@ export function registerCompileMigrateCommands(targetRegistry: {
     parameters: rulesCompileCommandParams,
     execute: async (params, _ctx?: CommandExecutionContext) => {
       log.debug("Executing rules.compile command", { params });
+      // As `compile` does (mt#6358): without an install, nothing is written.
+      if (deps.notInstalled()) throw new Error(PACKAGES_NOT_INSTALLED);
       try {
         const workspacePath = await resolveWorkspacePath({});
 
@@ -156,7 +170,7 @@ export function registerCompileMigrateCommands(targetRegistry: {
         const sizeBudget =
           Object.keys(sizeBudgetOverride).length > 0 ? sizeBudgetOverride : undefined;
 
-        const result = await compileRules({
+        const result = await deps.compileRules({
           workspacePath,
           target: params.target,
           output: params.output,

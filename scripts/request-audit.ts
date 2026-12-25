@@ -51,6 +51,7 @@ import {
   type AuditChat,
   type AuditMessage,
 } from "@minsky/domain/request-audit/messages";
+import { claudeChatFiles } from "@minsky/domain/principal-words/chat-file";
 import { parseJsonlLine } from "@minsky/domain/transcripts/transcript-line-fields";
 
 import { HOW_TO_JUDGE } from "./request-audit-instructions";
@@ -119,21 +120,13 @@ function codexFiles(id: string, io: AuditIo): string[] {
     .sort((a, b) => (basename(a) < basename(b) ? -1 : 1));
 }
 
-function claudeFiles(id: string, io: AuditIo): string[] {
-  const projects = join(io.env["CLAUDE_CONFIG_DIR"] ?? join(io.home, ".claude"), "projects");
-  return io
-    .list(projects)
-    .filter((project) => io.list(join(projects, project)).includes(`${id}.jsonl`))
-    .map((project) => join(projects, project, `${id}.jsonl`));
-}
-
 function findChat(source: string, io: AuditIo): { id: string; files: string[] } {
   if (isTranscript(source)) {
     const id = codexChatOf(source) ?? basename(source, ".jsonl");
     const files = codexFiles(id, io);
     return { id, files: files.includes(source) ? files : [source] };
   }
-  const files = [...claudeFiles(source, io), ...codexFiles(source, io)];
+  const files = [...claudeChatFiles(source, io), ...codexFiles(source, io)];
   if (files.length === 0) throw new AuditInputError(`No transcript found for chat ${source}.`);
   return { id: source, files };
 }

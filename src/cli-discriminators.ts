@@ -248,6 +248,30 @@ export function isCapacityPlansInvocation(cmd: Command): boolean {
   );
 }
 
+/**
+ * The pace commands record and read the private local plan history, and read the stored readings
+ * through a short connection of their own (mt#6285). When that connection fails the read still
+ * returns the plan and says each level is unknown; an eager pool connection could only fail first.
+ */
+export function isCapacityPaceInvocation(cmd: Command): boolean {
+  return (
+    (cmd.name() === "pace" || cmd.name() === "pace-plan") &&
+    cmd.parent?.name() === "capacity" &&
+    cmd.parent.parent?.name() === "observability" &&
+    cmd.parent.parent.parent?.name() === "minsky"
+  );
+}
+
+/** The wait reads two local files and must run while the database is away. */
+export function isCapacityWaitInvocation(cmd: Command): boolean {
+  return (
+    cmd.name() === "wait" &&
+    cmd.parent?.name() === "capacity" &&
+    cmd.parent.parent?.name() === "observability" &&
+    cmd.parent.parent.parent?.name() === "minsky"
+  );
+}
+
 /** The local recommendation owns its optional history connection. */
 export function isCapacityRecommendInvocation(cmd: Command): boolean {
   return (
@@ -264,6 +288,14 @@ export function isCapacityRecommendInvocation(cmd: Command): boolean {
  */
 export function isCompileInvocation(cmd: Command): boolean {
   return cmd.name() === "compile" && cmd.parent?.name() === "minsky";
+}
+
+/**
+ * `minsky behaviors list` and `status` read files of the project alone:
+ * `createBehaviorsCommand` takes no container.
+ */
+export function isBehaviorsInvocation(cmd: Command): boolean {
+  return cmd.parent?.name() === "behaviors" && cmd.parent.parent?.name() === "minsky";
 }
 
 /**

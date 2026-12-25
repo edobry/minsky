@@ -37,6 +37,7 @@ import {
   type DaemonReport,
 } from "../../../../mcp/daemon/control";
 import { killIfIdentityMatches } from "../../../../cockpit/process-identity";
+import { readRulePointer } from "../read-rule-pointer";
 
 /** Read the discovery record and probe the daemon it names. */
 async function snapshotDaemon(): Promise<DaemonReport> {
@@ -57,7 +58,9 @@ export function registerMcpStatusCommand(): void {
       category: CommandCategory.MCP,
       name: "status",
       description:
-        "Report the local MCP daemon's liveness, including whether a query can currently get through its connection pool",
+        "Report the local MCP daemon's liveness, including whether a query can currently get " +
+        "through its connection pool. To investigate MCP disconnects (cause classes, " +
+        `escalation thresholds, log-reading recipes), ${readRulePointer("mcp-disconnect-cadence")}.`,
       parameters: statusParams,
       requiresSetup: false,
       execute: async () => {

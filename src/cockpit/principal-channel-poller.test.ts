@@ -7,7 +7,8 @@
  * and the promise that a session driver failure still reaches the principal.
  */
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import {
   runPollCycle,
   startPrincipalChannelPoller,
@@ -1408,7 +1409,10 @@ describe("startTypingLoop", () => {
     return { calls, fetchFn };
   }
 
-  const settle = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+  // The test moves the clock, so how many refreshes fit into a stretch of time does not depend on
+  // the machine.
+  beforeEach(() => clock.useFakeTimers());
+  afterEach(() => clock.useRealTimers());
 
   test("keeps refreshing for as long as it runs", async () => {
     // The property the whole change exists for: one call is not enough,
@@ -1416,21 +1420,23 @@ describe("startTypingLoop", () => {
     const { calls, fetchFn } = collector();
     const loop = startTypingLoop({ token: "t", chatId: "c", refreshMs: 5, fetchFn });
 
-    await settle(40);
+    await pass(40);
     loop.stop();
 
-    expect(calls.length).toBeGreaterThan(2);
+    // One at the start, then one every 5 ms.
+    expect(calls.length).toBe(9);
   });
 
   test("stop() ends the refreshes", async () => {
     const { calls, fetchFn } = collector();
     const loop = startTypingLoop({ token: "t", chatId: "c", refreshMs: 5, fetchFn });
 
-    await settle(25);
+    await pass(25);
     loop.stop();
     const atStop = calls.length;
-    await settle(30);
+    await pass(30);
 
+    expect(atStop).toBe(6);
     expect(calls.length).toBe(atStop);
   });
 
@@ -1448,12 +1454,12 @@ describe("startTypingLoop", () => {
       fetchFn,
     });
 
-    await settle(25);
+    await pass(25);
     controller.abort();
     const atAbort = calls.length;
-    await settle(30);
+    await pass(30);
 
-    expect(atAbort).toBeGreaterThan(1);
+    expect(atAbort).toBe(6);
     expect(calls.length).toBe(atAbort);
   });
 
@@ -1471,7 +1477,7 @@ describe("startTypingLoop", () => {
       fetchFn,
     });
 
-    await settle(30);
+    await pass(30);
 
     expect(calls.length).toBe(0);
   });

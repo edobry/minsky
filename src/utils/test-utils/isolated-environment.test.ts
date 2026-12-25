@@ -349,6 +349,8 @@ describe("machineSettings", () => {
   });
 });
 
+const CACHE = "BUN_RUNTIME_TRANSPILER_CACHE_PATH";
+
 describe("minskyEnvironment", () => {
   const home = "/private/home-of-one-test";
 
@@ -379,5 +381,11 @@ describe("minskyEnvironment", () => {
 
     expect(env).toMatchObject({ ADDED: "1", MINSKY_STATE_DIR: "/chosen" });
     expect(env).not.toHaveProperty("MINSKY_LOG_MODE");
+  });
+
+  test("keeps Bun's transpiler cache off, also when the test tries to remove the setting", () => {
+    const moved = minskyEnvironment(home, {}, { HOME: `${home}/pod`, [CACHE]: undefined });
+    expect(moved).toMatchObject({ HOME: `${home}/pod`, [CACHE]: "0" });
+    expect(minskyEnvironment(home, {}, { [CACHE]: "/a/folder" })[CACHE]).toBe("/a/folder");
   });
 });

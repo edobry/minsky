@@ -22,9 +22,35 @@ function unregisterAsks() {
 describe("asks packaging reminder", () => {
   afterAll(unregisterAsks);
 
-  test("is at most three lines and names the skill", () => {
-    expect(PACKAGING_REMINDER.split("\n").length).toBeLessThanOrEqual(3);
+  test("stays short and names the skill", () => {
+    expect(PACKAGING_REMINDER.length).toBeLessThanOrEqual(1100);
     expect(PACKAGING_REMINDER).toContain("/escalation-packaging");
+  });
+
+  test("says when a question is written out in the chat, and when it is repeated", () => {
+    expect(PACKAGING_REMINDER).toContain(
+      "While the principal is replying, also write the whole question in the chat: what is " +
+        "wanted, why now, options with a recommendation, what waits on it. A name or link is " +
+        "not enough. Once written out there, it counts as asked: repeat it only when they ask, " +
+        "its facts change, or they return after three or more reports, once each time. After " +
+        "a partial answer, name the rest in one line. Four lines each, outside the report " +
+        "budget. Several questions in one message go into ONE numbered list: each number is " +
+        "one question with its own ask, named by its link. No second numbered list (options, " +
+        "steps) in that message; options are lettered or plain lines under their question."
+    );
+  });
+
+  test("an ask with no question for the chat gets only the two lines on its form", async () => {
+    const repo = new FakeAskRepository();
+    unregisterAsks();
+    registerAsksCommands(undefined, { repo });
+    const notice = await run("asks.create", {
+      kind: "coordination.notify",
+      title: "Build finished",
+      question: "The build finished.",
+    });
+    expect(notice.packagingReminder).toContain("/escalation-packaging");
+    expect(notice.packagingReminder).not.toContain("While the principal is replying");
   });
 
   test("asks.create and asks.edit return it", async () => {

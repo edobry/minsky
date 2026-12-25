@@ -334,6 +334,14 @@ describe("mt#4622 Part 2: markdown compile sources are exempt from Prettier", ()
     expect(globs.filter((g) => g.includes("mdc"))).toEqual([]);
   });
 
+  test("the generated Codex hook list and its companion file are exempt", async () => {
+    // Formatter and compile check would otherwise undo each other and block the commit.
+    expect(await prettierIgnores(join(REPO_ROOT, ".codex", "hooks.json"))).toBe(true);
+    expect(await prettierIgnores(join(REPO_ROOT, ".codex", "hooks.withheld.md"))).toBe(true);
+    // Control: only those two files, not the folder.
+    expect(await prettierIgnores(join(REPO_ROOT, ".codex", "other.json"))).toBe(false);
+  });
+
   test("ordinary repo markdown is still formatted — the ignore is not a blanket", async () => {
     // The negative control for Part 2: an over-broad pattern (`**/*.md`, or a stray
     // `.minsky/`) would satisfy every assertion above and silently stop formatting the

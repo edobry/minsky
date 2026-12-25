@@ -473,3 +473,28 @@ binding token. No balance or fit is changed by it. The one effect on the order i
 [hard work while a Fable reset is recorded](#hard-work-and-a-recorded-fable-reset). See
 [conductor-promotions.md](conductor-promotions.md) for recording, readback and the contract surplus
 guidance must follow.
+
+## The pace plan in force
+
+Every answer of the local command carries a `pacePlan` block that names the
+[pace plan](conductor-pace.md) in force. Its `state` is one of:
+
+- `active` or `ended`: a plan is recorded. The block then also holds its name, strategy, the ask it
+  came from, who set it and when.
+- `none`: no plan is recorded for the account.
+- `unavailable`: the plan record cannot be read, or the Claude account could not be assessed. The
+  plans are kept per account, so with no assessed account there is none to read them for.
+
+This holds for an answer of kind `unknown` as well, such as a pinned account that could not be
+assessed. A caller the command does not serve gets no block. It is the same record the Conductor
+page reads. The ranking and its wording do not change with the plan.
+
+## Waiting for capacity
+
+When the answer is `wait`, the first option is a Claude account, and what it waits for is the shared
+week or the Fable week at a reading of 85% or more, the answer carries
+`waitCommand: "minsky observability capacity wait"` and its `summary` ends with how to use it: start
+the command with Bash and `run_in_background: true`, then end the turn. It uses no Claude, and its
+end wakes the chat when a used reset or the weekly renewal was seen, or when that can no longer be
+told. Start it at the `wait` answer, while the chat still has a turn. Its ends are listed with
+[the notices](conductor-notices.md#chats-that-wait-for-capacity).

@@ -423,3 +423,19 @@ export function classifyUserLineOrigin(line: unknown): UserTextOrigin {
 export function isOperatorAuthored(line: unknown): boolean {
   return classifyUserLineOrigin(line) === OPERATOR_ORIGIN;
 }
+
+/**
+ * True only when the harness itself says a person sent this line.
+ *
+ * The strict form of {@link isOperatorAuthored}, for a reader that turns the
+ * text into a permission. A line with no `origin` at all reads as the operator
+ * above, which is right for showing what he said and wrong for approving in his
+ * name: a line nobody marked must not count as his. Every demotion
+ * {@link classifyUserLineOrigin} knows still applies, so a message another chat
+ * sent through the app (`origin.kind: "human"` with `fromConnector` and
+ * `textNotTyped`) is refused here too.
+ */
+export function isMarkedAsSentByAPerson(line: unknown): boolean {
+  const kind = readOriginKind(line);
+  return kind !== undefined && isHumanKind(normalizeKind(kind)) && isOperatorAuthored(line);
+}

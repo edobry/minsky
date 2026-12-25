@@ -14,6 +14,7 @@
  * process and carries its own negative control.
  */
 import { describe, expect, test } from "bun:test";
+import { clock } from "@minsky/shared/test-support/fake-clock";
 import {
   decideProdStateBootRefresh,
   runProdStateBootRefresh,
@@ -485,20 +486,24 @@ describe("waitForPersistenceReady", () => {
   });
 
   test("resolves false once the timeout elapses and persistence never becomes available", async () => {
-    // Small, real bound (10ms) so this test's wall-clock cost stays negligible — the injected
-    // `sleep` below resolves instantly rather than actually delaying, so the loop spins on the
-    // REAL clock until `timeoutMs` has genuinely elapsed.
-    const container = fakeContainer({ neverReady: true });
-    let sleepCalls = 0;
-    const ready = await waitForPersistenceReady(container, {
-      pollIntervalMs: 1,
-      timeoutMs: 10,
-      sleep: async () => {
-        sleepCalls += 1;
-      },
-    });
-    expect(ready).toBe(false);
-    expect(sleepCalls).toBeGreaterThan(0);
+    // Only the injected `sleep` moves the clock.
+    clock.useFakeTimers();
+    try {
+      const container = fakeContainer({ neverReady: true });
+      const sleeps: number[] = [];
+      const ready = await waitForPersistenceReady(container, {
+        pollIntervalMs: 250,
+        timeoutMs: 1_000,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+          clock.advanceTimersByTime(ms);
+        },
+      });
+      expect(ready).toBe(false);
+      expect(sleeps).toEqual([250, 250, 250, 250]);
+    } finally {
+      clock.useRealTimers();
+    }
   });
 
   test("PR #3615 R2: an already-aborted signal returns false promptly, without exhausting the timeout", async () => {

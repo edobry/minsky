@@ -188,3 +188,29 @@ describe("shapeCommitResultForTransport — the file list is bounded, not droppe
     expect(shaped.files).toHaveLength(manyFiles.length);
   });
 });
+
+describe("the push sentence (mt#6160)", () => {
+  const shaped = (push: Record<string, unknown>) =>
+    shapeCommitResultForTransport(observedResult(push), OBSERVED_MESSAGE, "mcp").pushNote;
+
+  test.each([
+    { pushed: false, pushUnconfirmed: true },
+    { pushed: false, pushState: "in-flight" },
+    { pushed: false, pushState: "unknown" },
+  ])("an uncertain push names the three fields: %p", (push) => {
+    const note = shaped(push) ?? "";
+    for (const field of ["`pushed`", "`pushUnconfirmed`", "`pushConfirmedVia`"]) {
+      expect(note).toContain(field);
+    }
+    expect(note.length).toBeLessThanOrEqual(99);
+  });
+
+  test.each([
+    { pushed: true, pushState: "landed" },
+    { pushed: true, pushConfirmedVia: "remote-check" },
+    { pushed: false, pushState: "failed", pushError: "rejected" },
+    { pushed: false, nothingToCommit: true },
+  ])("nothing when the outcome is certain: %p", (push) => {
+    expect(shaped(push)).toBeUndefined();
+  });
+});

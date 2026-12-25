@@ -95,6 +95,10 @@ Surfacing the switch is more valuable than getting the framework right on the fi
 
 ## Anti-patterns from the originating incidents
 
+For a build that is not core, the default is to buy or to use open source. Build only when all four
+hold: core relevance, at least 3 mature options that fail, a build cost far below the buying cost,
+in figures, and ownership.
+
 (R1) **Default-to-build for non-core capability.** Picking "build in-house on Postgres" because Postgres is the Minsky datastore policy default — without recognizing the policy covers source-of-truth state, not auxiliary analytics. The framework was unwitting policy-laundering; the correct frame is workflow-fit. See `feedback_build_vs_buy_default_for_non_core`.
 
 (R2) **Build-path-as-research at action-execution time.** Picking "extract from existing in-house data" as the first action because it reads as principled / cheap — without recognizing it IS the build path, and the SaaS evaluation step was skipped. The framework "use existing signals" laundered the build preference. See `feedback_build_path_as_research_at_action_time`.

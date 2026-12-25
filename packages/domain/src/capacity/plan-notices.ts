@@ -7,11 +7,17 @@
  * stored data, and `notice-outbox.ts` sends one key once, so asking again, a restart or a late
  * check never makes a second message.
  *
+ * Every text with levels says when they were read, by the reading's own time: a message may be
+ * read an hour after it was sent, and by then the levels may be different.
+ *
  * What cannot be judged is left out of `judged`: unknown is not the same as "not true", and the
  * outbox keeps an unsent notice of an unjudged kind instead of dropping it.
  *
  * The rules for using a reset (95%, the renewal comes first) stay in `reset-strategy.ts`. Its text
  * is written for an agent, so the texts here are built from its fields.
+ *
+ * "Capacity is back" needs no recorded reset: it is read from two answers in a row with the fall
+ * rule of `reset-use.ts`. A wait started by a chat ends on it (`capacity-wait.ts`).
  */
 import { recentPaceFrom } from "./recommendation";
 import { RECENT_WINDOW_MS, type RecentReading } from "./recent-history";
@@ -27,13 +33,15 @@ import {
   SHARED_SCOPE,
   unusedGrants,
   WEEK_MINUTES,
+  weekFell,
   type CountingGrant,
+  type WeekLevels,
   type WeekReading,
 } from "./reset-use";
 import type { GrantView } from "./promotions";
 import type { SampleOutcome } from "./sampler";
 
-export type NoticeKind = "stopped" | "renewed" | "reset-due" | "shared-due";
+export type NoticeKind = "stopped" | "renewed" | "capacity-back" | "reset-due" | "shared-due";
 
 export interface PlanNotice {
   /** Made of times from the stored data only; the same event always has the same key. */
@@ -159,6 +167,11 @@ function timesIn(timeZone: string) {
       const { weekday, clock } = partsOf(at);
       return now - at < WEEKDAY_ALONE_MS ? `${weekday} ${clock}` : full(at);
     },
+    /** When a reading was taken: `8:29 PM`, or `Tue 8:29 PM` when that was not today. */
+    read(at: number, now: number): string {
+      const then = partsOf(at);
+      return then.date === partsOf(now).date && now - at < DAY_MS ? then.clock : this.past(at, now);
+    },
     /** `3:18 PM`, or with the day when that was more than a day ago. */
     clock(at: number, now: number): string {
       return now - at < DAY_MS ? partsOf(at).clock : this.past(at, now);
@@ -253,8 +266,7 @@ function renewedNotice(answers: readonly Answer[], now: number, times: Times): P
   const skipped = weekStart - before.renewsAt > DAY_MS && weekStart <= first.observedAt;
   const renewedAt = skipped ? weekStart : before.renewsAt;
   const late = first.observedAt - renewedAt;
-  const asOf =
-    now - newest.observedAt <= HOUR_MS ? "Now" : `At ${times.clock(newest.observedAt, now)}`;
+  const asOf = `At ${times.read(newest.observedAt, now)}`;
   return {
     key: `renewed/${keyTime(newest.renewsAt)}`,
     kind: "renewed",
@@ -271,6 +283,48 @@ function renewedNotice(answers: readonly Answer[], now: number, times: Times): P
     covers: null,
     trueUntil: null,
   };
+}
+
+/** The steps in which a week fell before it renewed, oldest first. */
+function fallsIn(answers: readonly Answer[]): { before: Answer; after: Answer }[] {
+  const levels = (a: Answer) => ({ ...a, at: a.observedAt });
+  const out: { before: Answer; after: Answer }[] = [];
+  answers.forEach((after, i) => {
+    const before = answers[i - 1];
+    if (before !== undefined && weekFell(levels(before), levels(after)))
+      out.push({ before, after });
+  });
+  return out;
+}
+
+/**
+ * One notice for every fall of this week that left both allowances under 95%. A Fable reset that
+ * leaves the shared week nearly full frees nothing, so it is not one. One answer is enough: waiting
+ * for a second would delay every waiting chat by another check.
+ */
+function backNotices(answers: readonly Answer[], now: number, times: Times): PlanNotice[] {
+  const free = ({ shared, fable }: Answer) => shared < RESET_AT_PERCENT && fable < RESET_AT_PERCENT;
+  return fallsIn(answers)
+    .filter(({ after }) => free(after) && after.renewsAt > now)
+    .map(({ before, after }) => {
+      const back = before.shared - after.shared;
+      const points = back >= LEAST_POINTS_BACK ? `: ${whole(back)} shared points back` : "";
+      return {
+        key: `back/${keyTime(after.observedAt)}`,
+        kind: "capacity-back" as const,
+        text:
+          `Claude capacity is back at ${times.clock(after.observedAt, now)}. ` +
+          `${FABLE} ${whole(before.fable)}% to ${whole(after.fable)}%, ` +
+          `${SHARED_WEEK} ${whole(before.shared)}% to ${whole(after.shared)}%${points}. ` +
+          `Good until the week renews ${times.full(after.renewsAt)}. ` +
+          "Waiting chats are woken; you need not tell anyone.",
+        // The owner used the reset himself: this only confirms that it was seen.
+        ring: false,
+        triggeredAt: after.observedAt,
+        covers: null,
+        trueUntil: after.renewsAt,
+      };
+    });
 }
 
 /** How many of this grant's resets look used since it was confirmed. */
@@ -315,7 +369,7 @@ function helpfulReset(
   return null;
 }
 
-function resetDueText(strategy: ResetStrategy, answer: Answer, times: Times): string {
+function resetDueText(strategy: ResetStrategy, answer: Answer, now: number, times: Times): string {
   const { reset, sharedPointsBack: back } = strategy;
   if (reset === null) throw new Error("a reset is due but none is named");
   const facts = resetFacts(strategy, times);
@@ -328,7 +382,8 @@ function resetDueText(strategy: ResetStrategy, answer: Answer, times: Times): st
       ? `Time to use the whole-week reset ${facts}: ${FABLE} and the ${SHARED_WEEK} go to 0.`
       : `Time to use a ${FABLE} reset ${facts}: ${FABLE} goes to 0${gain}.`;
   return (
-    `${FABLE} is at ${whole(answer.fable)}%, ${SHARED_WEEK} ${whole(answer.shared)}%. ` +
+    `At ${times.read(answer.observedAt, now)} ${FABLE} was at ${whole(answer.fable)}%, ` +
+    `the ${SHARED_WEEK} at ${whole(answer.shared)}%. ` +
     `${use} ${WHERE} Week renews ${times.full(answer.renewsAt)}.`
   );
 }
@@ -337,9 +392,12 @@ function sharedDueText(
   answer: Answer,
   helpful: ResetStrategy | null,
   why: string,
+  now: number,
   times: Times
 ): string {
-  const head = `Shared Claude week is at ${whole(answer.shared)}%, ${FABLE} ${whole(answer.fable)}%.`;
+  const head =
+    `At ${times.read(answer.observedAt, now)} the ${SHARED_WEEK} was at ` +
+    `${whole(answer.shared)}%, ${FABLE} at ${whole(answer.fable)}%.`;
   const renews = times.full(answer.renewsAt);
   if (helpful === null || helpful.reset === null) {
     return `${head} At ${FULL_PERCENT}% all Claude work stops until it renews ${renews}. ${why}`;
@@ -399,9 +457,18 @@ function dueNotices(
       hard: false,
     });
   const strategy = ask(grants, falls);
-  // The last part is for counting the resets used this week, so that a second crossing is told as
-  // well. Until that is built it stays 0 and only the first one is.
-  const keyOf = (kind: NoticeKind) => `${kind}/${keyTime(answer.renewsAt)}/0`;
+  // The last part counts the falls of this week that took the level of this notice from 95% or
+  // more to under it, so that a crossing after a used reset has a key of its own and is told again.
+  // A fall that left the level nearly full is no second crossing and must not ring a second time.
+  const weekStart = answer.renewsAt - WEEK_MS;
+  const weekFalls = fallsIn(answers).filter(({ after }) => after.observedAt > weekStart);
+  const cleared = (level: (a: Answer) => number): number =>
+    weekFalls.filter(
+      ({ before, after }) => level(before) >= RESET_AT_PERCENT && level(after) < RESET_AT_PERCENT
+    ).length;
+  const count = { "reset-due": cleared((a) => a.fable), "shared-due": cleared((a) => a.shared) };
+  const keyOf = (kind: "reset-due" | "shared-due") =>
+    `${kind}/${keyTime(answer.renewsAt)}/${count[kind]}`;
 
   const state = strategy?.state;
   const helpful = helpfulReset(strategy, grants, ask);
@@ -423,7 +490,7 @@ function dueNotices(
     out.push({
       key: keyOf("reset-due"),
       kind: "reset-due",
-      text: resetDueText(strategy, answer, times),
+      text: resetDueText(strategy, answer, now, times),
       ring: true,
       triggeredAt: answer.observedAt,
       covers: sharedDue ? keyOf("shared-due") : null,
@@ -446,7 +513,7 @@ function dueNotices(
     out.push({
       key: keyOf("shared-due"),
       kind: "shared-due",
-      text: sharedDueText(answer, helpful, why, times),
+      text: sharedDueText(answer, helpful, why, now, times),
       ring: true,
       triggeredAt: answer.observedAt,
       covers: null,
@@ -474,6 +541,36 @@ export function fallsNeededSince(
   return nearlyFull ? countingSince(grants) : null;
 }
 
+/** How old the last database read may get before the next check reads again regardless. */
+export const DATABASE_READ_EVERY_MS = 5 * MINUTE_MS;
+/** A tick is stamped before its reading is stored, so one this much older still counts as new. */
+const TICK_STORED_WITHIN_MS = MINUTE_MS;
+
+/**
+ * Whether a check that runs every minute should read the database now. A new reading shows first
+ * as an `accepted` tick in the local tick file, so most checks need no connection: the load stays
+ * what it was at one check in five minutes, and a fall is still filed within a minute.
+ */
+export function databaseReadDue(
+  ticks: readonly ClaudeTick[] | null,
+  lastReadAt: number | null,
+  now: number
+): boolean {
+  if (lastReadAt === null || lastReadAt > now) return true;
+  if (now - lastReadAt >= DATABASE_READ_EVERY_MS) return true;
+  return (ticks ?? []).some(
+    (t) => t.outcome === "accepted" && t.at <= now && t.at > lastReadAt - TICK_STORED_WITHIN_MS
+  );
+}
+
+/** Both levels of the newest complete answer up to `now`; null when there is none. */
+export function newestLevels(readings: readonly RecentReading[], now: number): WeekLevels | null {
+  const newest = answersOf(readings, now).answers.at(-1);
+  if (newest === undefined) return null;
+  const { observedAt: at, renewsAt, shared, fable } = newest;
+  return { at, renewsAt, shared, fable };
+}
+
 /** Every notice that is true at `now`, and which kinds could be judged at all. */
 export function decideNotices(input: NoticeInput): NoticeDecision {
   const { now, ticks, readings, falls, grants } = input;
@@ -493,6 +590,8 @@ export function decideNotices(input: NoticeInput): NoticeDecision {
     judged.push("renewed");
     const renewed = renewedNotice(answers, now, times);
     if (renewed !== null) notices.push(renewed);
+    judged.push("capacity-back");
+    notices.push(...backNotices(answers, now, times));
     if (grants !== null && falls !== null && now - answer.observedAt <= READING_MAX_AGE_MS) {
       judged.push("reset-due", "shared-due");
       notices.push(...dueNotices(answers, answer, grants, falls, input, times));

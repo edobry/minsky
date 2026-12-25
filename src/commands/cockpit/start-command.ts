@@ -44,6 +44,8 @@ import {
 } from "../../cockpit/transcript-sweep-journal";
 // mt#4537: same reason — a sweep of its own rather than more of sweepers.ts.
 import { startWakePendingRetentionSweeper } from "../../cockpit/wake-pending-retention-sweeper";
+// mt#6195: the hourly look at the main goals, a sweep of its own for the same reason.
+import { startStandingGoalsSweeper } from "../../cockpit/standing-goals-sweeper";
 import { installDaemonFileLogging } from "../../cockpit/daemon-file-log";
 import {
   classifyUncaughtException,
@@ -76,6 +78,7 @@ import {
 } from "../../cockpit/port-recovery";
 import { removeCurrentCockpitState, writeCurrentCockpitState } from "../../cockpit/lifecycle";
 import { startTranscriptWatcher } from "../../cockpit/transcript-watcher";
+import { startTranscriptSaveDelayMeter } from "../../cockpit/transcript-save-delay";
 import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
 import { ensureDevChromiumRunning } from "../../cockpit/dev-chromium";
 import { cockpitIndexHtml } from "../../cockpit/web-dist";
@@ -807,6 +810,9 @@ export function createStartCommand(): Command {
       // delivered rows past the retention window and undeliverable ones at any
       // age; never an undelivered row whose addressee is still live.
       const stopWakePendingRetentionSweeper = startWakePendingRetentionSweeper();
+      // Main goals that stand still (mt#6195): once an hour, tell a busy chat whose main
+      // goal has not moved for three hours, and keep the list the first page shows.
+      const stopStandingGoalsSweeper = startStandingGoalsSweeper();
       // Prod-state cache refresh (mt#2506): periodically read the prod migration
       // ledger and write the local cache that inject-prod-state.ts injects each turn.
       const stopProdStateSweeper = startProdStateRefreshSweeper();
@@ -833,6 +839,10 @@ export function createStartCommand(): Command {
       // sessions become searchable without an exit/manual ingest/reboot.
       const chatTails = new ChatTails();
       const stopTranscriptWatcher = startTranscriptWatcher({ tails: chatTails });
+      // Save-delay meter (mt#6099): every five seconds, how long the oldest line of a
+      // chat file has waited for the database. It reads the files and the database
+      // itself, so it also notices a watcher that gets no events. `/api/health` shows it.
+      const stopTranscriptSaveDelayMeter = startTranscriptSaveDelayMeter();
       // Transcript sweep backstop (mt#2321): BACKSTOP half of ADR-017 — periodic
       // full-discovery ingest + embedding backfill to cover dropped FS events,
       // sessions missed while the daemon was down, and stale embeddings.
@@ -940,11 +950,13 @@ export function createStartCommand(): Command {
         stopAskSweeper();
         stopStaleAskCloseSweeper();
         stopWakePendingRetentionSweeper();
+        stopStandingGoalsSweeper();
         stopProdStateSweeper();
         stopShortIdMapSweeper();
         stopAskStateSweeper();
         stopTopologySweeper();
         stopTranscriptWatcher();
+        stopTranscriptSaveDelayMeter();
         stopTranscriptSweep();
         stopTranscriptBackfill();
         stopGuardEventsSweep();

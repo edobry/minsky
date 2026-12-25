@@ -261,11 +261,19 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
     createTasksMainGoalClearCommand,
     createTasksMainGoalListCommand,
   } = require("./main-goal-commands");
+  const {
+    createTasksDirectionLinesCommand,
+    createTasksDirectionListCommand,
+  } = require("./direction-commands");
+  const getDirectionDeps = () => ({
+    taskService: getTaskService(),
+    graph: getTaskGraphService(),
+  });
 
   return [
     createTasksStatusGetCommand(getPersistenceProvider, getTaskService),
     createTasksStatusSetCommand(getPersistenceProvider, getTaskService, getTaskGraphService),
-    createTasksSpecCommand(getPersistenceProvider, getTaskService),
+    createTasksSpecCommand(getPersistenceProvider, getTaskService, getTaskGraphService),
     createTasksSpecFreshnessCommand(getPersistenceProvider, getTaskService),
     createTasksListCommand(
       getPersistenceProvider,
@@ -317,7 +325,12 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
       getTracker
     ),
     // Prepare-only Claude worker handoff for a non-Claude supervisor (mt#5591).
-    createPrepareClaudeHandoffCommand(getSessionProvider, getTaskService, getPersistenceProvider),
+    createPrepareClaudeHandoffCommand(
+      getSessionProvider,
+      getTaskService,
+      getPersistenceProvider,
+      getTaskGraphService
+    ),
     // Dispatch-recover (mt#2831): server-side detect/classify/prepare for a died/stalled dispatch.
     // getPersistenceProvider (mt#3086) — builds the presence-claim liveness signal.
     createTasksDispatchRecoverCommand(
@@ -360,5 +373,8 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
     createTasksMainGoalSetCommand(getPersistenceProvider, getTaskService),
     createTasksMainGoalClearCommand(getTaskService),
     createTasksMainGoalListCommand(getPersistenceProvider),
+    // The direction list a task serves (mt#6168): read-only, from the task texts.
+    createTasksDirectionLinesCommand(getDirectionDeps),
+    createTasksDirectionListCommand(getDirectionDeps),
   ];
 }

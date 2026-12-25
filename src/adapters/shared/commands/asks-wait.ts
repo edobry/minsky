@@ -18,7 +18,10 @@ import {
   askWaitForResponse,
   type AskWaitForResponseResult,
 } from "@minsky/domain/ask/wait-for-response";
-import { ValidationError } from "@minsky/domain/errors/index";
+import { BLOCKING_WAIT_KEY, EDIT_HISTORY_METADATA_KEY } from "@minsky/domain/ask/edit";
+import { isTerminal } from "@minsky/domain/ask/state-machine";
+import type { Ask } from "@minsky/domain/ask/types";
+import { getLoggableErrorSummary, ValidationError } from "@minsky/domain/errors/index";
 import { log } from "@minsky/shared/logger";
 import type { CommandExecutionContext, InferParams } from "../command-registry";
 
@@ -112,7 +115,123 @@ export function validateAsksWait(params: AsksWaitParams, ctx: CommandExecutionCo
   }
 }
 
+const APPROVED = "Claimed approval: this chat may act on it once.";
+const NOT_A_YES =
+  "Claimed, not a plain yes: do not act as if approved; read the response for a refusal or condition.";
+const CLAIMED_ANSWER =
+  "Claimed answer: do what it says, once; it approves nothing beyond its own words.";
+const NOT_CLAIMED =
+  "Not claimed yet: do not act until claim: true returns the decision. A timeout is no yes.";
+const NO_ANSWER = "No answer to act on: do not act. A timeout is no yes.";
+// Neither sentence sends the agent to file again: a gated action waits for a claim or for the
+// operator's separate confirmation (`work-completion.mdc`, "Blocking operator Asks").
+const NOT_THE_OPERATOR =
+  "The operator did not answer: no yes from them, nothing to claim. Do not act until they confirm separately.";
+const EDITED =
+  "The Ask was edited: do not act or refile. Read it by id only to report; go on only if the operator confirms separately.";
+
+type WaitResult = AskWaitForResponseResult | BlockingWait | EndedWait;
+
+/**
+ * Whether this chat may act on what the wait returned (mt#6160), or nothing where that
+ * is not known: an operator's answer that this receipt no longer stands for, or one on
+ * an Ask filed without a receipt.
+ */
+async function mayActOn(
+  result: WaitResult,
+  id: string,
+  repo: BlockingWaitDependencies["repo"]
+): Promise<string | undefined> {
+  if (!("status" in result)) {
+    if (!result.resolved) return NO_ANSWER;
+    if (result.response.responder !== "operator") return NOT_THE_OPERATOR;
+    return typeof result.ask.metadata[BLOCKING_WAIT_KEY] === "string" ? NOT_CLAIMED : undefined;
+  }
+  switch (result.status) {
+    case "answered": {
+      if (result.approved) return APPROVED;
+      const ask = await readAsk(id, repo);
+      return ask?.kind === "authorization.approve" ? NOT_A_YES : CLAIMED_ANSWER;
+    }
+    case "ready":
+      return NOT_CLAIMED;
+    case "closed":
+      return NOT_THE_OPERATOR;
+    case "edited":
+      return EDITED;
+    case "unarmed": {
+      // `unarmed` covers several ends, so the record says which this is.
+      const ask = await readAsk(id, repo);
+      if (!ask) return undefined;
+      if (!ask.response) return NO_ANSWER;
+      return ask.response.responder === "operator" ? undefined : NOT_THE_OPERATOR;
+    }
+    default:
+      return NO_ANSWER;
+  }
+}
+
+/**
+ * The fields a blocking-wait receipt is made over, by their `asks.edit` and `asks.repair` names.
+ * A test compares this with what `blockingWaitDigest` reads.
+ */
+export const RECEIPT_FIELDS = new Set([
+  "title",
+  "question",
+  "options",
+  "contextRefs",
+  "parentTaskId",
+]);
+
+function editedSinceFiled(ask: Ask): boolean {
+  const history = ask.metadata[EDIT_HISTORY_METADATA_KEY];
+  if (!Array.isArray(history)) return false;
+  return history.some((note: { fields?: string[] }) =>
+    note.fields?.some((field) => RECEIPT_FIELDS.has(field))
+  );
+}
+
+/**
+ * The same rule for an Ask that is only read (`asks.get`, mt#6189). Nothing where the
+ * answer is not the operator's to give, where none is shown, or for an operator's answer on
+ * an Ask that holds no receipt.
+ */
+export function mayActOnRead(ask: Ask): string | undefined {
+  if (ask.routingTarget && ask.routingTarget !== "operator") return undefined;
+  const receipt = typeof ask.metadata[BLOCKING_WAIT_KEY] === "string";
+  if (ask.response) {
+    if (ask.response.responder !== "operator") return NOT_THE_OPERATOR;
+    if (!receipt) return undefined;
+    // An edit of what the receipt was made over leaves nothing to claim.
+    return editedSinceFiled(ask) ? EDITED : NOT_CLAIMED;
+  }
+  return receipt && isTerminal(ask.state) ? NO_ANSWER : undefined;
+}
+
+/** A failed read must not cost the caller the result it already has. */
+async function readAsk(id: string, repo: BlockingWaitDependencies["repo"]) {
+  try {
+    return await repo.getById(id);
+  } catch (error) {
+    log.warn("Could not read the Ask to word the answer of its wait", {
+      id,
+      error: getLoggableErrorSummary(error),
+    });
+    return null;
+  }
+}
+
 export async function runAsksWait(
+  params: AsksWaitParams & { id: string; callerActorId?: string },
+  ctx: CommandExecutionContext,
+  deps: Pick<BlockingWaitDependencies, "repo" | "now" | "sleep">
+) {
+  const result = await waitForAsk(params, ctx, deps);
+  const mayAct = await mayActOn(result, params.id, deps.repo);
+  return mayAct ? { ...result, mayAct } : result;
+}
+
+async function waitForAsk(
   params: AsksWaitParams & { id: string; callerActorId?: string },
   ctx: CommandExecutionContext,
   deps: Pick<BlockingWaitDependencies, "repo" | "now" | "sleep">

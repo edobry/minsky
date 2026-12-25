@@ -1117,6 +1117,7 @@ describe("runSweep — circuit breaker (mt#2350)", () => {
       headSha,
       errorClass: CIRCUIT_ERROR_CLASS,
       lastStatus: 422,
+      lastMessage: null,
       consecutiveCount: 2,
       alerted,
     };

@@ -71,11 +71,8 @@ describe("GitHubIssuesTaskBackend", () => {
       expect(customBackend).toBeDefined();
     });
 
-    test("should initialize with proper label creation behavior", async () => {
-      // Give the async ensureLabelsExist call time to complete
-      await new Promise((resolve) => setTimeout(resolve, 10));
-
-      // Verify that the mock was called (this confirms initialization triggers label creation)
+    test("should initialize with proper label creation behavior", () => {
+      // The constructor itself asks for the labels, so there is nothing to wait for.
       expect(mockCreateGitHubLabels).toHaveBeenCalledTimes(1);
       expect(mockCreateGitHubLabels).toHaveBeenCalledWith(
         expect.any(Object), // octokit instance

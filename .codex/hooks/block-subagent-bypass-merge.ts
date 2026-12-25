@@ -14,7 +14,7 @@
 //
 // ## Scope
 //
-// Matches on `Bash` AND `mcp__minsky__session_exec` — same surface as `block-git-gh-cli.ts`
+// Matches every tool in `SHELL_COMMAND_TOOL_NAMES` — same surface as `block-git-gh-cli.ts`
 // per CLAUDE.md "§session_exec is not a git/gh escape hatch" (mt#1196).
 //
 // Only blocks `gh api -X PUT .../pulls/.../merge` (the raw REST bypass). Other `gh api`
@@ -39,7 +39,7 @@
 // @see CLAUDE.md §Hook Files §Subagent bypass-merge guard
 // @see block-git-gh-cli.ts — sibling hook (enforces merge_method; complementary, not redundant)
 
-import { isSubagentContext, readInput, writeOutput } from "./types";
+import { isSubagentContext, readInput, runsShellCommand, writeOutput } from "./types";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput } from "./types";
 import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
@@ -235,8 +235,8 @@ export function decideBypassMerge(
   input: ToolHookInput,
   env: NodeJS.ProcessEnv = process.env
 ): BypassMergeDecision {
-  // Only act on Bash and session_exec — the two surfaces that accept a `command` string
-  if (input.tool_name !== "Bash" && input.tool_name !== "mcp__minsky__session_exec") {
+  // Only act on the tools that accept a shell `command` string
+  if (!runsShellCommand(input.tool_name)) {
     return { decision: "allow", why: "not-a-command-tool" };
   }
 

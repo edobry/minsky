@@ -15,6 +15,7 @@ import { fetchPriorReviews } from "./github-client";
 import { sanitizeReviewBody } from "./sanitize";
 import { summarizePriorReviews, countBlockingFindings } from "./prior-review-summary";
 import { parsePriorReviewFindings, type FlatPriorFinding } from "./severity-recovery";
+import { secondReviewOutcomeAt, type SecondReviewOutcome } from "./second-review";
 import { log } from "./logger";
 import type { PriorReviewFetcherFn, PriorReviewIngestionResult } from "./review-worker";
 
@@ -59,6 +60,12 @@ export interface IngestPriorReviewsResult {
    * fallback) where scoping by date would fail silently into a wrong range.
    */
   latestCommitId?: string;
+  /**
+   * What the last second review of the head commit found, read from the marker that begins
+   * such a review's body (`second-review.ts`). Null or absent: none is recorded, which is
+   * also the answer when the reviews could not be fetched, so that the second review runs.
+   */
+  secondReviewAtHead?: SecondReviewOutcome | null;
 }
 
 /**
@@ -104,6 +111,13 @@ export async function ingestPriorReviews(
       // not a usable compare base — surface it as absent rather than as an empty
       // SHA the caller would have to re-check.
       ...(latest !== undefined && latest.commitId ? { latestCommitId: latest.commitId } : {}),
+      // Read from the bodies as GitHub returned them: the marker is at the start, behind the
+      // reviewed-commit line where the submit wrote one, and the sanitizer above may take
+      // lines off the start of a body.
+      secondReviewAtHead: secondReviewOutcomeAt(
+        rawPriorReviews.map((r) => r.body),
+        headSha
+      ),
     };
   } catch (err: unknown) {
     const errorMessage = err instanceof Error ? err.message : String(err);

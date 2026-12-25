@@ -4,7 +4,7 @@
 > for this hook/guard. The compiled rule corpus carries only a terse index entry; this file is the
 > durable detail.
 
-A PreToolUse hook on `Bash` and `mcp__minsky__session_exec` that scans the
+A PreToolUse hook on every tool that runs a shell command (`SHELL_COMMAND_TOOL_NAMES`) that scans the
 tool's string inputs for absolute paths of the form
 `.../state/minsky/sessions/<id>/...` whose directory does not exist on disk,
 and denies the call. This is the symptom-tier structural fix for the

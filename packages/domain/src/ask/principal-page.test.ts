@@ -180,6 +180,21 @@ describe("buildPageMessage", () => {
     expect(m.message).toContain("[11111111]");
   });
 
+  it("carries the stored downside, and no such line when the ask stores none (mt#6154)", () => {
+    const withDownside = buildPageMessage(
+      makeAsk({
+        severity: "incident",
+        metadata: { downsideIfWrong: "The reviewer stays down until the plan is renewed." },
+      })
+    );
+    expect(withDownside.message).toContain(
+      "If yes turns out to be a mistake: The reviewer stays down until the plan is renewed."
+    );
+    expect(buildPageMessage(makeAsk({ severity: "incident" })).message).not.toContain(
+      "turns out to be a mistake"
+    );
+  });
+
   it("routes to the parent task's topic when the ask names one", () => {
     const m = buildPageMessage(makeAsk({ severity: "incident", parentTaskId: "mt#3433" }));
     expect(m.taskId).toBe("mt#3433");

@@ -6,7 +6,7 @@
 import { injectable } from "tsyringe";
 import { promises as nodeFsPromises } from "fs";
 import { join } from "path";
-import * as grayMatterNamespace from "gray-matter";
+import { FrontMatterRefusedError, parseFrontMatter } from "../text/front-matter";
 import { existsSync as nodeExistsSync } from "fs";
 import { log } from "@minsky/shared/logger";
 import { getErrorMessage, getLoggableErrorSummary } from "../errors/index";
@@ -23,15 +23,9 @@ import type {
   SearchRuleOptions,
 } from "./types";
 
-const matter = grayMatterNamespace.default || grayMatterNamespace;
-
-/**
- * Parse one rule file. The empty options object turns off gray-matter's cache:
- * with the cache, a file whose YAML failed to parse once comes back the next
- * time with empty frontmatter and no error.
- */
-function parseRuleFile(content: string) {
-  return matter(content, {});
+/** Parse one rule file. */
+function parseRuleFile(content: string, filePath: string) {
+  return parseFrontMatter(content, filePath);
 }
 
 /**
@@ -190,6 +184,8 @@ export class RuleService {
 
             if (rule) rules.push(rule);
           } catch (error) {
+            // A refused file fails the listing: left out, it would be left out unsaid.
+            if (error instanceof FrontMatterRefusedError) throw error;
             log.error("Error processing rule file", {
               file,
               originalError: getLoggableErrorSummary(error),
@@ -199,6 +195,7 @@ export class RuleService {
           }
         }
       } catch (error) {
+        if (error instanceof FrontMatterRefusedError) throw error;
         // Directory might not exist, which is fine
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
           log.error("Error reading rules directory", {
@@ -268,6 +265,8 @@ export class RuleService {
             seenIds.add(ruleId);
             rules.push(rule);
           } catch (error) {
+            // A refused file fails the listing: left out, it would be left out unsaid.
+            if (error instanceof FrontMatterRefusedError) throw error;
             log.error("Error processing rule file", {
               file,
               originalError: getLoggableErrorSummary(error),
@@ -277,6 +276,7 @@ export class RuleService {
           }
         }
       } catch (error) {
+        if (error instanceof FrontMatterRefusedError) throw error;
         // Directory might not exist, which is fine
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
           log.error("Error reading rules directory", {
@@ -325,7 +325,7 @@ export class RuleService {
         const content = String(await this.fs.readFile(filePath, "utf-8")) as string;
 
         try {
-          const { data, content: ruleContent } = parseRuleFile(content);
+          const { data, content: ruleContent } = parseRuleFile(content, filePath);
 
           if (options.debug) {
             log.debug("Successfully parsed frontmatter", {
@@ -348,6 +348,7 @@ export class RuleService {
             path: filePath,
           };
         } catch (parseError) {
+          if (parseError instanceof FrontMatterRefusedError) throw parseError;
           // Re-throw with the file path included so callers can surface the problem.
           // Silently swallowing YAML errors produces rules with empty frontmatter,
           // which causes data loss during compile (e.g. globs/description wiped to {}).
@@ -356,6 +357,7 @@ export class RuleService {
           );
         }
       } catch (error) {
+        if (error instanceof FrontMatterRefusedError) throw error;
         // If it's a frontmatter parse error we just threw, propagate it up.
         if (
           error instanceof Error &&
@@ -400,7 +402,7 @@ export class RuleService {
         const content = String(await this.fs.readFile(filePath, "utf-8")) as string;
 
         try {
-          const { data, content: ruleContent } = parseRuleFile(content);
+          const { data, content: ruleContent } = parseRuleFile(content, filePath);
 
           if (options.debug) {
             log.debug("Successfully parsed frontmatter in alternative format", {
@@ -446,6 +448,7 @@ export class RuleService {
             path: filePath,
           };
         } catch (parseError) {
+          if (parseError instanceof FrontMatterRefusedError) throw parseError;
           // Re-throw with the file path so callers can surface the problem.
           // Silently swallowing YAML errors produces rules with empty frontmatter,
           // causing data loss during compile (e.g. globs/description wiped to {}).
@@ -454,6 +457,7 @@ export class RuleService {
           );
         }
       } catch (error) {
+        if (error instanceof FrontMatterRefusedError) throw error;
         // If it's a frontmatter parse error we just threw, propagate it up.
         if (
           error instanceof Error &&
@@ -493,6 +497,7 @@ export class RuleService {
     try {
       return await this.getRule(id, options);
     } catch (error) {
+      if (error instanceof FrontMatterRefusedError) throw error;
       // Return null if rule is not found, instead of throwing
       if (options.debug) {
         log.debug("Rule not found", { id, error: getLoggableErrorSummary(error) });

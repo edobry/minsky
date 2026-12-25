@@ -1,6 +1,6 @@
 # block-bulk-process-kill
 
-**Event:** PreToolUse (`Bash`, `mcp__minsky__session_exec`) · **Posture:** denies ·
+**Event:** PreToolUse, on every tool that runs a shell command (`SHELL_COMMAND_TOOL_NAMES`) · **Posture:** denies ·
 **Override:** `MINSKY_ALLOW_BULK_PROCESS_KILL=1`
 
 ## What it denies

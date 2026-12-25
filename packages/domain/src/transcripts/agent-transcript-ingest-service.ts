@@ -90,6 +90,7 @@ import {
 import type { ChatTails, FileReading, KeptChat } from "./chat-tails";
 import { FilePositionLostError, type FilePosition } from "./jsonl-lines";
 import { extractTailTurns } from "./turn-tail";
+import { belongsInTranscript } from "./queued-message";
 import { findWorkerLaunch } from "./worker-launch";
 import { writeCwdMatchLink } from "./session-link-writer";
 import { WriterDivergenceScanner } from "./writer-divergence";
@@ -506,7 +507,8 @@ export class AgentTranscriptIngestService {
     // Source yields all retained types (user/assistant/attachment/system per
     // `RETAINED_TYPES` in claude-code-transcript-source). The ingest routes
     // them to two destinations:
-    //   - user/assistant turn content → `agent_transcripts.transcript` jsonb
+    //   - user/assistant turn content, and the messages the principal typed while the
+    //     chat worked (mt#5947, `belongsInTranscript`) → `agent_transcripts.transcript` jsonb
     //     (backwards-compat for existing turn-extractor / FTS / summary etc.)
     //   - attachment/system side material → `agent_transcript_attachments`
     //     (mt#2022 — new sibling table for context-inspector use case)
@@ -651,6 +653,9 @@ export class AgentTranscriptIngestService {
           // buildAttachmentRow (attachment-row-builder.ts).
           const row = buildAttachmentRow(agentSessionId, lineIndex, storable(), tsDate);
           if (row !== null) newAttachmentRows.push(row);
+          // A message the principal typed while the chat worked is part of a turn as
+          // well (mt#5947), so it also goes where the turns are read from.
+          if (belongsInTranscript(storable())) newLines.push(storable());
         }
 
         if (latestTs === null || tsDate > latestTs) {
@@ -1176,7 +1181,8 @@ export class AgentTranscriptIngestService {
       agentSessionId,
       { launchKnown: tail.launchKnown, lastOrdinal: tail.lastOrdinal + captured.length, reading },
       [...tail.lines, ...turnLines],
-      tail.firstTurnIndex + turns.after.length
+      tail.firstTurnIndex + turns.after.length,
+      tail.queuedBefore
     );
     return { changedFromTurn: tail.firstTurnIndex, hasNote: hasNewCalls };
   }

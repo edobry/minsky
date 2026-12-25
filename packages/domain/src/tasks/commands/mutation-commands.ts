@@ -50,6 +50,7 @@ import { TaskStatus } from "../taskConstants";
 import type { TaskGraphService } from "../task-graph-service";
 import type { BasePersistenceProvider } from "../../persistence/types";
 import { writeTaskSpecThroughGate, type SpecWriteOutcome } from "../spec-write-gate";
+import { accountForStatusByHand, type ByHandOutcome } from "../closing-gate";
 
 /**
  * Read a task's children via the injected `taskGraphService` and return the
@@ -158,8 +159,15 @@ export async function setTaskStatusFromParams(
     persistenceProvider?: BasePersistenceProvider;
     resolveMainWorkspacePath?: () => Promise<string>;
     taskGraphService?: Pick<TaskGraphService, "listChildren">;
+    /**
+     * Set by the command a person or an agent calls by hand. DONE and CLOSED
+     * are then refused while open boxes have no entry, and BLOCKED asks for
+     * one line (../closing-gate.ts). Merges and other internal status writes
+     * leave it out and are never refused for this.
+     */
+    byHand?: { accounting?: unknown; now?: () => Date };
   }
-): Promise<StatusWriteOutcome> {
+): Promise<StatusWriteOutcome & { closing?: ByHandOutcome }> {
   try {
     // Normalize taskId before validation
     const qualifiedTaskId = normalizeTaskIdInput(params.taskId);
@@ -252,6 +260,18 @@ export async function setTaskStatusFromParams(
       }
     }
 
+    // Closing by hand accounts for the open boxes. Last of the checks, so
+    // that its ticks and entries are saved only for a change that is allowed.
+    const closing = deps?.byHand
+      ? await accountForStatusByHand({
+          taskId: validParams.taskId,
+          status: validParams.status,
+          accounting: deps.byHand.accounting,
+          taskService,
+          now: deps.byHand.now,
+        })
+      : undefined;
+
     // Set the task status.
     //
     // mt#4457: the outcome is CHECKED, not discarded. A Postgres UPDATE that
@@ -271,7 +291,7 @@ export async function setTaskStatusFromParams(
     }
 
     // Auto-commit functionality was removed - no backend-specific handling needed
-    return outcome;
+    return closing ? { ...outcome, closing } : outcome;
   } catch (error) {
     if (error instanceof z.ZodError) {
       throw new ValidationError(

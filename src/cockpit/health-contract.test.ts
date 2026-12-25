@@ -81,6 +81,12 @@ async function startTestServer(): Promise<{ url: string; close: () => Promise<vo
 describe("Cockpit /api/health contract (mt#2629)", () => {
   const closeList: Array<() => Promise<void>> = [];
 
+  // The route reads a tracker that is one object per process, so what an earlier
+  // test file recorded there would otherwise be in this block's responses.
+  beforeEach(() => {
+    TranscriptWatcherTracker.resetForTest();
+  });
+
   afterEach(async () => {
     for (const close of closeList.splice(0)) {
       await close();

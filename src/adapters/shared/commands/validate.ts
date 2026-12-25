@@ -8,12 +8,27 @@
 
 import { resolve } from "path";
 import { z } from "zod";
-import { sharedCommandRegistry, CommandCategory, defineCommand } from "../command-registry";
+import {
+  sharedCommandRegistry,
+  CommandCategory,
+  defineCommand,
+  type CommandDefinition,
+  type CommandParameterMap,
+} from "../command-registry";
 import {
   listTypecheckProjects,
   type SkippedTypecheckProject,
+  type TypecheckProjectList,
 } from "../../../utils/typecheck-projects";
-import { readPinnedTsgoVersion, resolveTsgoBinary } from "../../../utils/tsgo-binary";
+import {
+  readPinnedTsgoVersion,
+  resolveTsgoBinary,
+  type TsgoBinaryResolution,
+} from "../../../utils/tsgo-binary";
+import {
+  realpathOfExistingPrefix,
+  resolveWorkspaceInsideSession,
+} from "./workspace-inside-session";
 import {
   machineTypecheckPlaces,
   takeMachineSlot,
@@ -31,17 +46,28 @@ export {
   type WorkspaceFs,
 } from "../../../utils/typecheck-projects";
 
+/**
+ * What `workspace` means beside `task` / `sessionId`, said in every tool that takes both
+ * (`validate.lint`, `validate.typecheck`, `compile`).
+ */
+export const WORKSPACE_BESIDE_SESSION_SENTENCE =
+  "Beside `task` or `sessionId` it names a folder inside that session: a relative path is " +
+  "taken from the session folder (`packages/domain` is `<session folder>/packages/domain`), " +
+  "and a path that leads outside the session is refused. Without them a relative path is " +
+  "taken from the server's own folder, the main checkout over MCP.";
+
 // NOTE: `workspace` has NO defaultValue. If it defaulted to process.cwd(), the
-// parameter layer would always populate `params.workspace`, so
-// resolveValidateWorkspace's "explicit workspace wins" branch would fire every
-// time and `task`/`sessionId` routing would never run (the cwd default is instead
-// provided by resolveValidateWorkspace's own `cwd` fallback). See mt#2336.
+// parameter layer would always populate `params.workspace` on every call, so
+// resolveValidateWorkspace could not tell "no workspace given" (the whole session, or
+// the cwd) from "this folder" (the cwd default is instead provided by
+// resolveValidateWorkspace's own `cwd` fallback). See mt#2336.
 const workspaceParam = {
   workspace: {
     schema: z.string(),
     description:
-      "Workspace directory to run validation in. When omitted (and no task/sessionId), " +
-      "defaults to the current working directory.",
+      "Workspace directory to run validation in. When omitted, the session folder of " +
+      "`task`/`sessionId`, or without them the current working directory. " +
+      `${WORKSPACE_BESIDE_SESSION_SENTENCE}`,
     required: false,
   },
 };
@@ -78,7 +104,8 @@ export const typecheckParams = {
     description:
       "Specific workspace directory to typecheck (uses that directory's tsconfig.json). " +
       "When omitted, typechecks the root tsconfig AND every workspace (packages/*, services/*) " +
-      "that declares its own `typecheck` script, reporting per-workspace errors.",
+      "that declares its own `typecheck` script, reporting per-workspace errors. " +
+      `${WORKSPACE_BESIDE_SESSION_SENTENCE}`,
     required: false,
   },
   ...sessionParams,
@@ -231,34 +258,42 @@ interface EslintFileResult {
 /**
  * Resolve the workspace directory to validate against.
  *
- * Precedence (highest to lowest):
- *   1. `workspace` — explicit path, always wins
- *   2. `task` / `sessionId` — resolved via the injected `resolveSessionDir` callback
- *   3. fallback — `process.cwd()`
+ *   - `task` / `sessionId` alone: that session's folder, via the injected `resolveSessionDir`.
+ *   - `task` / `sessionId` with `workspace`: the folder `workspace` names INSIDE that session.
+ *     A relative path is taken from the session folder; a path that leads outside the session
+ *     is refused (`resolveWorkspaceInsideSession`). It is never taken from `cwd`: a caller who
+ *     names a session must not get a result for the main checkout.
+ *   - `workspace` alone: returned as given.
+ *   - none of them: `cwd`.
  *
- * This function is pure (no direct I/O or DI lookups) — the caller injects the
- * `resolveSessionDir` callback so this can be unit-tested without a real container
- * or filesystem.
+ * The only I/O is behind the two injected callbacks, so this can be unit-tested without a real
+ * container or filesystem.
  *
  * @param params           - The `workspace`, `task`, and `sessionId` fields from command params.
  * @param resolveSessionDir - Async callback that returns the session workdir given a task/sessionId.
- *                            Called only when `workspace` is absent AND task/sessionId was supplied.
+ *                            Called whenever task/sessionId was supplied.
  * @param cwd               - Fallback directory when no routing field is given. Defaults to
  *                            `process.cwd()`; injectable so the fallback is unit-testable without
  *                            referencing the real cwd.
+ * @param realpath          - Follows links, for the inside-the-session comparison. Called only
+ *                            for `workspace` beside task/sessionId.
  */
 export async function resolveValidateWorkspace(
   params: { workspace?: string; task?: string; sessionId?: string },
   resolveSessionDir: (q: { task?: string; sessionId?: string }) => Promise<string>,
-  cwd: string = process.cwd()
+  cwd: string = process.cwd(),
+  realpath: (path: string) => string = realpathOfExistingPrefix
 ): Promise<string> {
-  if (params.workspace !== undefined && params.workspace !== "") {
-    return params.workspace;
-  }
+  const workspace =
+    params.workspace !== undefined && params.workspace !== "" ? params.workspace : undefined;
   if (params.task !== undefined || params.sessionId !== undefined) {
-    return resolveSessionDir({ task: params.task, sessionId: params.sessionId });
+    const session = { task: params.task, sessionId: params.sessionId };
+    const sessionDir = await resolveSessionDir(session);
+    return workspace === undefined
+      ? sessionDir
+      : resolveWorkspaceInsideSession(sessionDir, workspace, session, realpath);
   }
-  return cwd;
+  return workspace ?? cwd;
 }
 
 /**
@@ -418,6 +453,73 @@ export function buildSessionDirResolver(
   };
 }
 
+/** What one `eslint` run gave back. */
+export interface EslintRun {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+}
+
+/** Run `eslint . --format json` in `cwd`. */
+async function runEslint(cwd: string): Promise<EslintRun> {
+  const proc = Bun.spawn(["bunx", "eslint", ".", "--format", "json"], {
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+
+  // Read both streams concurrently to avoid pipe-buffer deadlock, then await exit.
+  const [stdout, stderr] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  const exitCode = await proc.exited;
+  return { stdout, stderr, exitCode };
+}
+
+/**
+ * What the two commands reach outside themselves: the folder they fall back to, the
+ * filesystem, and the processes they start. Injectable so a test can run both commands and
+ * read back WHERE each would have run its checker, without starting one (ADR-026: real
+ * defaults in {@link liveValidateCommandDeps}, a test hands in its own).
+ */
+export interface ValidateCommandDeps {
+  /** The fallback directory when no routing field is given. */
+  cwd: () => string;
+  /** Follows links, to tell whether a `workspace` beside a session lies inside it. */
+  realpath: (path: string) => string;
+  runEslint: (cwd: string) => Promise<EslintRun>;
+  resolveTsgoBinary: (root: string) => TsgoBinaryResolution;
+  readTsgoVersion: (binaryPath: string) => Promise<string | null>;
+  readPinnedTsgoVersion: (root: string) => string | null;
+  listTypecheckProjects: (root: string) => Promise<TypecheckProjectList>;
+  runTypecheckTarget: (
+    cwd: string,
+    workspaceLabel: string,
+    binaryPath: string,
+    projectPath?: string
+  ) => Promise<TypecheckError[]>;
+  /** The machine's places for type checks; undefined when nothing is limited. */
+  machinePlaces: () => MachinePlaces | undefined;
+}
+
+export const liveValidateCommandDeps: ValidateCommandDeps = {
+  cwd: () => process.cwd(),
+  realpath: (path) => realpathOfExistingPrefix(path),
+  runEslint,
+  resolveTsgoBinary,
+  readTsgoVersion,
+  readPinnedTsgoVersion,
+  listTypecheckProjects: (root) => listTypecheckProjects(root),
+  runTypecheckTarget,
+  machinePlaces: () => machineTypecheckPlaces(),
+};
+
+/** Where the commands are registered: the shared registry, or a test's own. */
+export interface ValidateCommandRegistry {
+  registerCommand: <T extends CommandParameterMap, R>(commandDef: CommandDefinition<T, R>) => void;
+}
+
 /**
  * Register the validate commands in the shared command registry.
  *
@@ -425,12 +527,18 @@ export function buildSessionDirResolver(
  *   parameters resolve to the session workspace via `resolveSessionContextWithFeedback`
  *   + `SessionProviderInterface.getSessionWorkdir` (see `buildSessionDirResolver`).
  *   Mirrors the pattern used by `registerPrWatchCommands` and `registerProvenanceCommands`.
+ * @param deps See {@link ValidateCommandDeps}.
+ * @param registry See {@link ValidateCommandRegistry}.
  */
-export function registerValidateCommands(container?: AppContainerInterface): void {
+export function registerValidateCommands(
+  container?: AppContainerInterface,
+  deps: ValidateCommandDeps = liveValidateCommandDeps,
+  registry: ValidateCommandRegistry = sharedCommandRegistry
+): void {
   const resolveSessionDir = buildSessionDirResolver(container);
 
   // Register validate.lint command
-  sharedCommandRegistry.registerCommand(
+  registry.registerCommand(
     defineCommand({
       id: "validate.lint",
       category: CommandCategory.TOOLS,
@@ -444,21 +552,12 @@ export function registerValidateCommands(container?: AppContainerInterface): voi
             task: params.task as string | undefined,
             sessionId: params.sessionId as string | undefined,
           },
-          resolveSessionDir
+          resolveSessionDir,
+          deps.cwd(),
+          deps.realpath
         );
 
-        const proc = Bun.spawn(["bunx", "eslint", ".", "--format", "json"], {
-          cwd: workspacePath,
-          stdout: "pipe",
-          stderr: "pipe",
-        });
-
-        // Read both streams concurrently to avoid pipe-buffer deadlock, then await exit.
-        const [output, stderr] = await Promise.all([
-          new Response(proc.stdout).text(),
-          new Response(proc.stderr).text(),
-        ]);
-        const exitCode = await proc.exited;
+        const { stdout: output, stderr, exitCode } = await deps.runEslint(workspacePath);
 
         // ESLint returns non-zero when issues are found but still outputs JSON on stdout
         let fileResults: EslintFileResult[] = [];
@@ -512,7 +611,7 @@ export function registerValidateCommands(container?: AppContainerInterface): voi
   );
 
   // Register validate.typecheck command
-  sharedCommandRegistry.registerCommand(
+  registry.registerCommand(
     defineCommand({
       id: "validate.typecheck",
       category: CommandCategory.TOOLS,
@@ -526,7 +625,9 @@ export function registerValidateCommands(container?: AppContainerInterface): voi
         "same set CI checks. Pass `workspace` to " +
         "typecheck a single directory only (error `file` paths are then relative to THAT " +
         "workspace, not the overall root — multi-workspace mode's `file` paths are " +
-        "root-relative). Pass `task` or `sessionId` to run against a session workspace.",
+        "root-relative). Pass `task` or `sessionId` to run against a session workspace; " +
+        "`workspace` beside them is a directory inside that session, and one outside it is " +
+        "refused.",
       parameters: typecheckParams,
       execute: async (params): Promise<TypecheckResult> => {
         const explicitWorkspace = params.workspace as string | undefined;
@@ -534,23 +635,28 @@ export function registerValidateCommands(container?: AppContainerInterface): voi
         const sessionId = params.sessionId as string | undefined;
 
         // Resolve the base directory for this run.
-        // - explicit `workspace` → single-workspace mode (backward compat)
+        // - explicit `workspace` → single-workspace mode (backward compat); beside
+        //   task / sessionId it is a directory INSIDE that session, already absolute
         // - task / sessionId   → session workdir (multi-workspace mode, base = session dir)
-        // - neither            → process.cwd() (multi-workspace mode, base = main repo)
+        // - neither            → the cwd (multi-workspace mode, base = main repo)
         //
         // `resolve(...)` normalizes to an ABSOLUTE path unconditionally: a no-op when the
-        // value is already absolute (an explicit `workspace` from `session_dir`, or a
-        // session workdir from `resolveSessionDir`), and resolves against `process.cwd()`
-        // when it's relative (an explicit `workspace` like "services/reviewer", or the
-        // process.cwd() fallback itself). Without this, a RELATIVE explicit `workspace`
-        // flowed unresolved into the single-workspace branch below and got joined against
-        // itself a second time, producing a nonexistent nested path and a synthetic
+        // value is already absolute (an explicit `workspace` from `session_dir`, a session
+        // workdir from `resolveSessionDir`, or a directory inside one), and resolves against
+        // the cwd when it's relative (an explicit `workspace` like "services/reviewer" with
+        // NO session, or the cwd fallback itself). Without this, a RELATIVE explicit
+        // `workspace` flowed unresolved into the single-workspace branch below and got joined
+        // against itself a second time, producing a nonexistent nested path and a synthetic
         // TSGO_RUNNER crash instead of a real typecheck result (reviewer finding, PR #2057
         // R1; also independently found and filed as mt#2930 before the review landed).
+        const cwd = deps.cwd();
         const rootDir = resolve(
+          cwd,
           await resolveValidateWorkspace(
             { workspace: explicitWorkspace, task, sessionId },
-            resolveSessionDir
+            resolveSessionDir,
+            cwd,
+            deps.realpath
           )
         );
 
@@ -559,7 +665,7 @@ export function registerValidateCommands(container?: AppContainerInterface): voi
         // compiler and project B with another — which is what `bunx @latest` per target
         // allowed, and what produced a 4260-error `lib` explosion in one project beside
         // clean results in the rest.
-        const resolution = resolveTsgoBinary(rootDir);
+        const resolution = deps.resolveTsgoBinary(rootDir);
         if (resolution.kind === "missing") {
           return {
             success: false,
@@ -581,7 +687,7 @@ export function registerValidateCommands(container?: AppContainerInterface): voi
             skippedProjects: [],
             validatedWorkspace: rootDir,
             checkerVersion: null,
-            pinnedCheckerVersion: readPinnedTsgoVersion(rootDir),
+            pinnedCheckerVersion: deps.readPinnedTsgoVersion(rootDir),
           };
         }
         const binaryPath = resolution.binaryPath;
@@ -602,24 +708,25 @@ export function registerValidateCommands(container?: AppContainerInterface): voi
           // below.
           checks.push({
             label: explicitWorkspace,
-            check: () => runTypecheckTarget(rootDir, explicitWorkspace, binaryPath),
+            check: () => deps.runTypecheckTarget(rootDir, explicitWorkspace, binaryPath),
           });
         } else {
           // Multi-workspace mode: every project the repo declares (see
           // `listTypecheckProjects`). When task/sessionId was given, rootDir is the session
           // workspace; otherwise it is process.cwd() (the main repo).
-          const list = await listTypecheckProjects(rootDir);
+          const list = await deps.listTypecheckProjects(rootDir);
           skippedProjects.push(...list.skipped);
           for (const project of list.projects) {
             checks.push({
               label: project.label,
-              check: () => runTypecheckTarget(rootDir, project.label, binaryPath, project.tsconfig),
+              check: () =>
+                deps.runTypecheckTarget(rootDir, project.label, binaryPath, project.tsconfig),
             });
           }
         }
 
         const { errors, waitedForPlaceMs, ranWithoutPlace } = await runChecksInPlaces(checks, {
-          places: machineTypecheckPlaces(),
+          places: deps.machinePlaces(),
         });
         const status: "pass" | "fail" = errors.length === 0 ? "pass" : "fail";
 
@@ -633,8 +740,8 @@ export function registerValidateCommands(container?: AppContainerInterface): voi
           ranWithoutPlace,
           skippedProjects,
           validatedWorkspace: rootDir,
-          checkerVersion: await readTsgoVersion(binaryPath),
-          pinnedCheckerVersion: readPinnedTsgoVersion(installRoot),
+          checkerVersion: await deps.readTsgoVersion(binaryPath),
+          pinnedCheckerVersion: deps.readPinnedTsgoVersion(installRoot),
         };
       },
     })

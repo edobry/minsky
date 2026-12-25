@@ -47,7 +47,7 @@
 
 import { join, sep } from "node:path";
 import { deriveRepoFromGit, parseGitHubRemoteUrl } from "./pr-context";
-import { execSync } from "./types";
+import { execSync, ignoresHarnessFolder } from "./types";
 import type { HookOutput, ToolHookInput } from "./types";
 import type { TaskResolutionSource } from "./fire-log";
 
@@ -259,7 +259,9 @@ function resolveTarget(input: ToolHookInput): TaskIdResolution {
     };
   }
 
-  const headBranch = input.cwd ? branchAt(input.cwd) : null;
+  // A terminal or `Monitor` command need not stand in the harness's folder, nor on its branch.
+  const folder = ignoresHarnessFolder(input.tool_name ?? "") ? "" : input.cwd;
+  const headBranch = folder ? branchAt(folder) : null;
   const match = headBranch?.match(TASK_BRANCH_PATTERN);
   if (!headBranch || !match) return { taskId: null, source: "unresolved" };
   return {

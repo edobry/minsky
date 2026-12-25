@@ -1,0 +1,10 @@
+{
+  "name": "build-utils",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Small utilities: text formatting, a sweep of expired entries, build checks.",
+  "scripts": {
+    "test": "bun test ./tests"
+  }
+}

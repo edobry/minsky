@@ -4,8 +4,8 @@
  *
  * Three scenarios per the spec:
  *   1. End-to-end: authorization.approve Ask with a CLAUDE.md fixture containing
- *      "auto-approve formatter commits" → RoutedAsk has state="closed",
- *      responder="policy", citation.source="CLAUDE.md".
+ *      "auto-approve formatter commits" → routed to the operator, NOT closed. No
+ *      kind is eligible for a policy close any more, so the router closes nothing.
  *   2. Routing-only (uncovered): direction.decide with no policy match →
  *      RoutedAsk has state="routed", routingTarget="operator", transport.kind="inbox".
  *   3. capability.escalate uncovered → transport.kind="subagent", routingTarget="subagent".
@@ -20,6 +20,8 @@ import { join } from "path";
 import { tmpdir } from "os";
 
 import { policyFirstRoute, buildPolicyClosedEvent } from "./router";
+import * as policyModule from "./policy";
+import { closeWithPolicy } from "./transports/policy-resolver";
 import type { TransportBinding } from "./router";
 import type { Ask } from "./types";
 
@@ -34,6 +36,9 @@ const KIND_STUCK_UNBLOCK: Ask["kind"] = "stuck.unblock";
 const KIND_COORD_NOTIFY: Ask["kind"] = "coordination.notify";
 const KIND_QUALITY_REVIEW: Ask["kind"] = "quality.review";
 const KIND_INFO_RETRIEVE: Ask["kind"] = "information.retrieve";
+
+/** A line that reads as a grant. It used to close an ask whose title named lint fixes. */
+const LINT_POLICY_LINE = "policy: lint fixes are auto-approved without operator sign-off.";
 
 // ---------------------------------------------------------------------------
 // Fixture helpers
@@ -58,6 +63,15 @@ function makeAsk(kind: Ask["kind"], title = "test ask"): Ask {
 // Tests
 // ---------------------------------------------------------------------------
 
+describe("the retired policy phase", () => {
+  it("leaves no matcher and no file loader to call: the policy module holds types only", () => {
+    // The router used to read CLAUDE.md and every rule file for each ask, to
+    // reach a result that was always "not covered". With nothing exported
+    // here there is nothing left for the router to read with.
+    expect(Object.keys(policyModule)).toEqual([]);
+  });
+});
+
 describe("policyFirstRoute", () => {
   let tmpDir: string;
 
@@ -69,8 +83,8 @@ describe("policyFirstRoute", () => {
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  describe("Phase 1: policy-covered asks", () => {
-    it("closes an authorization.approve Ask when CLAUDE.md covers it (auto-approve formatter commits)", async () => {
+  describe("Phase 1: no policy text closes an ask", () => {
+    it("routes an authorization.approve Ask to the operator even when CLAUDE.md says auto-approve formatter commits", async () => {
       await writeFile(
         join(tmpDir, "CLAUDE.md"),
         `
@@ -85,17 +99,38 @@ describe("policyFirstRoute", () => {
       const ask = makeAsk(KIND_AUTH_APPROVE, "Approve formatter commit changes");
       const result = await policyFirstRoute(ask, { workspaceRoot: tmpDir });
 
-      expect(result.state).toBe("closed");
-      expect(result.routingTarget).toBe("policy");
-      expect(result.transport.kind).toBe("policy");
-      expect(result.response?.responder).toBe("policy");
-
-      const payload = result.packagedPayload;
-      expect(payload.citation).toBeDefined();
-      expect(payload.citation?.source).toBe("CLAUDE.md");
+      expect(result.state).toBe("routed");
+      expect(result.routingTarget).toBe("operator");
+      expect(result.transport.kind).toBe("inbox");
+      expect(result.response).toBeUndefined();
+      expect(result.packagedPayload.citation).toBeUndefined();
     });
 
-    it("sets closedAt on policy-covered asks", async () => {
+    it("an approval question without options goes to the operator, whatever unrelated rule text shares its words", async () => {
+      // The shape of the last real questions the router closed by itself: a title
+      // with ordinary words, no options field, and a rule file that happens to use
+      // one of those words next to "policy" or "allowed".
+      await writeFile(
+        join(tmpDir, "CLAUDE.md"),
+        [
+          "## Terminal caveats",
+          "",
+          "Pairing a terminal with tmux is allowed once passthrough is on.",
+          "The guard's own policy: fires at most once per phrase per turn.",
+        ].join("\n"),
+        "utf-8"
+      );
+
+      const ask = makeAsk(KIND_AUTH_APPROVE, "Allow one-time pairing and turn it on for the phone");
+      const result = await policyFirstRoute(ask, { workspaceRoot: tmpDir });
+
+      expect(result.state).toBe("routed");
+      expect(result.routingTarget).toBe("operator");
+      expect(result.transport.kind).toBe("inbox");
+      expect(result.response).toBeUndefined();
+    });
+
+    it("does not set closedAt when the policy text reads as a grant", async () => {
       await writeFile(
         join(tmpDir, "CLAUDE.md"),
         "auto-approve test runs without manual review.",
@@ -105,23 +140,20 @@ describe("policyFirstRoute", () => {
       const ask = makeAsk(KIND_AUTH_APPROVE, "Approve test runs");
       const result = await policyFirstRoute(ask, { workspaceRoot: tmpDir });
 
-      expect(result.closedAt).toBeTruthy();
+      expect(result.closedAt).toBeUndefined();
       expect(result.routedAt).toBeTruthy();
     });
 
-    it("carries the citation in response.payload for policy-covered asks", async () => {
-      await writeFile(
-        join(tmpDir, "CLAUDE.md"),
-        "policy: lint fixes are auto-approved without operator sign-off.",
-        "utf-8"
-      );
+    it("records no policy response for an ask whose title a policy line names", async () => {
+      await writeFile(join(tmpDir, "CLAUDE.md"), LINT_POLICY_LINE, "utf-8");
 
       const ask = makeAsk(KIND_AUTH_APPROVE, "Approve lint fix");
       const result = await policyFirstRoute(ask, { workspaceRoot: tmpDir });
 
-      expect(result.state).toBe("closed");
-      const responseCitation = (result.response?.payload as { citation?: unknown })?.citation;
-      expect(responseCitation).toBeDefined();
+      expect(result.state).toBe("routed");
+      expect(result.routingTarget).toBe("operator");
+      expect(result.transport.kind).toBe("inbox");
+      expect(result.response).toBeUndefined();
     });
 
     it("AT3 (mt#2666): a quality.review disposition Ask is NOT policy-closed even when CLAUDE.md pairs 'review' with authority keywords (c26eca0a reproducer)", async () => {
@@ -172,13 +204,16 @@ On block: rebase, review for overlap, retry. Fail: silent-allow on 4 routine pat
 
   describe("buildPolicyClosedEvent (mt#2666 SC4)", () => {
     it("builds the audit event from a policy closure, carrying the citation", async () => {
-      await writeFile(
-        join(tmpDir, "CLAUDE.md"),
-        "policy: lint fixes are auto-approved without operator sign-off.",
-        "utf-8"
-      );
+      await writeFile(join(tmpDir, "CLAUDE.md"), LINT_POLICY_LINE, "utf-8");
+      // The router no longer produces a policy closure, so the closure is built
+      // directly: the event builder still has to read the rows already stored.
       const ask = makeAsk(KIND_AUTH_APPROVE, "Approve lint fix");
-      const result = await policyFirstRoute(ask, { workspaceRoot: tmpDir });
+      const routed = await policyFirstRoute(ask, { workspaceRoot: tmpDir });
+      expect(buildPolicyClosedEvent(routed)).toBeNull();
+      const result = closeWithPolicy(ask, {
+        source: "CLAUDE.md",
+        quote: LINT_POLICY_LINE,
+      });
       expect(result.state).toBe("closed");
 
       const event = buildPolicyClosedEvent(result);
@@ -299,7 +334,7 @@ On block: rebase, review for overlap, retry. Fail: silent-allow on 4 routine pat
   });
 
   describe("specContent policy consultation", () => {
-    it("uses specContent as a policy source for task-spec coverage", async () => {
+    it("does not close an ask on a 'permitted' clause in the task spec", async () => {
       const specContent = `
 ## Constraints
 
@@ -308,8 +343,10 @@ The following steps are permitted: approve and run the CI test suite at any time
       const ask = makeAsk(KIND_AUTH_APPROVE, "Approve CI step");
       const result = await policyFirstRoute(ask, { workspaceRoot: tmpDir, specContent });
 
-      expect(result.state).toBe("closed");
-      expect(result.packagedPayload.citation?.source).toBe("task-spec");
+      expect(result.state).toBe("routed");
+      expect(result.routingTarget).toBe("operator");
+      expect(result.transport.kind).toBe("inbox");
+      expect(result.response).toBeUndefined();
     });
   });
 
@@ -414,13 +451,11 @@ The following steps are permitted: approve and run the CI test suite at any time
       expect(result.transport.kind).toBe("subagent");
     });
 
-    it("policy coverage takes precedence over elicitation routing", async () => {
-      // Phase 1 (policy) runs before Phase 2 (capability-aware kind dispatch).
-      // A policy-eligible (authorization.approve, mt#2666) Ask whose context
-      // is policy-covered should close, even when elicitation is available.
-      // (Pre-mt#2666 this used direction.decide — that kind is no longer
-      // policy-eligible precisely because policy-closing operator decisions
-      // was the c26eca0a failure mode.)
+    it("policy text does not pre-empt routing, with or without elicitation", async () => {
+      // Phase 1 used to close a policy-eligible ask before Phase 2 picked a
+      // transport. No kind is eligible now, so the ask reaches Phase 2 and the
+      // operator. authorization.approve is not a sync kind: it goes to the inbox
+      // even when the client could show a dialog.
       const claudeMdPath = join(tmpDir, "CLAUDE.md");
       await writeFile(claudeMdPath, "Policy: auto-approve formatter commits on test scope.\n");
 
@@ -430,9 +465,10 @@ The following steps are permitted: approve and run the CI test suite at any time
         capabilityRegistry: makeRegistry(true),
       });
 
-      // Policy short-circuits to closed, regardless of capability.
-      expect(result.state).toBe("closed");
-      expect(result.transport.kind).toBe("policy");
+      expect(result.state).toBe("routed");
+      expect(result.routingTarget).toBe("operator");
+      expect(result.transport.kind).toBe("inbox");
+      expect(result.response).toBeUndefined();
     });
   });
 

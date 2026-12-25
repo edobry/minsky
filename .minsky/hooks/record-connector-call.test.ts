@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { consumeConnectorCallRecord } from "@minsky/shared/connector-call-record";
+import { parseShiftMs } from "../../tests/clock-shift";
 import { connectorCallFromPayload } from "./record-connector-call";
 import type { ToolHookInput } from "./types";
 
@@ -60,7 +61,10 @@ describe("record-connector-call", () => {
 
     expect(await child.exited).toBe(0);
     expect(await new Response(child.stdout).text()).toBe("");
-    const record = consumeConnectorCallRecord({ tool: "tasks.dispatch", args });
+    // The script is run as itself, so it stamps the record with the real clock even in a shifted
+    // run. The record's age is judged on that same clock.
+    const nowMs = new Date().getTime() - (parseShiftMs(process.env) ?? 0);
+    const record = consumeConnectorCallRecord({ tool: "tasks.dispatch", args }, { nowMs });
     expect(record?.conversationId).toBe(conversationId);
   });
 

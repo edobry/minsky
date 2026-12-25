@@ -325,6 +325,16 @@ describe("DrivenSessionPage — the model that runs (mt#5990)", () => {
     globalThis.fetch = originalFetch;
   });
 
+  /** What the page shows of the registry row itself, once a read of the registry has been answered. */
+  const RUNS_ON = { harnessKind: "codex", authMode: "api-key" };
+
+  /** Opens the page, and returns once it shows the answer to the read made at mount. */
+  async function openWithRegistryRead(id: string): Promise<void> {
+    renderPage(id);
+    await waitFor(() => expect(StubWebSocket.instances).toHaveLength(1));
+    await screen.findByText(`${RUNS_ON.harnessKind} · ${RUNS_ON.authMode}`);
+  }
+
   /** Registry row whose argv says what the chat asked for. */
   function stubAsked(sessionId: string, asked: string): void {
     const body = {
@@ -366,6 +376,7 @@ describe("DrivenSessionPage — the model that runs (mt#5990)", () => {
       Response.json({
         sessions: [
           {
+            ...RUNS_ON,
             sessionId: "model-page-3",
             harnessSessionId: "h1",
             status: resumed ? "running" : "reconnecting",
@@ -374,10 +385,8 @@ describe("DrivenSessionPage — the model that runs (mt#5990)", () => {
         ],
       })) as unknown as typeof fetch;
 
-    renderPage("model-page-3");
-    await waitFor(() => expect(StubWebSocket.instances).toHaveLength(1));
-    // Let the read made at mount answer first, as it does before a resume ends.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+    // The read made at mount is answered first, as it is before a resume ends.
+    await openWithRegistryRead("model-page-3");
     resumed = true;
     firstWs().simulateOpen();
     firstWs().simulateMessage({
@@ -399,14 +408,17 @@ describe("DrivenSessionPage — the model that runs (mt#5990)", () => {
       !down
         ? Response.json({
             sessions: [
-              { sessionId: "model-page-4", harnessSessionId: "h1", argv: ["--model", "opus"] },
+              {
+                ...RUNS_ON,
+                sessionId: "model-page-4",
+                harnessSessionId: "h1",
+                argv: ["--model", "opus"],
+              },
             ],
           })
         : (failedReads++, new Response("down", { status: 503 }))) as unknown as typeof fetch;
 
-    renderPage("model-page-4");
-    await waitFor(() => expect(StubWebSocket.instances).toHaveLength(1));
-    await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+    await openWithRegistryRead("model-page-4");
     down = true;
     firstWs().simulateOpen();
     firstWs().simulateMessage({
@@ -416,7 +428,8 @@ describe("DrivenSessionPage — the model that runs (mt#5990)", () => {
       model: "claude-opus-5-5",
     });
     await waitFor(() => expect(failedReads).toBeGreaterThan(0));
-    await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+    // The page has the refusal now. What it makes of it takes no time, only a turn of the event loop.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 
     expect(screen.getByTestId("driven-model-mismatch").textContent).toBe("asked for Opus 5.6");
   });

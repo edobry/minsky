@@ -174,7 +174,23 @@ export function extractSignatureTokens(title: string, spec: string): SignatureTo
 }
 
 /** How a duplicate-check record reconciled one named candidate. */
-export type Reconciliation = "subsume" | "supersede" | "confirm-orthogonal" | "unlabeled";
+export type Reconciliation =
+  | "subsume"
+  | "coordinate"
+  | "supersede"
+  | "confirm-orthogonal"
+  | "unlabeled";
+
+/**
+ * Where the record's own text ends: at a blank line or a heading, and, when the
+ * label sits on a list item, at the next item on that level or above.
+ */
+function recordEnd(region: string): number {
+  const item = /^([ \t]*)[-*+][ \t]+/.exec(region);
+  const stops = [/\n[ \t]*\n/, /\n[ \t]*#/];
+  if (item) stops.push(new RegExp(`\\n[ \\t]{0,${item[1]?.length ?? 0}}(?:[-*+]|\\d+\\.)[ \\t]`));
+  return Math.min(region.length, ...stops.map((s) => region.search(s)).filter((i) => i !== -1));
+}
 
 /**
  * Parse the `Duplicate check:` record into the candidates it names and how each
@@ -194,6 +210,7 @@ export function parseDuplicateCheckRecord(spec: string): Map<string, Reconciliat
   const start = spec.search(/^[ \t]*(?:[-*+][ \t]+)?(?:\*\*)?duplicate check(?:\*\*)?[ \t]*:/im);
   if (start === -1) return out;
   const region = spec.slice(start);
+  const end = recordEnd(region);
 
   // Each task ref takes the verb from the window of text FOLLOWING it, up to
   // the next task ref — which is how these records are actually written:
@@ -211,6 +228,14 @@ export function parseDuplicateCheckRecord(spec: string): Map<string, Reconciliat
     if (/\bsubsum/.test(window)) verdict = "subsume";
     else if (/\bsupersed/.test(window)) verdict = "supersede";
     else if (/\bconfirm[- ]orthogonal|\borthogonal\b/.test(window)) verdict = "confirm-orthogonal";
+    // Checked last, so another written verdict wins over a reason that also uses
+    // the word, and only inside the record, because later prose uses it freely.
+    // "coordination" and "coordinator" do not match; the noun "coordinates" and
+    // negation are not told apart.
+    else if (
+      /\bcoordinat(?:e|ed|es|ing)\b/.test(region.slice(from, Math.min(to, end)).toLowerCase())
+    )
+      verdict = "coordinate";
     // First verdict for an id wins — a later bare mention must not downgrade an
     // explicit earlier reconciliation.
     if (!out.has(id) || out.get(id) === "unlabeled") out.set(id, verdict);
@@ -221,12 +246,12 @@ export function parseDuplicateCheckRecord(spec: string): Map<string, Reconciliat
 /**
  * Does this reconciliation already concede the overlap?
  *
- * `subsume` and `supersede` do — the author has said the two tasks are the same
- * work and named which one wins, so a token match confirms rather than
- * contradicts them. `confirm-orthogonal` and `unlabeled` do not: those assert
+ * `subsume`, `coordinate` and `supersede` do — the author has said the two tasks
+ * share an outcome (`coordinate`: with independent work) or that one is stale,
+ * so a token match confirms rather than contradicts them. `confirm-orthogonal` and `unlabeled` do not: those assert
  * (or leave implied) that the scopes do not overlap, which a token match in the
  * candidate's own spec is evidence against.
  */
 export function concedesOverlap(r: Reconciliation | undefined): boolean {
-  return r === "subsume" || r === "supersede";
+  return r === "subsume" || r === "coordinate" || r === "supersede";
 }

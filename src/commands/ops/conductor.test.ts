@@ -77,7 +77,7 @@ describe("local Conductor enrollment", () => {
       ).toEqual([
         [samplerName, { ...enrolledOn, intervalMs: 60_000 }],
         [calibrationName, { ...enrolledOn, intervalMs: 3_600_000 }],
-        [noticesName, { ...enrolledOn, intervalMs: 300_000 }],
+        [noticesName, { ...enrolledOn, intervalMs: 60_000 }],
       ]);
     }
   });

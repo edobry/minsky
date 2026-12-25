@@ -5,6 +5,7 @@
  * credential masking, value parsing, and credential info gathering.
  */
 
+import { PROVIDER_KEY_SETTING_NAMES } from "@minsky/domain/ai/provider-connection";
 import { DefaultCredentialResolver } from "@minsky/domain/configuration/credential-resolver";
 import { isSensitiveKey } from "../../../../utils/redaction";
 
@@ -193,8 +194,9 @@ export async function gatherCredentialInfo(
         typeof providerConfig === "object"
       ) {
         const providerCfg = providerConfig as Record<string, unknown>;
-        if (providerCfg.apiKey) {
-          const keyPath = `ai.providers.${provider}.apiKey`;
+        const setting = PROVIDER_KEY_SETTING_NAMES.find((name) => providerCfg[name]);
+        if (setting) {
+          const keyPath = `ai.providers.${provider}.${setting}`;
           (credentials.ai as Record<string, unknown>)[provider] = {
             apiKey: `${"*".repeat(20)} (configured)`,
             source: effectiveValues[keyPath]?.source ?? "unknown",

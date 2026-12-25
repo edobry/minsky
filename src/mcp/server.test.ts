@@ -10,7 +10,7 @@ import express from "express";
 import type { AddressInfo } from "net";
 import { log } from "@minsky/shared/logger";
 import { createTestServer } from "./test-support/create-test-server";
-import { clock, pass } from "./test-support/fake-clock";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import { processRestartWait, setProcessStalenessDetector } from "./staleness-detector";
 import { getToolsCallHandler } from "./test-support/tools-call-handler";
 

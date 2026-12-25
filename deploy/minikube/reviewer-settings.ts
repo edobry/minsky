@@ -55,6 +55,24 @@ export const REVIEWER_SETTINGS: Record<string, Setting> = {
   ANTHROPIC_AUTH_TOKEN: { unset: "A sign-in for a gateway. It would take the place of the plan." },
   REVIEWER_MODEL_OPENAI: { unset: "REVIEWER_MODEL is ChatGPT's model already." },
   REVIEWER_CLAUDE_EFFORT: { unset: "The built-in value, as in the documented local setup." },
+  // Chosen by Eugene on 2026-12-23. The way back is `unset`: the built-in value of 3 applies
+  // then. Set to 1, the parts are reviewed one after another again.
+  // Not measured: how many calls at once the Claude plan accepts, and the pod's memory with 5.
+  // A part the plan refuses fails the whole split review or moves it to the other plan, so
+  // such fallbacks on split reviews are the sign to lower the value. Each part is a `claude`
+  // process of its own: see the sizing beside `resources` in chart.ts.
+  REVIEWER_CHUNK_CONCURRENCY: {
+    value: "5",
+    differs:
+      "The built-in value is 3. With it a review in 4 parts took 167 seconds, because the fourth part waited for one of the first three. The pod's memory peaked at 594 of 2560 MiB then, measured with 3 at a time, not with 5.",
+  },
+  // A change that can delete files or data, or migrates a database, gets a second, fresh review
+  // before its approval counts. services/reviewer/src/diff-risk.ts says which changes those are.
+  // On: set value to "true".
+  // It is off until its cost is decided: one more full review for each such change, and the rule
+  // named 55 of 289 pull requests merged on one day. While it is off, every change gets one review.
+  // Only the exact word "true" switches it on: any other value leaves it off and logs a warning.
+  REVIEWER_SECOND_REVIEW: { value: "false" },
   ...each(
     { unset: "The claude program gets the pod's usual surroundings, in /tmp." },
     "CLAUDE_CONFIG_DIR",

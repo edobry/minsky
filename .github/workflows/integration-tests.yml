@@ -246,6 +246,8 @@ jobs:
           bun test --preload ./tests/setup.ts --timeout=60000 \
             tests/integration/transcript-metadata-fill-if-null.integration.test.ts \
             tests/integration/transcript-tail-ingest.integration.test.ts \
+            tests/integration/transcript-check.integration.test.ts \
+            tests/integration/transcript-queued-message.integration.test.ts \
             tests/integration/postgres-client-bounded-socket.integration.test.ts \
             tests/integration/engprod-ledger-suppression-verdict.integration.test.ts \
             tests/integration/transcript-divergence-verdict-update.integration.test.ts \
@@ -266,6 +268,7 @@ jobs:
           grep -q '^RESULT: PASS' "$log"
 
       # Starts its own two servers, from the image the step above pulled.
+      # Also the test of the migrate rule (guarded-migrate), which needs the same servers.
       - name: Integration (unmerged-migration guard)
         if: ${{ !cancelled() }}
         env:
@@ -274,7 +277,8 @@ jobs:
           GUARD_TEST_POSTGRES_IMAGE: ghcr.io/edobry/minsky-ci-mirror/pgvector:pg16
         run: |
           bun test --preload ./tests/setup.ts --timeout=120000 \
-            tests/integration/unmerged-migration-guard.integration.test.ts
+            tests/integration/unmerged-migration-guard.integration.test.ts \
+            tests/integration/guarded-migrate.integration.test.ts
 
   supabase:
     name: Integration (Supabase branch DB)

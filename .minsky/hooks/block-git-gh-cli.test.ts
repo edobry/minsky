@@ -1858,7 +1858,10 @@ describe("resolveLeadingCdTarget (mt#3798)", () => {
 
   it("refuses a lone cd with nothing after it, and refuses without a base cwd", () => {
     expect(resolveLeadingCdTarget("cd /tmp/scratch", BASE)).toBeNull();
-    expect(resolveLeadingCdTarget("cd /tmp/scratch && git push", undefined)).toBeNull();
+    // Without a base folder a relative target has nowhere to resolve from. An absolute one needs
+    // none: this expected null until mt#6357, and is now the target itself.
+    expect(resolveLeadingCdTarget("cd scratch && git push", undefined)).toBeNull();
+    expect(resolveLeadingCdTarget("cd /tmp/scratch && git push", undefined)).toBe("/tmp/scratch");
   });
 });
 

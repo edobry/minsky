@@ -44,11 +44,11 @@ describe("OnDemandSnapshot", () => {
   });
 
   test("the first request waits for the first result", async () => {
-    const { figures } = setup(async (run) => {
-      await Bun.sleep(1);
-      return succeeds(run);
-    });
-    expect(await figures.get()).toBe("result 1");
+    const refresh = Promise.withResolvers<RefreshOutcome<string>>();
+    const { figures } = setup(() => refresh.promise);
+    const asked = figures.get();
+    refresh.resolve({ ok: true, snapshot: "result 1" });
+    expect(await asked).toBe("result 1");
   });
 
   test("a result is reused for five minutes and then renewed", async () => {
@@ -62,11 +62,11 @@ describe("OnDemandSnapshot", () => {
   });
 
   test("two requests at once start one computation and get the same result", async () => {
-    const { figures, runs } = setup(async (run) => {
-      await Bun.sleep(1);
-      return succeeds(run);
-    });
-    expect(await Promise.all([figures.get(), figures.get()])).toEqual(["result 1", "result 1"]);
+    const refresh = Promise.withResolvers<RefreshOutcome<string>>();
+    const { figures, runs } = setup(() => refresh.promise);
+    const asked = [figures.get(), figures.get()];
+    refresh.resolve({ ok: true, snapshot: "result 1" });
+    expect(await Promise.all(asked)).toEqual(["result 1", "result 1"]);
     expect(runs()).toBe(1);
   });
 

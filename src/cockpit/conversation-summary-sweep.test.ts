@@ -6,7 +6,8 @@
  * summary. A test that only exercised the pipeline would have stayed green
  * throughout. These tests assert the caller exists and is bounded.
  */
-import { describe, test, expect } from "bun:test";
+import { afterEach, beforeEach, describe, test, expect } from "bun:test";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import { startConversationSummarySweeper, startConversationTitleSweeper } from "./sweepers";
 import {
   SummaryPipeline,
@@ -32,10 +33,13 @@ const EMPTY_RUN = {
   embeddingCallsMade: 0,
 };
 
-/** Wait for at least one interval tick to have fired and settled. */
+/** Let several intervals pass, on the clock the test moves. */
 async function waitForTick(intervalMs: number): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, intervalMs * 4));
+  await pass(intervalMs * 4);
 }
+
+beforeEach(() => clock.useFakeTimers());
+afterEach(() => clock.useRealTimers());
 
 describe("SummaryPipeline batching contract (mt#3441)", () => {
   test("is bounded by default, so a new caller inherits the safe shape", () => {
@@ -124,6 +128,8 @@ describe("conversation-summary sweeper (mt#3441)", () => {
     const afterStop = calls;
     await waitForTick(intervalMs);
 
+    // One at boot, then one for each of the four intervals: it did tick until it was stopped.
+    expect(afterStop).toBe(5);
     // Also guards the duplicate-active-registration invariant: a sweeper that
     // never stopped would make the next registration of this name throw.
     expect(calls).toBe(afterStop);

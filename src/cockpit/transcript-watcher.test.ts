@@ -78,6 +78,7 @@ describe("TranscriptWatcher core (mt#2320)", () => {
   });
 
   afterEach(async () => {
+    TranscriptWatcherTracker.resetForTest();
     await rm(root, { recursive: true, force: true });
   });
 
@@ -172,6 +173,10 @@ describe("TranscriptWatcher core (mt#2320)", () => {
 });
 
 describe("TranscriptWatcher DB handle across a pool recycle (mt#4480)", () => {
+  afterEach(() => {
+    TranscriptWatcherTracker.resetForTest();
+  });
+
   /**
    * The watcher cached its DB handle for the life of the process. A pool
    * recycle (mt#3638) ENDS the old `Sql` instance and postgres-js then rejects
@@ -296,6 +301,7 @@ describe("TranscriptWatcher bounded ingest and in-flight visibility (mt#4492)", 
   });
 
   afterEach(async () => {
+    TranscriptWatcherTracker.resetForTest();
     await rm(root, { recursive: true, force: true });
   });
 
@@ -650,6 +656,7 @@ describe("TranscriptWatcher limits how much it ingests at once (mt#5909)", () =>
   });
 
   afterEach(async () => {
+    TranscriptWatcherTracker.resetForTest();
     await rm(root, { recursive: true, force: true });
   });
 

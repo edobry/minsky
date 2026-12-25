@@ -4,7 +4,7 @@
 > examples for this hook/guard. The compiled rule corpus carries only a terse index entry; this
 > file is the durable detail.
 
-A PreToolUse hook on `Bash` and `mcp__minsky__session_exec` blocks ALL invocations
+A PreToolUse hook on every tool that runs a shell command (`SHELL_COMMAND_TOOL_NAMES`) blocks ALL invocations
 of `gh api -X PUT /repos/.../pulls/.../merge`. The standard merge path is
 `mcp__minsky__session_pr_merge` after reviewer-bot APPROVE; the `gh api PUT` bypass
 is not a default mechanism.
@@ -59,5 +59,5 @@ bot-authored PRs being bypass-merged even though a reviewer APPROVE was availabl
 `gh api PUT` was used as a shortcut rather than a last resort.
 
 **Relationship to `block-git-gh-cli.ts`:** That sibling hook enforces `merge_method=merge`
-on the same endpoint. Both hooks run on every `Bash`/`session_exec` call;
+on the same endpoint. Both hooks run on every shell command;
 this hook's denial fires first in the matcher order.

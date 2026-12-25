@@ -112,6 +112,10 @@ Hop one: nothing shipped yet.
 
 None yet.
 
+## Tried and rejected
+
+Nothing was tried and rejected.
+
 ## Provenance
 
 Written by the curator.
@@ -138,6 +142,10 @@ mt#1 shipped this hop; mt#2 and mt#3 remain; mt#4 surfaced in review.
 ## Decisions
 
 Kept mt#3 ahead of mt#4 — it unblocks the deploy.
+
+## Tried and rejected
+
+Nothing was tried and rejected.
 
 ## Provenance
 
@@ -204,11 +212,12 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
     id: string,
     status: string,
     members: Array<[string, string | null]>,
-    claimedBy: string | null
+    claimedBy: string | null,
+    briefing: string = ORIGINAL_BRIEFING
   ) => {
     await sql`insert into tasks (id, status, title, kind, project_id, claimed_by, claimed_at)
       values (${id}, ${status}, ${id}, ${WORK_PACKAGE}, ${PROJECT_ID}, ${claimedBy}, ${claimedBy ? NOW.toISOString() : null})`;
-    await sql`insert into task_specs (task_id, content) values (${id}, ${ORIGINAL_BRIEFING})`;
+    await sql`insert into task_specs (task_id, content) values (${id}, ${briefing})`;
     for (const [i, [m, rationale]] of members.entries()) {
       await sql`insert into work_package_members (package_task_id, member_task_id, rank, rationale) values (${id}, ${m}, ${i + 1}, ${rationale})`;
     }
@@ -237,6 +246,14 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
   await pkg("mt#104", "IN-PROGRESS", MEMBERS_ABC, CONV_ACTOR_A); // releaseClaim: false
   await pkg("mt#105", "IN-PROGRESS", MEMBERS_ABC, null); // R1: IN-PROGRESS with no holder
   await pkg("mt#106", "IN-PROGRESS", MEMBERS_ABC, CONV_ACTOR_A); // R1: duplicate ref in the list
+  // mt#6166: kept briefings that do not say what was tried and rejected
+  const BRIEFING_WITHOUT_LIST = ORIGINAL_BRIEFING.replace(
+    "## Tried and rejected\n\nNothing was tried and rejected.\n\n",
+    ""
+  );
+  const BRIEFING_EMPTY_LIST = ORIGINAL_BRIEFING.replace("Nothing was tried and rejected.\n\n", "");
+  await pkg("mt#107", "IN-PROGRESS", MEMBERS_ABC, CONV_ACTOR_A, BRIEFING_WITHOUT_LIST);
+  await pkg("mt#108", "IN-PROGRESS", MEMBERS_ABC, CONV_ACTOR_A, BRIEFING_EMPTY_LIST);
 
   const rowOf = async (id: string) => {
     const [r] = await sql`select status, claimed_by from tasks where id = ${id}`;
@@ -477,6 +494,40 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
         ["mt#3", 1],
         ["mt#2", 2],
       ]);
+    });
+
+    test("mt#6166 members form: a kept briefing without Tried and rejected is refused, nothing written", async () => {
+      const out = await succeedWorkPackage(db, {
+        taskId: "mt#107",
+        spec: null,
+        members: [{ taskId: "mt#2", rationale: null, statusAtWrite: "READY" }],
+        byConversation: CONV_ACTOR_A,
+        notes: "handing on",
+        releaseClaim: true,
+      });
+      if (out.ok || out.reason !== "no-tried-and-rejected") throw new Error("expected refusal");
+      expect(out.problem).toBe("missing-section");
+      expect(out.message).toContain("## Tried and rejected");
+      expect(await membersOf("mt#107")).toHaveLength(3);
+      expect(await transfersOf("mt#107")).toHaveLength(1);
+      expect(await specOf("mt#107")).toBe(BRIEFING_WITHOUT_LIST);
+      expect(await rowOf("mt#107")).toEqual({ status: "IN-PROGRESS", claimedBy: CONV_ACTOR_A });
+    });
+
+    test("mt#6166 no-argument form: a kept briefing with an empty section is refused, nothing written", async () => {
+      const out = await succeedWorkPackage(db, {
+        taskId: "mt#108",
+        spec: null,
+        members: null,
+        byConversation: CONV_ACTOR_A,
+        notes: "handing on",
+        releaseClaim: true,
+      });
+      if (out.ok || out.reason !== "no-tried-and-rejected") throw new Error("expected refusal");
+      expect(out.problem).toBe("empty-section");
+      expect(await transfersOf("mt#108")).toHaveLength(1);
+      expect(await specOf("mt#108")).toBe(BRIEFING_EMPTY_LIST);
+      expect(await rowOf("mt#108")).toEqual({ status: "IN-PROGRESS", claimedBy: CONV_ACTOR_A });
     });
 
     test("releaseClaim false: succession recorded, ## Transfers lists it, package still held", async () => {

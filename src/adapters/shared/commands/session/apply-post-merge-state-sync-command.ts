@@ -13,7 +13,10 @@ import { z } from "zod";
 import { CommandCategory, type CommandDefinition } from "../../command-registry";
 import { type LazySessionDeps, withErrorLogging } from "./types";
 import type { SessionCommandDependencies } from "./types";
-import type { PostMergeStateSyncParams } from "@minsky/domain/session/session-merge-operations";
+import type {
+  PostMergeStateSyncParams,
+  PostMergeStateSyncResult,
+} from "@minsky/domain/session/session-merge-operations";
 
 /**
  * Parameter schema for the session.apply_post_merge_state_sync MCP tool.
@@ -110,6 +113,43 @@ export function buildPostMergeStateSyncParams(
     mergedAt: params.mergedAt as string | undefined,
     cleanupSession: params.cleanupSession as boolean | undefined,
     trigger: (params.trigger as string | undefined) ?? "unknown",
+    taskId: params.task as string | undefined,
+  };
+}
+
+/**
+ * The reply of the command for a sync result. A named field list, so a new
+ * field of the result reaches the caller only when it is added here.
+ *
+ * Exported for unit testing without module mocks.
+ */
+export function buildPostMergeStateSyncReply(result: PostMergeStateSyncResult) {
+  return {
+    // PR #1121 R1 NON-BLOCKING #5: derive success from absence of error
+    // fields. Previously this was always `true` regardless of whether
+    // applyPostMergeStateSync reported partial failure, which let
+    // downstream consumers gating only on `success` treat partial
+    // failures as success.
+    success: result.taskUpdateError === undefined && result.sessionUpdateError === undefined,
+    sessionId: result.sessionId,
+    taskId: result.taskId,
+    taskStatusUpdated: result.taskStatusUpdated,
+    sessionStatusUpdated: result.sessionStatusUpdated,
+    pullRequestRecordUpdated: result.pullRequestRecordUpdated,
+    // mt#1841: propagate partial-failure error fields so the webhook handler
+    // (and other MCP callers) can detect when (a) or (b/c/d) silently failed.
+    taskUpdateError: result.taskUpdateError,
+    sessionUpdateError: result.sessionUpdateError,
+    // PR #1121 R1 BLOCKING #3: top-level partialFailure for consumers that
+    // need a single boolean signal.
+    partialFailure: result.partialFailure,
+    // Open boxes of the task the merge closed, and why the line about them
+    // could not be written. For information; neither is a failure of the sync.
+    ...(result.openBoxes ? { openBoxes: result.openBoxes } : {}),
+    ...(result.openBoxesNoteError !== undefined
+      ? { openBoxesNoteError: result.openBoxesNoteError }
+      : {}),
+    sessionCleanup: result.sessionCleanup,
   };
 }
 
@@ -146,27 +186,7 @@ export function createApplyPostMergeStateSyncCommand(getDeps: LazySessionDeps): 
           taskService: deps.taskService,
         });
 
-        return {
-          // PR #1121 R1 NON-BLOCKING #5: derive success from absence of error
-          // fields. Previously this was always `true` regardless of whether
-          // applyPostMergeStateSync reported partial failure, which let
-          // downstream consumers gating only on `success` treat partial
-          // failures as success.
-          success: result.taskUpdateError === undefined && result.sessionUpdateError === undefined,
-          sessionId: result.sessionId,
-          taskId: result.taskId,
-          taskStatusUpdated: result.taskStatusUpdated,
-          sessionStatusUpdated: result.sessionStatusUpdated,
-          pullRequestRecordUpdated: result.pullRequestRecordUpdated,
-          // mt#1841: propagate partial-failure error fields so the webhook handler
-          // (and other MCP callers) can detect when (a) or (b/c/d) silently failed.
-          taskUpdateError: result.taskUpdateError,
-          sessionUpdateError: result.sessionUpdateError,
-          // PR #1121 R1 BLOCKING #3: top-level partialFailure for consumers that
-          // need a single boolean signal.
-          partialFailure: result.partialFailure,
-          sessionCleanup: result.sessionCleanup,
-        };
+        return buildPostMergeStateSyncReply(result);
       }
     ),
   };

@@ -13,7 +13,7 @@
  * Gated like its siblings: RUN_INTEGRATION_TESTS=1 RUN_TESTCONTAINER_TESTS=1.
  */
 
-import { describe, test, expect, afterAll } from "bun:test";
+import { describe, test, expect, afterAll, beforeEach } from "bun:test";
 import { GenericContainer, type WaitStrategy } from "testcontainers";
 import postgres from "postgres";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -168,7 +168,23 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
     ('mt#3', 'mt#5', 'depends'),
     ('mt#8', 'mt#1', 'depends')`;
 
+  /** A live pointing that a test needs in place before its own steps. */
+  const declareLive = async (name: string, tag: string) => {
+    const declared = await declarePointing(db, {
+      name,
+      query: { tags: [tag] },
+      projectScope: PROJECT_ID,
+    });
+    if (!declared.ok) throw new Error(declared.message);
+  };
+
   describe("mt#5129 — pointings against a real Postgres", () => {
+    // Tests run in random order. Pointings are the only rows a test writes, so
+    // emptying that table gives each one the fixture as it was loaded.
+    beforeEach(async () => {
+      await sql`truncate pointings`;
+    });
+
     afterAll(async () => {
       await sql.end().catch(() => {});
       await container.stop().catch(() => {});
@@ -234,6 +250,9 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
     });
 
     test("AT4: a live name is taken; archive sets archivedAt and list hides it by default", async () => {
+      await declareLive("cockpit", "cockpit");
+      await declareLive("bulk", "bulk");
+
       const dup = await declarePointing(db, {
         name: "bulk",
         query: { tags: ["x"] },

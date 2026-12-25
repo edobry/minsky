@@ -40,6 +40,11 @@ import { ValidationError, getLoggableErrorSummary } from "@minsky/domain/errors/
 import { log } from "@minsky/shared/logger";
 import { APPROVAL_TOKEN_EXAMPLES, isApproveShapedToken } from "@minsky/shared/ask-approval";
 import { emitAnsweredAskWakeBestEffort } from "./asks-answered-wake";
+import {
+  DOWNSIDE_PARAM_DESCRIPTION,
+  validatePermissionQuestionNamesDownside,
+  withDownsideMetadata,
+} from "./asks-downside-check";
 import { loadEntityLinkBases, withEntityLink } from "../entity-links";
 import {
   DrizzleAskRepository,
@@ -50,13 +55,12 @@ import {
   isAutomatedClosureResponder,
   closeAskAsResolved,
 } from "@minsky/domain/ask/close-as-resolved";
-import {
-  editAskContent,
-  providedEditableFields,
-  FORBIDDEN_METADATA_KEYS,
-  type EditAskContentParams,
-} from "@minsky/domain/ask/edit";
+import { editAskContent, type EditAskContentParams } from "@minsky/domain/ask/edit";
 import type { Ask, AskKind, AskState, AskOption, ContextRef } from "@minsky/domain/ask/types";
+import * as editing from "./asks-edit";
+import type { EditReceiptFields } from "./asks-edit";
+
+export const { validateAsksEditParams } = editing;
 import { reconcile, type ReconcileResult } from "@minsky/domain/ask/reconciler";
 import { getOpenIncidentAsks } from "@minsky/domain/ask/queries";
 import {
@@ -74,10 +78,19 @@ import {
 import { routeResultToOutcomeWrite } from "@minsky/domain/ask/advancement";
 import { repairAskGraph } from "@minsky/domain/ask/repair";
 import { asksRepairParams, buildRepairDeps } from "./asks-repair";
-import { ASKS_WAIT_DESCRIPTION, asksWaitParams, runAsksWait, validateAsksWait } from "./asks-wait";
+import { PACKAGING_REMINDER, packagingReminderFor } from "./asks-packaging-reminder";
+import {
+  ASKS_WAIT_DESCRIPTION,
+  asksWaitParams,
+  mayActOnRead,
+  runAsksWait,
+  validateAsksWait,
+} from "./asks-wait";
+import * as served from "./asks-create-texts";
 import type { AskWaitForResponseResult } from "@minsky/domain/ask/wait-for-response";
 import {
   backgroundWaitCommand,
+  backgroundWaitSteps,
   blockingWaitDigest,
   recoverBlockingAsk,
   waitForBlockingAsk,
@@ -102,9 +115,15 @@ import type { ClientCapabilityRegistry } from "../../../mcp/client-capabilities"
 import { makeProductionGithubReviewClient } from "./asks-github-client";
 import { emitSystemEventBestEffort } from "./system-event-emit";
 import {
+  OPERATOR,
+  TYPED_WORDS_HELP,
   describeAgentAnswer,
+  machineTypedAnswerDeps,
+  refuseStrayTypedParams,
   resolveAnswerSource,
-  respondToAsk,
+  respondAsCaller,
+  respondWithTypedWords,
+  typedWordsParams,
   type RespondToAskResult,
 } from "./asks-respond";
 import { getServiceWindowDefault } from "@minsky/domain/ask/service-window-defaults";
@@ -504,9 +523,12 @@ const asksRespondParams = {
   },
   message: {
     schema: z.string().trim().min(1),
-    description: "Operator response message — becomes response.payload.message",
-    required: true,
+    description:
+      "The answer — becomes response.payload.message. With `chat` and `quote` it is optional " +
+      "and kept as the recorder's note, not as the operator's words.",
+    required: false,
   },
+  ...typedWordsParams,
   responder: {
     schema: z.string().trim().min(1),
     description:
@@ -653,13 +675,13 @@ export const asksCreateParams = {
   waiterId: {
     schema: z.string().uuid(),
     description:
-      "When an answer gates your work, generate a fresh UUID first and retain it to recover after a transport timeout. Required when blocking.",
+      "When the answer gates all remaining work, or a Claude chat will act on it, generate a fresh UUID first, keep it and pass it here. It is used to look up the filing after a create timeout. Required when blocking.",
     required: false,
   },
   blocking: {
     schema: z.boolean(),
     description:
-      "Set true when this operator decision gates all remaining work. Starts waiting in this call. Leave false for notifications or independent work, and in a Claude chat, which waits with waitCommand.",
+      "Set true in Codex, or a chat without a waitCommand, when this operator decision gates all remaining work or a Claude chat will act on it. Starts waiting in this call. Leave false for notifications or independent work, and in a Claude chat, which waits with waitCommand.",
     required: false,
     defaultValue: false,
   },
@@ -674,9 +696,8 @@ export const asksCreateParams = {
     required: true,
   },
   question: {
-    schema: z.string().min(1),
-    description:
-      "Full ask body — what the requestor needs resolved. Must be decidable from this text alone.",
+    schema: z.string().min(1).describe(served.QUESTION_CHECKLIST),
+    description: `Full ask body — what the requestor needs resolved. Must be decidable from this text alone. ${served.QUESTION_CHECKLIST}`,
     required: true,
   },
   options: {
@@ -687,6 +708,11 @@ export const asksCreateParams = {
   contextRefs: {
     schema: z.array(contextRefSchema).optional(),
     description: "Pointers to artifacts the responder may need",
+    required: false,
+  },
+  downsideIfWrong: {
+    schema: z.string().optional(),
+    description: DOWNSIDE_PARAM_DESCRIPTION,
     required: false,
   },
   parentTaskId: {
@@ -748,14 +774,19 @@ export const asksCreateParams = {
     required: false,
   },
   severity: {
-    schema: z.enum(["incident"] as const).optional(),
+    schema: z
+      .enum(["incident"] as const)
+      .optional()
+      .describe(`${served.SEVERITY_WHEN} ${served.SEVERITY_NOT_WHILE_ANSWERING}`),
     description:
-      "Set to 'incident' when a severity trigger fired AND remediation is operator-only " +
-      "(production incident, outage, security finding, blocked-past-threshold). On an " +
-      "operator-routed ask this sends the principal ONE notification on their phone " +
-      "pointing at this ask — you do not need to send a separate notification yourself. " +
-      "Both halves are required: an incident you can fix yourself does not warrant it, " +
-      "and an operator-only chore that is not a severity event belongs in the normal inbox.",
+      `Set to 'incident' when a severity trigger fired AND remediation is operator-only ` +
+      `(production incident, outage, security finding, blocked-past-threshold). On an ` +
+      `operator-routed ask this sends the principal ONE notification on their phone ` +
+      `pointing at this ask — you do not need to send a separate notification yourself. ` +
+      `Both halves are required: an incident you can fix yourself does not warrant it, ` +
+      `and an operator-only chore that is not a severity event belongs in the normal inbox. ${
+        served.SEVERITY_NOT_WHILE_ANSWERING
+      }`,
     required: false,
   },
   // NOTE: `principalPagedAt` is deliberately absent from this schema. It is
@@ -1489,6 +1520,8 @@ export interface CreateAskWithFormLintResult {
   waiterId?: string;
   /** What a Claude chat runs in the background so that it can end its turn (mt#5980). */
   waitCommand?: string;
+  /** How to start it, and what to do when it stops (mt#6254). */
+  waitNext?: string;
   ask: RoutedAsk | SuspendedAsk | ElicitationClosedAsk;
   /** Advisory (warn-only) warning messages — NEVER blocks or alters creation. */
   formWarnings: string[];
@@ -1572,7 +1605,11 @@ export async function createAskWithFormLint(
   if (!params.blocking) {
     if (ask.routingTarget !== "operator") return created;
     const waitCommand = backgroundWaitCommand(ask.id, waiterId, params.callerActorId);
-    return { ...created, waiterId, ...(waitCommand ? { waitCommand } : {}) };
+    return {
+      ...created,
+      waiterId,
+      ...(waitCommand ? { waitCommand, waitNext: backgroundWaitSteps(waitCommand) } : {}),
+    };
   }
   const wait = await waitForBlockingAsk(ask.id, waiterId, {
     ...workflow,
@@ -1628,11 +1665,13 @@ export function formatAskWaitMessage(result: AskWaitForResponseResult): string {
 // ---------------------------------------------------------------------------
 
 export const asksEditParams = {
+  callerActorId: askCallerActor,
   id: {
     schema: z.string().trim().min(1),
     description: "Ask ID (UUID) to edit",
     required: true,
   },
+  waiterId: editing.asksEditWaiterIdParam,
   title: {
     schema: z.string().min(1).optional(),
     description: "Replacement title (list rendering / notifications)",
@@ -1676,45 +1715,6 @@ export const asksEditParams = {
     required: false,
   },
 };
-
-/**
- * Cross-field validation for `asks.edit` MCP params:
- *
- * 1. At least one editable field must be provided — an edit that touches
- *    nothing is a caller error caught at the parameter boundary, not a
- *    silent no-op.
- * 2. `metadata` must not contain forbidden keys (`__proto__`, `prototype`,
- *    `constructor`) — prototype-pollution hardening at the MCP boundary,
- *    aligned with the domain layer's `sanitizeMetadata` on the same
- *    `FORBIDDEN_METADATA_KEYS` policy constant (PR #1831 review,
- *    defense-in-depth at both layers).
- *
- * Exported for direct testing without the full command factory setup. The
- * `asks.edit` command's `validate` hook delegates to this function.
- *
- * @throws {ValidationError} when no editable field is provided, or when
- *         metadata contains a forbidden key
- */
-export function validateAsksEditParams(
-  params: Pick<EditAskContentParams, "title" | "question" | "options" | "contextRefs" | "metadata">
-): void {
-  if (providedEditableFields(params).length === 0) {
-    throw new ValidationError(
-      "asks.edit: at least one editable field (title, question, options, contextRefs, metadata) must be provided."
-    );
-  }
-  if (params.metadata !== undefined) {
-    const forbidden = Object.keys(params.metadata).filter((key) =>
-      (FORBIDDEN_METADATA_KEYS as readonly string[]).includes(key)
-    );
-    if (forbidden.length > 0) {
-      throw new ValidationError(
-        `asks.edit: metadata contains forbidden key(s): ${forbidden.join(", ")}. ` +
-          `The keys __proto__, prototype, and constructor are rejected (prototype-pollution hardening).`
-      );
-    }
-  }
-}
 
 /**
  * Edit-time counterpart to `validateAuthorizationApproveOptions` (mt#3209).
@@ -1961,19 +1961,17 @@ export type AsksCreateResult = (RoutedAsk | SuspendedAsk | ElicitationClosedAsk)
   wait?: BlockingWait;
   waiterId?: string;
   waitCommand?: string;
+  waitNext?: string;
 };
 
 /** What `asks.edit` returns: the edited ask, and the advisory form warnings on it. */
-export type AsksEditResult = { ask: Ask; formWarnings: string[]; packagingReminder: string };
+export type AsksEditResult = {
+  ask: Ask;
+  formWarnings: string[];
+  packagingReminder: string;
+} & EditReceiptFields;
 
-/**
- * Returned with every filed or edited ask (mt#5923). It stands where a standing
- * order to run `/escalation-packaging` before each question used to: said at the
- * moment it applies, and it never blocks.
- */
-export const PACKAGING_REMINDER =
-  "Can this ask be decided from its own text: what is asked, each option and what it costs?\n" +
-  "If not, fix it with asks_edit. For a hard case, use /escalation-packaging.";
+export { PACKAGING_REMINDER };
 
 // ---------------------------------------------------------------------------
 // Registration
@@ -2085,8 +2083,8 @@ export function registerAsksCommands(
         "instead.",
       requiresSetup: true,
       parameters: asksGetParams,
-      execute: async (params): Promise<Ask> => {
-        const repo = await requireAskRepository(container, "asks.get");
+      execute: async (params): Promise<Ask & { mayAct?: string }> => {
+        const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.get"));
 
         const rawId = params.id as string;
         // mt#2696: resolve a short-prefix citation before it ever reaches a
@@ -2095,7 +2093,9 @@ export function registerAsksCommands(
 
         const ask = await getAskByResolvedId(repo, rawId, resolvedId);
         // mt#5462: web `link` targeting the UUID, when `mcp.entityLinks` is configured.
-        return withEntityLink(ask, "ask", ask.id, await loadEntityLinkBases());
+        const linked = withEntityLink(ask, "ask", ask.id, await loadEntityLinkBases());
+        const mayAct = mayActOnRead(ask);
+        return mayAct ? { ...linked, mayAct } : linked;
       },
     })
   );
@@ -2149,15 +2149,13 @@ export function registerAsksCommands(
       category: CommandCategory.TOOLS,
       name: "respond",
       description:
-        "Respond to any suspended Ask (mt#1458, ADR-008). " +
-        "An answer closes the Ask, so nobody can answer it again. " +
-        "v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. " +
-        "Pre-suspended (detected/classified/routed) and terminal " +
-        "(closed/cancelled/expired) states are rejected with a clear error. " +
-        "`id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), " +
-        "or an `ask#N` short id (mt#2965). " +
-        "An agent's answer is recorded under the agent's own id, never as the operator's, " +
-        "also when it passes on what the operator said. It opens no guard.",
+        `Respond to any suspended Ask (mt#1458, ADR-008). ` +
+        `An answer closes the Ask, so nobody can answer it again. ` +
+        `v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. ` +
+        `Pre-suspended (detected/classified/routed) and terminal ` +
+        `(closed/cancelled/expired) states are rejected with a clear error. ` +
+        `\`id\` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), ` +
+        `or an \`ask#N\` short id (mt#2965). ${TYPED_WORDS_HELP}`,
       // requiresSetup: false — asks.respond depends only on the persistence
       // provider, not on global Minsky configuration. The execute() closure
       // surfaces a clear "AskRepository unavailable" error if persistence
@@ -2176,11 +2174,26 @@ export function registerAsksCommands(
         // ever reaches a Postgres `uuid` column comparison.
         const id = await resolveAskIdInput(params.id as string, container);
 
-        return respondToAsk(repo, {
-          id,
-          message: params.message as string,
-          ...source,
-        }).then(async (result) => {
+        const typed = refuseStrayTypedParams(params);
+        const answered = typed
+          ? respondWithTypedWords(
+              repo,
+              {
+                id,
+                chat: params.chat ?? "",
+                quote: params.quote ?? "",
+                option: params.option,
+                note: params.message,
+                recordedBy: source.responder,
+              },
+              machineTypedAnswerDeps()
+            )
+          : respondAsCaller(repo, { id, message: params.message as string, ...source });
+
+        return answered.then(async (result) => {
+          // Nothing recorded: no event, no wake, and the ask is still open (mt#6084).
+          if (result.recorded === false) return result;
+          const recordedAs = typed ? { responder: OPERATOR, answeredVia: "chat" as const } : source;
           // Best-effort system event for the plant-board activity stream (mt#2489).
           // mt#2696 R1 (reviewer finding 3): `askId` is the RESOLVED full uuid
           // (`id`, not the raw `params.id` prefix a caller may have passed).
@@ -2205,7 +2218,7 @@ export function registerAsksCommands(
             eventType: "ask.answered",
             payload: {
               askId: id,
-              ...source,
+              ...recordedAs,
             },
           });
           // mt#4476: the same event, addressed to the conversation that filed the ask
@@ -2216,6 +2229,7 @@ export function registerAsksCommands(
             () => buildCompositeWakeSink(container, "asks.reconcile"),
             result.ask
           );
+          if (typed) return result;
           const notice = describeAgentAnswer(result.ask, source);
           return notice ? { ...result, notice } : result;
         });
@@ -2266,7 +2280,7 @@ export function registerAsksCommands(
       category: CommandCategory.TOOLS,
       name: "create",
       description:
-        "Create and route an Ask. When an operator answer gates all remaining work, a Claude chat runs the returned waitCommand in the background and ends its turn. Other clients generate a UUID waiterId, call with blocking=true and renew pending waits without ending the turn. Claim on ready.",
+        'Create and route an Ask. When an operator answer gates all remaining work, or a Claude chat will act on it, generate a UUID waiterId and pass it. A Claude chat that will act on the answer leaves blocking off and starts the returned waitCommand once with Bash and run_in_background:true, whatever else it is doing, then goes on with other work or ends its turn. When the answer gates all remaining work, or a Claude chat will act on it, Codex, or a chat without a waitCommand, calls with blocking=true and renews pending waits without ending the turn. Claim on ready. Full steps: the rule "Blocking operator Asks".',
       requiresSetup: true,
       parameters: asksCreateParams,
       validate: async (params) => {
@@ -2278,6 +2292,9 @@ export function registerAsksCommands(
         // authoring time, not at merge/guard-override time after the operator
         // has already approved.
         validateAuthorizationApproveOptions(params);
+        // mt#6154: a permission question must carry options and name what goes
+        // wrong if the yes was a mistake; otherwise there is nothing to ask.
+        validatePermissionQuestionNamesDownside(params);
         // mt#3326: reject a create whose question/options fail any form-lint
         // check, unless the caller explicitly acknowledges them. Runs last —
         // fixing form/wording is usually the last thing an author checks.
@@ -2326,6 +2343,7 @@ export function registerAsksCommands(
           formWarnings,
           waiterId,
           waitCommand,
+          waitNext,
           wait,
         } = await createAskWithFormLint(
           repo,
@@ -2340,7 +2358,10 @@ export function registerAsksCommands(
             parentTaskId: params.parentTaskId as string | undefined,
             parentSessionId: params.parentSessionId as string | undefined,
             deadline: params.deadline as string | undefined,
-            metadata: params.metadata as Record<string, unknown> | undefined,
+            metadata: withDownsideMetadata(
+              params.metadata as Record<string, unknown> | undefined,
+              params.downsideIfWrong as string | undefined
+            ),
             classifierVersion: params.classifierVersion as string | undefined,
             requestor: params.requestor as string | undefined,
             // mt#4476: the MCP server overwrote this with the resolved caller identity
@@ -2440,9 +2461,10 @@ export function registerAsksCommands(
         return {
           ...result,
           formWarnings,
-          packagingReminder: PACKAGING_REMINDER,
+          packagingReminder: packagingReminderFor(result),
           ...(waiterId ? { waiterId } : {}),
           ...(waitCommand ? { waitCommand } : {}),
+          ...(waitNext ? { waitNext } : {}),
           ...(wait ? { wait } : {}),
         };
       },
@@ -2485,7 +2507,7 @@ export function registerAsksCommands(
         "to metadata, and preserves each content field's PRE-EDIT value once, under " +
         "metadata.originalContent — so the text an ask was originally escalated with survives a " +
         "correction (mt#4329). `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), " +
-        "or an `ask#N` short id (mt#2965).",
+        `or an \`ask#N\` short id (mt#2965). ${editing.ASKS_EDIT_RECEIPT_NOTE}`,
       // requiresSetup: false — asks.edit depends only on the persistence
       // provider, not on global Minsky configuration (same posture as
       // asks.respond / asks.wait-for-response).
@@ -2579,9 +2601,12 @@ export function registerAsksCommands(
           contextRefs: params.contextRefs as ContextRef[] | undefined,
           metadata: params.metadata as Record<string, unknown> | undefined,
           editor: params.editor as string | undefined,
+          callerActorId: params.callerActorId as string | undefined,
+          waiterId: params.waiterId as string | undefined,
         });
         return {
-          ...edited,
+          ask: edited.ask,
+          ...editing.editedReceiptFields(edited, params.callerActorId as string | undefined),
           // mt#6145: the checks `asks.create` reports, on the ask as it now reads.
           formWarnings: computeFormWarnings({
             kind: edited.ask.kind,
@@ -2591,7 +2616,7 @@ export function registerAsksCommands(
             severity: edited.ask.severity,
             title: edited.ask.title,
           }),
-          packagingReminder: PACKAGING_REMINDER,
+          packagingReminder: packagingReminderFor(edited.ask),
         };
       },
     })

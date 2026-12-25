@@ -8,6 +8,10 @@
  *
  *   1. Needs you — every pending ask, ranked by display tier then age,
  *      one click from its decision (widgets/TriageBand.tsx).
+ *   1b. Main goals — goals that stand still and whose chat did not start a
+ *      step, open questions below a goal, and goals that are blocked
+ *      (widgets/StandingGoalsCard.tsx, mt#6195); "Nothing stands still" when
+ *      the list is empty, and never that for a look that did not happen.
  *   2. Fleet — one compact line of run-liveness counts, linking to /agents.
  *   3. Substrate — ONE calm line when every subsystem is healthy; an
  *      anomalous subsystem expands to its full existing status card, above
@@ -27,6 +31,7 @@ import { InstanceScopeCue } from "../components/InstanceScopeCue";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { TriageBand } from "../widgets/TriageBand";
+import { StandingGoalsCard } from "../widgets/StandingGoalsCard";
 import {
   COCKPIT_DAEMON_WIDGET_ID,
   CockpitDaemonStatus,
@@ -440,6 +445,14 @@ export function HomePage() {
         </ErrorBoundary>
         <ErrorBoundary id="needs-you-elsewhere">
           <NeedsYouElsewhere />
+        </ErrorBoundary>
+      </section>
+
+      {/* Main goals that stand still (mt#6195). Here until the page of directions exists. */}
+      <section aria-label="Main goals">
+        <BandEyebrow>Main goals</BandEyebrow>
+        <ErrorBoundary id="standing-goals">
+          <StandingGoalsCard />
         </ErrorBoundary>
       </section>
 

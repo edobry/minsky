@@ -11,9 +11,10 @@
  * change, and it is invisible to every other check in the suite.
  */
 import { describe, test, expect, afterEach, beforeEach, mock } from "bun:test";
-import { render, cleanup, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, cleanup, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter, Routes, Route, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
 import { EntityRef } from "./EntityRef";
 import { PeekHost } from "./PeekHost";
 import { TabsProvider } from "../lib/tabs";
@@ -34,6 +35,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  stopFakeClock();
   global.fetch = originalFetch;
   localStorage.clear();
 });
@@ -290,9 +292,11 @@ describe("AT6 — every routable type is accounted for", () => {
 describe("AT7 — an outside click dismisses the assembly, not one pane (mt#4143)", () => {
   // Radix registers its document-level outside listener in a deferred task, so a
   // pointerdown fired in the same tick as the render reaches nothing. Without
-  // this wait every test below passes vacuously — the panes survive because no
+  // this step every test below passes vacuously — the panes survive because no
   // handler ran at all, which is indistinguishable from the exemption working.
-  const settleOutsideListener = () => new Promise((r) => setTimeout(r, 20));
+  // The test moves the clock, so the task has run when the step returns.
+  beforeEach(startFakeClock);
+  const settleOutsideListener = () => passTime(20);
 
   async function openHeldPair() {
     renderShell();
@@ -405,7 +409,12 @@ describe("AT7 — an outside click dismisses the assembly, not one pane (mt#4143
 
     // ask#8509 decided what a CLICK does. Tabbing to the page behind is not a
     // dismissal gesture; treating it as one makes the peek keyboard-hostile.
-    fireEvent.focusIn(screen.getByText("Underlying page"));
+    // The focus really moves: Radix looks at a `focusin` outside only after the
+    // focus has left the pane.
+    const outside = screen.getByText("Underlying page");
+    outside.tabIndex = -1;
+    act(() => outside.focus());
+    expect(document.activeElement).toBe(outside);
 
     await settleOutsideListener();
     expect(screen.getAllByTestId("peek-pane")).toHaveLength(1);
@@ -422,10 +431,11 @@ describe("AT7 — an outside click dismisses the assembly, not one pane (mt#4143
 });
 
 describe("the peek's width is the operator's (mt#4261)", () => {
-  // Same deferred-listener wait as AT7, and load-bearing for the same reason:
+  // Same deferred-listener step as AT7, and load-bearing for the same reason:
   // the whole point of the first test below is that a handler DID run and chose
   // not to dismiss, which is indistinguishable from no handler running at all.
-  const settleOutsideListener = () => new Promise((r) => setTimeout(r, 20));
+  beforeEach(startFakeClock);
+  const settleOutsideListener = () => passTime(20);
 
   async function openOnePane() {
     renderShell();

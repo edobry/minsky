@@ -13,6 +13,7 @@ import type { ModelFetchConfig } from "./model-cache/types";
 import { handleRefreshError, toBoundedRefreshError } from "./error-utils";
 import { log } from "@minsky/shared/logger";
 import { hasImplementedFetcher } from "./provider-registry";
+import { resolveProviderKey } from "./provider-connection";
 
 export interface ProviderValidationResult {
   name: string;
@@ -44,10 +45,11 @@ export async function testProviderConnectivity(
 
   for (const providerName of providerNames) {
     const providerConfig = aiConfig.providers?.[providerName];
+    const hasApiKey = Boolean(resolveProviderKey(providerConfig));
     const providerResult: ProviderValidationResult = {
       name: providerName,
       configured: !!providerConfig,
-      hasApiKey: !!providerConfig?.apiKey,
+      hasApiKey,
       connectionTest: {
         attempted: false,
         successful: false,
@@ -55,7 +57,7 @@ export async function testProviderConnectivity(
       },
     };
 
-    if (providerConfig?.apiKey) {
+    if (hasApiKey) {
       try {
         providerResult.connectionTest.attempted = true;
         if (!options.silent) log.cli(`Testing ${providerName}...`);

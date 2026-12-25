@@ -11,7 +11,7 @@
  * Gated like its siblings: RUN_INTEGRATION_TESTS=1 RUN_TESTCONTAINER_TESTS=1.
  */
 
-import { describe, test, expect, afterAll } from "bun:test";
+import { describe, test, expect, afterAll, beforeEach } from "bun:test";
 import { GenericContainer, type WaitStrategy } from "testcontainers";
 import postgres from "postgres";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -157,7 +157,6 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
   // A fixed clock; every age is anchored to it, never to the real clock.
   const NOW_MS = Date.UTC(2026, 8, 13, 12, 0, 0);
   const hoursAgo = (n: number) => new Date(NOW_MS - n * 3_600_000).toISOString();
-  await sql`insert into projects (id) values (${PROJECT_ID})`;
 
   const task = async (id: string, status: string, kind = "implementation") => {
     await sql`insert into tasks (id, status, title, kind, project_id) values (${id}, ${status}, ${id}, ${kind}, ${PROJECT_ID})`;
@@ -180,43 +179,53 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
       values ('task', ${subject}, ${actor}, ${conv}, ${at}, ${at})`;
   };
 
-  // Members
-  for (const [id, status] of [
-    ["mt#1", "DONE"],
-    ["mt#2", "CLOSED"],
-    ["mt#3", "DONE"],
-    ["mt#4", "DONE"],
-    ["mt#5", "DONE"],
-    ["mt#6", "READY"],
-    ["mt#7", "TODO"],
-    ["mt#8", "IN-PROGRESS"],
-    ["mt#9", "DONE"],
-  ] as const) {
-    await task(id, status);
-  }
+  /** Empty every table, then write the rows each test starts from. */
+  const resetAndSeed = async () => {
+    await sql`truncate projects, tasks, work_package_members, work_package_transfers,
+      presence_claims, system_events cascade`;
+    await sql`insert into projects (id) values (${PROJECT_ID})`;
 
-  // AT1: three-terminal → close; two-terminal-one-open → keep; zero members (AT5) → report.
-  await pkg("mt#100", "READY", ["mt#1", "mt#2", "mt#3"]);
-  await pkg("mt#101", "READY", ["mt#4", "mt#5", "mt#6"]);
-  await pkg("mt#102", "READY", []);
-  // Claimed and finished: close wins over release.
-  await pkg("mt#103", "IN-PROGRESS", ["mt#9"], { by: DEAD_PROC_ACTOR, at: hoursAgo(72) });
+    // Members
+    for (const [id, status] of [
+      ["mt#1", "DONE"],
+      ["mt#2", "CLOSED"],
+      ["mt#3", "DONE"],
+      ["mt#4", "DONE"],
+      ["mt#5", "DONE"],
+      ["mt#6", "READY"],
+      ["mt#7", "TODO"],
+      ["mt#8", "IN-PROGRESS"],
+      ["mt#9", "DONE"],
+    ] as const) {
+      await task(id, status);
+    }
 
-  // AT3 (staleness): stale claim + stale presence → release; fresh presence → keep;
-  // fresh claim + no presence → keep; conv-scoped matched through cc_conversation_id.
-  await pkg("mt#110", "IN-PROGRESS", ["mt#7"], { by: DEAD_PROC_ACTOR, at: hoursAgo(25) });
-  await presence(DEAD_PROC_ACTOR, null, "mt#7", hoursAgo(25));
-  await pkg("mt#111", "IN-PROGRESS", ["mt#7"], { by: PROC_ACTOR, at: hoursAgo(25) });
-  await presence(PROC_ACTOR, null, "mt#8", hoursAgo(1));
-  // Free-text claim (the shape `tasks.claim` accepts): no presence can match it, so age alone decides.
-  await pkg("mt#112", "IN-PROGRESS", ["mt#7"], { by: "conversation 01YT3free", at: hoursAgo(30) });
-  await pkg("mt#113", "IN-PROGRESS", ["mt#8"], { by: CONV_ACTOR_B, at: hoursAgo(30) });
-  // Presence for CONV_B was written under a DIFFERENT actor id (the proxy's), but stamps the conversation.
-  await presence("com.anthropic.claude-code:proc:otherproxy", CONV_B, "mt#8", hoursAgo(1));
+    // AT1: three-terminal → close; two-terminal-one-open → keep; zero members (AT5) → report.
+    await pkg("mt#100", "READY", ["mt#1", "mt#2", "mt#3"]);
+    await pkg("mt#101", "READY", ["mt#4", "mt#5", "mt#6"]);
+    await pkg("mt#102", "READY", []);
+    // Claimed and finished: close wins over release.
+    await pkg("mt#103", "IN-PROGRESS", ["mt#9"], { by: DEAD_PROC_ACTOR, at: hoursAgo(72) });
 
-  // AT2 (release-conversation): CONV_A holds one package; a proc claim sits beside it.
-  await pkg("mt#120", "IN-PROGRESS", ["mt#7"], { by: CONV_ACTOR_A, at: hoursAgo(1) });
-  await pkg("mt#121", "IN-PROGRESS", ["mt#8"], { by: PROC_ACTOR, at: hoursAgo(1) });
+    // AT3 (staleness): stale claim + stale presence → release; fresh presence → keep;
+    // fresh claim + no presence → keep; conv-scoped matched through cc_conversation_id.
+    await pkg("mt#110", "IN-PROGRESS", ["mt#7"], { by: DEAD_PROC_ACTOR, at: hoursAgo(25) });
+    await presence(DEAD_PROC_ACTOR, null, "mt#7", hoursAgo(25));
+    await pkg("mt#111", "IN-PROGRESS", ["mt#7"], { by: PROC_ACTOR, at: hoursAgo(25) });
+    await presence(PROC_ACTOR, null, "mt#8", hoursAgo(1));
+    // Free-text claim (the shape `tasks.claim` accepts): no presence can match it, so age alone decides.
+    await pkg("mt#112", "IN-PROGRESS", ["mt#7"], {
+      by: "conversation 01YT3free",
+      at: hoursAgo(30),
+    });
+    await pkg("mt#113", "IN-PROGRESS", ["mt#8"], { by: CONV_ACTOR_B, at: hoursAgo(30) });
+    // Presence for CONV_B was written under a DIFFERENT actor id (the proxy's), but stamps the conversation.
+    await presence("com.anthropic.claude-code:proc:otherproxy", CONV_B, "mt#8", hoursAgo(1));
+
+    // AT2 (release-conversation): CONV_A holds one package; a proc claim sits beside it.
+    await pkg("mt#120", "IN-PROGRESS", ["mt#7"], { by: CONV_ACTOR_A, at: hoursAgo(1) });
+    await pkg("mt#121", "IN-PROGRESS", ["mt#8"], { by: PROC_ACTOR, at: hoursAgo(1) });
+  };
 
   const statusOf = async (id: string): Promise<string> => {
     const [r] = await sql`select status from tasks where id = ${id}`;
@@ -253,6 +262,9 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
   };
 
   describe("mt#5132 — work-package lifecycle sweep against a real Postgres", () => {
+    // Tests run in random order, so each one starts from the same rows.
+    beforeEach(resetAndSeed);
+
     afterAll(async () => {
       await sql.end().catch(() => {});
       await container.stop().catch(() => {});

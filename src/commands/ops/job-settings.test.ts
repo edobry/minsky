@@ -235,17 +235,24 @@ describe("a local setting in the loop host", () => {
 
     for (const definition of OPS_LOOP_DEFINITIONS) await host.attempt(definition.name);
 
-    expect(scheduled).toEqual([`ops ${REMAINDER}`, `ops ${LIFECYCLE}`, `ops ${TABLE_WRITES}`]);
+    expect(scheduled).toEqual([
+      `ops ${REMAINDER}`,
+      `ops ${LIFECYCLE}`,
+      `ops ${TABLE_WRITES}`,
+      "ops transcript-check",
+    ]);
     expect(told).toEqual([
       [REMAINDER, true],
       [LIFECYCLE, false],
       [TABLE_WRITES, false],
+      ["transcript-check", false],
     ]);
     expect(host.health().map((loop) => [loop.mode, loop.source])).toEqual([
       ["off", "local"],
       ["off", "default"],
       ["live", "local"],
       ["dry-run", "local"],
+      ["dry-run", "default"],
       ["dry-run", "default"],
     ]);
   });

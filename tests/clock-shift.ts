@@ -43,7 +43,10 @@
  *   inherits the env var, so it reads the real clock. That matters when it judges a time the test
  *   wrote. Such a test must call {@link installClockShift} at the start of every process involved,
  *   including one that its child starts with its own environment (there the value has to be written
- *   into the source). `scripts/refresh-claude-usage.test.ts` does this.
+ *   into the source). {@link clockShiftSource} returns that source.
+ *   A script that must run as itself (its work is behind `import.meta.main`) cannot be given the
+ *   source. Such a test judges the times the script wrote on the real clock, through the reader's
+ *   injected `nowMs`. `.minsky/hooks/record-connector-call.test.ts` does this.
  * - **Monotonic clocks.** `performance.now()` and `process.hrtime()` measure elapsed time rather
  *   than wall-clock instants, so no fixture can rot against them.
  * - **`Date.parse`.** It parses a string and never reads the clock; there is nothing to move.
@@ -135,6 +138,21 @@ export interface ClockShiftStatus {
   readonly offsetMs: number;
   /** One-line description, for the preflight self-check and CI logs. */
   readonly summary: string;
+}
+
+/**
+ * The source a test writes ahead of a child process's code, so that the child gets this process's
+ * shift. Empty in a normal run. The imports that follow it must be dynamic ones, to run after it.
+ */
+export function clockShiftSource(env: Record<string, string | undefined> = process.env): string {
+  if (parseShiftMs(env) === null) {
+    return "";
+  }
+  const value = { [CLOCK_SHIFT_ENV_VAR]: env[CLOCK_SHIFT_ENV_VAR] };
+  return (
+    `const { installClockShift } = await import(${JSON.stringify(import.meta.path)});\n` +
+    `installClockShift(${JSON.stringify(value)});\n`
+  );
 }
 
 /** The object whose `Date` binding gets replaced. `globalThis` in production, a stub in tests. */

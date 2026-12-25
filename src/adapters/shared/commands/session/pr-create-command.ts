@@ -2,6 +2,7 @@
  * Session PR Create Command
  */
 
+import { prBackgroundWait } from "@minsky/domain/session/pr-background-wait";
 import {
   CommandCategory,
   type CommandDefinition,
@@ -18,9 +19,10 @@ import {
 import { GitHubApiError } from "@minsky/domain/repository/index";
 import { McpErrorCode } from "@minsky/domain/errors/mcp-error-codes";
 import { mcpStructuredError } from "@minsky/domain/errors/mcp-structured-errors";
+import { MassDeletionGuardError } from "@minsky/domain/session/mass-deletion-gate";
 import { log } from "@minsky/shared/logger";
 import { type SessionCommandDependencies, type LazySessionDeps } from "./types";
-import { resolveMcpWorkingDirectory } from "./pr-shared-helpers";
+import { assertTaskNamesOneSession, resolveMcpWorkingDirectory } from "./pr-shared-helpers";
 import { sessionPrCreateCommandParams } from "./session-parameters";
 import { sessionPrCreate } from "@minsky/domain/session/commands/pr-subcommands";
 import type { SessionPrCreateDependencies } from "@minsky/domain/session/commands/pr-create-subcommand";
@@ -239,6 +241,9 @@ export function buildDebugDetail(error: unknown): string | null {
  * pins that `debug` actually changes the output).
  */
 export function handlePrError(error: unknown, params: SessionPrCreateParams): Error {
+  // By its type, before the branches below look at the text: its message quotes commit subjects.
+  if (error instanceof MassDeletionGuardError) return error;
+
   const errorMessage = getErrorMessage(error);
   // mt#3169: the message text advises `--debug` twice, but `debug` was passed
   // into the domain call and never read by anything on this path — an
@@ -377,6 +382,9 @@ async function composePrTitle(
   });
 }
 
+const DRIVE_TO_APPROVAL =
+  "Next: drive this PR to approval. A subagent reports it and stops instead.";
+
 /**
  * Core execute logic for session.pr.create. Exported for tests that want to
  * exercise the command body with a mocked composition root.
@@ -402,6 +410,7 @@ export async function executeSessionPrCreate(
     );
   }
 
+  await assertTaskNamesOneSession(deps, params);
   await validateNoPrExists(deps, params);
 
   // Outside the `try` below, so a refused title stays a ValidationError.
@@ -462,8 +471,20 @@ export async function executeSessionPrCreate(
       }
     );
 
+    // `rest` carries `compile` when the update inside the create compiled: what generating the
+    // files from `.minsky/` did, as on the result of `session_update`. A failed compile is a
+    // warning there, and the pull request is created all the same.
     const { prBranch: _prBranch, ...rest } = result as Record<string, unknown>;
-    return { success: true, ...rest };
+    // The reviewer skips drafts, so a draft has nothing to be driven to.
+    if (params.draft) return { success: true, ...rest };
+    // The session the command resolved, so a call that named neither id still gets the wait.
+    const resolved = rest["session"] as { taskId?: string; sessionId?: string } | undefined;
+    const reviewWait = prBackgroundWait({
+      task: resolved?.taskId ?? params.task,
+      sessionId: resolved?.sessionId ?? params.sessionId,
+      callerActorId: params.callerActorId,
+    });
+    return { success: true, ...rest, next: DRIVE_TO_APPROVAL, ...reviewWait };
   } catch (error) {
     throw handlePrError(error, params);
   }

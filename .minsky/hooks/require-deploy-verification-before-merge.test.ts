@@ -391,6 +391,16 @@ describe("checkDeployVerification (mt#2353)", () => {
       expect(r.deploySurfaceFiles).toEqual([REVIEWER_RAILWAY_JSON]);
     });
   });
+
+  test("allows (with warning) under the [no-deploy-impact] title bypass", () => {
+    const r = checkDeployVerification(DEPLOY_FILES, "fix: [no-deploy-impact] comment", "body");
+    expect(r.blocked).toBe(false);
+    expect(r.bypassDetected).toBe(true);
+    expect(r.deploySurfaceFiles.length).toBeGreaterThan(0);
+    expect(r.warnings).toHaveLength(1);
+    expect(r.warnings[0]).toContain("[no-deploy-impact] bypass");
+    expect(r.warnings[0]).toContain(`${r.deploySurfaceFiles.length} deploy-surface file(s)`);
+  });
 });
 
 describe("isOverrideSet (mt#2353)", () => {

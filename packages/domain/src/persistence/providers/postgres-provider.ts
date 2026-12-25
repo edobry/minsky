@@ -562,6 +562,46 @@ export function buildPostgresClient(
 }
 
 /**
+ * Build the client for one migration run (mt#6081): one connection, and without the
+ * inactivity bound of `buildPostgresClient`. A migration run is silent while it waits
+ * for the run lock or works on one long statement, for longer than that bound when an
+ * approved ask allows it, and the bound would cut the connection. The run has limits
+ * of its own (`guarded-migrate.ts`).
+ */
+export function buildMigrationPostgresClient(
+  pgConfig: NonNullable<PersistenceConfig["postgres"]>,
+  factory: typeof postgres = postgres,
+  tlsDeps?: PostgresTlsDeps
+): ReturnType<typeof postgres> {
+  return createPostgresClientWithOptionalTls(
+    factory,
+    pgConfig.connectionString,
+    {
+      max: 1,
+      connect_timeout: pgConfig.connectTimeout ?? 10,
+      idle_timeout: 0,
+      prepare: false,
+      onnotice: logPostgresNotice,
+    },
+    tlsDeps
+  );
+}
+
+/** Run `work` on a migration client and close it afterwards, also when the work fails. */
+export async function withMigrationClient<T>(
+  pgConfig: NonNullable<PersistenceConfig["postgres"]>,
+  work: (sql: ReturnType<typeof postgres>) => Promise<T>,
+  build: typeof buildMigrationPostgresClient = buildMigrationPostgresClient
+): Promise<T> {
+  const sql = build(pgConfig);
+  try {
+    return await work(sql);
+  } finally {
+    await sql.end({ timeout: 5 });
+  }
+}
+
+/**
  * Build the dedicated LISTEN/NOTIFY client (mt#1852). Extracted from the
  * provider so the verified-TLS opt-in (mt#5605) is observable without a live
  * server. The session DSN is validated and resolved independently of the pooled
@@ -1000,6 +1040,7 @@ export class PostgresPersistenceProvider
 
     try {
       log.info(`Running migrations from ${migrationsFolder}`);
+      let freshAtStart = false;
 
       // Fresh-DB bootstrap (mt#2439): a database with an absent-or-empty
       // drizzle ledger cannot replay the migration tree — `0000` is an empty
@@ -1036,6 +1077,7 @@ export class PostgresPersistenceProvider
             JSON.parse(journalRaw)
           );
           if (bootstrap) {
+            freshAtStart = true;
             log.info(
               `Bootstrapped fresh database through ${bootstrap.throughTag} ` +
                 `(${bootstrap.stampedCount} journal entries stamped)`
@@ -1044,7 +1086,33 @@ export class PostgresPersistenceProvider
         }
       }
 
-      await migrate(this.db, { migrationsFolder });
+      if (this.sql) {
+        // Lock, limits and the operator's yes, as for `persistence migrate` (mt#6081).
+        const { applyMigrationsGuarded } = await import("../guarded-migrate");
+        const { MINSKY_MIGRATIONS } = await import("../unmerged-migration-guard");
+        const { host, port, database } = this.sql.options;
+        const target = `${host[0]}:${port[0]}/${database}`;
+        // On a client of its own: the pooled one cuts a connection that is silent too long.
+        const result = await withMigrationClient(this.pgConfig, (migrationSql) =>
+          applyMigrationsGuarded(migrationSql, {
+            migrationsFolder,
+            tree: MINSKY_MIGRATIONS,
+            target,
+            say: (line) => log.info(line),
+            freshAtStart,
+          })
+        );
+        // `info` is not shown everywhere (see unmerged-migration-guard.ts). A start that
+        // changed the database says so where it is always seen.
+        if (result.applied.length > 0) {
+          log.cliError(
+            `Applied ${result.applied.length} migration(s) to ${target}: ` +
+              `${result.applied.join(", ")}. ${result.comparison}`
+          );
+        }
+      } else {
+        await migrate(this.db, { migrationsFolder });
+      }
       log.info("Migrations completed successfully");
     } catch (error) {
       log.error(

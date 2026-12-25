@@ -5,7 +5,7 @@
  * (`src/cockpit/routes/memories.ts`), plus TanStack Query `useMutation` hooks
  * that invalidate the `memories-list` / `memories-search` / `memories-detail`
  * widget queries on success so the UI reflects a change without a manual
- * reload (a Success Criterion). Mirrors the `resolveAsk`/`deferAsk` fetch
+ * reload (a Success Criterion). Mirrors the `resolveAsk` fetch
  * convention in `AskDetail.tsx` and the `useInlineAskActions` hook shape in
  * `AsksPage.tsx`.
  *

@@ -65,6 +65,7 @@ export async function resetImpl(
   const qTarget = safeShellQuote(target);
 
   await runGitCommandWithLockHandling(
+    // eslint-disable-next-line custom/no-unquoted-git-argument -- `mode` is one of three fixed words
     `git -C ${qWorkdir} reset --${options.mode} ${qTarget}`,
     deps,
     {

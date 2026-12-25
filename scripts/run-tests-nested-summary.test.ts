@@ -409,7 +409,11 @@ test("port", () => { expect(port).toBe(1); });
           "src/mcp/unaffected.test.ts": PASSES,
           [PASSING_FILE]: PASSES,
         },
-        { changed: { "src/domain/port.ts": "export const port = 2;\n" } }
+        {
+          changed: { "src/domain/port.ts": "export const port = 2;\n" },
+          // A full run of the real suite passes its own "1" on, and this one must follow the diff.
+          env: { MINSKY_PREPUSH_FULL_SUITE: "" },
+        }
       );
       expect(run.exitCode).toBe(1);
       expect(run.stderr).toContain("src/mcp/server.test.ts:");

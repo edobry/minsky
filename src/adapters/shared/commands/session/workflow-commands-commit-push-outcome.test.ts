@@ -203,3 +203,38 @@ describe("session.commit MCP command surfaces the mt#3049 structured partial out
     expect(result.success).toBe(false);
   }, 15000);
 });
+
+describe("session.commit hands out the background review wait (mt#6293)", () => {
+  test("after a push on a branch with an open pull request", async () => {
+    const repoDir = await makeTmpDirtyGitRepo();
+    tmpDirs.push(repoDir, await addHangingBareRemote(repoDir, 0));
+
+    const sessionDB = new FakeSessionProvider({
+      initialSessions: [
+        {
+          sessionId: "mcp-review-wait-session",
+          repoName: "test-repo",
+          repoUrl: "https://github.com/edobry/minsky.git",
+          createdAt: new Date().toISOString(),
+          taskId: "mt#1",
+          pullRequest: { state: "open" } as never,
+        },
+      ],
+      sessionWorkdir: repoDir,
+    });
+    const command = createSessionCommitCommand(buildGetDeps(sessionDB));
+
+    const result = (await command.execute(
+      {
+        sessionId: "mcp-review-wait-session",
+        message: "test: review wait",
+        all: true,
+        callerActorId: "com.anthropic.claude-code:conv:made-up",
+      },
+      {}
+    )) as Record<string, unknown>;
+
+    expect(result["pushed"]).toBe(true);
+    expect(result["waitCommand"]).toContain("minsky session pr drive --task 'mt#1'");
+  });
+});

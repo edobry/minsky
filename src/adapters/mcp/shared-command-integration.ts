@@ -78,6 +78,29 @@ export function collectMcpHiddenParamKeys(parameters: CommandParameterMap): stri
 }
 
 /**
+ * The texts of a command's parameters. Read here, like the hidden keys above,
+ * because they do not survive the conversion to a Zod schema (mt#6191).
+ */
+export function collectParamDescriptions(parameters: CommandParameterMap): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(parameters ?? {}).flatMap(([key, param]) =>
+      param?.description ? [[key, param.description]] : []
+    )
+  );
+}
+
+/**
+ * The shared commands whose parameter texts the claude.ai connector gets too
+ * (mt#6191): the asks and the task edit, where a caller has to know what a field
+ * means. The two `tasks.spec.*` edit tools set their texts with `.describe()`.
+ */
+const CONNECTOR_TEXT_COMMANDS: ReadonlySet<string> = new Set([
+  "asks.create",
+  "asks.respond",
+  "tasks.edit",
+]);
+
+/**
  * Convert shared command parameters to a Zod schema that MCP can use
  */
 export function convertParametersToZodSchema(
@@ -570,6 +593,8 @@ export function registerSharedCommandsWithMcp(
         // Advertising-only omission (mt#4579). The schema above stays FULL so
         // `declaredParamKeys` keeps accepting the server's injected value.
         mcpHiddenParamKeys: collectMcpHiddenParamKeys(command.parameters),
+        paramDescriptions: collectParamDescriptions(command.parameters),
+        connectorGetsParamTexts: CONNECTOR_TEXT_COMMANDS.has(command.id),
         // This handler refuses a wrong value itself, with the CLI's message.
         validatesParamValues: true,
         booleanTextLog: config.booleanTextLog,

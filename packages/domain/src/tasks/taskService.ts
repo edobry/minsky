@@ -107,6 +107,12 @@ export interface TaskServiceInterface {
   deleteTask(taskId: string, options?: DeleteTaskOptions): Promise<boolean>;
   getTasks(ids: string[]): Promise<Task[]>;
   getTaskSpecContent(taskId: string, section?: string): Promise<TaskSpecContentResult>;
+  /**
+   * The texts of several tasks by id, in one read. An id without a text is
+   * absent from the answer. Optional: a caller falls back to
+   * `getTaskSpecContent` per task where a service does not have it.
+   */
+  getTaskSpecTexts?(taskIds: string[]): Promise<Record<string, string>>;
   getWorkspacePath(): string;
   getBackendForTask?(taskId: string): Promise<string>;
   listBackends?(): Pick<TaskBackendInterface, "name" | "prefix">[];

@@ -239,6 +239,65 @@ describe("steps", () => {
     );
     expect(goal.steps[0]).toMatchObject({ openDependencies: 1, openAskIds: ["ask#7"] });
   });
+
+  test("every open question below the goal is read, the goal's own too, with when it was filed", () => {
+    const goal = only(
+      rows({
+        asks: [
+          { task: GOAL, id: "ask#9", createdMs: NOW - HOUR },
+          { task: STEP, id: "ask#7", createdMs: NOW - 2 * HOUR },
+        ],
+      })
+    );
+    expect(goal.openAsks).toEqual([
+      { id: "ask#9", taskId: GOAL, createdMs: NOW - HOUR },
+      { id: "ask#7", taskId: STEP, createdMs: NOW - 2 * HOUR },
+    ]);
+  });
+
+  test("a goal without an open child that has an open question on itself waits for the answer", () => {
+    const goal = only(
+      rows({ tasks: [task(GOAL)], children: [], asks: [{ task: GOAL, id: "ask#9" }] })
+    );
+    expect(decideGoal(goal, NOW)).toMatchObject({ state: "waiting", reason: "ask", steps: [GOAL] });
+  });
+
+  test("since when a task is BLOCKED: the status change on record, else its last edit", () => {
+    const blocked = task(STEP, { status: "BLOCKED", updatedMs: NOW - HOUR });
+    const recorded = only(
+      rows({
+        tasks: [task(GOAL), blocked],
+        events: [
+          {
+            task: STEP,
+            kind: "task.status_changed",
+            status: "BLOCKED",
+            earliestMs: NOW - 5 * HOUR,
+            latestMs: NOW - 2 * HOUR,
+          },
+        ],
+      })
+    );
+    expect(recorded.steps[0]?.blockedMs).toBe(NOW - 2 * HOUR);
+    expect(only(rows({ tasks: [task(GOAL), blocked] })).steps[0]?.blockedMs).toBe(NOW - HOUR);
+    expect(only(rows()).steps[0]?.blockedMs).toBeNull();
+  });
+
+  test("a goal that is BLOCKED itself carries since when, and its spec for the reason", () => {
+    const goal = only(
+      rows({
+        tasks: [
+          task(GOAL, {
+            status: "BLOCKED",
+            updatedMs: NOW - HOUR,
+            spec: "Blocked: no budget yet\n",
+          }),
+          task(STEP),
+        ],
+      })
+    );
+    expect(goal).toMatchObject({ blockedMs: NOW - HOUR, spec: "Blocked: no budget yet\n" });
+  });
 });
 
 describe("looking back", () => {

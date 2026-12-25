@@ -10,7 +10,7 @@ disposable local git repository standing in for the task environment:
 
   stock   no hook configuration at all (isolated HOME, empty working directory).
   minsky  the real hook manifests this checkout ships (.claude/settings.json for Claude Code,
-          agent/codex-hooks.json for Codex), every event and matcher unchanged; each command is replaced by
+          .codex/hooks.json for Codex), every event and matcher unchanged; each command is replaced by
           hook_recorder.py, which logs the dispatch and exits 0.
 
 Replacing the commands is deliberate and is the boundary of this check: it measures which hooks the CLI
@@ -34,7 +34,7 @@ from feasibility.generic.summary import route_checks
 HERE = Path(__file__).resolve().parent
 EVALS = HERE.parents[1]
 ROOT = EVALS.parent
-MANIFEST = {'claude': ROOT/'.claude/settings.json', 'codex': EVALS/'agent/codex-hooks.json'}
+MANIFEST = {'claude': ROOT/'.claude/settings.json', 'codex': ROOT/'.codex/hooks.json'}
 EDIT_HOOK = 'typecheck-on-edit.ts'
 
 

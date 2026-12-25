@@ -13,12 +13,13 @@
 // It differs from the hook in one way, on purpose: the hook starts a turn only when
 // a prompt is submitted, while this also starts one at a message that was queued
 // while the agent worked, because the stored chat does not say which of the two
-// happened. Lines the harness wrote itself (`isMeta`) start no turn.
+// happened. Lines the harness wrote itself (`isMeta`) start no turn, unless their
+// `turnOrigin` says a timer, another chat or a job started one.
 
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { MIN_CALLS, isComposeCall } from "../.minsky/hooks/compose-step";
+import { MIN_CALLS, isComposeCall, machineOriginOf } from "../.minsky/hooks/compose-step";
 import { classifyPrompt, incoming, parseLines, textOf } from "../.minsky/hooks/inject-turn-starter";
 
 export interface ReplayCounts {
@@ -95,11 +96,13 @@ export function tallyTranscript(
     const content = line.message?.content;
     const blocks = Array.isArray(content) ? (content as Array<Block | null>) : [];
 
-    // A line the harness wrote itself (`isMeta`) is not a message from anybody.
+    // A line the harness wrote itself (`isMeta`) is not a message from anybody, but a
+    // timer's or another chat's prompt is stored as one and does start a turn.
     const meta = (line as { isMeta?: boolean }).isMeta === true;
-    const message = meta ? null : incoming(line);
+    const machine = machineOriginOf(line) !== null;
+    const message = meta && !machine ? null : incoming(line);
     if (message && !blocks.some((b) => b?.type === "tool_result")) {
-      const starter = classifyPrompt(message.text);
+      const starter = machine ? "machine" : classifyPrompt(message.text);
       const fromOrigin = message.origin === undefined ? null : message.origin === "human";
       if (starter !== "unknown" && fromOrigin !== null && fromOrigin !== (starter === "eugene")) {
         counts.originDisagrees++;

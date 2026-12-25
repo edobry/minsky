@@ -10,7 +10,9 @@
  */
 import type { CommandMapper } from "../../mcp/command-mapper";
 import { log } from "@minsky/shared/logger";
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getErrorMessage, getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import type { ScopedRuleDelivery } from "@minsky/domain/session/scoped-rule-delivery";
+import { scopedRuleMapper } from "./scoped-rule-answer";
 
 // Import schemas that haven't been migrated yet — needed at registration time
 // for tools/list metadata. These are lightweight schema-only imports.
@@ -36,10 +38,20 @@ type SearchReplaceArgs = SessionSearchReplace;
  */
 export function registerSessionEditTools(
   commandMapper: CommandMapper,
-  container?: import("@minsky/domain/composition/types").AppContainerInterface
+  container?: import("@minsky/domain/composition/types").AppContainerInterface,
+  scopedRules?: () => ScopedRuleDelivery
 ): void {
+  // mt#6159: edit answers carry the matching path-scoped rules.
+  const mapper = scopedRuleMapper(
+    commandMapper,
+    async (sessionId) => {
+      const { createPathResolver } = await import("./session-files");
+      return createPathResolver(container).getSessionWorkspacePath(sessionId);
+    },
+    scopedRules
+  );
   // Session edit file tool — lazy handler (mt#1792)
-  commandMapper.addCommand({
+  mapper.addCommand({
     name: "session.edit_file",
     description: `Use this tool to make an edit to an existing file. This will be read by a less intelligent model, which will quickly apply the edit. You should make it clear what the edit is, while also minimizing the unchanged code you write.
 
@@ -67,6 +79,8 @@ Block 3
 // ... existing code ...\`.
 Make sure it is clear what the edit should be, and where it should be applied.
 Make edits to a file in a single edit_file call instead of multiple edit_file calls to the same file. The apply model can handle many distinct edits at once.
+
+PROVIDER UNAVAILABLE: if the model provider refuses or lacks its key the call fails; use session_search_replace or session_write_file instead. The principal can enter the key, hidden, in the cockpit credentials form or with \`minsky config credentials add morph\` in a terminal.
 
 FAIL-CLOSED (mt#2400): editing an EXISTING file with content that has NO '// ... existing code ...' marker is REFUSED, because it would silently overwrite the whole file. For an intentional full rewrite, use session_write_file, or pass fullReplace=true.
 
@@ -174,7 +188,7 @@ CHECK WHERE IT LANDED (mt#3071): the response reports \`changedRange\` ({origina
           log.error("Session file edit failed", {
             session: args.sessionId,
             path: args.path,
-            error: errorMessage,
+            error: getLoggableErrorSummary(error),
           });
 
           return createErrorResponse(errorMessage, undefined, {
@@ -187,7 +201,7 @@ CHECK WHERE IT LANDED (mt#3071): the response reports \`changedRange\` ({origina
   });
 
   // Session search replace tool — lazy handler (mt#1792)
-  commandMapper.addCommand({
+  mapper.addCommand({
     name: "session.search_replace",
     description:
       "Replace text in a file within a session workspace. By default, requires exactly one occurrence (for safety). Set replace_all=true to replace all occurrences. FAIL-CLOSED (mt#2400): a replace_all matching 2+ occurrences that would grow the file beyond 1.5x its original size is REFUSED as a likely runaway duplication — pass allow_growth=true if the large growth is intended, or use session_write_file for a full rewrite.",

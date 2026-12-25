@@ -10,6 +10,7 @@ const OUT = "/mac/from-cluster.json";
 const JOB = "package-lifecycle";
 const NOBODY = "nobody listens";
 const PAGE = "reviewer-link.ts";
+const SILENT_PAGE = "the private terminal did not report";
 const CLOSED = "delete pod/subscription-link";
 const OWNERS = "/mac/state/local-service-ownership.json";
 const owners = (reviewer: string, packageLifecycle: string) =>
@@ -52,6 +53,8 @@ class TwoSides {
   cutInside = false;
   /** Names on the Reviewer's volume. */
   volume: string[] = [];
+  /** Whether the node still has the images of the services. */
+  imageThere = true;
   /** Lets one test answer some commands itself. */
   special: (text: string, input?: string) => string | undefined = () => "not special";
 
@@ -60,6 +63,8 @@ class TwoSides {
     const service = text.includes("reviewer") ? "reviewer" : "ops";
     const own = this.special(text);
     if (own !== "not special") return own;
+    if (text.includes("crictl inspecti")) return this.imageThere ? "" : undefined;
+    if (text.includes("containers[0].image")) return `ghcr.io/edobry/minsky-${service}:main-1`;
     if (text.includes("docker container ls")) return PROFILE;
     if (text.includes("docker container inspect")) return "node-1";
     if (text.includes("curl")) {
@@ -103,6 +108,7 @@ class TwoSides {
         step(text, () => {
           this.special(text, input);
           const replicas = /--replicas=(\d)/.exec(text)?.[1];
+          if (text.includes("crictl pull")) this.imageThere = true;
           if (replicas) this.replicas[service] = Number(replicas);
           if (text.includes("cat >") && this.cutInside) {
             // What is under the file's own name now is what the next command finds.
@@ -128,6 +134,48 @@ class TwoSides {
     return { code, text: lines.join("\n") };
   }
 }
+
+describe("an image that the node has dropped", () => {
+  const PULL = `docker exec ${PROFILE} crictl pull`;
+
+  test.each(["ops", "reviewer"] as const)("is fetched before anything of %s changes", (service) => {
+    const both = new TwoSides();
+    both.imageThere = false;
+    const command = service === "ops" ? startOps : ["start", service];
+    expect(both.run(...command).code).toBe(0);
+    expect(both.changes[0]).toBe(`${PULL} ghcr.io/edobry/minsky-${service}:main-1`);
+    expect(both.replicas[service]).toBe(1);
+  });
+
+  test("that cannot be fetched stops the start, and nothing was handed over", () => {
+    const both = new TwoSides();
+    both.imageThere = false;
+    both.special = (text) => {
+      if (text.includes("crictl pull")) throw Error("not found");
+      return "not special";
+    };
+    expect(() => both.run(...startOps)).toThrow("not found");
+    expect(both.changes).toEqual([]);
+    expect(both.files.has(OWNERS)).toBe(false);
+    expect(both.replicas.ops).toBe(0);
+  });
+
+  test("is fetched before the pod of a sign-in, but not when somebody is signed in", () => {
+    const both = new TwoSides();
+    both.imageThere = false;
+    // Nobody signs in here, so the pod ends without one.
+    both.special = (text) => {
+      if (text.includes("get pod subscription-link")) return "";
+      return text.includes("{.status.phase}") ? "Failed" : "not special";
+    };
+    expect(both.run("sign-in").text).toContain("Nothing to do.");
+    both.state.reviewer = undefined;
+    expect(() => both.run("sign-in")).toThrow("not signed in");
+    const at = (part: string) => both.changes.findIndex((change) => change.includes(part));
+    expect(at(PULL)).toBe(0);
+    expect(at("create --filename=-")).toBeGreaterThan(0);
+  });
+});
 
 const startOps = ["start", "ops", "--record", RECORD];
 const stopOps = ["stop", "ops", "--record", OUT];
@@ -375,7 +423,7 @@ describe("sign-in", () => {
     let deleted = 0;
     both.special = (text, input) => {
       if (text.includes(CLOSED) && ++deleted === 2) throw Error("gone");
-      if (text.includes(PAGE)) throw Error("the private terminal did not report");
+      if (text.includes(PAGE)) throw Error(SILENT_PAGE);
       return special(text, input);
     };
     // The reason, what to do, and what the pod said before it went.
@@ -383,6 +431,54 @@ describe("sign-in", () => {
       /did not report\nThe Reviewer is not signed in\. Run the same .* may still list that try/
     );
     expect(deleted).toBe(2);
+  });
+
+  /** The page breaks off, and the pod saves the sign-in while it is being removed. */
+  function savedWhileClosing(names: string[]) {
+    const fixture = signIn(["broken off"]);
+    const { both } = fixture;
+    const { special } = both;
+    let deleted = 0;
+    both.special = (text, input) => {
+      if (text.includes(PAGE)) throw Error(SILENT_PAGE);
+      if (text.includes(CLOSED) && ++deleted === 2) {
+        both.state.reviewer = "signed in";
+        both.volume = names;
+      }
+      return special(text, input);
+    };
+    return fixture;
+  }
+
+  test("does not say 'not signed in' when the sign-in succeeded as the page broke off", () => {
+    const { both, podLeft } = savedWhileClosing([LOCK, SAVED, REGISTRATION]);
+    expect(both.run("sign-in").code).toBe(0);
+    expect(podLeft()).toBe(false);
+  });
+
+  test("does not call a sign-in good that was cut off while it was saved", () => {
+    const { both } = savedWhileClosing([LOCK, SAVED, MARKER]);
+    expect(() => both.run("sign-in")).toThrow("was cut off while it was saved");
+  });
+
+  test("says that it does not know when the state cannot be read after a broken-off page", () => {
+    const { both } = savedWhileClosing([LOCK, SAVED, REGISTRATION]);
+    const { special } = both;
+    both.special = (text, input) => {
+      const answer = special(text, input);
+      // Docker stops answering from the moment the page breaks off and the pod is removed.
+      if (text.includes(CLOSED) && both.state.reviewer !== undefined) both.silent = true;
+      return answer;
+    };
+    let message = "";
+    try {
+      both.run("sign-in");
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toContain(SILENT_PAGE);
+    expect(message).toContain("could not be checked");
+    expect(message).not.toContain("is not signed in");
   });
 
   test("says before it clears an old try that ChatGPT may still list it", () => {
@@ -418,7 +514,9 @@ describe("sign-in", () => {
   });
 
   test("leaves no pod when the page cannot be opened", () => {
-    const { both, podLeft } = signIn(["signed in"]);
+    // Nobody can sign in without the page. This fake saves a sign-in when its pod is created, so
+    // one that succeeds here would now count as signed in.
+    const { both, podLeft } = signIn(["broken off"]);
     const { special } = both;
     both.special = (text, input) => {
       if (text.includes(PAGE)) throw Error("bun failed: port 1455 is already in use");
@@ -535,6 +633,20 @@ describe("stop", () => {
     const seconds = Number(/--timeout=(\d+)s/.exec(both.changes.at(-1) ?? "")?.[1]);
     expect(seconds).toBeGreaterThan(35 * 60);
   });
+});
+
+test("the way back names both reasons for which no schedule is written", async () => {
+  const guide = await Bun.file(`${import.meta.dir}/MOVE.md`).text();
+  const wayBack = guide.slice(guide.indexOf("## The way back"));
+  const step = wayBack
+    .slice(
+      wayBack.indexOf("2. Stop both services"),
+      wayBack.indexOf("3. Quit the Minsky Cockpit app")
+    )
+    .replace(/\s+/g, " ");
+  expect(step).toContain("stopped in the middle of its job");
+  expect(step).toContain("schedule in the cluster is damaged");
+  expect(step).toContain("the Mac goes on with its own");
 });
 
 test("the way back takes a job that failed, but not one in the middle", () => {

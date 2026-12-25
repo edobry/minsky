@@ -975,6 +975,12 @@ export function recycleSharedPersistence(cause: string): void {
 function closeAbandonedService(svc: PersistenceService): void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const startedAt = Date.now();
+  // As with the probes (mt#5746): a close still pending at a reset must not raise the counters that
+  // the reset cleared. Only tests reset.
+  const generation = _resetGeneration;
+  const record = (outcome: RecycleCloseOutcome): void => {
+    if (generation === _resetGeneration) recordRecycleCloseOutcome(outcome);
+  };
   const deadline = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(
       () =>
@@ -995,7 +1001,7 @@ function closeAbandonedService(svc: PersistenceService): void {
       // against the drain budget is the discriminator available, and it is
       // labelled as an inference rather than reported as fact.
       const forced = elapsedMs >= CLOSE_TIMEOUT_SECONDS * 1000;
-      recordRecycleCloseOutcome(forced ? "force-terminated" : "drained");
+      record(forced ? "force-terminated" : "drained");
       log.info("[shared-persistence] recycled pool closed", {
         elapsedMs,
         outcome: forced ? "likely-force-terminated" : "drained",
@@ -1011,7 +1017,7 @@ function closeAbandonedService(svc: PersistenceService): void {
       // the alarm. Discriminated on the deadline's own marker rather than on its
       // message, which is prose a later edit would silently break.
       if (!isRecycleCloseDeadline(err)) {
-        recordRecycleCloseOutcome("failed");
+        record("failed");
         log.warn("[shared-persistence] close of recycled pool REJECTED", {
           message,
           elapsedMs,
@@ -1019,7 +1025,7 @@ function closeAbandonedService(svc: PersistenceService): void {
         });
         return;
       }
-      recordRecycleCloseOutcome("abandoned");
+      record("abandoned");
       log.warn(
         "[shared-persistence] abandoned close of recycled pool — the INNER bound did not fire either, so connections may be stranded",
         {

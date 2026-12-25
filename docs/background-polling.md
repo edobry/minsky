@@ -350,18 +350,37 @@ whatever the reason. So a Claude chat does not hold its turn for an operator's a
 minsky tools asks wait-for-response <id> --waiter-id <receipt> --until-answered
 ```
 
-The chat starts it with `run_in_background: true` and ends its turn. The command looks at
+A Claude chat that will act on the answer starts it once, with Bash and
+`run_in_background: true`, whatever else it is doing, then goes on with other work, or ends
+its turn. The command looks at
 the Ask every 30 seconds without a time limit, and costs no model calls. It reads the
 database itself, so a restart of Minsky's server does not concern it. It ends with one of
 these, and never with the answer:
 
-| `status`               | What happened                                                                                                   | What the chat does                                                                       |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `ready`                | The operator answered                                                                                           | Claims the answer: `asks_wait-for-response` with that `id`, `waiterId` and `claim: true` |
-| `cancelled`, `expired` | The Ask ended without a decision                                                                                | Nothing is approved                                                                      |
-| `edited`               | The question changed after it was filed                                                                         | Reads the Ask again. This receipt cannot take its answer                                 |
-| `closed`               | The operator did not answer. Minsky closed the Ask, for example because its task ended, or an agent answered it | Nothing is approved                                                                      |
-| `unarmed`              | No receipt is left. The answer was already claimed, or the Ask was filed without a receipt                      | Nothing is approved                                                                      |
+| `status`               | What happened                                                                                                   | What the chat does                                                                                                          |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `ready`                | The operator answered                                                                                           | Claims the answer: `asks_wait-for-response` with that `id`, `waiterId` and `claim: true`                                    |
+| `cancelled`, `expired` | The Ask ended without a decision                                                                                | Nothing is approved                                                                                                         |
+| `edited`               | The question changed after it was filed                                                                         | Goes on with the `waiterId` and `waitCommand` that its own `asks_edit` returned. When someone else made the edit, see below |
+| `closed`               | The operator did not answer. Minsky closed the Ask, for example because its task ended, or an agent answered it | Nothing is approved                                                                                                         |
+| `unarmed`              | No receipt is left. The answer was already claimed, or the Ask was filed without a receipt                      | Nothing is approved                                                                                                         |
+
+A receipt is bound to the title, the question, the options and the context refs. An edit that
+names one of them ends the receipt, and a wait that runs with it ends as `edited`.
+
+- **The chat that filed the Ask made the edit.** While the Ask has no answer, `asks_edit`
+  returns a new `waiterId` with that edit, and to a Claude chat a new `waitCommand`. The chat
+  starts that command and claims with that `waiterId`. The server knows a Claude chat by its
+  conversation. Codex and the command line pass the `waiterId` they hold with the edit, as
+  proof that they filed the Ask.
+- **Someone else made the edit.** That edit returns no receipt and says that the receipt of
+  the chat that filed the Ask no longer works. That chat reads the Ask again. If the wording
+  is right, it names one of those fields again in `asks_edit`, with its `waiterId`, and is
+  given a new receipt.
+- **The Ask already has an answer.** The answer was given to the wording as it stands, so an
+  edit by the chat that filed the Ask is refused and no receipt is issued. A receipt that was
+  issued for that wording still takes the answer. One from before somebody else's edit takes
+  nothing.
 
 A wait that is lost ends with an error, for example after 120 failed reads in a row. That
 takes one hour if they fail at once. It takes four if the database never answers, because a
@@ -453,8 +472,15 @@ simulated minutes of renewals and the local Cockpit response endpoint.
   - _A reviewer without quota:_ `reviewer_route_fallback` in the reviewer's log. The same event
     also stands for a refused sign-in, so the message says which of the two it is. Only when no
     provider is left does it ask for an ask with `severity: "incident"`, which reaches the phone.
+  - _Main goals that stand still:_ with `--execute`, every look also runs the look the Cockpit
+    runs every hour (`docs/standing-goals.md`). Unlike the three checks above, that look tells
+    chats itself: it writes one message row per chat whose goal has stood still for three hours,
+    and Minsky hands the row to that chat with its next tool result. Its findings go to the card
+    on the Cockpit's first page, not into the report for the coordinating chat. What it did is
+    written to the log of looks.
 - **Limits:** one message per stop of a chat, at most 12 a night. The rest stands in the morning
-  report.
+  report. The messages about main goals are not among these: there the limit is one per
+  standstill and chat.
 - **When it cannot look:** each check answers found, clear or could not look. A failed check is
   repeated after five minutes, then reported once until it has worked again. A gap of more than
   90 minutes without a look, also right after the start or before the principal's return, stands
@@ -462,9 +488,15 @@ simulated minutes of renewals and the local Cockpit response endpoint.
 - **How it ends:** with the principal's next typed message in that chat. It then prints the
   morning report, with the tokens of the turns it caused.
 - **Try it:** without `--execute` it looks once, prints what it would report, and why each idle
-  chat would get no message. `--interval <minutes>`, `--idle <minutes>` and
-  `--only <conversation id>` make a test short and keep it away from other chats.
+  chat would get no message. It does not look at the main goals then. `--interval <minutes>`,
+  `--idle <minutes>` and `--only <conversation id>` make a test short and keep it away from
+  other chats. A run with `--only` does not look at the main goals either, so it tells no chat
+  anything; the log of looks says `not-looked`. To have that look in a narrowed run, name it:
+  `--only main-goals` looks at the goals of every chat, and together with
+  `--only <conversation id>` at the goals of that chat alone.
 - **Files:** state and a log of every look (`looks.jsonl`) under `~/.local/state/minsky/hourly-watch/`.
+  The look at the main goals writes message rows into the database table `wake_pending` and,
+  unless narrowed to some chats, `~/.local/state/minsky/standing-goals/looks.json`.
 - **Not covered:** the Claude app closed or the Mac asleep, because it does not run then. Busy
   chats with the wrong work. Questions that stand only in a chat. Chats outside the desktop app.
   Chats that have been idle for more than 24 hours, because the list of running chats drops them.
@@ -473,13 +505,26 @@ simulated minutes of renewals and the local Cockpit response endpoint.
 ### 2.16 `capacity-notices` — the Ops loop that messages the principal about the Claude plan
 
 - **Class:** A (push), but pushed to the **principal's phone**, NOT agent context.
-- **Shape:** local Ops runs it every five minutes on a Mac enrolled for Conductor sampling
+- **Shape:** local Ops runs it every minute on a Mac enrolled for Conductor sampling
   (`src/commands/ops/conductor.ts`). A child process decides from stored readings and files each
   event once in a local file; Ops sends what is waiting with `notifyPrincipal`. No model and no
   provider request.
-- **What it tells:** a renewed week, stopped readings, a reset that is due, a shared week at 95%.
-- **Limits:** one message per event, at most three in 24 hours.
-- **Not covered:** Ops not running, or the Mac off or asleep. No chat is told.
+- **What it tells:** a renewed week, stopped readings, a reset that is due, a shared week at 95%,
+  capacity that is back after a used reset.
+- **Database load:** the child reads the local tick file first and connects only after a newly
+  stored Claude reading, or every five minutes.
+- **Limits:** one message per event, at most six in 24 hours. "Capacity is back" is never held
+  back and is not counted among the six.
+- **Not covered:** Ops not running, or the Mac off or asleep.
+- **Chats:** a chat that waits for capacity runs `minsky observability capacity wait` in the
+  background (Class B, a local file poll every 20 seconds, no model, no database, no provider). It
+  ends on the filed event and that wakes the chat. See
+  [the notices](conductor-notices.md#chats-that-wait-for-capacity).
+- **The checker near the limit:** while the local usage cache shows the shared week or Fable at 95%
+  or more, `capacity-claude-refresh` keeps its 10-minute spacing when no chat works, instead of 60
+  minutes. The limit of 150 checks a day holds; a whole day in that phase is 144. One usage command
+  killed at its deadline without any output is a failed check with the normal backoff; the third
+  in a row stops the checker.
 - **Details:** [conductor-notices.md](conductor-notices.md).
 - **Production status:** **wired.**
 
@@ -815,7 +860,7 @@ Is this an external event the agent needs to know about?
 └── Yes:
     │
     ├── Is it an operator's answer to your Ask, and are you a Claude chat?
-    │   ├── Yes → run `waitCommand` in the background and end the turn (§2.13a).
+    │   ├── Yes → run `waitCommand` in the background, then go on or end the turn (§2.13a).
     │   └── No → continue.
     │
     ├── Is the harness a Class A push transport (mesh push or a future Claude Code render path)?

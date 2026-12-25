@@ -4,6 +4,7 @@
  * Defines the config.validate and config.doctor command registrations.
  */
 
+import { isEmbeddingProviderConfigured } from "@minsky/domain/detectors/embedding-nomination-factory";
 import { z } from "zod";
 import { getErrorMessage } from "@minsky/domain/errors/index";
 import { CommandCategory, defineCommand } from "../../command-registry";
@@ -420,8 +421,8 @@ export const configDoctorRegistration = defineCommand({
       const config = provider.getConfig();
       const embProvider = config.embeddings?.provider || config.ai?.defaultProvider || "openai";
       const embModel = config.embeddings?.model || "text-embedding-3-small";
-      const providerCfg = config.ai?.providers?.[embProvider];
-      const hasKey = Boolean(providerCfg?.apiKey || providerCfg?.api_key);
+      // Knows which provider's key each embedding provider takes, key files included.
+      const hasKey = isEmbeddingProviderConfigured(embProvider, config);
 
       if (!hasKey) {
         diagnostics.push({

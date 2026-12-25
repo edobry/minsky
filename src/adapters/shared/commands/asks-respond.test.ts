@@ -8,6 +8,7 @@ import {
   agentOfThisShell,
   describeAgentAnswer,
   OPERATOR,
+  respondAsCaller,
   resolveAnswerSource,
   respondToAsk,
 } from "./asks-respond";
@@ -180,7 +181,83 @@ describe("what an answer opens", () => {
     const answered = await respondToAsk(repo, { id: ask.id, message: "yes", ...overMcp });
     const notice = describeAgentAnswer(answered.ask, overMcp);
     expect(notice).toContain("the operator can no longer answer it");
-    expect(notice).toContain("file a new ask");
     expect(notice).not.toContain("The operator answers in the Cockpit");
+  });
+
+  // Updating test expectation: the notice used to say "file a new ask". The command
+  // reference says not to file the question again, and the notice now says the same.
+  test("the notice says what the command reference says: do not file the question again", async () => {
+    const { repo, ask } = await waitingAsk();
+    const answered = await respondToAsk(repo, { id: ask.id, message: "yes", ...overMcp });
+    const notice = describeAgentAnswer(answered.ask, overMcp);
+    expect(notice).toContain("Do not file the question again.");
+    expect(notice).toContain("only to report what happened");
+    expect(notice).toContain("only when the operator confirms separately");
+    expect(notice).not.toContain("file a new ask");
+  });
+});
+
+describe("an answer without `chat` and `quote` from the chat that filed the ask (mt#6237)", () => {
+  const FILED_BY = AGENT;
+  const OTHER = "com.anthropic.claude-code:conv:1b2c3d4e-0000-4000-8000-00000000ffff";
+
+  async function filedAsk(routingTarget: "operator" | "peer" | undefined) {
+    const repo = new FakeAskRepository();
+    const ask = await repo.create({
+      kind: "authorization.approve",
+      classifierVersion: "v1",
+      requestor: "fixture",
+      title: "Isolated choice",
+      question: "Approve this fixture?",
+      filedByAgentId: FILED_BY,
+    });
+    const suspended = { ...ask, state: "suspended" as const, routingTarget };
+    repo._seedAtState(suspended);
+    return { repo, ask: suspended };
+  }
+  const by = (responder: string, answeredVia: "mcp" | "cli" = "mcp") => ({
+    message: "approve",
+    responder,
+    answeredVia,
+  });
+
+  test.each(["operator", undefined] as const)(
+    "is refused and stores nothing when the operator has to answer (target %p)",
+    async (target) => {
+      for (const via of ["mcp", "cli"] as const) {
+        const { repo, ask } = await filedAsk(target);
+        const result = await respondAsCaller(repo, { id: ask.id, ...by(FILED_BY, via) });
+        expect(result).toMatchObject({ recorded: false, refusal: "asker-answers-itself" });
+        for (const name of ["`chat`", "`quote`", "`option`", "asks_cancel"]) {
+          expect(result.notice).toContain(name);
+        }
+        const stored = await repo.getById(ask.id);
+        expect(stored?.state).toBe("suspended");
+        expect(stored?.response).toBeUndefined();
+      }
+    }
+  );
+
+  test("another agent, and the operator himself, answer as before", async () => {
+    for (const responder of [OTHER, OPERATOR]) {
+      const { repo, ask } = await filedAsk("operator");
+      const result = await respondAsCaller(repo, { id: ask.id, ...by(responder) });
+      expect(result.recorded).toBeUndefined();
+      expect(result.ask).toMatchObject({ state: "closed", response: { responder } });
+    }
+  });
+
+  test("an ask that goes to somebody else is answered as before", async () => {
+    const { repo, ask } = await filedAsk("peer");
+    const result = await respondAsCaller(repo, { id: ask.id, ...by(FILED_BY) });
+    expect(result.ask.state).toBe("closed");
+  });
+
+  test("an ask that is no longer open is an error, as before", async () => {
+    const { repo, ask } = await filedAsk("operator");
+    repo._seedAtState({ ...ask, state: "cancelled" });
+    await expect(respondAsCaller(repo, { id: ask.id, ...by(FILED_BY) })).rejects.toThrow(
+      "cancelled"
+    );
   });
 });

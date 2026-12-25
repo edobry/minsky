@@ -28,6 +28,8 @@
 // contract above.
 import { createHash } from "node:crypto";
 import type { FireDecision } from "@minsky/domain/guard-events/fire-log-vocabulary";
+import { countPermissionQuestions, parsePermissionQuestionArm } from "./permission-questions";
+import type { PermissionQuestionArmDetail, PermissionQuestionCounts } from "./permission-questions";
 
 // ---------------------------------------------------------------------------
 // Registry
@@ -976,6 +978,16 @@ export interface SharedCalibrationFields {
    */
   deferralOverlap?: boolean;
   /**
+   * What the permission-question arm of `turn-end-untaken-action-scan` recorded
+   * about the question a turn ended on (mt#6201). Present only on that arm's
+   * records; the guard's phrase side writes into the same log without it.
+   *
+   * Lifted beside `deferralOverlap` for the same reason: the sweep COUNTS from
+   * it ({@link countPermissionQuestions}), and a field the counting path reads
+   * must not also ride in `detectorFields`.
+   */
+  permissionQuestionArm?: PermissionQuestionArmDetail;
+  /**
    * Injection-layer suppression outcome — the convention
    * `code-mechanism-assertion` introduced in mt#3113, generalized here.
    *
@@ -1195,6 +1207,19 @@ export interface CalibrationLogResult {
    * caller actually reads has to be the honest one.
    */
   undeterminedSinceLastReview: number;
+  /**
+   * How the permission questions among the new records ended (mt#6201): sent
+   * back, passed as a real question, or neither. Absent when the window holds
+   * no record of the permission-question arm, which is every log but
+   * `untaken-action`.
+   *
+   * These are the same records the columns above count. A question sent back
+   * is one of the injected fires, a question that passed is one of the
+   * suppressed ones. The split is reported because the two are rated
+   * differently: a wrong send-back told an agent to act, a wrong pass cost one
+   * question.
+   */
+  permissionQuestionsSinceLastReview?: PermissionQuestionCounts;
   /**
    * Distinct FIRES among the new records — grouped by judged-text digest (mt#3866).
    *
@@ -1644,10 +1669,14 @@ export function parseCalibrationRecord(
   // counting twice in `assessClassifiability`'s evidence tally. Ordering is the
   // whole fix: it keeps the invariant that function's docblock states true by
   // construction, with no second key list to drift out of sync.
+  // mt#6201: lifted only when it has the arm's shape. Anything else stays in
+  // the passthrough, where a reviewer still sees it, and is not counted.
+  const permissionQuestionArm = parsePermissionQuestionArm(raw["permissionQuestionArm"]);
   const lifted = {
     ...record,
     ...(supersedes === undefined ? {} : { supersedes }),
     ...(deferralOverlap === undefined ? {} : { deferralOverlap }),
+    ...(permissionQuestionArm === undefined ? {} : { permissionQuestionArm }),
   };
   const detectorFields = parseDetectorFields(raw, lifted);
   return {
@@ -2423,6 +2452,8 @@ export function computeLogResult(
     evaluatedOnlySinceLastReview,
     logOnlyFamilySinceLastReview,
     undeterminedSinceLastReview,
+    // mt#6201: the permission-question arm's outcomes; undefined when the window holds none.
+    permissionQuestionsSinceLastReview: countPermissionQuestions(newRecords),
     distinctFiresSinceLastReview,
     ungroupableSinceLastReview,
     distinctPhrases,

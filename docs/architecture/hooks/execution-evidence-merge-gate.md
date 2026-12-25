@@ -7,8 +7,26 @@
 PreToolUse on `session_pr_merge`: blocks a merge adding new **test files** or **operational
 scripts** (`scripts/*.ts`) without an `Execution evidence:` block; dual-mode scripts need EACH
 branch exercised. Hook: `require-execution-evidence-before-merge.ts`. Override:
-`[unverified-tests]` title tag + follow-up task. Fail: open on unresolvable repo/PR or `gh`
-failure. Siblings: `/prepare-pr` §1b, `/implement-task` §7a.
+`[unverified-tests]` title tag + follow-up task. Fail: open on an unresolvable repo, or when GitHub
+answers that there is no pull request; a lookup or a file list that GitHub does not give refuses
+(below). Siblings: `/prepare-pr` §1b, `/implement-task` §7a.
+
+## A pull request GitHub did not answer about
+
+The gate asks for the pull request once more (at most 5s). If that is not answered either, the merge
+is refused, and the fire log records `crashed`. The `Execution evidence:` block and the
+`[unverified-tests]` tag cannot be read then, and the gate has no override, so the only way through is
+that GitHub answers. This holds also when the review gate has been overridden. It is an accepted
+limit: a merge needs GitHub to answer anyway. "No open pull request" is an answer, and it only warns.
+
+## A file list GitHub did not give
+
+For a PR that was found, "the list could not be read" is not "the PR adds no test". The gate asks
+for the list once more. If the second ask answers, the gate decides on that list. If it does not,
+the merge is refused, unless the body has an `Execution evidence:` block or the title has
+`[unverified-tests]`: then no list could make the gate refuse, and it allows with a warning. The
+fire log records `crashed` in both cases. The second ask gets at most 15s, and less when the hook's
+60s are running out. After a second ask, the warn-only checks are skipped once 20s have passed.
 
 ## AT-cross-reference trigger (calibration-first)
 

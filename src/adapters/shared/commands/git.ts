@@ -18,6 +18,7 @@ import { conflictsCommandParams } from "@minsky/domain/git/commands/subcommands/
 import { log } from "@minsky/shared/logger";
 import { SESSION_DESCRIPTION } from "../../../utils/option-descriptions";
 import { CommonParameters, GitParameters, composeParams } from "../common-parameters";
+import { checkoutResultMessage, mergeResultMessage } from "./git-result-messages";
 import { execAsync, safeShellQuote } from "@minsky/shared/exec";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { ValidationError, getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -186,30 +187,6 @@ const checkoutCommandParams = composeParams(
       description: "Automatically stash uncommitted changes before checkout",
       required: false,
       defaultValue: false,
-    },
-  }
-) satisfies CommandParameterMap;
-
-/**
- * NEW: Parameters for the rebase command
- */
-const rebaseCommandParams = composeParams(
-  {
-    session: CommonParameters.session,
-    repo: CommonParameters.repo,
-    preview: GitParameters.preview,
-    autoResolve: GitParameters.autoResolve,
-  },
-  {
-    baseBranch: {
-      schema: z.string(),
-      description: "Base branch to rebase onto",
-      required: true,
-    },
-    conflictStrategy: {
-      schema: z.enum(["automatic", "guided", "manual"]),
-      description: "Choose conflict resolution strategy",
-      required: false,
     },
   }
 ) satisfies CommandParameterMap;
@@ -1326,9 +1303,7 @@ export function registerGitCommands(container?: AppContainerInterface): void {
       return {
         success: result.merged,
         workdir: result.workdir,
-        message: result.conflicts
-          ? result.conflictDetails || "Merge completed with conflicts"
-          : "Merge completed successfully",
+        message: mergeResultMessage(result, params.preview),
       };
     },
   });
@@ -1356,40 +1331,7 @@ export function registerGitCommands(container?: AppContainerInterface): void {
       return {
         success: result.switched,
         workdir: result.workdir,
-        message: result.conflicts
-          ? result.conflictDetails || "Checkout completed with warnings"
-          : "Checkout completed successfully",
-      };
-    },
-  });
-
-  // Register git rebase command
-  sharedCommandRegistry.registerCommand({
-    id: "git.rebase",
-    category: CommandCategory.GIT,
-    name: "rebase",
-    description: "Rebase with conflict detection",
-    parameters: rebaseCommandParams,
-    execute: async (params, context) => {
-      log.debug("Executing git.rebase command", { params });
-      const { rebaseFromParams } = await import("@minsky/domain/git");
-
-      const repo = await resolveSessionToRepo(params.session, params.repo, container);
-
-      const result = await rebaseFromParams({
-        baseBranch: params.baseBranch,
-        repo,
-        preview: params.preview,
-        autoResolve: params.autoResolve,
-        conflictStrategy: params.conflictStrategy,
-      });
-
-      return {
-        success: result.rebased,
-        workdir: result.workdir,
-        message: result.conflicts
-          ? result.conflictDetails || "Rebase completed with conflicts"
-          : "Rebase completed successfully",
+        message: checkoutResultMessage(result, params.preview),
       };
     },
   });

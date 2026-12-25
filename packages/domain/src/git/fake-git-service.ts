@@ -211,6 +211,11 @@ export class FakeGitService implements GitServiceInterface {
       return this.branchExists ? "remote-ref-exists" : "";
     }
     if (command.includes("status --porcelain")) return "";
+    // A branch with one commit of its own, whose content the base branch lacks: what a session
+    // update reads before it pushes (mt#6396). `ls-remote` for it answers from the catch-all below,
+    // non-empty, so the remote has the branch unless a test says otherwise.
+    if (command.includes("rev-list --count")) return "1";
+    if (command.includes("^{tree}")) return "branch-tree\nbase-tree";
     // No unmerged paths — the normal state of a tree (mt#4307). Without this the
     // catch-all below answers `git diff --diff-filter=U` with "mock git output",
     // which reads as one unmerged file named `mock git output` and makes every

@@ -5,7 +5,16 @@ paths: ['**/*.test.ts', '**/*.test.tsx']
 
 # Testing Standards
 
-Declarative "what good tests look like." For boundaries (what to test / what NOT to test), see [testing-boundaries](mdc:.cursor/rules/testing-boundaries.mdc). For centralized mocking utilities and the `src/utils/test-utils/` module, see [test-infrastructure](mdc:.cursor/rules/test-infrastructure.mdc) and [bun-test-patterns](mdc:.cursor/rules/bun-test-patterns.mdc).
+Read this rule whole before you write or change a test: it says what good tests look like. For boundaries (what to test / what NOT to test), see [testing-boundaries](mdc:.cursor/rules/testing-boundaries.mdc). For centralized mocking utilities and the `src/utils/test-utils/` module, see [test-infrastructure](mdc:.cursor/rules/test-infrastructure.mdc) and [bun-test-patterns](mdc:.cursor/rules/bun-test-patterns.mdc).
+
+## Random Test Order
+
+Tests outside `services/` run in a random order: each test sets up what it needs and leaves nothing
+behind. When a test your change did not touch is red, repeat it with the seed the run prints: a
+sharded run prints the whole command, and for a single process you add `--seed=<N>` to your own. If
+it fails that way and passes alone, repair its setup. Do not rerun until green, and never set
+`randomize` back to `false`. See `docs/testing-patterns.md`, "Test order is
+randomized".
 
 ## Test Structure
 
@@ -126,6 +135,22 @@ production code, and the population is far too large for a repo-wide ban — com
 with the clock shifted forward, which DETECTS violations rather than preventing them. If a lint rule
 is ever wanted, the tractable slice is the decidable one: a defaulted clock parameter that a public
 entry point in the same file fails to thread (rule 2 above).
+
+### Real time never decides the result
+
+A test that waits 40 ms and then expects three calls fails on a slow machine, in a pull request that
+did not touch it. Wait for the event itself, or let the test move the clock:
+
+- `clock` and `pass()` from `@minsky/shared/test-support/fake-clock`: Bun's fake timers. Real sockets
+  and imports go on working beside them, and `untilTrue()` waits for those without moving the clock.
+- `createVirtualTime()` from `src/utils/test-utils/virtual-time.ts`: for code that takes its timers
+  as a parameter.
+- `src/cockpit/web/test-utils/fake-clock.ts`: for components.
+
+Wait for the event the next line needs, not for an earlier one: a page is there before its board has
+drawn the link. A real limit may bound a wait that ends by an event. Raising a limit is no repair.
+`custom/no-real-time-verdict` refuses three of the shapes and cannot see the rest
+(`eslint-custom-rules.mdc`).
 
 ## Test Data
 

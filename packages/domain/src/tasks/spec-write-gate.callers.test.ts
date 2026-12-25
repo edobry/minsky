@@ -29,6 +29,8 @@ const KNOWN_WRITERS: Record<string, string> = {
     "passes the gate's write on to the backend that owns the task",
   "packages/domain/src/tasks/commands/mutation-commands.ts":
     "its updateTask payload holds a title only; a text takes the gate a few lines above",
+  "packages/domain/src/tasks/closing-gate.ts":
+    "at a merge it adds one line about open boxes and removes nothing; a refusal has no place there",
   "packages/domain/src/tasks/remainder-expiry-store.ts":
     "appends one section to the end of the text and removes nothing",
   "packages/domain/src/tasks/work-package-transfers-projection.ts":

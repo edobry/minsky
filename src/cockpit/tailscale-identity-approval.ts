@@ -4,9 +4,10 @@
  *
  * ## What it grants
  *
- * Exactly three actions — `POST /api/asks/<id>/resolve`, and read-only
- * `POST /api/conductor/claude-reading` and `POST /api/conductor/codex-reading`
- * (host quota via `evaluateTailscaleOwnerForPath`) — to a request that
+ * Exactly four actions — `POST /api/asks/<id>/resolve`, and read-only
+ * `POST /api/conductor/claude-reading`, `POST /api/conductor/codex-reading` and
+ * `POST /api/conductor/pace` (host quota, and the pace plan and forecast built
+ * from it, via `evaluateTailscaleOwnerForPath`) — to a request that
  * arrived on a DEDICATED loopback backend port that only the approved HTTPS
  * Serve listener targets, through ONE configured HTTPS origin, carrying ONE
  * configured owner login. Every other route, method, origin, port and identity

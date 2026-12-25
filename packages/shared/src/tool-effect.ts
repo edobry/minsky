@@ -138,6 +138,14 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "capacity.promotions": "reads",
   // Reads the local sign-ins and returns plan names only (mt#5961).
   "capacity.plans": "reads",
+  // Stores a reading of the usage page text in a private local file. Presses nothing.
+  "capacity.reset-offers": "mutates",
+  // Reads two local files until capacity is back; writes nothing and refuses over MCP.
+  "capacity.wait": "reads",
+  // Writes only the private local pace plan history, and only with execute (mt#6285).
+  "capacity.pace-plan": "mutates",
+  // Reads the recorded plans, the promotion history and stored readings (mt#6285).
+  "capacity.pace": "reads",
 
   // --- changesets ---------------------------------------------------------
   "changeset.get": "reads",
@@ -196,7 +204,6 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "git.merge": "mutates",
   "git.pull": "mutates",
   "git.push": "mutates",
-  "git.rebase": "mutates",
   "git.repair_lock": "mutates",
   "git.repair_refs": "mutates",
   "git.reset": "mutates",
@@ -372,6 +379,9 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "tasks.main-goal.set": "mutates",
   "tasks.main-goal.clear": "mutates",
   "tasks.main-goal.list": "reads",
+  // mt#6168: the direction list a task serves, read from the task texts.
+  "tasks.direction.lines": "reads",
+  "tasks.direction.list": "reads",
   // mt#5132: the package-lifecycle sweep (close + release; dry-run default)
   // and the SessionEnd hook's conversation-scoped release.
   "tasks.packages.sweep": "mutates",

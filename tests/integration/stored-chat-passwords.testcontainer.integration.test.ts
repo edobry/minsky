@@ -292,6 +292,10 @@ describe.skipIf(!GATED)("passwords in stored chats", () => {
         `CREATE TABLE ${place.table}
            (id text PRIMARY KEY, local_id text, content text, created_at timestamptz)`
       );
+    });
+    // Tests run in random order and one of them cleans the row, so each one gets it anew.
+    beforeEach(async () => {
+      await server.query(`TRUNCATE ${place.table}`);
       await server.query(`INSERT INTO ${place.table} VALUES ('t1', 'l1', $1)`, [url]);
     });
     const stored = async () => (await server.query(`SELECT content FROM ${place.table}`))[0];

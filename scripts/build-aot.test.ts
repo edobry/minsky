@@ -4,11 +4,42 @@ import {
   AOT_EXTERNALS,
   MIN_AOT_BUN_VERSION,
   buildNativeCommand,
+  buildNativeTypeCheckCommand,
   healthProblem,
   isolatedSmokeEnv,
   meetsMinimumVersion,
   parseArgs,
 } from "./build-aot";
+import packageJson from "../package.json" with { type: "json" };
+
+describe("check:native-types", () => {
+  const check = buildNativeTypeCheckCommand("/opt/bun");
+  const build = buildNativeCommand({
+    mode: "aot",
+    assetDirectory: ".minsky-native-assets-abc",
+    bunPath: "/opt/bun",
+    entry: AOT_ENTRY,
+    outfile: "dist/minsky-aot",
+  });
+  const definedNames = (cmd: string[]) =>
+    cmd.flatMap((arg, i) => (arg === "--define" ? [cmd[i + 1]?.split(":")[0]] : []));
+
+  test("is the script CI runs", () => {
+    expect<string | undefined>(packageJson.scripts["check:native-types"]).toBe(
+      "bun scripts/build-aot.ts --check-types"
+    );
+  });
+
+  test("type-checks the entry that build:aot compiles", () => {
+    expect(check.slice(0, 3)).toEqual(["/opt/bun", "check", "--aot"]);
+    expect(check[check.length - 1]).toBe(AOT_ENTRY);
+  });
+
+  test("substitutes the same constants as the build", () => {
+    expect(definedNames(check).length).toBeGreaterThan(0);
+    expect(definedNames(check)).toEqual(definedNames(build));
+  });
+});
 
 describe("meetsMinimumVersion", () => {
   test("accepts the minimum and anything newer", () => {

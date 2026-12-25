@@ -9,9 +9,14 @@
 //
 // Mechanism: the hook captures `origin/main`'s SHA at allow time and writes
 // a marker to `.git/.minsky-freshness-sha`. session_commit reads the marker,
-// re-fetches origin, resolves `origin/main`, and compares. If the SHA
-// advanced, abort with a clear error directing the agent to retry (which
-// re-runs the hook, which either re-allows at the new SHA or blocks).
+// re-fetches origin and resolves `origin/main`. If main moved, it asks what
+// the hook asks (mt#3484): do main's new commits touch a file that this push
+// sends? Only then, or when that cannot be determined, is the push refused.
+//
+// A refused commit stays in the branch, and the hook writes a new marker, with
+// the main of then, before the next call. So a refusal also records the SHA it
+// compared from (`REFUSED_MARKER_FILENAME`). The next check compares from
+// there, until one passes (mt#6363).
 //
 // §7b TOCTOU enumeration on the CAS check itself:
 //   - Read atomicity: marker is a single read; current-SHA is a single
@@ -25,7 +30,8 @@
 //     PASS.
 //
 // Override path: when MINSKY_SKIP_FRESHNESS=1, the hook exits before
-// writing a marker. session_commit's CAS check reads no marker and bypasses.
+// writing a marker. session_commit's CAS check reads no marker and bypasses,
+// unless an earlier call was refused: see `checkFreshnessCas`.
 
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -47,6 +53,9 @@ import { join } from "node:path";
  */
 export const FRESHNESS_MARKER_FILENAME = ".minsky-freshness-sha";
 
+/** Beside the marker: the marker of a refused push. Kept until a later check passes. */
+export const REFUSED_MARKER_FILENAME = ".minsky-freshness-refused";
+
 export interface FreshnessMarkerPayload {
   /** The detected default-branch ref (e.g., "origin/main"). */
   mainRef: string;
@@ -66,8 +75,8 @@ export interface FreshnessMarkerPayload {
  * workspace, which is always a regular checkout). PR #963 R1 NON-BLOCKING
  * #7 noted this assumption.
  */
-export function markerPath(workdir: string): string {
-  return join(workdir, ".git", FRESHNESS_MARKER_FILENAME);
+export function markerPath(workdir: string, filename = FRESHNESS_MARKER_FILENAME): string {
+  return join(workdir, ".git", filename);
 }
 
 /**
@@ -82,10 +91,11 @@ export function markerPath(workdir: string): string {
  */
 export function writeFreshnessMarker(
   workdir: string,
-  payload: FreshnessMarkerPayload
+  payload: FreshnessMarkerPayload,
+  filename = FRESHNESS_MARKER_FILENAME
 ): { ok: boolean; reason?: string } {
   try {
-    writeFileSync(markerPath(workdir), JSON.stringify(payload), "utf8");
+    writeFileSync(markerPath(workdir, filename), JSON.stringify(payload), "utf8");
     return { ok: true };
   } catch (err) {
     return {
@@ -132,8 +142,11 @@ const SHA_RE = /^[0-9a-f]{40}$/;
  * have no captured SHA to compare against. Strict shape validation closes the
  * command-injection vector at the CAS site (PR #963 R1).
  */
-export function readFreshnessMarker(workdir: string): FreshnessMarkerPayload | null {
-  const p = markerPath(workdir);
+export function readFreshnessMarker(
+  workdir: string,
+  filename = FRESHNESS_MARKER_FILENAME
+): FreshnessMarkerPayload | null {
+  const p = markerPath(workdir, filename);
   if (!existsSync(p)) return null;
   let raw: string;
   try {
@@ -174,8 +187,11 @@ export function readFreshnessMarker(workdir: string): FreshnessMarkerPayload | n
  * Intended to run unconditionally on every session_commit attempt
  * (success or failure) so that the next attempt starts with a fresh slate.
  */
-export function cleanupFreshnessMarker(workdir: string): void {
-  const p = markerPath(workdir);
+export function cleanupFreshnessMarker(
+  workdir: string,
+  filename = FRESHNESS_MARKER_FILENAME
+): void {
+  const p = markerPath(workdir, filename);
   if (!existsSync(p)) return;
   try {
     unlinkSync(p);
@@ -190,14 +206,41 @@ export interface FreshnessCasDeps {
   fetchOrigin: (workdir: string) => Promise<boolean>;
   /** Resolve a ref to its 40-char SHA. Returns null if the ref does not exist. */
   resolveRefSha: (workdir: string, ref: string) => Promise<string | null>;
+  /**
+   * The files that the push sends and that main changed between `since` and `current`. A throw
+   * means it could not be determined.
+   */
+  findSharedFiles: (workdir: string, since: string, current: string) => Promise<string[]>;
   /** Read the current marker if any (defaults to `readFreshnessMarker`). */
   readMarker?: (workdir: string) => FreshnessMarkerPayload | null;
+  /** The record of a refused push (defaults to `REFUSED_MARKER_FILENAME` in `.git/`). */
+  refusal?: FreshnessRefusalStore;
+  /** Whether this process runs under the hook's override (defaults to reading the environment). */
+  isOverridden?: () => boolean;
 }
+
+/** `MINSKY_SKIP_FRESHNESS=1 minsky session commit`: the override as the hook's page documents it. */
+const isOverriddenByEnv = (): boolean => process.env["MINSKY_SKIP_FRESHNESS"] === "1";
+
+export interface FreshnessRefusalStore {
+  read: (workdir: string) => FreshnessMarkerPayload | null;
+  write: (workdir: string, marker: FreshnessMarkerPayload) => { ok: boolean; reason?: string };
+  clear: (workdir: string) => void;
+}
+
+const refusalOnDisk: FreshnessRefusalStore = {
+  read: (workdir) => readFreshnessMarker(workdir, REFUSED_MARKER_FILENAME),
+  write: (workdir, marker) => writeFreshnessMarker(workdir, marker, REFUSED_MARKER_FILENAME),
+  clear: (workdir) => cleanupFreshnessMarker(workdir, REFUSED_MARKER_FILENAME),
+};
+
+/** How many shared files a refusal names. */
+const NAMED_FILES_LIMIT = 10;
 
 export type FreshnessCasBypass = "no-marker" | "fetch-failed" | "ref-unresolvable";
 
 export interface FreshnessCasResult {
-  /** True iff the push should proceed (no marker, bypass, or SHAs match). */
+  /** True iff the push should proceed (bypass, main did not move, or no file is shared). */
   ok: boolean;
   /** When ok=false: human-readable explanation for the agent. */
   reason?: string;
@@ -218,10 +261,20 @@ export interface FreshnessCasResult {
 }
 
 /**
- * Verify that origin/<mainRef> hasn't advanced since the freshness hook
- * captured it. Returns ok=true to proceed, ok=false with a reason to abort.
+ * Verify that main has not changed a file of this push since the freshness hook
+ * captured `mainRef`, or since the check that refused an earlier call. Returns
+ * ok=true to proceed, ok=false with a reason to abort. When the shared files
+ * cannot be determined it refuses, as the hook does.
  *
- * Bypass conditions (all return ok=true):
+ * A recorded refusal stays in force until a check passes. None of the bypasses
+ * below ends it, because none of them means that somebody decided to push: the
+ * hook also writes no marker when it ran out of time or did not find the
+ * workspace. What does end it is the hook's override in the environment of this
+ * process, together with a missing marker. The hook leaves nothing in the
+ * workspace that would tell an override it saw in ITS environment from the other
+ * two cases, so over MCP such an override does not end a refusal.
+ *
+ * Bypass conditions without a recorded refusal (all return ok=true):
  *   - no-marker:        no hook fired (or override active).
  *   - fetch-failed:     network/auth error refreshing remote refs; we'd be
  *                       comparing against possibly-stale local copies, which
@@ -234,39 +287,64 @@ export async function checkFreshnessCas(
   deps: FreshnessCasDeps
 ): Promise<FreshnessCasResult> {
   const readMarker = deps.readMarker ?? readFreshnessMarker;
+  const refusal = deps.refusal ?? refusalOnDisk;
   const marker = readMarker(workdir);
-  if (!marker) {
+  let refused = refusal.read(workdir);
+  if (!marker && refused && (deps.isOverridden ?? isOverriddenByEnv)()) {
+    refusal.clear(workdir);
+    refused = null;
+  }
+  // The default branch got another name since: only the hook knows the new one.
+  if (marker && refused && marker.mainRef !== refused.mainRef) refused = null;
+  const from = refused ?? marker;
+  if (!from) {
     return { ok: true, bypass: "no-marker" };
   }
+  const { mainRef, sha: since } = from;
 
-  const fetched = await deps.fetchOrigin(workdir);
-  if (!fetched) {
-    return { ok: true, bypass: "fetch-failed", capturedSha: marker.sha, mainRef: marker.mainRef };
+  let currentSha: string | null = null;
+  let sharedFiles: string[] = [];
+  let undetermined: string | undefined;
+  if (!(await deps.fetchOrigin(workdir))) {
+    if (!refused) return { ok: true, bypass: "fetch-failed", capturedSha: since, mainRef };
+    undetermined = "git fetch failed";
+  } else {
+    currentSha = await deps.resolveRefSha(workdir, mainRef);
+    if (currentSha === null) {
+      if (!refused) return { ok: true, bypass: "ref-unresolvable", capturedSha: since, mainRef };
+      undetermined = `${mainRef} does not exist here`;
+    } else if (currentSha !== since) {
+      try {
+        sharedFiles = await deps.findSharedFiles(workdir, since, currentSha);
+      } catch (error) {
+        undetermined = error instanceof Error ? error.message : String(error);
+      }
+    }
+  }
+  const compared = { capturedSha: since, ...(currentSha ? { currentSha } : {}), mainRef };
+  if (undetermined === undefined && sharedFiles.length === 0) {
+    refusal.clear(workdir);
+    return { ok: true, ...compared };
   }
 
-  const currentSha = await deps.resolveRefSha(workdir, marker.mainRef);
-  if (currentSha === null) {
-    return {
-      ok: true,
-      bypass: "ref-unresolvable",
-      capturedSha: marker.sha,
-      mainRef: marker.mainRef,
-    };
-  }
-
-  if (currentSha === marker.sha) {
-    return { ok: true, capturedSha: marker.sha, currentSha, mainRef: marker.mainRef };
-  }
-
+  const recorded = refusal.write(workdir, from);
+  const named = sharedFiles.slice(0, NAMED_FILES_LIMIT).join(", ");
+  const more = sharedFiles.length - NAMED_FILES_LIMIT;
   return {
     ok: false,
     reason:
-      `${marker.mainRef} advanced from ${marker.sha} to ${currentSha} between the ` +
-      `freshness hook's allow decision and this push. Re-run session_commit so the ` +
-      `hook re-validates against the new state (it will either re-allow at the new ` +
-      `SHA or block with a list of new commits to review).`,
-    capturedSha: marker.sha,
-    currentSha,
-    mainRef: marker.mainRef,
+      `${
+        undetermined === undefined
+          ? `${mainRef} advanced from ${since} to ${currentSha} after the freshness hook allowed ` +
+            `this work, and its new commits change ${sharedFiles.length} file(s) that this push ` +
+            `also sends: ${named}${more > 0 ? `, and ${more} more` : ""}. `
+          : `whether ${mainRef}${currentSha ? `, now ${currentSha},` : ""} has changed a file of ` +
+            `this push since ${since} could not be determined (${undetermined}). `
+      }The commit is kept locally and was NOT pushed. Run session_update to merge ` +
+      `${mainRef} into the branch, which also pushes it. Calling session_commit again ` +
+      `without that asks the same check.${
+        recorded.ok ? "" : ` (This refusal could not be recorded: ${recorded.reason}.)`
+      }`,
+    ...compared,
   };
 }

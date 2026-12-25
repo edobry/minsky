@@ -13,6 +13,7 @@
 
 import { log } from "@minsky/shared/logger";
 import { ValidationError, getLoggableErrorSummary } from "../errors/index";
+import { readConfiguredAnthropicApiKey } from "../credentials/anthropic-api-key";
 import { type SessionProviderInterface } from "./types";
 import { resolveSessionByIdOrTask } from "./resolve-session-by-id-or-task";
 import {
@@ -166,6 +167,13 @@ export interface SessionMergeResult {
   taskUpdateError?: string;
   sessionUpdateError?: string;
   partialFailure?: boolean;
+  /**
+   * Open boxes of the task this merge closed, whichever sync set it to DONE.
+   * For information: the merge stands, and `partialFailure` does not count them.
+   */
+  openBoxes?: Array<{ id: string; text: string }>;
+  /** Why the one line about them could not be written into the task. */
+  openBoxesNoteError?: string;
 
   sessionCleanup?: {
     performed: boolean;
@@ -728,10 +736,7 @@ export async function mergeSessionPr(
             const transcript = await transcriptService.getTranscript(conversationId);
             if (transcript && transcript.length > 0) {
               const judgingCfg = getConfiguration() as ResolvedConfig;
-              const anthropicKey = (
-                judgingCfg as { ai?: { providers?: { anthropic?: { apiKey?: string } } } }
-              ).ai?.providers?.anthropic?.apiKey;
-              if (anthropicKey) {
+              if (readConfiguredAnthropicApiKey()) {
                 const completionService = createCompletionService(judgingCfg);
                 const judge = new AuthorshipJudge(completionService);
                 const judgment = await judge.evaluateTranscript(transcript, {
@@ -798,6 +803,9 @@ export async function mergeSessionPr(
       mergedAt: mergeInfo.mergeDate ?? new Date().toISOString(),
       cleanupSession: params.cleanupSession !== false,
       trigger: "session_pr_merge",
+      // If the webhook's sync removed the session record first, the task is
+      // still known here, and its open boxes are shown all the same.
+      taskId: sessionRecord.taskId,
     },
     { sessionDB, taskService }
   );

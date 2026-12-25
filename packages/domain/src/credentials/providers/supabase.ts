@@ -7,6 +7,7 @@
  * so the project list IS the smoke surface Minsky uses (mt#1421 alert-rule
  * automation reads it).
  */
+import { CHECK_TIMEOUT_MS, httpFailure, unanswered, unreadable } from "../check-results";
 import type { CredentialProvider, CredentialCheckResult } from "../types";
 
 const SUPABASE_PROJECTS_URL = "https://api.supabase.com/v1/projects";
@@ -17,12 +18,10 @@ async function callProjects(token: string): Promise<CredentialCheckResult> {
     response = await fetch(SUPABASE_PROJECTS_URL, {
       method: "GET",
       headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
     });
   } catch (error) {
-    return {
-      ok: false,
-      detail: `network error: ${error instanceof Error ? error.message : String(error)}`,
-    };
+    return unanswered(error);
   }
 
   if (response.status === 401) {
@@ -35,14 +34,14 @@ async function callProjects(token: string): Promise<CredentialCheckResult> {
     };
   }
   if (!response.ok) {
-    return { ok: false, detail: `HTTP ${response.status} ${response.statusText}` };
+    return httpFailure(response.status);
   }
 
   let projects: unknown;
   try {
     projects = await response.json();
-  } catch {
-    return { ok: false, detail: "response was not valid JSON" };
+  } catch (error) {
+    return unreadable(error);
   }
   const count = Array.isArray(projects) ? projects.length : 0;
   const line = `${count} project${count === 1 ? "" : "s"} visible`;

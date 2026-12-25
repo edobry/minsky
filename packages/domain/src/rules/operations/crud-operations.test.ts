@@ -144,6 +144,91 @@ describe("compileRules — bare invocation is a no-op post-cutover (mt#3058)", (
   });
 });
 
+describe("compileRules with compile.shortText (mt#6423)", () => {
+  const HAND_MARK = "STALE PLACEHOLDER BODY";
+
+  async function project(config: string | null): Promise<string> {
+    const workspacePath = await withScratchDir();
+    if (config !== null) {
+      await mkdir(join(workspacePath, ".minsky"), { recursive: true });
+      await writeFile(join(workspacePath, ".minsky", "config.yaml"), config, "utf-8");
+    }
+    for (const file of ["AGENTS.md", "CLAUDE.md"]) {
+      await writeFile(join(workspacePath, file), `${GENERATED_BANNER}\n${HAND_MARK}\n`, "utf-8");
+    }
+    return workspacePath;
+  }
+
+  const LEGACY = [
+    ["claude.md", "CLAUDE.md"],
+    ["agents.md", "AGENTS.md"],
+  ] as const;
+
+  for (const [target, output] of LEGACY) {
+    for (const [mode, extra] of [
+      ["a write", {}],
+      ["--dry-run", { dryRun: true }],
+      ["--check", { check: true }],
+    ] as const) {
+      it(`refuses ${mode} of ${target} while the setting is on, and writes nothing`, async () => {
+        const workspacePath = await project("compile:\n  shortText: true\n");
+
+        await expect(compileRules({ workspacePath, target, ...extra })).rejects.toThrow(
+          `minsky compile --target ${target}`
+        );
+        expect(await readFile(join(workspacePath, output), "utf-8")).toContain(HAND_MARK);
+      });
+    }
+
+    for (const [setting, config] of [
+      ["no config file", null],
+      ["the key absent", "compile:\n  targets: [claude.md]\n"],
+      ["the setting false", "compile:\n  shortText: false\n"],
+    ] as const) {
+      it(`writes ${target} as before with ${setting}`, async () => {
+        const workspacePath = await project(config);
+
+        await compileRules({ workspacePath, target });
+
+        expect(await readFile(join(workspacePath, output), "utf-8")).not.toContain(HAND_MARK);
+      });
+    }
+  }
+
+  // This pipeline removes a generated file its own rules do not call for, so with the setting on it
+  // would delete the files the short text's scopes add. It used to be expected to run.
+  async function withScopedFile(config: string): Promise<{ workspacePath: string; file: string }> {
+    const workspacePath = await project(config);
+    await mkdir(join(workspacePath, ".claude", "rules"), { recursive: true });
+    const file = join(workspacePath, ".claude", "rules", "scoped-by-the-switch.md");
+    await writeFile(file, `---\npaths: ['**/*.ts']\n---\n${GENERATED_BANNER}\n\ntext\n`, "utf-8");
+    return { workspacePath, file };
+  }
+
+  for (const [mode, extra] of [
+    ["a write", {}],
+    ["--dry-run", { dryRun: true }],
+    ["--check", { check: true }],
+  ] as const) {
+    it(`refuses ${mode} of claude-rules while the setting is on, and removes nothing`, async () => {
+      const { workspacePath, file } = await withScopedFile("compile:\n  shortText: true\n");
+
+      await expect(
+        compileRules({ workspacePath, target: "claude-rules", ...extra })
+      ).rejects.toThrow("minsky compile --target claude-rules");
+      expect(await fileExists(file)).toBe(true);
+    });
+  }
+
+  it("removes a leftover claude-rules file as before with the setting off", async () => {
+    const { workspacePath, file } = await withScopedFile("compile:\n  shortText: false\n");
+
+    await compileRules({ workspacePath, target: "claude-rules" });
+
+    expect(await fileExists(file)).toBe(false);
+  });
+});
+
 describe("compileRules — explicit --target still works until mt#2996 (mt#3058)", () => {
   it("explicit --target agents.md compiles exactly that target, ignoring other outputs", async () => {
     const workspacePath = await withScratchDir();

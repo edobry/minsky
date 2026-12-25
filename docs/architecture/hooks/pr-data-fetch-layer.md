@@ -49,10 +49,14 @@ shared module; its own call count is 1 call per code path.
 each gate's own test suite import unchanged.
 
 **Timeout policy:** ONE default (`DEFAULT_GH_TIMEOUT_MS`, 10s) for every
-call issued through this module. No retries: none of the four
-gates retries, and adding retries would
-change gate DECISIONS under flaky-network conditions, which the
-zero-behavior-change requirement for this consolidation forbids.
+call issued through this module. No fetch function asks again by itself, because what a missing
+answer means is each gate's decision.
+
+**Asking once more:** the growth, execution-evidence and deploy-verification gates ask a second time
+for two things: the pull request itself (`retryUnansweredLookup`, at most 5s) and its file list
+(`retryUnreadFiles`). `fetchPrContext` keeps "GitHub answered that the branch has no open pull
+request" apart from "GitHub gave no usable answer": only the second sets `lookupFailure`, and only
+the second is asked again. The review gate and the out-of-band guard do not ask twice.
 
 **Round-trip instrumentation:** `withCallCounter(exec)` wraps any `ExecFn`
 so callers (and tests) can count how many `gh` subprocesses a code path

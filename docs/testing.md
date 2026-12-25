@@ -14,7 +14,7 @@ Minsky has separate test suites to ensure fast, reliable development while maint
 - **CI/Pre-commit**: **Not** the full suite at commit time. Three tiers, deliberately:
   pre-commit runs only the tests _related to the staged files_
   (`scripts/run-related-tests.ts`); `.husky/pre-push` runs the truncation-safe gate
-  (`scripts/run-tests-gated.ts`), which selects tests from the branch's diff; CI is authoritative. A ~4-minute per-commit gate is the
+  (`scripts/run-tests-gated.ts`), which selects tests from the branch's diff and adds the tests that look at whole folders; CI is authoritative. A ~4-minute per-commit gate is the
   documented "slow hook → developers `--no-verify` it" anti-pattern, which is why it was moved.
 - **Coverage**: Core business logic, utilities, mocked integrations
 - **Failure tolerance**: 0% — any failing test blocks the tier it runs in
@@ -23,7 +23,7 @@ Minsky has separate test suites to ensure fast, reliable development while maint
 
 ```bash
 bun run test           # Main unit list
-bun run test:unit      # Gated runner: what the branch's diff selects
+bun run test:unit      # Gated runner: the diff's tests and the whole-folder tests
 bun run test:watch     # Watch mode for development
 bun run test:coverage  # With coverage reporting
 ```
@@ -123,7 +123,7 @@ written down here rather than left to be inferred from `package.json`.
 **Command**: `bun run test:all`
 
 - **Purpose**: The same gated runner as the pre-push hook. It runs the main-list tests that the
-  branch's diff selects, not every test.
+  branch's diff selects and the ones that look at whole folders, not every test.
 - **Whole main list**: `MINSKY_PREPUSH_FULL_SUITE=1 bun run test:all`
 - **Not included**: integration, component, hook and Reviewer tests, which have their own scripts.
 
@@ -200,7 +200,7 @@ The enhanced pre-commit hook system includes multiple validation layers:
 
 ```bash
 # Development (most common)
-bun scripts/run-tests-gated.ts  # Broad run: what the branch's diff selects
+bun scripts/run-tests-gated.ts  # Broad run: the diff's tests and the whole-folder tests
 bun run test:watch         # Watch mode for TDD
 
 # Before major releases

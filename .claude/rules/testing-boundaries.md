@@ -5,6 +5,8 @@ paths: ['**/*.test.ts', '**/*.test.tsx', 'tests/**']
 
 # Testing Boundaries: What to Test and What NOT to Test
 
+Read this rule whole before you add, change or delete a test: it says what to test and what not to.
+
 ## Core Testing Principles
 
 1. **ALWAYS Test Domain Logic and Core Business Rules**

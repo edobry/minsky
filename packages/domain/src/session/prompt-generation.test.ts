@@ -279,3 +279,40 @@ describe("generateSubagentPrompt — where a read-only worker hands off (mt#5870
     expect(prompt).toContain("handoff.md");
   });
 });
+
+describe("generateSubagentPrompt — a worker starts in the workspace (mt#6159)", () => {
+  const WORKSPACE = "/tmp/worker-start-workspace";
+  const startsFor = (scope?: string[]) => {
+    const started: string[] = [];
+    generateSubagentPrompt({
+      sessionDir: WORKSPACE,
+      sessionId: "sess-1",
+      taskId: "6159",
+      type: "implementation",
+      instructions: "do the thing",
+      harness: "claude-code",
+      scope,
+      workerStarting: (dir) => started.push(dir),
+    });
+    return started;
+  };
+
+  test("the workspace is signalled once", () => {
+    expect(startsFor()).toEqual([WORKSPACE]);
+  });
+
+  test("a scope split into batches signals once", () => {
+    const scope = Array.from({ length: 40 }, (_, i) => `src/file-${i}.ts`);
+    expect(startsFor(scope)).toEqual([WORKSPACE]);
+  });
+});
+
+describe("generateSubagentPrompt — waiting for a review (mt#6293)", () => {
+  test("a worker is asked to hand back waitCommand and is not told to wait for the review", () => {
+    const { prompt } = generateSubagentPrompt({ ...BASE_PARAMS, type: "implementation" });
+
+    expect(prompt).toContain("When a result carries `waitCommand`, include it in your report.");
+    expect(prompt).not.toContain("To wait for a pull request review");
+    expect(prompt).not.toContain("session_pr_wait-for-review");
+  });
+});

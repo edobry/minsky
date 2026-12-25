@@ -24,6 +24,7 @@
 // It says nothing about changed server code: the MCP server restarts itself. For a stdio server,
 // `mcp-daemon-staleness-detector` also tells the agent; over HTTP the client reconnects by itself.
 
+import { existsSync } from "node:fs";
 import { lastBuildProblem } from "../../packages/shared/src/last-build";
 import { execSync } from "./types";
 
@@ -81,6 +82,31 @@ export interface HookDeps {
   writeStdout?: (text: string) => void;
   /** What went wrong with the last background build, or null. */
   buildProblem?: (cwd: string) => string | null;
+  /** Whether a file is there: asked of this hook's generated copy before it is named. */
+  exists?: (path: string) => boolean;
+}
+
+/** The generated folder this hook is run from, and the files of it a run needs. */
+const GENERATED_HOOKS_DIR = ".claude/hooks";
+const GENERATED_COPY = "post-merge-pull.ts";
+const GENERATED_COPY_NEEDS = [GENERATED_COPY, "types.ts"];
+/** Writes that folder from `.minsky/hooks` in a Minsky source checkout. */
+const COMPILE_COMMAND = "bun run src/cli.ts compile";
+
+/**
+ * What to run after an overlapping update stopped halfway: this hook again, by its generated
+ * copy. Where that copy is missing or incomplete the command alone would fail, so the compile
+ * that writes it is named first. The hook only names the compile; it starts none.
+ */
+export function rerunInstruction(cwd: string, exists: (path: string) => boolean): string {
+  const dir = `${cwd}/${GENERATED_HOOKS_DIR}`;
+  const again = `run this hook again: \`CLAUDE_PROJECT_DIR=${cwd} ${dir}/${GENERATED_COPY}\``;
+  const lacking = GENERATED_COPY_NEEDS.filter((file) => !exists(`${dir}/${file}`));
+  if (lacking.length === 0) return again;
+  return (
+    `generate ${GENERATED_HOOKS_DIR} first, which is missing or incomplete ` +
+    `(not there: ${lacking.join(", ")}): run \`${COMPILE_COMMAND}\` in ${cwd}. Then ${again}`
+  );
 }
 
 /**
@@ -144,8 +170,7 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
       `run \`git pull --ff-only origin main\` in ${cwd} ` + "(agents: `mcp__minsky__git_pull`)";
     // Git would take files that are ahead for local edits, so these come first or instead.
     if (filesAhead && overlap) {
-      const script = `${cwd}/.claude/hooks/post-merge-pull.ts`;
-      update = `run this hook again: \`CLAUDE_PROJECT_DIR=${cwd} ${script}\``;
+      update = rerunInstruction(cwd, deps.exists ?? existsSync);
     } else if (filesAhead && installed) {
       // `block-git-gh-cli` refuses the merge to agents. The pull alone is enough unless a second
       // update has changed the same files; then git refuses it and changes nothing (mt#6067).

@@ -118,7 +118,9 @@ export class TasksEditCommand extends BaseTaskCommand<typeof tasksEditParams> {
     }
 
     // Validate that only one spec operation is specified at a time
-    const specOperations = [params.spec, params.specFile, params.specContent].filter(Boolean);
+    // mt#6189: `spec` asks for an editor, so beside `specContent` it has nothing left to ask.
+    const wantsEditor = params.spec && !params.specContent;
+    const specOperations = [wantsEditor, params.specFile, params.specContent].filter(Boolean);
 
     if (specOperations.length > 1) {
       throw new ValidationError(

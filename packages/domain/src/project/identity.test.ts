@@ -77,6 +77,17 @@ describe("extractOwnerRepo", () => {
     expect(extractOwnerRepo("https://github.com/edobry/minsky/")).toBe("edobry/minsky");
   });
 
+  test("parses the ssh:// form, with or without a port or .git", () => {
+    for (const url of [
+      "ssh://git@github.com/edobry/minsky",
+      "ssh://git@github.com/edobry/minsky.git",
+      "ssh://git@github.com:22/edobry/minsky.git",
+      "ssh://git@github.com/edobry/minsky/",
+    ]) {
+      expect(extractOwnerRepo(url)).toBe("edobry/minsky");
+    }
+  });
+
   test("returns null for unrecognised URL", () => {
     expect(extractOwnerRepo("not-a-url")).toBeNull();
   });

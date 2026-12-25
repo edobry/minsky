@@ -11,8 +11,9 @@
 // Behaviour:
 //   - Compares origin/<branch> vs origin/main via `git log --oneline`.
 //   - If main has commits not reachable from the branch, checks whether they
-//     touch a file the branch changes, committed or in the working tree
-//     (mt#3484). No shared file: ALLOW, saying how far behind the branch is.
+//     touch a file the branch changes, committed (pushed or not, mt#6382) or
+//     in the working tree (mt#3484). No shared file: ALLOW, saying how far
+//     behind the branch is.
 //   - BLOCK, with a structured message listing the first 10 diverging commit
 //     subjects, when a file is shared, when a diff probe fails, or when the time
 //     budget runs out before the overlap probe.
@@ -33,10 +34,14 @@
 //     "something the operator should know," and operators should always learn
 //     about staleness.
 //   - Override: MINSKY_SKIP_FRESHNESS=1 bypasses with an audit log entry.
-//   - The repo ROOT is resolved from input.cwd by walking up to the first
-//     `.git` entry (mt#2700): the shell cwd is routinely a repo SUBDIRECTORY,
-//     which git subprocesses tolerate but the fs-only mid-merge probe and the
-//     CAS-marker write do not.
+//   - The repository judged, and the only one merged into, is the workspace that
+//     the call names by `sessionId` or `task` (mt#6347). If it cannot be found,
+//     the call is allowed with a note that nothing was checked, and nothing is
+//     merged: the shell's folder is some other task's workspace then.
+//   - A call that names no workspace is judged by the shell's folder, without a
+//     merge. Its ROOT is found by walking up from input.cwd to the first `.git`
+//     entry (mt#2700): the shell cwd is routinely a repo SUBDIRECTORY, which git
+//     subprocesses tolerate but the fs-only mid-merge probe does not.
 //
 // @see mt#1483 — structural hook for the branch-behind-main pattern
 // @see feedback_check_branch_behind_main_during_iteration — originating memory
@@ -58,9 +63,13 @@ import {
   DEFAULT_FS,
   resolveGitDir,
   findRepoRoot,
+  isRepoRootCandidate,
+  deriveHookRepoRoot,
+  MIN_DERIVED_BUDGET_MS,
 } from "./types";
 import type { ToolHookInput, HostCapInfo, MergeDetectFs } from "./types";
 import { recordFireLogEntry, classifyOverride } from "./fire-log";
+import { sessionWorkspaceDir } from "./merge-gate-task-resolution";
 
 export { resolveGitDir, findRepoRoot };
 export type { MergeDetectFs };
@@ -75,6 +84,9 @@ const GUARD_NAME = "check-branch-fresh";
 // node:fs / node:path / errors — no transitive dependency surface that
 // would slow hook startup.
 import { writeFreshnessMarker } from "../../packages/domain/src/session/freshness-marker";
+// mt#6382: what a push sends is decided by the commit tool's own function. It imports only git
+// helpers and `@minsky/shared/exec`, so the hook runs it from source.
+import { findFilesSharedWithMain } from "../../packages/domain/src/git/push-overlap";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -215,6 +227,9 @@ const DEFAULT_BUDGETS = deriveBudgets(DEFAULT_HOST_CAP_SEC);
 let GIT_TIMEOUT_MS = DEFAULT_BUDGETS.gitTimeoutMs;
 let FETCH_TIMEOUT_MS = DEFAULT_BUDGETS.fetchTimeoutMs;
 let OVERALL_BUDGET_MS = DEFAULT_BUDGETS.overallBudgetMs;
+
+/** `detectDefaultRemoteBranch` runs up to this many probes, each bounded by `GIT_TIMEOUT_MS`. */
+const DEFAULT_BRANCH_PROBES = 4;
 
 /**
  * Reassign the module-level budget constants from a host cap (in seconds).
@@ -447,7 +462,7 @@ export function listCommitsAhead(
 /**
  * Run the branch-freshness check.
  *
- * `repoDir`: the working directory to run git in (from `input.cwd`)
+ * `repoDir`: the folder to run git in, as `resolveCallWorkspace` chose it
  * `branch`: optional override for the current branch name (defaults to HEAD)
  * `hookStart`: optional timestamp marking when the hook began. When provided,
  * the check enforces the overall wall-clock budget and short-circuits with a
@@ -536,8 +551,7 @@ export function checkBranchFreshness(
     };
   }
 
-  // detectDefaultRemoteBranch may run up to 4 sub-probes — guard with budget
-  if (overBudget(GIT_TIMEOUT_MS * 4)) {
+  if (overBudget(GIT_TIMEOUT_MS * DEFAULT_BRANCH_PROBES)) {
     return {
       blocked: false,
       aheadCount: 0,
@@ -688,37 +702,141 @@ export interface OverlapDeps {
   workingTreeFiles: (repoDir: string, timeoutMs: number) => string[] | null;
 }
 
+/**
+ * The paths of `git status --porcelain -z`. An entry is `XY <path>`, and either column can be a
+ * space. A rename or copy is followed by one more field, the old path. A renamed file counts under
+ * both names; the source of a copy did not change.
+ */
+function porcelainPaths(output: string): string[] {
+  const fields = output.split("\0");
+  const paths: string[] = [];
+  for (let i = 0; i < fields.length; i++) {
+    const entry = fields[i] ?? "";
+    if (entry.length <= 3) continue;
+    paths.push(entry.slice(3));
+    const status = entry.slice(0, 2);
+    if (!/[RC]/.test(status)) continue;
+    const oldPath = fields[++i];
+    if (status.includes("R") && oldPath) paths.push(oldPath);
+  }
+  return paths;
+}
+
+// Both probes use `-z`: git then prints each name whole and unquoted, so the two sides compare.
 const DEFAULT_OVERLAP_DEPS: OverlapDeps = {
   filesChangedInRange: (repoDir, range, timeoutMs) => {
-    const result = execWithPath(["git", "-C", repoDir, "diff", "--name-only", range], {
-      timeout: timeoutMs,
-    });
+    // `--no-renames`: both names of a moved file count, as in the commit tool's rule.
+    const result = execWithPath(
+      ["git", "-C", repoDir, "diff", "--name-only", "--no-renames", "-z", range],
+      { timeout: timeoutMs, rawStdout: true }
+    );
     if (result.exitCode !== 0) return null;
-    return result.stdout
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean);
+    return result.stdout.split("\0").filter(Boolean);
   },
   workingTreeFiles: (repoDir, timeoutMs) => {
-    const result = execWithPath(["git", "-C", repoDir, "status", "--porcelain"], {
+    // `-uall`: an untracked directory is otherwise one entry, which matches no file of main.
+    const result = execWithPath(["git", "-C", repoDir, "status", "--porcelain", "-z", "-uall"], {
       timeout: timeoutMs,
+      rawStdout: true,
     });
     if (result.exitCode !== 0) return null;
-    return (
-      result.stdout
-        .split("\n")
-        .filter((line) => line.length > 3)
-        // Porcelain v1 format is `XY <path>`; a rename reads `R  old -> new`.
-        // Take the destination path, which is the one that exists post-change.
-        .map((line) => {
-          const path = line.slice(3).trim();
-          const arrow = path.indexOf(" -> ");
-          return arrow === -1 ? path : path.slice(arrow + 4);
-        })
-        .filter(Boolean)
-    );
+    return porcelainPaths(result.stdout);
   },
 };
+
+// ---------------------------------------------------------------------------
+// Committed, unpushed changes (mt#6382)
+// ---------------------------------------------------------------------------
+//
+// The probes above compare what `origin/<branch>` holds and what the working tree holds. A commit
+// that is in neither, because it is not pushed yet, is added here. The rule for "what the push
+// sends" is the commit tool's own (`findFilesSharedWithMain`), so the two cannot drift apart.
+
+/** The files a push of HEAD sends that `mainRef` changed and HEAD does not contain. */
+export type PushOverlapProbe = (
+  repoDir: string,
+  mainRef: string,
+  hookStart: number
+) => Promise<string[]>;
+
+/**
+ * Runs the shared function's git commands as the other probes do: through the hook helper, which
+ * finds git where `PATH` does not, with an argument array and no shell, within what is left of the
+ * hook's time budget. A timeout or a spent budget throws without an exit code, so that the shared
+ * function cannot take it for git saying "there is none".
+ */
+export const findPushedFilesMainChanged = async (
+  repoDir: string,
+  mainRef: string,
+  hookStart: number,
+  exec: typeof execWithPath = execWithPath
+): Promise<string[]> => {
+  const current = resolveRefSha(repoDir, mainRef);
+  if (!current) throw new Error(`could not resolve ${mainRef}`);
+  return findFilesSharedWithMain(
+    {
+      execGitArgs: async (workdir, args) => {
+        const command = `git ${args.join(" ")}`;
+        const remainingMs = OVERALL_BUDGET_MS - (Date.now() - hookStart);
+        if (remainingMs <= 0) throw new Error(`${command}: time budget exhausted`);
+        // Unquoted names, as the `-z` probes above print them.
+        const result = exec(["git", "-c", "core.quotePath=false", ...args], {
+          cwd: workdir,
+          timeout: Math.min(GIT_TIMEOUT_MS, remainingMs),
+        });
+        if (result.timedOut) throw new Error(`${command}: timed out`);
+        if (result.exitCode !== 0) {
+          throw Object.assign(new Error(`${command}: exit ${result.exitCode} ${result.stderr}`), {
+            code: result.exitCode,
+            stderr: result.stderr,
+          });
+        }
+        return result.stdout;
+      },
+    },
+    repoDir,
+    { current }
+  );
+};
+
+/**
+ * Add the committed, unpushed changes to a finished overlap verdict. A probe that fails blocks,
+ * as the others do. A result without a verdict is returned as it is.
+ */
+export async function addPushOverlap(
+  result: BranchFreshnessResult,
+  repoDir: string,
+  hookStart: number,
+  probe: PushOverlapProbe = findPushedFilesMainChanged
+): Promise<BranchFreshnessResult> {
+  const { mainRef, branchRef, overlap, aheadCount } = result;
+  if (!mainRef || !overlap || overlap.undetermined || aheadCount === 0) return result;
+
+  let pushed: string[];
+  try {
+    pushed = await probe(repoDir, mainRef, hookStart);
+  } catch (error) {
+    // Files already found to overlap say more than the failure does.
+    if (result.blocked) return result;
+    // Not the domain error helpers: their import adds to the start time of every call.
+    const why = `unpushed-commits probe failed: ${String(error)}`;
+    return {
+      ...result,
+      blocked: true,
+      reason: `${mainRef} is ${aheadCount} commit(s) ahead of ${branchRef} and the overlap probe could not run (${why}) — blocking on the safe side`,
+      overlap: { overlaps: true, sharedFiles: [], undetermined: why },
+    };
+  }
+  if (pushed.length === 0) return result;
+
+  const sharedFiles = [...new Set([...overlap.sharedFiles, ...pushed])].sort();
+  return {
+    ...result,
+    blocked: true,
+    reason: `${mainRef} is ${aheadCount} commit(s) ahead of ${branchRef} and ${sharedFiles.length} file(s) overlap this branch's diff`,
+    overlap: { overlaps: true, sharedFiles },
+  };
+}
 
 export interface DiffOverlapResult {
   /** True when the guard should still block: a real overlap, or an undetermined probe. */
@@ -786,15 +904,13 @@ export function computeDiffOverlap(
 /**
  * Distinguish the two states the old message conflated (mt#3484 criterion 5).
  *
- * When `origin/main` is ahead of `origin/<branch>`, there are two very
- * different situations and the remedies are opposites:
+ * When `origin/main` is ahead of `origin/<branch>`, there are two situations
+ * with different remedies:
  *
  *   (a) The LOCAL branch already contains main's tip — someone merged and
- *       never pushed. `session_update` will not help: a local branch that is
- *       `ahead` short-circuits to `skipped: "No update needed - session is
- *       current or ahead"` (conflict-detection.ts) and returns BEFORE its push
- *       step, so the remote never advances and the guard blocks forever. The
- *       remedy is a push.
+ *       never pushed. The remedy is a push: `git_push`, or `session_update`,
+ *       which finds nothing to merge and publishes what the remote branch
+ *       lacks (not when that branch is gone or main already holds the content).
  *   (b) The local branch does NOT contain main's tip — main genuinely advanced.
  *       The remedy is to merge it.
  *
@@ -840,10 +956,12 @@ export function localBranchContainsMain(
 // guarded tool call has nothing pending that a merge could clobber) and
 // merging `mainRef` into the current branch applies with NO conflicts,
 // perform the merge inline and let the original tool call proceed. The
-// merge commit is LOCAL ONLY — this hook never pushes; the guarded tool's
-// own push step (session_commit always pushes; session_pr_create /
-// session_pr_edit push as part of their own rebase-on-main step) carries
-// the merge commit to origin/<branch>.
+// merge commit is LOCAL ONLY — this hook never pushes (the reason is at "A
+// merge of main that is only local" below). `session_commit` pushes it (also
+// on a clean tree, as a pending push), and `session_pr_create` pushes the
+// branch before it opens the pull request (`ensureBranchPushedForPr`).
+// `session_pr_edit` changes only the title and body through the forge API and
+// pushes nothing, so a merge made for that call stays local until a later push.
 //
 // IMPORTANT — clean tree does NOT itself guarantee a conflict-free merge.
 // The conflicts this guard exists to catch are between two commit
@@ -879,6 +997,8 @@ export function localBranchContainsMain(
 
 /** Injectable git-mechanics for `attemptCleanTreeAutoMerge` — real impls shell out via `execWithPath`; tests inject fakes for a fully hermetic run. */
 export interface AutoMergeDeps {
+  /** The commit HEAD names, or `null` when it could not be read. */
+  headCommit: (repoDir: string, timeoutMs: number) => string | null;
   /** True iff there are no staged or unstaged changes (`git status --porcelain` is empty). */
   isWorkingTreeClean: (repoDir: string, timeoutMs: number) => boolean;
   /** Attempt `git merge --no-edit <mainRef>` against current HEAD. */
@@ -890,6 +1010,12 @@ export interface AutoMergeDeps {
 }
 
 const DEFAULT_AUTO_MERGE_DEPS: AutoMergeDeps = {
+  headCommit: (repoDir, timeoutMs) => {
+    const result = execWithPath(["git", "-C", repoDir, "rev-parse", "HEAD"], {
+      timeout: timeoutMs,
+    });
+    return result.exitCode === 0 ? result.stdout.trim() : null;
+  },
   isWorkingTreeClean: (repoDir, timeoutMs) => {
     const result = execWithPath(["git", "-C", repoDir, "status", "--porcelain"], {
       timeout: timeoutMs,
@@ -934,7 +1060,9 @@ export function shouldAttemptAutoMerge(result: BranchFreshnessResult): boolean {
 
 export type AutoMergeOutcome =
   | { attempted: false; reason: string }
-  | { attempted: true; merged: true; mergedCommitCount: number }
+  // `headMoved` is false when the merge added nothing that could be seen. `mergedCommitCount` is 0
+  // when the commits could not be counted.
+  | { attempted: true; merged: true; headMoved: boolean; mergedCommitCount: number }
   | { attempted: true; merged: false; conflictedFiles: string[] };
 
 /**
@@ -985,9 +1113,13 @@ export function attemptCleanTreeAutoMerge(
   // more than half the hook's total budget, inconsistent with the
   // `GIT_TIMEOUT_MS * 2` reservation the budget-guard above already made
   // for exactly this call plus the isWorkingTreeClean probe.
+  // Exit 0 also covers "Already up to date", so a new merge is one that moved HEAD (mt#6396).
+  const before = deps.headCommit(repoDir, GIT_TIMEOUT_MS);
   const mergeResult = deps.runMerge(repoDir, mainRef, GIT_TIMEOUT_MS);
   if (mergeResult.exitCode === 0) {
-    return { attempted: true, merged: true, mergedCommitCount: aheadCount };
+    const after = deps.headCommit(repoDir, GIT_TIMEOUT_MS);
+    const headMoved = before !== null && after !== null && before !== after;
+    return { attempted: true, merged: true, headMoved, mergedCommitCount: aheadCount };
   }
 
   // Merge failed — conflicts (the expected failure mode on a clean tree) or
@@ -997,6 +1129,67 @@ export function attemptCleanTreeAutoMerge(
   const conflictedFiles = deps.listConflictedFiles(repoDir, GIT_TIMEOUT_MS);
   deps.abortMerge(repoDir, GIT_TIMEOUT_MS);
   return { attempted: true, merged: false, conflictedFiles };
+}
+
+// ---------------------------------------------------------------------------
+// A merge of main that is only local (mt#6396)
+// ---------------------------------------------------------------------------
+//
+// The hook does not push. It runs inside the check of a tool call, with seconds where a push with
+// its pre-push tests takes minutes, and a push from here would go around the mass-deletion gate:
+// `session_commit` and `session_update` run that gate before their own pushes, and the hook does
+// not. So every message about such a merge says that the remote is unchanged and which call
+// publishes it.
+
+/**
+ * What publishes the local branch, for the call that the hook is checking. `fetched` is false when
+ * the hook's `git fetch --prune` failed: then `origin/<branch>` may be gone from the remote, as
+ * after a merged pull request, and a push would bring it back.
+ */
+function publishingCall(
+  toolName: string,
+  sessionId: unknown,
+  branch: string,
+  fetched: boolean
+): string {
+  if (toolName === "mcp__minsky__session_commit") {
+    return (
+      "This session_commit's push publishes it. If the commit is refused or the result lacks " +
+      "`pushed: true`, treat it as unpushed."
+    );
+  }
+  if (toolName === "mcp__minsky__session_pr_create") {
+    return "session_pr_create's push publishes it. If the create fails, it may still be unpushed.";
+  }
+  const session =
+    typeof sessionId === "string" && WORKSPACE_NAME_PATTERN.test(sessionId)
+      ? `with session "${sessionId}"`
+      : "for this workspace";
+  if (!fetched) {
+    return (
+      `This call pushes nothing, and the fetch failed, so origin/${branch} may be gone: check for ` +
+      `a merged or closed pull request before mcp__minsky__git_push ${session}.`
+    );
+  }
+  return `This call pushes nothing: call mcp__minsky__git_push ${session} to publish it.`;
+}
+
+/** The note for the merge this call made, or for one that an earlier call left unpushed. */
+export function formatLocalMergeNote(
+  merged: { commits: number } | "earlier",
+  mainRef: string,
+  branch: string,
+  toolName: string,
+  sessionId: unknown,
+  fetched = true
+): string {
+  const happened =
+    merged === "earlier"
+      ? `local merge of ${mainRef} not yet pushed: the local branch ${branch} has it, and origin/${branch} is unchanged.`
+      : `auto-merged ${merged.commits > 0 ? `${merged.commits} commit(s) from ` : ""}${mainRef} into the local branch ${branch} (clean tree, no conflicts). ` +
+        `The merge is NOT pushed: origin/${branch} is unchanged.`;
+  const publishing = publishingCall(toolName, sessionId, branch, fetched);
+  return `[check-branch-fresh] ${happened} ${publishing}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1024,7 +1217,8 @@ export function formatBlockMessage(
   aheadCount: number,
   subjects: string[],
   overlap?: DiffOverlapResult,
-  localHasMain?: boolean | null
+  localHasMain?: boolean | null,
+  fetched = true
 ): string {
   // Derive the branch name from the ref so guidance reflects the actual default
   // branch (e.g. "origin/master" → "master") rather than hardcoding "main".
@@ -1083,20 +1277,19 @@ export function formatBlockMessage(
   );
   lines.push("");
 
-  // mt#3484 criterion 5: name the state, because the two states have OPPOSITE
-  // remedies and nothing else the agent can call distinguishes them.
+  // mt#3484 criterion 5: name the state, because the remedies differ (publish, or merge main) and
+  // nothing else the agent can call distinguishes the two.
   lines.push("Recommended actions:");
   if (localHasMain === true) {
     lines.push(
       `  1. PUSH. Your LOCAL branch already contains ${mainBranch} — only origin/${branch} is behind.`
     );
     lines.push(
-      `     session_update will NOT help here: a local branch that is already ahead short-circuits`
+      fetched
+        ? "     Run git_push."
+        : `     The fetch failed, so origin/${branch} may be gone: check for a merged or closed ` +
+            "pull request, then git_push."
     );
-    lines.push(
-      `     ("No update needed - session is current or ahead") and returns before its push step, so`
-    );
-    lines.push(`     the remote never advances and this guard keeps firing. Run git_push instead.`);
   } else {
     lines.push(`  1. RUN session_update to merge current ${mainBranch} into this branch.`);
   }
@@ -1122,6 +1315,118 @@ export function formatBlockMessage(
 }
 
 // ---------------------------------------------------------------------------
+// Which workspace a call is about (mt#6347)
+// ---------------------------------------------------------------------------
+
+export type CallWorkspace =
+  | { kind: "named"; repoDir: string }
+  /** The call names none; `repoDir` is the shell's folder, which must not be merged into. */
+  | { kind: "unnamed"; repoDir: string }
+  | { kind: "not-found"; named: string; why: string };
+
+/** Ids and `ws#12` / `mt#12` forms. Keeps paths and option-like text out of a command line. */
+const WORKSPACE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._#-]*$/;
+
+/**
+ * The longest the lookup may take: the latest point at which the freshness comparison can still
+ * start. `checkBranchFreshness` skips it unless `GIT_TIMEOUT_MS * DEFAULT_BRANCH_PROBES` of
+ * `OVERALL_BUDGET_MS` is left. Both budgets come from `deriveBudgets` (`./types`), applied to this
+ * hook's `timeout` in `.claude/settings.json`: 15 s gives 9000 - 4 * 1530 = 2880 ms. The fetch and
+ * two small probes run in the same window, so a lookup near this limit can still leave too little
+ * time, and the result then says that the check was skipped.
+ */
+function lookupTimeoutMs(): number {
+  return Math.max(
+    MIN_DERIVED_BUDGET_MS,
+    OVERALL_BUDGET_MS - GIT_TIMEOUT_MS * DEFAULT_BRANCH_PROBES
+  );
+}
+
+const NO_REPOSITORY = "the lookup named no repository on this machine";
+
+/** Run a `minsky session` command and read its JSON answer. */
+function askMinsky(args: string[]): { answer: Record<string, unknown> } | { why: string } {
+  // The CLI finds its project by its folder, and the shell can stand anywhere.
+  const cwd = deriveHookRepoRoot();
+  const timeout = lookupTimeoutMs();
+  const command = ["minsky", "session", ...args];
+  const result = execWithPath(command, { cwd, timeout });
+  if (result.timedOut) return { why: `the lookup took longer than ${timeout} ms` };
+  if (result.exitCode !== 0) {
+    return { why: `\`minsky session ${args[0]}\` ended with exit code ${result.exitCode}` };
+  }
+  try {
+    const answer: unknown = JSON.parse(result.stdout);
+    if (answer && typeof answer === "object") return { answer: { ...answer } };
+  } catch {
+    // intentional-swallow: unreadable output is reported below as a lookup without an answer.
+  }
+  return { why: NO_REPOSITORY };
+}
+
+function asRepoDir(folder: unknown): { repoDir: string } | { why: string } {
+  return typeof folder === "string" && isRepoRootCandidate(folder)
+    ? { repoDir: folder }
+    : { why: NO_REPOSITORY };
+}
+
+/** The folder of a `ws#N` or a partial id. */
+function lookUpById(sessionId: string): { repoDir: string } | { why: string } {
+  const found = askMinsky(["dir", "--json", sessionId]);
+  return "why" in found ? found : asRepoDir(found.answer["directory"]);
+}
+
+/**
+ * The folder of a task's workspace, only if the task has exactly one. `session dir --task` picks
+ * one of several without saying so, while `session_commit` refuses such a call, so the list is read.
+ */
+function lookUpByTask(task: string): { repoDir: string } | { why: string } {
+  const found = askMinsky(["list", "--json", "--task", task]);
+  if ("why" in found) return found;
+  const sessions = found.answer["sessions"];
+  if (!Array.isArray(sessions)) return { why: NO_REPOSITORY };
+  if (sessions.length === 0) return { why: "no workspace was found for this task" };
+  if (sessions.length > 1) {
+    return {
+      why: `${sessions.length} workspaces exist for this task, so it does not say which one. Pass \`sessionId\``,
+    };
+  }
+  const id: unknown = sessions[0]?.sessionId;
+  return asRepoDir(typeof id === "string" ? sessionWorkspaceDir(id) : null);
+}
+
+/**
+ * The workspace a guarded call acts on. `sessionId` goes before `task`, and an empty one counts as
+ * absent, because the three tools read them that way. `repo` is not read: on these tools it does
+ * not choose the workspace.
+ */
+export function resolveCallWorkspace(input: ToolHookInput): CallWorkspace {
+  for (const field of ["sessionId", "task"]) {
+    const value = input.tool_input?.[field];
+    if (value === undefined || value === null || value === "") continue;
+    const named = `\`${field}\` ${JSON.stringify(value).slice(0, 80)}`;
+    if (typeof value !== "string" || !WORKSPACE_NAME_PATTERN.test(value)) {
+      return { kind: "not-found", named, why: "that is not the form of an id" };
+    }
+    const folder = field === "sessionId" ? sessionWorkspaceDir(value) : null;
+    if (folder && isRepoRootCandidate(folder)) return { kind: "named", repoDir: folder };
+    const found = field === "task" ? lookUpByTask(value) : lookUpById(value);
+    return "why" in found ? { kind: "not-found", named, ...found } : { kind: "named", ...found };
+  }
+  return { kind: "unnamed", repoDir: findRepoRoot(input.cwd) };
+}
+
+export function formatNotFoundNote(workspace: CallWorkspace & { kind: "not-found" }): string {
+  return [
+    "[check-branch-fresh] Branch freshness was NOT checked: the workspace of this call was not found.",
+    `  - ${workspace.named}: ${workspace.why}`,
+    "Nothing was merged, in any folder.",
+    "If the call succeeds, run session_update for that workspace before you build on this commit. " +
+      "If the call fails because the id is wrong, correct the id instead.",
+  ].join("\n");
+}
+
+// ---------------------------------------------------------------------------
 // Hook entry point
 // ---------------------------------------------------------------------------
 
@@ -1144,7 +1449,7 @@ if (import.meta.main) {
   // cannot safely exercise without either mutating a real repo checkout or
   // building a disposable scratch git-repo fixture beyond this pass's
   // budget — documented as a known gap in the PR body.
-  const recordAndExit = (
+  function recordAndExit(
     decision: "allow" | "deny",
     overrideFields?: {
       overrideEnvVar: string;
@@ -1152,15 +1457,16 @@ if (import.meta.main) {
     },
     /**
      * mt#3920 — clean-run evidence for guard-health's recovery join, and only where this
-     * guard actually compared the branch. Left UNSET at the two exits above the
-     * comparison (an unguarded tool, and the MINSKY_SKIP_FRESHNESS override): neither
-     * says anything about whether the probe works. The two exits below pass
-     * `result.comparisonRan === true ? "decided" : "crashed"` — the budget-exhausted
-     * fallback returns a `mainRef` without ever running `listCommitsAhead`, so it looks
-     * exactly like a completed evaluation from the outside.
+     * guard actually compared the branch. Left UNSET at the exits for an unguarded tool and
+     * for the MINSKY_SKIP_FRESHNESS override: neither says anything about whether the probe
+     * works. The exit for a workspace that was not found passes `"crashed"`: the call should
+     * have been judged and was not, so it must not count as a clean run. The two exits after
+     * the comparison pass `result.comparisonRan === true ? "decided" : "crashed"` — the
+     * budget-exhausted fallback returns a `mainRef` without ever running `listCommitsAhead`,
+     * so it looks exactly like a completed evaluation from the outside.
      */
     outcome?: "decided" | "crashed"
-  ): never => {
+  ): never {
     recordFireLogEntry({
       guardName: GUARD_NAME,
       event: "PreToolUse",
@@ -1172,7 +1478,7 @@ if (import.meta.main) {
       ...overrideFields,
     });
     process.exit(0);
-  };
+  }
 
   // Only act on the guarded tools
   if (!GUARDED_TOOLS.has(input.tool_name)) {
@@ -1197,20 +1503,6 @@ if (import.meta.main) {
     });
   }
 
-  // Resolve the repo ROOT from the shell cwd (mt#2700): `input.cwd` is
-  // routinely a subdirectory of the repo, which the `git -C` probes tolerate
-  // (git walks up) but the fs-only mid-merge detection and the CAS-marker
-  // write do not. All downstream consumers get the root.
-  //
-  // Nested-repo intent (PR #1851 R2): `findRepoRoot` stops at the NEAREST
-  // enclosing `.git`, which is exactly the repo `git -C <input.cwd>` would
-  // have discovered by its own upward walk — so handing the same nearest
-  // root to the git subprocesses changes nothing for nested checkouts
-  // (inner repo wins in both worlds); it only anchors the fs probes and
-  // marker write to that same repo. Pinned by the nested-repo test in
-  // check-branch-fresh.test.ts.
-  const repoDir = findRepoRoot(input.cwd);
-
   // Read host cap from settings.json and apply derived budgets BEFORE
   // hookStart capture so the OVERALL_BUDGET_MS guard inside
   // checkBranchFreshness counts fetch time toward the budget. The read is
@@ -1221,10 +1513,23 @@ if (import.meta.main) {
   });
   applyHostCap(hostCapInfo.hostCapSec);
 
-  // Capture hookStart BEFORE fetch so the OVERALL_BUDGET_MS guard inside
-  // checkBranchFreshness counts fetch time toward the budget. This prevents
-  // worst-case wall-time = fetch + budget exceeding the 15s PreToolUse cap.
+  // Capture hookStart BEFORE the workspace lookup and the fetch so the
+  // OVERALL_BUDGET_MS guard inside checkBranchFreshness counts both toward the
+  // budget. This prevents worst-case wall-time = lookup + fetch + budget
+  // exceeding the 15s PreToolUse cap.
   const hookStart = Date.now();
+
+  const workspace = resolveCallWorkspace(input);
+  if (workspace.kind === "not-found") {
+    const note = formatNotFoundNote(workspace);
+    process.stderr.write(`${note}\n`);
+    writeOutput({
+      hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: note },
+    });
+    recordAndExit("allow", undefined, "crashed");
+  }
+  const { repoDir } = workspace;
+  const callNamesWorkspace = workspace.kind === "named";
 
   // Refresh remote-tracking refs so the comparison runs against current state.
   // Failure is non-fatal (warn + continue): a slow / unreachable origin should
@@ -1246,7 +1551,11 @@ if (import.meta.main) {
   // Branch detection moved INSIDE checkBranchFreshness (round-5 BLOCKING fix)
   // so it's covered by the budget guard. Pass undefined so checkBranchFreshness
   // performs its own detection.
-  const result = checkBranchFreshness(repoDir, undefined, hookStart);
+  const result = await addPushOverlap(
+    checkBranchFreshness(repoDir, undefined, hookStart),
+    repoDir,
+    hookStart
+  );
 
   // mt#2815: when blocked, attempt an inline clean-tree auto-merge before
   // falling back to denial. See attemptCleanTreeAutoMerge's header comment
@@ -1266,18 +1575,37 @@ if (import.meta.main) {
   //     WRITES to the branch. Attempting a mutation on a branch we have not
   //     established anything about is exactly the "narrowed scope" this task
   //     claims to have; running it here would make that claim false.
+  // Whether an earlier merge already put main into the local branch while the remote lacks it
+  // (mt#6396). Merging again would be a no-op that reads as a new merge. `null`: not known.
+  const localHasMain =
+    result.mainRef && result.aheadCount > 0 && budgetAllows(hookStart, GIT_TIMEOUT_MS)
+      ? localBranchContainsMain(repoDir, result.mainRef, GIT_TIMEOUT_MS)
+      : null;
+  const mergedEarlier =
+    localHasMain === true &&
+    callNamesWorkspace &&
+    shouldAttemptAutoMerge(result) &&
+    budgetAllows(hookStart, GIT_TIMEOUT_MS) &&
+    DEFAULT_AUTO_MERGE_DEPS.isWorkingTreeClean(repoDir, GIT_TIMEOUT_MS);
+
   let autoMergeOutcome: AutoMergeOutcome | undefined;
-  if (shouldAttemptAutoMerge(result)) {
+  if (callNamesWorkspace && shouldAttemptAutoMerge(result) && !mergedEarlier) {
+    // The commits this merge brings: fewer than the remote lacks, after an earlier local merge.
+    // 0 when they cannot be counted: the note then names no number.
+    const toMerge =
+      result.mainRef && budgetAllows(hookStart, GIT_TIMEOUT_MS * 3)
+        ? listCommitsAhead(repoDir, "HEAD", result.mainRef).count
+        : 0;
     autoMergeOutcome = attemptCleanTreeAutoMerge(
       repoDir,
       result.branchRef,
       result.mainRef,
-      result.aheadCount,
+      toMerge,
       hookStart
     );
   }
   const autoMerged = autoMergeOutcome?.attempted === true && autoMergeOutcome.merged === true;
-  const effectivelyBlocked = result.blocked && !autoMerged;
+  const effectivelyBlocked = result.blocked && !autoMerged && !mergedEarlier;
 
   if (!effectivelyBlocked) {
     // mt#1522: write the freshness CAS marker before emitting allow.
@@ -1285,6 +1613,7 @@ if (import.meta.main) {
     //   - tool === session_commit (spec scopes the CAS check there;
     //     session_pr_create / session_pr_edit are too infrequent for the
     //     seconds-class race to matter).
+    //   - the call names the workspace: session_commit reads the marker there.
     //   - result.mainRef is set (mainRef detected).
     //   - result.comparisonRan === true (the listCommitsAhead probe
     //     actually executed — guards against the budget-exhausted-
@@ -1298,6 +1627,7 @@ if (import.meta.main) {
     // pre-mt#1522 baseline).
     if (
       input.tool_name === "mcp__minsky__session_commit" &&
+      callNamesWorkspace &&
       result.mainRef &&
       result.comparisonRan === true
     ) {
@@ -1334,9 +1664,24 @@ if (import.meta.main) {
     if (!isSilent) {
       lines.push(`[check-branch-fresh] ${result.reason}`);
     }
-    if (autoMerged && autoMergeOutcome?.attempted && autoMergeOutcome.merged) {
+    // A merge that moved nothing leaves the state of an earlier one: the local branch holds main
+    // and the remote does not.
+    const merged =
+      autoMergeOutcome?.attempted === true && autoMergeOutcome.merged && autoMergeOutcome.headMoved
+        ? { commits: autoMergeOutcome.mergedCommitCount }
+        : autoMerged || (localHasMain === true && callNamesWorkspace)
+          ? "earlier"
+          : null;
+    if (merged && result.mainRef) {
       lines.push(
-        `[check-branch-fresh] auto-merged ${autoMergeOutcome.mergedCommitCount} commit(s) from ${result.mainRef} into ${result.branchRef ?? "the current branch"} (clean tree, no conflicts) — proceeding without a manual session_update round-trip.`
+        formatLocalMergeNote(
+          merged,
+          result.mainRef,
+          denialBranchName(result),
+          input.tool_name,
+          input.tool_input?.["sessionId"],
+          fetchResult.ok
+        )
       );
     }
     for (const w of warnings) {
@@ -1364,21 +1709,17 @@ if (import.meta.main) {
   // under flaky probes, AND re-detection would run outside the budget guard.
   const mainRef = result.mainRef ?? "origin/main";
 
-  // mt#3484 criterion 5: probe which of the two behind-states this is, so the
-  // message can name the right remedy. Budget-guarded and failure-tolerant —
-  // `null` (probe failed or budget gone) renders the generic session_update
-  // guidance rather than asserting the wrong one.
-  const localHasMain = budgetAllows(hookStart, GIT_TIMEOUT_MS)
-    ? localBranchContainsMain(repoDir, mainRef, GIT_TIMEOUT_MS)
-    : null;
-
+  // mt#3484 criterion 5: `localHasMain` names which of the two behind-states this is, so the
+  // message can name the right remedy. `null` (probe failed or budget gone) renders the generic
+  // session_update guidance rather than asserting the wrong one.
   const message = formatBlockMessage(
     denialBranchName(result),
     mainRef,
     result.aheadCount,
     result.aheadSubjects,
     result.overlap,
-    localHasMain
+    localHasMain,
+    fetchResult.ok
   );
 
   // When fetch failed, the comparison ran against possibly-stale refs.
@@ -1388,6 +1729,11 @@ if (import.meta.main) {
     warnings.length > 0
       ? `${message}\n\nWarnings:\n${warnings.map((w) => `  [check-branch-fresh] ${w}`).join("\n")}`
       : message;
+
+  fullMessage += callNamesWorkspace
+    ? `\n\nFolder checked: ${repoDir}, the workspace this call names.`
+    : `\n\nFolder checked: ${repoDir}, the shell's folder, because this call names no workspace. ` +
+      "Nothing was merged into it. Pass `sessionId` to have the right workspace checked.";
 
   // mt#2815: surface that an auto-merge was attempted and hit conflicts,
   // so the agent knows a resolution attempt already happened before it

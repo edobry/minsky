@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import { untilTrue } from "@minsky/shared/test-support/fake-clock";
 import {
   buildProposalReport,
   type BindableAssessment,
@@ -717,7 +718,7 @@ describe("captureWorker", () => {
 
   function harness(
     exit: { code: number | null; signal: string | null } | "spawn-throws",
-    o: { log?: WorkerIntervalLog | null; subs?: (string | null)[] } = {}
+    o: { log?: WorkerIntervalLog | null; subs?: (string | null)[]; until?: Promise<void> } = {}
   ) {
     const store = new MemoryStore();
     const log = o.log === undefined ? new WorkerIntervalLog(store) : o.log;
@@ -740,7 +741,7 @@ describe("captureWorker", () => {
         if (exit === "spawn-throws") throw new Error(`ENOENT ${argv.join(" ")}`);
         spawned.push([...argv]);
         const child: SpawnedWorker = {
-          exited: new Promise((resolve) => setTimeout(() => resolve(exit), 10)),
+          exited: (o.until ?? Bun.sleep(10)).then(() => exit),
           kill: (s) => killed.push(s),
         };
         return child;
@@ -819,10 +820,12 @@ describe("captureWorker", () => {
   });
 
   test("termination signals are forwarded to the worker", async () => {
-    const h = harness({ code: 0, signal: null });
+    const end = Promise.withResolvers<void>();
+    const h = harness({ code: 0, signal: null }, { until: end.promise });
     const done = captureWorker(argv, meta, h.deps);
-    await new Promise((resolve) => setTimeout(resolve, 2));
+    await untilTrue(() => h.spawned.length === 1);
     h.forward()("SIGINT");
+    end.resolve();
     await done;
     expect(h.killed).toEqual(["SIGINT"]);
   });

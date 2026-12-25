@@ -11,32 +11,10 @@
 import type { execAsync } from "@minsky/shared/exec";
 import { log } from "@minsky/shared/logger";
 
-/**
- * What `compile --check` compares (the sources and the outputs), the code that compiles, and the
- * files that decide how that code is loaded. An entry ending in `/` stands for everything below.
- *
- * The outputs are listed because a hand-edited output is out of date too.
- */
-export const COMPILE_CHECK_INPUTS = [
-  ".minsky/",
-  ".claude/",
-  ".cursor/",
-  ".codex/",
-  "CLAUDE.md",
-  "AGENTS.md",
-  "packages/",
-  "src/commands/compile/",
-  "src/adapters/shared/commands/compile/",
-  "package.json",
-  "bun.lock",
-  "tsconfig.json",
-];
+import { isCompileCheckInput } from "./compile-check-inputs";
 
-export function isCompileCheckInput(path: string): boolean {
-  return COMPILE_CHECK_INPUTS.some((input) =>
-    input.endsWith("/") ? path.startsWith(input) : path === input
-  );
-}
+// The list lives in a module without imports, which a git hook loads before the install.
+export { COMPILE_CHECK_INPUTS, isCompileCheckInput } from "./compile-check-inputs";
 
 /**
  * Whether the staged files can change the result of the compile check. True when git cannot be

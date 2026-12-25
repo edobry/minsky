@@ -22,7 +22,7 @@
  */
 
 import { join } from "path";
-import matter from "gray-matter";
+import { FrontMatterRefusedError, parseFrontMatter } from "../text/front-matter";
 import { ruleDefinitionSchema } from "../definitions/schemas";
 import type { RuleDefinition } from "../definitions/types";
 import {
@@ -279,8 +279,9 @@ export async function applyRuleSelection(
  * 54 current rules have no `name:`); defaulting it here would add a spurious
  * `name:` line to those files and break `.cursor/rules/` byte-parity.
  *
- * Returns `{ error }` (never throws) on unparseable frontmatter or a
- * schema-invalid definition, so callers skip+warn rather than crash.
+ * Returns `{ error }` on unparseable frontmatter or a schema-invalid definition,
+ * so callers skip+warn rather than crash. It throws `FrontMatterRefusedError` for
+ * front matter that is not YAML: that fails the compile and names the file.
  */
 export function extractRuleDefinitionFromMdc(
   raw: string,
@@ -289,10 +290,11 @@ export function extractRuleDefinitionFromMdc(
   let fm: Record<string, unknown>;
   let body: string;
   try {
-    const parsed = matter(raw);
+    const parsed = parseFrontMatter(raw, sourcePath);
     fm = parsed.data as Record<string, unknown>;
     body = parsed.content;
   } catch (error) {
+    if (error instanceof FrontMatterRefusedError) throw error;
     const reason = error instanceof Error ? error.message : String(error);
     return { error: `Failed to parse markdown frontmatter at ${sourcePath}: ${reason}` };
   }

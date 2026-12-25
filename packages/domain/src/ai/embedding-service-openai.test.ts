@@ -96,16 +96,21 @@ describe("OpenAIEmbeddingService error formatting", () => {
     const msg = String((err as Error)?.message || err);
     expect(msg).toContain("Embedding request failed: 400 Bad Request");
     expect(msg).toContain("content_policy_violation");
-    expect(msg).toContain("Input too long for model");
+    expect(msg).toContain("invalid_request_error");
+    // mt#6390: was `toContain("Input too long for model")`. A response's text can
+    // repeat the request, so only its machine codes are kept.
+    expect(msg).not.toContain("Input too long for model");
   });
 });
 
 describe("OpenAIEmbeddingService error body without provider fields", () => {
-  it("quotes the whole body when it names no code, type or message", async () => {
+  // mt#6390: was "quotes the whole body", expecting
+  // '{"detail":"model is not deployed here"}'. The body is no longer repeated.
+  it("says the status alone when it names no code or type", async () => {
     mockFetchAlways(400, "Bad Request", { detail: "model is not deployed here" });
 
     await expect(createService().generateEmbedding("hello")).rejects.toThrow(
-      '{"detail":"model is not deployed here"}'
+      /^Embedding request failed: 400 Bad Request$/
     );
   });
 });

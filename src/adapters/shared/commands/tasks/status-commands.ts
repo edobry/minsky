@@ -4,6 +4,7 @@
  * Commands for getting and setting task status.
  * Extracted from tasks.ts as part of modularization effort.
  */
+import type { ByHandOutcome } from "@minsky/domain/tasks/closing-gate";
 import { select, isCancel, cancel } from "@clack/prompts";
 import { type CommandExecutionContext, type InferParams } from "../../command-registry";
 import { getTaskStatusFromParams, setTaskStatusFromParams } from "@minsky/domain/tasks";
@@ -151,7 +152,9 @@ export class TasksStatusSetCommand extends BaseTaskCommand<typeof tasksStatusSet
   constructor(
     private readonly getPersistenceProvider?: () => PersistenceProvider,
     private readonly getTaskService?: () => TaskServiceInterface,
-    private readonly getTaskGraphService?: () => TaskGraphService
+    private readonly getTaskGraphService?: () => TaskGraphService,
+    /** `now` is the clock of the dates written at closing; tests set it. */
+    private readonly options?: { now?: () => Date }
   ) {
     super();
   }
@@ -207,6 +210,9 @@ export class TasksStatusSetCommand extends BaseTaskCommand<typeof tasksStatusSet
         taskService: this.getTaskService?.(),
         // Enables the umbrella children-completeness closeout guard (mt#2606).
         taskGraphService: this.getTaskGraphService?.(),
+        // This command is the status change by hand: DONE and CLOSED account
+        // for the open boxes, BLOCKED for what it waits for.
+        byHand: { accounting: params.accounting, now: this.options?.now },
       }
     );
 
@@ -219,6 +225,7 @@ export class TasksStatusSetCommand extends BaseTaskCommand<typeof tasksStatusSet
     });
 
     const message = `Task ${validatedTaskId} status changed from ${previousStatus} to ${status}`;
+    const closing = (result as { closing?: ByHandOutcome }).closing;
     this.debug("Task status set successfully");
 
     // mt#4457: `changed` is DERIVED from the write's reported effect, not asserted.
@@ -246,6 +253,12 @@ export class TasksStatusSetCommand extends BaseTaskCommand<typeof tasksStatusSet
         newStatus: status,
         changed: result.recordsAffected > 0,
         result,
+        ...(closing && closing.ticked.length > 0 ? { ticked: closing.ticked } : {}),
+        ...(closing && closing.removedFromPlan.length > 0
+          ? { removedFromPlan: closing.removedFromPlan }
+          : {}),
+        ...(closing?.record ? { closingRecord: closing.record } : {}),
+        ...(closing?.notSaved ? { closingNotSaved: closing.notSaved } : {}),
       }),
       params.json
     );
@@ -308,6 +321,7 @@ export const createTasksStatusGetCommand = (
 export const createTasksStatusSetCommand = (
   getPersistenceProvider?: () => PersistenceProvider,
   getTaskService?: () => TaskServiceInterface,
-  getTaskGraphService?: () => TaskGraphService
+  getTaskGraphService?: () => TaskGraphService,
+  options?: { now?: () => Date }
 ): TasksStatusSetCommand =>
-  new TasksStatusSetCommand(getPersistenceProvider, getTaskService, getTaskGraphService);
+  new TasksStatusSetCommand(getPersistenceProvider, getTaskService, getTaskGraphService, options);

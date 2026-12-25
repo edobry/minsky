@@ -197,6 +197,7 @@ describe("Claude usage command attestation", () => {
     expect(cacheIdentity({ accountUuid: account, usageCache }, now)).toEqual({
       account,
       fetched: now,
+      nearLimit: false,
     });
     expect(cacheIdentity({ accountUuid: other, usageCache }, now)).toBeNull();
     expect(
@@ -209,5 +210,84 @@ describe("Claude usage command attestation", () => {
       account,
       fetched: 0,
     });
+  });
+});
+
+describe("near the weekly limit the spacing stays at ten minutes when nobody works", () => {
+  const MINUTE = 60_000;
+  const quiet = (minutesAgo: number, over: { attempts?: number[]; failures?: number } = {}) => {
+    const previous = now - minutesAgo * MINUTE;
+    return { attempts: [previous], failures: 0, checkedAt: previous, ...over };
+  };
+  const decide = (state: ReturnType<typeof quiet>, nearLimit: boolean) =>
+    decideRefresh(state, state.attempts.at(-1) ?? 0, idle, now, false, nearLimit);
+
+  test("12 minutes after the last check it waits, and near the limit it checks", () => {
+    expect(decide(quiet(12), false)).toBe("wait");
+    expect(decide(quiet(12), true)).toBe("heartbeat");
+    expect(decide(quiet(9), true)).toBe("wait");
+  });
+
+  test("the daily limit and the failure backoff apply unchanged", () => {
+    const full = Array.from({ length: DAY_LIMIT }, (_, i) => now - (i + 11) * MINUTE);
+    expect(decide(quiet(11, { attempts: full.reverse() }), true)).toBe("cap");
+    expect(decide(quiet(15, { failures: 2 }), true)).toBe("backoff");
+    expect(decide(quiet(20, { failures: 2 }), true)).toBe("heartbeat");
+  });
+
+  test("the next eligible time follows the same spacing", () => {
+    const state = quiet(3);
+    const previous = state.attempts[0] as number;
+    expect(nextEligibleAt(state, previous, "idle", now)).toBe(previous + idleInterval);
+    expect(nextEligibleAt(state, previous, "idle", now, true)).toBe(previous + activityInterval);
+  });
+
+  /** A check every minute for `minutes` with no activity at all; each check that runs succeeds. */
+  function simulate(minutes: number) {
+    let state = { attempts: [now], failures: 0, checkedAt: now };
+    const gates: string[] = [];
+    for (let at = now + MINUTE; at <= now + minutes * MINUTE; at += MINUTE) {
+      const gate = decideRefresh(state, state.attempts.at(-1) ?? 0, idle, at, false, true);
+      gates.push(gate);
+      if (gate === "heartbeat")
+        state = { ...state, attempts: [...state.attempts, at], checkedAt: at };
+    }
+    return gates;
+  }
+
+  test("a whole day at 99.9% is 144 checks and never reaches the limit", () => {
+    const gates = simulate(24 * 60);
+    expect(gates.filter((g) => g === "heartbeat")).toHaveLength(144);
+    expect(gates).not.toContain("cap");
+  });
+
+  test("in 20 minutes without any chat the checker has read twice", () => {
+    expect(simulate(20).filter((g) => g === "heartbeat")).toHaveLength(2);
+  });
+
+  test("the local cache says whether a week is nearly full", () => {
+    const cache = (shared: number, fable: number) => ({
+      accountUuid: account,
+      fetchedAtMs: now,
+      utilization: {
+        limits: [
+          {
+            kind: "weekly_all",
+            scope_key: null,
+            percent: shared,
+            resets_at: "2026-12-22T07:00:00Z",
+          },
+          {
+            kind: "weekly_scoped",
+            scope_key: "fable",
+            percent: fable,
+            resets_at: "2026-12-22T07:00:00Z",
+          },
+        ],
+      },
+    });
+    const near = (shared: number, fable: number) =>
+      cacheIdentity({ accountUuid: account, usageCache: cache(shared, fable) }, now)?.nearLimit;
+    expect([near(94.9, 10), near(95, 10), near(40, 95.5)]).toEqual([false, true, true]);
   });
 });

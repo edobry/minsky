@@ -147,8 +147,9 @@ file list you read in check 1. Do not halt the whole task on a partial overlap.
    - Surface any open PR of a related task: check 1's list has it, with the task's id in the title
      or branch.
    - **Reconcile before READY** every flagged title-overlap or already-shipped sibling: subsume
-     (close one, absorb its constraints), supersede, or confirm-orthogonal (state explicitly why the
-     scopes don't actually overlap).
+     (same outcome and one task is a subset of the other: close one, absorb its constraints),
+     coordinate (same outcome but independent work), supersede, or confirm-orthogonal (state
+     explicitly why the scopes don't actually overlap).
 
 \`parallel-work-guard.ts\` looks again: at \`tasks_create\` for children filed since, at \`session_start\`
 for shared files that no PR title showed (within a time limit).
@@ -284,14 +285,18 @@ result (HTTP status or package version); whether the spec URL and the upstream R
 
 When the spec or plan-decision **designs a mechanism on, or recommends how to use, a third-party
 system that has authoritative documentation on the decision, or changes a CI/CD security surface or
-permission, in this repository too**, the spec must carry all three of the following BEFORE the
+permission, in this repository too, or designs a new mechanism of our own for a problem others have
+met**, the spec must carry all three of the following BEFORE the
 mechanism is encoded and the task passes to READY (mt#2445):
 
-1. **Search**: at least one vendor-docs or community-practice search for the canonical pattern
-   (for sub-case 1 also for the security implications of the approach).
+1. **Search**: at least one vendor-docs or community-practice search for the canonical pattern.
+   For sub-case 1 vendor docs do not suffice: search community practice AND the security
+   implications of the approach.
 2. **Cite**: at least one authoritative citation (vendor docs, the project's own widely-adopted
    reference, or security-lab guidance). For sub-case 1 the canonical bot-commit-workflow reference
-   is peter-evans/create-pull-request (as of 2026-05-24).
+   is peter-evans/create-pull-request (as of 2026-05-24). For sub-case 4 a named pattern, a widely
+   used tool or a write-up by people who ran into the same problem counts; so does **"searched,
+   nothing found"**, but only with the queries written beside it.
 3. **Match / extend / deviate**: an explicit statement of which it is relative to the
    vendor-canonical pattern. The documented pattern is the default; justify any DEVIATION from it.
 
@@ -306,9 +311,18 @@ mechanism is encoded and the task passes to READY (mt#2445):
   semantics, build tooling, connection-pooler behavior, etc.
 - **(sub-case 3 — how-to-use a named tool with official docs)** recommends HOW to use a specific
   named third-party tool/framework on a decision that tool has authoritative documentation about.
+- **(sub-case 4 — a new mechanism of our own)** designs something NEW that we would build and keep:
+  a guard, a detector, a sweeper, a queue, a lock, a protocol, a file format, a way to coordinate
+  agents or processes. It fires even when no third-party system is named, because that is when
+  nobody looks: the problem is rarely ours alone, and the first design that comes to mind is rarely
+  the one others settled on. **Search for how others solve the SAME PROBLEM before the design is
+  written**, by the problem's general name and not by our words for it. Then say whether the plan
+  takes their solution, adapts it, or departs from it and why. A change inside a mechanism we
+  already have does not fire it.
 
 If none apply (a refactor, a logic fix, a docs edit; or a design where no authoritative tool-specific
-source exists), state: "(l) No third-party-system decision designed — criterion passes."
+source exists and nothing new is built), state: "(l) No third-party-system decision and no new
+mechanism designed — criterion passes."
 
 **A tradeoff table is not a source.** First-principles design from knowing HOW a tool works
 internally, or a polished options table, does not replace reading what its documentation says about
@@ -318,7 +332,8 @@ the recommended pattern: you may already be doing it.
 
 Gate (k) checks a NEW dependency when it is ADOPTED; this gate covers designing on, or using, one
 already known. Choosing WHICH tool is \`/declare-framework\`; this gate covers how to use it. The
-implement-time sibling is \`/implement-task\` §7 item 6.
+implement-time sibling is \`/implement-task\` §7 item 6. Sub-case 4 asks about OTHER people's
+solutions; our own accepted records are gate (p), and a new mechanism usually owes both.
 
 #### Gate criterion (m) — Factual-claim citation verification
 

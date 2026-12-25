@@ -134,6 +134,12 @@ export const mistralConfigSchema = aiProviderConfigSchema.extend({
 });
 
 /**
+ * NVIDIA-specific configuration. The key is held for tools on this machine; Minsky's
+ * own AI calls do not use NVIDIA, so it is absent from the completion provider lists.
+ */
+export const nvidiaConfigSchema = aiProviderConfigSchema.extend({});
+
+/**
  * Morph-specific configuration
  */
 export const morphConfigSchema = aiProviderConfigSchema
@@ -156,6 +162,7 @@ const baseAiProvidersSchema = z.object({
   cohere: cohereConfigSchema.optional(),
   mistral: mistralConfigSchema.optional(),
   morph: morphConfigSchema.optional(),
+  nvidia: nvidiaConfigSchema.optional(),
 });
 
 export function createAiProvidersConfigSchema(

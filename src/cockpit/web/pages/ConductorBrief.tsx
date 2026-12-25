@@ -564,8 +564,8 @@ export function ConductorBrief({
           </div>
         ))}
         <div className={cn(small, "leading-relaxed")}>
-          Amber means usage is ahead of even pace. This page cannot predict exhaustion or warn
-          agents. {demo ? "Renewal times are illustrative." : "Only the readings above are shown."}
+          Amber means usage is ahead of even pace.{" "}
+          {demo ? "Renewal times are illustrative." : "Only the readings above are shown."}
         </div>
       </section>
       {claude && <ResetChoice key={claude.revision} rows={claude.rows} time={time} demo={demo} />}

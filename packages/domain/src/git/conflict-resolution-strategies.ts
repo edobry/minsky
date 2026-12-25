@@ -10,6 +10,7 @@ import {
   ConflictSeverity,
   ResolutionStrategy,
 } from "./conflict-detection-types";
+import { safeShellQuote } from "@minsky/shared/exec";
 
 /**
  * Generates resolution strategies based on conflict type and files
@@ -30,7 +31,9 @@ export function generateResolutionStrategies(
         type: "automatic",
         description: "Accept deletions (recommended for removed files)",
         commands: [
-          ...conflictFiles.filter((f) => f.deletionInfo).map((f) => `git rm ${f.path}`),
+          ...conflictFiles
+            .filter((f) => f.deletionInfo)
+            .map((f) => `git rm -- ${safeShellQuote(f.path)}`),
           'git commit -m "resolve conflicts: accept file deletions"',
         ],
         riskLevel: "low",

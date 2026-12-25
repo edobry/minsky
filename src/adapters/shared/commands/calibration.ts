@@ -504,6 +504,9 @@ export function projectCalibrationLogResult(r: CalibrationLogResult) {
     // suppression gate too broad?" about a population that never ran a check has
     // been handed an unanswerable question with no way to see that it is one.
     undeterminedSinceLastReview: r.undeterminedSinceLastReview,
+    // mt#6201: how the permission questions at a turn end among the new records
+    // ended. Absent, not zero, for a log that holds none.
+    permissionQuestionsSinceLastReview: r.permissionQuestionsSinceLastReview,
     distinctFiresSinceLastReview: r.distinctFiresSinceLastReview,
     ungroupableSinceLastReview: r.ungroupableSinceLastReview,
     distinctPhrases: r.distinctPhrases,
@@ -570,6 +573,16 @@ export function formatResult(results: CalibrationLogResult[], reviewDue: ReviewD
         );
       }
       lines.push(`    ...injected:          ${r.injectedFiresSinceLastReview}`);
+    }
+    // mt#6201: the permission-question arm's outcomes are counted in the lines
+    // above with everything else (sent back among the injected, passed among
+    // the suppressed). Printed apart because they are rated differently.
+    const questions = r.permissionQuestionsSinceLastReview;
+    if (questions) {
+      lines.push(
+        `  Permission questions:   ${questions.sentBack} sent back, ` +
+          `${questions.passed} passed as real, ${questions.other} other`
+      );
     }
     lines.push(`  Distinct phrases:       ${r.distinctPhrases}`);
     lines.push(`  At count threshold:     ${r.atCountThreshold}`);

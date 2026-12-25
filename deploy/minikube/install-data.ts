@@ -13,6 +13,7 @@ import {
   dockerHas,
   inspect,
   installed,
+  notedNames,
   toolbox,
   type Plan,
   type Settings,
@@ -565,10 +566,13 @@ export function removePlan(mac: Mac, settings: Settings, withDatabase: boolean):
       )
       // The rest of a cut-off write goes before the file itself, so that the record is last.
       .sort((a, b) => rank(a) - rank(b) || b.length - a.length);
-  const names = () =>
-    (mac.file(place.images)?.split("\n") ?? []).filter(
-      (name) => mac.read(["docker", "image", "ls", "--quiet", name]) !== ""
-    );
+  const names = () => notedNames(mac, place);
+  const { made, marks, madeAgain, found: there } = names();
+  const keeping = [
+    there.length ? ` Keeps, as they were there before it: ${there.join(", ")}.` : "",
+    madeAgain.length ? ` Keeps, as they were made again since: ${madeAgain.join(", ")}.` : "",
+    marks.length ? " With them go the marks that say who made them." : "",
+  ].join("");
   const old = oldDatabase(mac, home);
   return {
     obstacles: found,
@@ -584,10 +588,12 @@ export function removePlan(mac: Mac, settings: Settings, withDatabase: boolean):
       },
       ...(old && !old.handedTo ? [reopen(mac, old)] : []),
       {
-        name: "Remove the names it gave to images",
-        done: () => names().length === 0,
+        name: `Remove the names it gave to images. Deletes: ${made.join(", ") || "none"}.${keeping}`,
+        done: () => names().made.length + names().marks.length === 0,
         run: () => {
-          mac.act(["docker", "image", "rm", ...names()]);
+          // The marks last: a name whose mark went first would count as somebody else's.
+          const { made, marks } = names();
+          mac.act(["docker", "image", "rm", ...made, ...marks]);
         },
       },
       {

@@ -36,7 +36,12 @@ import {
 } from "../session/prompt-generation";
 import type { PromptType } from "../session/prompt-generation";
 import { SessionStatus } from "../session/types";
+import type { DirectionLines } from "../tasks/direction-lines";
 import { sessionStartBlockedReason } from "../session/session-startability";
+import {
+  describeCompileWarning,
+  type CheckoutCompileOutcome,
+} from "../compile/run-checkout-compile";
 import { validateEvidenceArgument, type EvidenceArgument } from "../validation/evidence-argument";
 
 export const CLAUDE_HANDOFF_COMMAND_ID = "tasks.prepare-claude-handoff";
@@ -83,6 +88,17 @@ export interface ClaudeHandoffInput {
   callerAgentId?: string | null;
 }
 
+/** What a session start hands back to the handoff. */
+export interface HandoffStartedSession {
+  sessionId: string;
+  dependencies?: HandoffDependencyOutcome;
+  /**
+   * What generating the files compiled from `.minsky/` did in the new workspace: the `compile`
+   * field of `session_start`. A failed compile is a warning, never a failed start.
+   */
+  compile?: CheckoutCompileOutcome;
+}
+
 export interface ClaudeHandoffDeps {
   env: NodeJS.ProcessEnv;
   now: () => number;
@@ -94,9 +110,7 @@ export interface ClaudeHandoffDeps {
    * session id and dependency-install outcome; any progress output belongs on the
    * diagnostics sink, never in the result.
    */
-  startSession: (
-    taskId: string
-  ) => Promise<{ sessionId: string; dependencies?: HandoffDependencyOutcome }>;
+  startSession: (taskId: string) => Promise<HandoffStartedSession>;
   resolveSessionDir: (sessionId: string) => Promise<string>;
   /** Whether the session workspace on disk is usable. */
   workspaceReady: (sessionDir: string) => Promise<boolean>;
@@ -110,7 +124,16 @@ export interface ClaudeHandoffDeps {
   lastSessionActivityMs: (sessionId: string) => Promise<number | null>;
   /** Optional sink for progress/diagnostic lines; kept out of the structured result. */
   diagnostics?: (line: string) => void;
+  /**
+   * The lines of the direction list the task serves (mt#6168), for the prompt and for the
+   * answer. Optional, and it must not throw: a list that could not be read comes back as
+   * `couldNotLook`.
+   */
+  directions?: (taskId: string) => Promise<HandoffDirections | undefined>;
 }
+
+/** The lines as a task command answers them: with the hint when some were left out. */
+export type HandoffDirections = DirectionLines & { hint?: string };
 
 export type ClaudeHandoffBlockReason =
   | "unknown-caller"
@@ -147,6 +170,12 @@ export interface ClaudeHandoffPrepared {
   recoveredFromPartialStart: boolean;
   /** Dependency-install outcome of a fresh start; absent when the session was reused. */
   dependencies?: HandoffDependencyOutcome;
+  /**
+   * What generating the files compiled from `.minsky/` did in a freshly started workspace, as on
+   * the result of `session_start`: `failed` carries the warning with the command to run by hand,
+   * `skipped` the reason. Absent when the session was reused, as no start ran.
+   */
+  compile?: CheckoutCompileOutcome;
   /** The Claude Code agent definition the launch selects; it preloads the skills. */
   launchAgent: string;
   preparedAt: string;
@@ -164,6 +193,12 @@ export interface ClaudeHandoffPrepared {
   statusUpdated: false;
   notes: string[];
   diagnostics: string[];
+  /**
+   * The lines of the direction list the task serves (mt#6168), the same that the prompt
+   * prints: the supervisor that called reads them here. Absent when the task serves no
+   * recorded direction; with `couldNotLook` when the list could not be read.
+   */
+  directions?: HandoffDirections;
 }
 
 export type ClaudeHandoffResult = ClaudeHandoffPrepared | ClaudeHandoffBlocked;
@@ -279,6 +314,7 @@ export async function prepareClaudeHandoff(
   let recoveredFromPartialStart = false;
   let startError: string | null = null;
   let dependencies: HandoffDependencyOutcome | undefined;
+  let compile: CheckoutCompileOutcome | undefined;
 
   // The startability gate is enforced HERE, independent of the status update the session
   // start skips: a fresh session for an unplanned implementation task is never handed to an
@@ -318,7 +354,7 @@ export async function prepareClaudeHandoff(
     }
     reused = true;
   } else {
-    let started: { sessionId: string; dependencies?: HandoffDependencyOutcome } | null = null;
+    let started: HandoffStartedSession | null = null;
     try {
       started = await deps.startSession(input.taskId);
     } catch (err) {
@@ -364,6 +400,7 @@ export async function prepareClaudeHandoff(
     }
     recoveredFromPartialStart = startError !== null;
     dependencies = started?.dependencies;
+    compile = started?.compile;
     if (dependencies?.status === "failed") {
       return blocked(
         "dependencies-failed",
@@ -439,7 +476,9 @@ export async function prepareClaudeHandoff(
   const suggestedModel = input.model ?? DEFAULT_DISPATCH_MODEL_ID;
   const launchAgent = PROMPT_TYPE_TO_AGENT_TYPE[input.type ?? "implementation"];
   const scope = parseScopeFileList(input.scope, sessionDir);
+  const directions = await deps.directions?.(input.taskId);
   const generated = generateSubagentPrompt({
+    directions,
     sessionDir,
     sessionId: session.sessionId,
     taskId: input.taskId.replace(/^mt#/, "").replace(/^#/, ""),
@@ -475,6 +514,9 @@ export async function prepareClaudeHandoff(
       "You are already inside Claude Code: tasks_dispatch starts a native subagent directly."
     );
   }
+  // The worker reads rules, skills and hooks from the compiled files, so whoever launches it is
+  // told here when they may be out of date.
+  notes.push(...describeCompileWarning(compile));
 
   return {
     status: "prepared",
@@ -485,6 +527,7 @@ export async function prepareClaudeHandoff(
     reused,
     recoveredFromPartialStart,
     ...(dependencies ? { dependencies } : {}),
+    ...(compile ? { compile } : {}),
     launchAgent,
     preparedAt: new Date(deps.now()).toISOString(),
     prompt: generated.prompt,
@@ -508,5 +551,6 @@ export async function prepareClaudeHandoff(
     statusUpdated: false,
     notes,
     diagnostics,
+    ...(directions ? { directions } : {}),
   };
 }

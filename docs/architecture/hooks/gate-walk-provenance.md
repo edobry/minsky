@@ -4,7 +4,7 @@ Records, at the merge seam, whether the bound task was **ever gated at all**.
 
 - **Role:** ADR-042's `merge` row for gates (g)/(h)
 - **Event / matcher:** `PreToolUse` on `mcp__minsky__session_pr_merge`, **and** on
-  `Bash|mcp__minsky__session_exec` for the `gh api PUT .../pulls/<N>/merge` bypass. Both merge
+  every tool that runs a shell command for the `gh api PUT .../pulls/<N>/merge` bypass. Both merge
   surfaces, deliberately: a merge routing around `session_pr_merge` is exactly where a never-gated
   task most plausibly reaches main, so a corpus blind to it would under-count `ungated` in the very
   measurement the posture decision is made from. On the shell matcher a command that is not a merge

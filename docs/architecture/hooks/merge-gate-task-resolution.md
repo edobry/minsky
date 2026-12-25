@@ -117,14 +117,22 @@ it always names the branch and the repository it looked in.
 The Rules supervisor decided this on December 22, 2026, on these grounds. Eugene was told and can
 object.
 
-The other four gates do not refuse for this reason. One refusal is enough.
+What the other four gates do depends on the reason:
+
+- **GitHub answered that there is none:** they do not refuse. One refusal is enough.
+- **GitHub could not be asked:** the growth, execution-evidence and deploy-verification gates ask once
+  more, then refuse, with `deny`, `crashed`. A gate that cannot read the pull request cannot make its
+  check, and it does not count on the review gate, which has its own override. The out-of-band guard
+  does not refuse.
+- **The repository could not be read:** they do not refuse.
 
 ## Known limits
 
 - With `task` alone, a pull request from a branch other than `task/mt-<id>` is not found. Name the
   workspace as well.
 - With `task` alone, the repository still comes from `cwd`, because no folder is known for a task. The
-  per-rule ceiling of the growth gate is then measured only if `cwd` is on that task's branch.
+  growth gate measures the pull request's commits, not a folder, so it does not depend on the branch
+  `cwd` is on.
 - `sessionId` alone whose workspace cannot be read only warns, in all five gates. No target is known
   there, so there is nothing to look up.
 

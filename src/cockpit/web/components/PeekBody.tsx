@@ -97,8 +97,8 @@ function ChangesetPeekBody({ id }: { id: string }) {
 /**
  * The ask body in read-only mode (mt#4069).
  *
- * `AskDetail`'s actionable shape needs resolve/defer/escalate mutations that
- * only `AskPage` owns, which is why this type had no adapter until mt#4091
+ * `AskDetail`'s actionable shape needs the resolve mutation that only
+ * `AskPage` owns, which is why this type had no adapter until mt#4091
  * added the read-only mode: rendering the actionable shape here with no-op
  * handlers would ship dead buttons, and that is worse than no body.
  *

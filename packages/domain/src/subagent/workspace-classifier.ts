@@ -21,7 +21,7 @@
  * @see mt#1737 — This file
  */
 
-import { existsSync } from "fs";
+import { existsSync, readdirSync } from "fs";
 import { join } from "path";
 import type { TerminalSubagentInvocationOutcome } from "../storage/schemas/subagent-invocations-schema";
 import { log } from "@minsky/shared/logger";
@@ -151,6 +151,39 @@ function defaultRunGh(args: string[]): { exitCode: number; stdout: string; stder
 }
 
 // ---------------------------------------------------------------------------
+// Handoff note lookup
+// ---------------------------------------------------------------------------
+
+const HANDOFF_FILENAME = "handoff.md";
+
+/**
+ * Whether any id folder under the workspace's own `.minsky/sessions/` holds a
+ * handoff note.
+ *
+ * Workers are told to write `.minsky/sessions/<sessionId>/handoff.md` (see
+ * `session/prompt-generation.ts`), while this classifier is handed a TASK id,
+ * so it cannot name that folder. `.minsky/sessions/` is gitignored: whatever
+ * is in it was written in this workspace, so a note under any id counts.
+ */
+function sessionFolderHasHandoff(workspace: string): boolean {
+  const sessionsDir = join(workspace, ".minsky", "sessions");
+  let entries: string[];
+  try {
+    entries = readdirSync(sessionsDir);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    // A missing folder is the ordinary "no note written" case. Anything else
+    // (permissions, I/O) still classifies as "no note", since nothing was
+    // found, but is logged so the two can be told apart afterwards.
+    if (code !== "ENOENT" && code !== "ENOTDIR") {
+      log.warn("workspace-classifier: could not read the sessions folder", { sessionsDir, code });
+    }
+    return false;
+  }
+  return entries.some((entry) => existsSync(join(sessionsDir, entry, HANDOFF_FILENAME)));
+}
+
+// ---------------------------------------------------------------------------
 // Core classifier
 // ---------------------------------------------------------------------------
 
@@ -200,10 +233,10 @@ export async function classifyWorkspaceOutcome(
     return { outcome: "crashed-no-output", handoffWritten: false };
   }
 
-  // 4. Check for handoff.md (two candidate paths)
-  const handoffAtRoot = join(workspace, "handoff.md");
-  const handoffAlt = join(workspace, ".minsky", "sessions", taskId, "handoff.md");
-  const handoffWritten = existsSync(handoffAtRoot) || existsSync(handoffAlt);
+  // 4. Check for handoff.md: at the workspace root, or in any id folder under
+  //    the workspace's own `.minsky/sessions/`.
+  const handoffWritten =
+    existsSync(join(workspace, HANDOFF_FILENAME)) || sessionFolderHasHandoff(workspace);
 
   // 5. Detect uncommitted changes
   const hasUncommittedChanges = gitStatusResult.stdout.trim().length > 0;

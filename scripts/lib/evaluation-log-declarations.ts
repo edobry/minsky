@@ -78,6 +78,7 @@ export const EVALUATION_STREAM_PRODUCERS: Record<string, string> = {
   "retrospective-trigger": ".minsky/hooks/retrospective-trigger-scanner.ts",
   "secret-request-in-chat": ".minsky/hooks/secret-request-in-chat-detector.ts",
   "own-work": ".minsky/hooks/turn-end-own-work-check.ts",
+  "unwaited-ask": ".minsky/hooks/turn-end-unwaited-ask-check.ts",
   "silent-stretch": ".minsky/hooks/silent-stretch-detector.ts",
   "spec-criterion-claim": ".minsky/hooks/spec-criterion-claim-detector.ts",
   "untaken-action": ".minsky/hooks/turn-end-untaken-action-scan.ts",

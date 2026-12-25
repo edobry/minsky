@@ -15,6 +15,12 @@ import {
   type DeclinableRule,
   type ResolvedRepositoryConfig,
 } from "@minsky/domain/init";
+import {
+  describeFileOwnership,
+  REGENERATE_COMMAND,
+  type CompileFailure,
+  type FileOwnershipReport,
+} from "@minsky/domain/init/generated-outputs";
 import { enableRule, disableRule } from "@minsky/domain/rules/operations/config-operations";
 import { ensureLocalDaemonForSetup } from "../../../mcp/setup/ensure-local-daemon-for-setup";
 import { TaskBackend } from "@minsky/domain/configuration/backend-detection";
@@ -152,12 +158,28 @@ export function formatInitMessage(
    * `mcp__minsky__init` caller reads this string and nothing else, and the
    * harness it recorded is the one line it most needs.
    */
-  summary?: string
+  summary?: string,
+  /**
+   * Which files are the project's own and which are generated, and what could not be generated.
+   * In the message for the same reason as the summary: it is all a tool call reads.
+   */
+  generated: { fileOwnership?: FileOwnershipReport; compileFailures?: CompileFailure[] } = {}
 ): string {
-  const headline =
-    summary === undefined
-      ? "Project initialized successfully."
-      : `Project initialized successfully.\n${summary}`;
+  const failures = generated.compileFailures ?? [];
+  const ownership = generated.fileOwnership ? describeFileOwnership(generated.fileOwnership) : [];
+  const headline = [
+    "Project initialized successfully.",
+    ...(summary === undefined ? [] : [summary]),
+    ...(ownership.length > 0 ? ["", ...ownership] : []),
+    ...(failures.length > 0
+      ? [
+          "",
+          "Not generated:",
+          ...failures.map((failure) => `  - ${failure.subject}: ${failure.reason}`),
+          `Repair what is named above, then run: ${REGENERATE_COMMAND}`,
+        ]
+      : []),
+  ].join("\n");
   if (declinable.length === 0) return headline;
   return [
     headline,
@@ -437,9 +459,19 @@ export function registerInitCommands() {
 
           return {
             success: true,
-            message: formatInitMessage(declinable, plan.summary),
+            message: formatInitMessage(declinable, plan.summary, {
+              fileOwnership: initResult.fileOwnership,
+              compileFailures: initResult.compileFailures,
+            }),
             declinable,
             withheld: initResult.withheld,
+            declaredTargets: initResult.declaredTargets,
+            // The two lists: the project's own files, which are committed, and the generated
+            // ones, which are ignored.
+            ownFiles: initResult.fileOwnership?.ownFiles ?? [],
+            generatedFiles: initResult.fileOwnership?.generatedFiles ?? [],
+            trackedGenerated: initResult.fileOwnership?.trackedGenerated ?? null,
+            compileFailures: initResult.compileFailures,
           };
         } catch (error: unknown) {
           log.error("Error initializing project", { error });

@@ -295,6 +295,37 @@ describe("Credentials widget", () => {
     expect(storedText).toBeDefined();
   });
 
+  test("shows what the add and the removal answers say about the backup", async () => {
+    const replaced = "The previous key is still in /made-up/config.yaml.backup.";
+    const removed = "Earlier versions of the configuration are still in /made-up/backup.";
+    const json = (body: unknown) =>
+      Promise.resolve(
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+    globalThis.fetch = mock((url: string, init?: RequestInit) => {
+      const pathname = new URL(url, "http://localhost").pathname;
+      if (pathname === "/api/credentials/providers") return json({ providers: MOCK_PROVIDERS });
+      if (pathname === "/api/credentials/add") {
+        return json({ provider: "github", validate: { ok: true, detail: "ok" }, note: replaced });
+      }
+      if (init?.method === "DELETE") return json({ removed: true, note: removed });
+      return json({ credentials: MOCK_CREDENTIALS });
+    }) as unknown as typeof globalThis.fetch;
+
+    renderWithQuery(<CredentialsManager />);
+    await waitFor(() => expect(screen.queryByText("Loading...")).toBeNull());
+
+    await userEvent.type(await screen.findByLabelText("Paste credential token"), "made-up-value");
+    await userEvent.click(screen.getByLabelText("Validate and save token"));
+    await waitFor(() => expect(screen.getByText(replaced)).toBeDefined());
+
+    await userEvent.click(screen.getByLabelText("Remove GitHub credential"));
+    await waitFor(() => expect(screen.getByText(removed)).toBeDefined());
+  });
+
   test("remove button is disabled for unconfigured providers", async () => {
     mockFetchCredentials();
     renderWithQuery(<CredentialsManager />);

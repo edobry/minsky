@@ -10,6 +10,7 @@ import {
   getChecksForRule,
   getUnenforced,
 } from "./enforcement-mapping";
+import { hookRegistration, isPipelineStep } from "./rule-bundles";
 import { first } from "@minsky/shared/array-safety";
 
 const NAMING_CONVENTIONS_RULE_ID = "ensure-ascii-code-symbols";
@@ -363,9 +364,20 @@ describe("settings.json hook parity", () => {
   const settingsPath = findSettingsJsonPath(process.cwd());
   const registeredHooks = readClaudeHookCommands(settingsPath);
 
+  const claudeHooks = ENFORCEMENT_MAPPINGS.flatMap((m) => m.mechanisms).filter(
+    (mech) => mech.type === CLAUDE_CODE_HOOK_TYPE
+  );
+  // A guard that runs through a dispatcher names the DISPATCHER's script as its
+  // configPath. That script is a settings command and stands in
+  // NON_ENFORCEMENT_CLAUDE_HOOKS as a dispatcher, so such a guard is left out of
+  // the one-script-one-entry comparison below and has its own block further down.
+  const dispatchedGuards = claudeHooks.filter(
+    (mech) => mech.type === CLAUDE_CODE_HOOK_TYPE && mech.dispatcherGuard
+  );
+
   const enforcementConfigPaths = new Set(
-    ENFORCEMENT_MAPPINGS.flatMap((m) => m.mechanisms)
-      .filter((mech) => mech.type === CLAUDE_CODE_HOOK_TYPE)
+    claudeHooks
+      .filter((mech) => !dispatchedGuards.includes(mech))
       .map((mech) => mech.configPath)
       .filter((p): p is string => Boolean(p))
   );
@@ -412,5 +424,53 @@ describe("settings.json hook parity", () => {
     for (const hook of NON_ENFORCEMENT_CLAUDE_HOOKS) {
       expect(hook.reason.length).toBeGreaterThan(10);
     }
+  });
+
+  // ── Checks that are not a settings command of their own ──────────────────
+  // What "registered" means for each form is tested with made-up entries in
+  // guard-tables.test.ts. Here: the real entries against the real files.
+  const repoRoot = path.dirname(path.dirname(settingsPath));
+  const readRepoFile = (relative: string): string | null => {
+    const file = path.join(repoRoot, relative);
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- the subject is whether the committed dispatcher table and pipeline file still name what the list says they name (mt#975's reasoning, for the two forms that settings.json cannot show)
+    return fs.existsSync(file) ? String(fs.readFileSync(file, "utf8")) : null;
+  };
+  // eslint-disable-next-line custom/no-real-fs-in-tests -- same subject: the committed settings.json
+  const settings: unknown[] = [JSON.parse(String(fs.readFileSync(settingsPath, "utf8")))];
+
+  const pipelineStepsInList = ENFORCEMENT_MAPPINGS.flatMap((m) => m.mechanisms).filter(
+    (mech) => mech.type === "git-hook" && mech.pipelineStep
+  );
+
+  it("lists at least one guard that runs through a dispatcher and one pre-commit step", () => {
+    expect(dispatchedGuards.length).toBeGreaterThan(0);
+    expect(pipelineStepsInList.length).toBeGreaterThan(0);
+  });
+
+  it("every guard that runs through a dispatcher names a dispatcher that is a settings command and is triaged as one", () => {
+    for (const guard of dispatchedGuards) {
+      expect(registeredHooks.has(guard.configPath ?? "")).toBe(true);
+      expect(allowlistedConfigPaths.has(guard.configPath ?? "")).toBe(true);
+    }
+  });
+
+  it("every guard that runs through a dispatcher is named, on its event, in the table beside the dispatcher's script", () => {
+    const missing = dispatchedGuards
+      .filter((guard) => hookRegistration(guard, settings, readRepoFile) !== "registered")
+      .map((guard) => guard.name);
+    expect(
+      missing,
+      `Guards the list records that the dispatcher's table no longer names: ${missing.join(", ")}`
+    ).toEqual([]);
+  });
+
+  it("every pre-commit step the list records is a step the pipeline file runs under that name", () => {
+    const missing = pipelineStepsInList
+      .filter((step) => !isPipelineStep(step, readRepoFile))
+      .map((step) => step.name);
+    expect(
+      missing,
+      `Steps the list records that the pre-commit pipeline no longer runs: ${missing.join(", ")}`
+    ).toEqual([]);
   });
 });

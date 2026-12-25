@@ -40,6 +40,7 @@ const DOMAIN_RESULT_FIELDS: Record<keyof CalibrationLogResult, true> = {
   evaluatedOnlySinceLastReview: true,
   logOnlyFamilySinceLastReview: true,
   undeterminedSinceLastReview: true,
+  permissionQuestionsSinceLastReview: true,
   distinctFiresSinceLastReview: true,
   ungroupableSinceLastReview: true,
   distinctPhrases: true,

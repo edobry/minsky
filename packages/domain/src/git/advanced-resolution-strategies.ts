@@ -28,13 +28,13 @@ export async function identifyFormattingOnlyConflicts(
     try {
       // Get the conflict markers content
       const { stdout: fileContent } = await execAsync(
-        `git -C ${qRepoPath} show :1:${file.path} | tr -d '\\r\\n\\t '`
+        `git -C ${qRepoPath} show ${safeShellQuote(`:1:${file.path}`)} | tr -d '\\r\\n\\t '`
       );
       const { stdout: ourContent } = await execAsync(
-        `git -C ${qRepoPath} show :2:${file.path} | tr -d '\\r\\n\\t '`
+        `git -C ${qRepoPath} show ${safeShellQuote(`:2:${file.path}`)} | tr -d '\\r\\n\\t '`
       );
       const { stdout: theirContent } = await execAsync(
-        `git -C ${qRepoPath} show :3:${file.path} | tr -d '\\r\\n\\t '`
+        `git -C ${qRepoPath} show ${safeShellQuote(`:3:${file.path}`)} | tr -d '\\r\\n\\t '`
       );
 
       // If the content is the same when whitespace is removed, it's a formatting-only conflict
@@ -69,24 +69,24 @@ export function createPackageJsonStrategy(files: ConflictFile[]): AdvancedResolu
       ...files.map(
         (file) => `
 # 1. Extract dependencies from both versions
-git checkout --theirs ${file.path}
-cp ${file.path} ${file.path}.theirs
-git checkout --ours ${file.path}
-cp ${file.path} ${file.path}.ours
+git checkout --theirs -- ${safeShellQuote(file.path)}
+cp ${safeShellQuote(file.path)} ${safeShellQuote(file.path)}.theirs
+git checkout --ours -- ${safeShellQuote(file.path)}
+cp ${safeShellQuote(file.path)} ${safeShellQuote(file.path)}.ours
 
 # 2. Use jq to merge dependencies
-jq -s '.[0].dependencies * .[1].dependencies | {dependencies: .}' ${file.path}.ours ${file.path}.theirs > ${file.path}.deps
-jq -s '.[0].devDependencies * .[1].devDependencies | {devDependencies: .}' ${file.path}.ours ${file.path}.theirs > ${file.path}.devdeps
+jq -s '.[0].dependencies * .[1].dependencies | {dependencies: .}' ${safeShellQuote(file.path)}.ours ${safeShellQuote(file.path)}.theirs > ${safeShellQuote(file.path)}.deps
+jq -s '.[0].devDependencies * .[1].devDependencies | {devDependencies: .}' ${safeShellQuote(file.path)}.ours ${safeShellQuote(file.path)}.theirs > ${safeShellQuote(file.path)}.devdeps
 
 # 3. Merge the dependencies back into the main file
-jq -s '.[0] * .[1] * .[2]' ${file.path} ${file.path}.deps ${file.path}.devdeps > ${file.path}.merged
-mv ${file.path}.merged ${file.path}
+jq -s '.[0] * .[1] * .[2]' ${safeShellQuote(file.path)} ${safeShellQuote(file.path)}.deps ${safeShellQuote(file.path)}.devdeps > ${safeShellQuote(file.path)}.merged
+mv ${safeShellQuote(file.path)}.merged ${safeShellQuote(file.path)}
 
 # 4. Clean up temporary files
-rm ${file.path}.{ours,theirs,deps,devdeps}
+rm -- ${safeShellQuote(file.path)}.{ours,theirs,deps,devdeps}
 
 # 5. Add the resolved file
-git add ${file.path}`
+git add -- ${safeShellQuote(file.path)}`
       ),
       "# After resolving all files:",
       'git commit -m "Resolve package.json conflicts with intelligent dependency merge"',
@@ -107,9 +107,9 @@ export function createLockFileStrategy(files: ConflictFile[]): AdvancedResolutio
     commands: [
       "# First, ensure package.json is resolved correctly",
       "# Then regenerate lock files:",
-      ...files.map((file) => `git checkout --ours ${file.path}`),
+      ...files.map((file) => `git checkout --ours -- ${safeShellQuote(file.path)}`),
       "# Remove all lock files",
-      ...files.map((file) => `rm ${file.path}`),
+      ...files.map((file) => `rm -- ${safeShellQuote(file.path)}`),
       "# Regenerate lock files based on your package manager:",
       "# For npm:",
       "npm install",
@@ -118,7 +118,7 @@ export function createLockFileStrategy(files: ConflictFile[]): AdvancedResolutio
       "# For bun:",
       "# bun install",
       "# Add the regenerated lock files:",
-      ...files.map((file) => `git add ${file.path}`),
+      ...files.map((file) => `git add -- ${safeShellQuote(file.path)}`),
       'git commit -m "Resolve lock file conflicts by regenerating lock files"',
     ],
     riskLevel: "low",
@@ -136,7 +136,7 @@ export function createFormattingOnlyStrategy(files: ConflictFile[]): AdvancedRes
     description: "Auto-resolve formatting-only conflicts by keeping our version and reformatting",
     commands: [
       "# For formatting-only conflicts, keep our version:",
-      ...files.map((file) => `git checkout --ours ${file.path}`),
+      ...files.map((file) => `git checkout --ours -- ${safeShellQuote(file.path)}`),
       "# Run formatter on the files:",
       "# For TypeScript/JavaScript:",
       ...files
@@ -147,9 +147,9 @@ export function createFormattingOnlyStrategy(files: ConflictFile[]): AdvancedRes
             file.path.endsWith(".tsx") ||
             file.path.endsWith(".jsx")
         )
-        .map((file) => `bunx prettier --write ${file.path}`),
+        .map((file) => `bunx prettier --write -- ${safeShellQuote(file.path)}`),
       "# Add the resolved files:",
-      ...files.map((file) => `git add ${file.path}`),
+      ...files.map((file) => `git add -- ${safeShellQuote(file.path)}`),
       'git commit -m "Resolve formatting-only conflicts"',
     ],
     riskLevel: "low",
@@ -170,19 +170,19 @@ export function createDocumentationStrategy(files: ConflictFile[]): AdvancedReso
       ...files.map(
         (file) => `
 # 1. Extract both versions
-git checkout --theirs ${file.path}
-cp ${file.path} ${file.path}.theirs
-git checkout --ours ${file.path}
+git checkout --theirs -- ${safeShellQuote(file.path)}
+cp ${safeShellQuote(file.path)} ${safeShellQuote(file.path)}.theirs
+git checkout --ours -- ${safeShellQuote(file.path)}
 
 # 2. Combine the files with clear separation
-echo "\\n\\n<!-- Combined from both versions during merge resolution -->\\n\\n" >> ${file.path}
-cat ${file.path}.theirs >> ${file.path}
+echo "\\n\\n<!-- Combined from both versions during merge resolution -->\\n\\n" >> ${safeShellQuote(file.path)}
+cat ${safeShellQuote(file.path)}.theirs >> ${safeShellQuote(file.path)}
 
 # 3. Clean up
-rm ${file.path}.theirs
+rm -- ${safeShellQuote(file.path)}.theirs
 
 # 4. Add the resolved file
-git add ${file.path}`
+git add -- ${safeShellQuote(file.path)}`
       ),
       'git commit -m "Resolve documentation conflicts by combining content"',
     ],
@@ -204,32 +204,32 @@ export function createConfigFileStrategy(files: ConflictFile[]): AdvancedResolut
       ...files.map(
         (file) => `
 # 1. Extract both versions
-git checkout --theirs ${file.path}
-cp ${file.path} ${file.path}.theirs
-git checkout --ours ${file.path}
-cp ${file.path} ${file.path}.ours
+git checkout --theirs -- ${safeShellQuote(file.path)}
+cp ${safeShellQuote(file.path)} ${safeShellQuote(file.path)}.theirs
+git checkout --ours -- ${safeShellQuote(file.path)}
+cp ${safeShellQuote(file.path)} ${safeShellQuote(file.path)}.ours
 
 # 2. For JSON files, use jq to merge
-if [[ "${file.path}" == *.json ]]; then
-  jq -s '.[0] * .[1]' ${file.path}.ours ${file.path}.theirs > ${file.path}
+if [[ ${safeShellQuote(file.path)} == *.json ]]; then
+  jq -s '.[0] * .[1]' ${safeShellQuote(file.path)}.ours ${safeShellQuote(file.path)}.theirs > ${safeShellQuote(file.path)}
 fi
 
 # 3. For YAML files, consider manual merge or specialized tools
-if [[ "${file.path}" == *.yml || "${file.path}" == *.yaml ]]; then
+if [[ ${safeShellQuote(file.path)} == *.yml || ${safeShellQuote(file.path)} == *.yaml ]]; then
   # This is a placeholder - manual merge may be needed
-  echo "# CONFLICT: Manual merge needed for YAML" > ${file.path}.merged
-  echo "# OUR VERSION:" >> ${file.path}.merged
-  cat ${file.path}.ours >> ${file.path}.merged
-  echo "\\n# THEIR VERSION:" >> ${file.path}.merged
-  cat ${file.path}.theirs >> ${file.path}.merged
-  mv ${file.path}.merged ${file.path}
+  echo "# CONFLICT: Manual merge needed for YAML" > ${safeShellQuote(file.path)}.merged
+  echo "# OUR VERSION:" >> ${safeShellQuote(file.path)}.merged
+  cat ${safeShellQuote(file.path)}.ours >> ${safeShellQuote(file.path)}.merged
+  echo "\\n# THEIR VERSION:" >> ${safeShellQuote(file.path)}.merged
+  cat ${safeShellQuote(file.path)}.theirs >> ${safeShellQuote(file.path)}.merged
+  mv ${safeShellQuote(file.path)}.merged ${safeShellQuote(file.path)}
 fi
 
 # 4. Clean up
-rm ${file.path}.ours ${file.path}.theirs
+rm -- ${safeShellQuote(file.path)}.ours ${safeShellQuote(file.path)}.theirs
 
 # 5. Add the resolved file
-git add ${file.path}`
+git add -- ${safeShellQuote(file.path)}`
       ),
       'git commit -m "Resolve configuration file conflicts"',
     ],
@@ -250,10 +250,10 @@ export function createGeneralStrategy(files: ConflictFile[]): AdvancedResolution
       "# For each conflicted file:",
       ...files.map(
         (file) => `
-# Open ${file.path} in your editor and resolve conflicts
+# Open ${file.path.replace(/[\r\n]/g, " ")} in your editor and resolve conflicts
 # Look for <<<<<<< HEAD, =======, and >>>>>>> markers
 # After resolving conflicts:
-git add ${file.path}`
+git add -- ${safeShellQuote(file.path)}`
       ),
       "# After resolving all files:",
       'git commit -m "Resolve remaining conflicts"',

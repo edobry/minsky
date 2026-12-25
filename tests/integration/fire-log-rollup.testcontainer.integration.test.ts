@@ -35,7 +35,7 @@
  *       tests/integration/fire-log-rollup.testcontainer.integration.test.ts
  */
 
-import { describe, test, expect, afterAll } from "bun:test";
+import { describe, test, expect, afterAll, beforeEach } from "bun:test";
 import { GenericContainer, type WaitStrategy } from "testcontainers";
 import postgres from "postgres";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -207,7 +207,35 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
     return new Map(rows.map((r) => [r.guardName, r]));
   }
 
+  /** Three alpha-guard fires and one beta-guard fire, plus two rows that must not count. */
+  const BASE_BATCH = [
+    row("a-1"),
+    row("a-2", { occurredAt: new Date("2026-08-19T09:00:00Z") }),
+    row("a-3", { occurredAt: new Date("2026-08-19T18:00:00Z") }),
+    row("b-1", { guardName: "beta-guard" }),
+    // Another stream riding the same batch — must contribute nothing.
+    row("h-1", { stream: "guard-health", family: "guard-health" }),
+    // No guard name — must contribute nothing.
+    row("n-1", { guardName: null }),
+  ];
+
+  const EMPTY_NAME_BATCH = [
+    row("empty-1", { guardName: "" }),
+    row("empty-2", { guardName: "" }),
+    row("empty-3", { guardName: "" }),
+  ];
+
+  /** Fold a batch through the real ingest path, as the state a test starts from. */
+  async function seed(rows: GuardEventInsertRow[]): Promise<void> {
+    await buildInsertBatch(db)(rows);
+  }
+
   describe("mt#4294 — the fire-log lifetime rollup against a real Postgres", () => {
+    // Tests run in random order, so each one starts from empty tables.
+    beforeEach(async () => {
+      await sql`truncate guard_events, guard_event_fire_log_rollup`;
+    });
+
     afterAll(async () => {
       await sql.end().catch(() => {});
       await container.stop().catch(() => {});
@@ -216,16 +244,7 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
     test("the maintained rollup equals a direct recompute, and re-ingest folds nothing", async () => {
       const insertBatch = buildInsertBatch(db);
 
-      const batch = [
-        row("a-1"),
-        row("a-2", { occurredAt: new Date("2026-08-19T09:00:00Z") }),
-        row("a-3", { occurredAt: new Date("2026-08-19T18:00:00Z") }),
-        row("b-1", { guardName: "beta-guard" }),
-        // Another stream riding the same batch — must contribute nothing.
-        row("h-1", { stream: "guard-health", family: "guard-health" }),
-        // No guard name — must contribute nothing.
-        row("n-1", { guardName: null }),
-      ];
+      const batch = BASE_BATCH;
 
       const inserted = await insertBatch(batch);
       expect(inserted).toBe(6);
@@ -259,6 +278,7 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
     });
 
     test("first/last fire combine ACROSS batches, and a later untimestamped batch does not clobber them", async () => {
+      await seed(BASE_BATCH);
       const insertBatch = buildInsertBatch(db);
 
       // Earlier than anything stored for alpha-guard, in its own batch — so the
@@ -287,6 +307,8 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
     });
 
     test("a rebuild is idempotent and repairs a drifted rollup", async () => {
+      await seed(BASE_BATCH);
+
       // Drift the rollup deliberately — the failure mode with no error to
       // notice, and the reason `rebuildFireLogLifetimeRollup` exists at all.
       await sql`update guard_event_fire_log_rollup set total_fires = 9999 where guard_name = 'alpha-guard'`;
@@ -322,12 +344,8 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
       // the backfill and rebuild counted it, so the rollup was self-consistent
       // until something rebuilt it and the numbers moved. Only comparing the
       // two PATHS against each other can see it.
-      const insertBatch = buildInsertBatch(db);
-      await insertBatch([
-        row("empty-1", { guardName: "" }),
-        row("empty-2", { guardName: "" }),
-        row("empty-3", { guardName: "" }),
-      ]);
+      await seed(BASE_BATCH);
+      await seed(EMPTY_NAME_BATCH);
 
       const afterFold = await lifetimeByGuard();
       expect(afterFold.get("")?.totalFires).toBe(3);
@@ -349,6 +367,7 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
     });
 
     test("the single-guard read returns only that guard", async () => {
+      await seed(BASE_BATCH);
       const rows = await fetchFireLogLifetime(db, "beta-guard");
       expect(rows).toHaveLength(1);
       expect(rows[0]?.guardName).toBe("beta-guard");
@@ -364,6 +383,8 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
       // This fails OPEN — more rows, all of them real — so nothing downstream
       // errors and the result reads as plausible. That is why it needs a test
       // rather than a careful reading.
+      await seed(BASE_BATCH);
+      await seed(EMPTY_NAME_BATCH);
       const all = await fetchFireLogLifetime(db);
       expect(all.length).toBeGreaterThan(1);
 

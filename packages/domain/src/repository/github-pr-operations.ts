@@ -19,7 +19,10 @@ import {
 } from "../errors/index";
 import { log } from "@minsky/shared/logger";
 import { sleep } from "@minsky/shared/sleep";
+import { safeShellQuote, execAsync } from "@minsky/shared/exec";
 import { execGitWithTimeout } from "../utils/git-exec";
+import { execInRepositoryImpl } from "../git/git-core-operations";
+import { assertDeletionAllowedForPush } from "../session/mass-deletion-gate";
 import type { TokenRole } from "../auth/token-provider";
 import type { SessionProviderInterface } from "../session";
 import type { PRInfo, MergeInfo, MergeTarget, ReviewPrecondition } from "./index";
@@ -194,11 +197,25 @@ export interface EnsureBranchPushedParams {
   sourceBranch: string;
   /** Caller-supplied bound; falls back to DEFAULT_PR_CREATE_PUSH_TIMEOUT_MS. */
   pushTimeoutMs?: number;
+  /** The session whose work is pushed, for the record of an override. */
+  session?: string;
 }
 
 export interface EnsureBranchPushedDeps {
   execGit: typeof execGitWithTimeout;
+  /** Asked before the push. A throw stops it and reaches the caller as it is. */
+  assertPushAllowed: (params: EnsureBranchPushedParams) => Promise<void>;
 }
+
+const realPushDeps: EnsureBranchPushedDeps = {
+  execGit: execGitWithTimeout,
+  assertPushAllowed: ({ workdir, session }) =>
+    assertDeletionAllowedForPush(
+      { execInRepository: (dir, command) => execInRepositoryImpl(execAsync, dir, command) },
+      workdir,
+      { operation: "session_pr_create", sessionId: session }
+    ),
+};
 
 /**
  * Render the failure message for a pre-PR push that exceeded its bound.
@@ -231,7 +248,7 @@ export function buildPrCreatePushTimeoutMessage(params: {
     "What to check, in order:",
     `  1. Is another operation still running against this workspace? A push left running by`,
     `     an earlier session operation blocks this one (mt#3881).`,
-    `  2. Is the branch already on the remote? 'git ls-remote --heads origin ${params.sourceBranch}'`,
+    `  2. Is the branch already on the remote? \`git ls-remote --heads origin ${safeShellQuote(params.sourceBranch)}\``,
     `     — if it reports the same commit as HEAD, this push had nothing to send and the`,
     `     network is not the problem.`,
     `  3. Retry with a larger bound: pass pushTimeoutMs to session_pr_create, or`,
@@ -269,14 +286,18 @@ function assertUsablePushTimeout(pushTimeoutMs: number): void {
  * Dependencies are injected (mt#3632 testable-design) so the bound actually
  * applied and the message actually produced can be observed without patching
  * the git-exec module.
+ *
+ * It asks the mass-deletion gate first, although the update before it asks too: an update that has
+ * nothing to merge does not push, and then this push is the one that sends the waiting commits.
  */
 export async function ensureBranchPushedForPr(
   params: EnsureBranchPushedParams,
-  deps: EnsureBranchPushedDeps = { execGit: execGitWithTimeout }
+  deps: EnsureBranchPushedDeps = realPushDeps
 ): Promise<void> {
   if (params.pushTimeoutMs !== undefined) {
     assertUsablePushTimeout(params.pushTimeoutMs);
   }
+  await deps.assertPushAllowed(params);
   const timeoutMs = params.pushTimeoutMs ?? DEFAULT_PR_CREATE_PUSH_TIMEOUT_MS;
   const boundSource =
     params.pushTimeoutMs !== undefined
@@ -284,7 +305,7 @@ export async function ensureBranchPushedForPr(
       : "DEFAULT_PR_CREATE_PUSH_TIMEOUT_MS (no pushTimeoutMs supplied)";
 
   try {
-    await deps.execGit("push", `push origin ${params.sourceBranch}`, {
+    await deps.execGit("push", `push origin ${safeShellQuote(params.sourceBranch)}`, {
       workdir: params.workdir,
       timeout: timeoutMs,
       context: [
@@ -344,6 +365,7 @@ export async function createPullRequest(
       workdir,
       sourceBranch,
       pushTimeoutMs: options.pushTimeoutMs,
+      session,
     });
 
     // mt#4680 — deliberately NO user-token fallback here, unlike the merge path.

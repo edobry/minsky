@@ -503,6 +503,41 @@ describe("checkEditDenial — Codex apply_patch (mt#5425)", () => {
   });
 });
 
+describe("checkEditDenial — NotebookEdit payloads (mt#6268)", () => {
+  const MAIN = MOCK_MAIN_WORKSPACE;
+  const SESSIONS = MOCK_SESSIONS_ROOT;
+  const SESSION = `${SESSIONS}/abc-123`;
+
+  // NotebookEdit names its file `notebook_path` and sends no `file_path`.
+  function decide(toolName: string, path: string, content: string = CLEAN_CONTENT) {
+    const toolInput =
+      toolName === "NotebookEdit"
+        ? { notebook_path: path, new_source: "x = 1", cell_id: "a1", edit_mode: "replace" }
+        : { file_path: path, old_string: "a", new_string: "b" };
+    return checkEditDenial(toolName, toolInput, SESSION, fakeReadFile(content), MAIN, SESSIONS);
+  }
+
+  it("denies a NotebookEdit in the main checkout with the message an Edit gets", () => {
+    const path = `${MAIN}/notebooks/analysis.ipynb`;
+    const r = decide("NotebookEdit", path);
+    expect(r.denied).toBe(true);
+    expect(r).toEqual(decide("Edit", path));
+  });
+
+  it("allows a NotebookEdit in a workspace", () => {
+    expect(decide("NotebookEdit", `${SESSION}/notebooks/analysis.ipynb`).denied).toBe(false);
+  });
+
+  it("allows a NotebookEdit on a main-checkout file that holds conflict markers", () => {
+    const r = decide("NotebookEdit", `${MAIN}/notebooks/analysis.ipynb`, CONFLICT_CONTENT);
+    expect(r.denied).toBe(false);
+  });
+
+  it("allows an Edit in a workspace", () => {
+    expect(decide("Edit", `${SESSION}/src/a.ts`).denied).toBe(false);
+  });
+});
+
 describe("checkEditDenial — Claude tools unchanged (mt#5425)", () => {
   const MAIN = MOCK_MAIN_WORKSPACE;
   const SESSIONS = MOCK_SESSIONS_ROOT;

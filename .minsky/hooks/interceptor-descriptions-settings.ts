@@ -266,9 +266,19 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     "session-start",
     {
       description:
-        "Records this conversation's identity as a `<harness pid> -> conversation id` mapping the MCP proxy reads, and bootstraps the remote environment in web sessions. The proxy reads its conversation id once at spawn, so without this every `/clear`, resume and fork leaves it stamping the previous conversation onto tool calls — including presence claims, which then attribute an agent's work to a stranger.",
-      failureClasses: ["corrupt-record"],
+        "Records this conversation's identity as a `<harness pid> -> conversation id` mapping the MCP proxy reads, and bootstraps the remote environment in web sessions. The proxy reads its conversation id once at spawn, so without this every `/clear`, resume and fork leaves it stamping the previous conversation onto tool calls — including presence claims, which then attribute an agent's work to a stranger. After a compaction it also hands the chat its goal, its limits and what the person typed since the chat's note was last saved, taken from the note and the chat's own file and not from the summary a model wrote; a chat without a note gets what the person typed.",
+      failureClasses: ["corrupt-record", "stale-context"],
       provenance: [hook("session-start"), HOOK_OBSERVERS_RULE],
+      stratum: "standalone",
+    },
+  ],
+  [
+    "ensure-compiled",
+    {
+      description:
+        "When a chat starts, generates the files compiled from `.minsky/` where they are missing, in the checkout the hooks come from and in the checkout the chat works in, and says so. A checkout that never compiled has no rules and no guard scripts, and nothing else reports that: every other hook entry points into the generated tree, so there it cannot start.",
+      failureClasses: ["blind-enforcement"],
+      provenance: ["scripts/ensure-compiled.ts", "docs/architecture/hooks/ensure-compiled.md"],
       stratum: "standalone",
     },
   ],
@@ -381,6 +391,26 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
       provenance: [hook("verify-subagent-model")],
       stratum: "standalone",
       subject: "system",
+    },
+  ],
+  [
+    "pr-wait-by-timer",
+    {
+      description:
+        "Records, and tells the agent once per turn, when a pull request is waited for with a timer: a Bash sleep of 60 seconds or more around a pull request step by the conversation or its workers, or a review wait whose timeout under 60 seconds ran out. Never refuses. Does not see a worker that runs as a separate chat.",
+      failureClasses: ["lost-signal"],
+      provenance: [hook("pr-wait-by-timer"), HOOK_OBSERVERS_RULE],
+      stratum: "standalone",
+    },
+  ],
+  [
+    "new-repository-branch-protection",
+    {
+      description:
+        "Tells the agent, in the turn that created a GitHub repository, the command that previews and applies the default-branch standard, with the new repository's name in it. It exists because a repository was created and pushed to for a day with no branch rule: the practice lived only in another repository's settings. Sees a GitHub MCP create call and a gh repo create command; never refuses, and does not see a repository made on the website or by a fork.",
+      failureClasses: ["lost-signal"],
+      provenance: [hook("new-repository-branch-protection"), HOOK_OBSERVERS_RULE],
+      stratum: "standalone",
     },
   ],
 ];

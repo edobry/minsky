@@ -82,6 +82,7 @@ import { toilMinerOpsTick } from "./toil-miner-tick";
 import { remainderExpiryOpsTick } from "./remainder-expiry-tick";
 import { packageLifecycleOpsTick } from "./package-lifecycle-tick";
 import { tableWritesOpsTick } from "./table-writes-tick";
+import { transcriptCheckOpsTick } from "./transcript-check-tick";
 
 // Kept resolvable from here for existing importers; the reader lives in ./env.
 export { parsePositiveIntEnv };
@@ -696,7 +697,9 @@ export async function adoptionSweeperTick(
       event: "adoption_sweeper.list_error",
       error: message,
     });
-    return;
+    // A failed run, not a finished one, under plain `ops start` too. The local daemon
+    // runs it again early when the database was the reason.
+    throw err;
   }
 
   // Post-filter by recency.
@@ -1025,6 +1028,15 @@ export const OPS_LOOP_DEFINITIONS: readonly OpsLoopDefinition[] = [
       packageLifecycleOpsTick(container, { executeOverride: context?.execute === true }),
   },
   tableWritesLoop(null),
+  // Transcript check (mt#6099): whether chats were stored late or with lines missing.
+  // Reads the chat files of this machine and the database; live, it files one task.
+  {
+    name: "transcript-check",
+    envPrefix: "TRANSCRIPT_CHECK",
+    defaultIntervalMs: 86_400_000, // 24 hours
+    executeFlag: "TRANSCRIPT_CHECK_EXECUTE",
+    tick: (container, context) => transcriptCheckOpsTick(container, context?.execute === true),
+  },
 ];
 
 /**

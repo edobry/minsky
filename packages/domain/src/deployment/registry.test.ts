@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import type { DeploymentConfig } from "./config";
 import {
@@ -33,11 +33,42 @@ describe("deployment registry", () => {
   // test's initial state dependent on cross-file module-load order — flaky
   // under some bun test invocations that batch many directories together.
   // A beforeEach reset makes every test in this file order-independent.
+  //
+  // The reset alone took the real adapters away from every file that ran after
+  // this one (mt#3575): they register when their module is first loaded, once
+  // per process, so nothing brings them back. `local/adapter.test.ts` then
+  // failed with "Unknown deployment platform" whenever a file that loads the
+  // adapters ran before this one and it ran after. So the first reset's answer
+  // is kept: what the registry held before this file touched it, put back when
+  // the file is done. Written once, because every later reset would return the
+  // empty registry that this file made itself.
+  let putBack: (() => void) | undefined;
   beforeEach(() => {
-    _resetRegistryForTests();
+    const restore = _resetRegistryForTests();
+    putBack ??= restore;
   });
   afterEach(() => {
     _resetRegistryForTests();
+  });
+  afterAll(() => putBack?.());
+
+  test("a reset hands back what the registry held, the same factories under the same names", () => {
+    const stub = makeStubAdapter();
+    registerAdapter("railway", () => stub);
+
+    const restore = _resetRegistryForTests();
+    expect(getRegisteredPlatforms()).toEqual([]);
+    // What a test registers in between does not survive the restore.
+    registerAdapter("railway", () => makeStubAdapter());
+    registerAdapter("local", () => makeStubAdapter());
+
+    restore();
+    expect(getRegisteredPlatforms()).toEqual(["railway"]);
+    const config: DeploymentConfig = {
+      platform: "railway",
+      railway: { projectId: "p", environmentId: "e", serviceId: "s" },
+    };
+    expect(resolveAdapter(config)).toBe(stub);
   });
 
   test("resolveAdapter throws UnknownDeploymentPlatformError for unregistered platform", () => {

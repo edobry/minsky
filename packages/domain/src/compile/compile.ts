@@ -12,7 +12,9 @@ import { resolveWorkspacePath } from "../workspace";
 import { isLocalFileIgnored } from "../configuration/sources/local-files";
 import { createMinskyCompileService, type MinskyCompileService } from "./compile-service";
 import type { MinskyCompileServiceResult, MinskyCompileTargetOutcome } from "./compile-service";
-import type { MinskyCompileFsDeps } from "./types";
+import type { MinskyCompileFsDeps, SkippedSource } from "./types";
+import { mergeSkippedSources } from "./targets/skip-recorder";
+import { unreadableRuleSources } from "./targets/rule-loader";
 import { applyRuleSelection, discoverRuleSourcesUnfiltered } from "./rule-sources";
 import type { SizeBudget } from "./size-budget";
 import type { MemoryLoadingMode } from "../configuration/schemas/memory";
@@ -23,6 +25,7 @@ import {
   monolithicOutputName,
   type MonolithicOwnership,
 } from "./monolithic-ownership";
+import { readDeclaredCompileTargets, selectDeclaredTargets } from "./declared-targets";
 
 /**
  * A target a bare invocation SKIPPED, with why.
@@ -200,6 +203,8 @@ export function minskyCompileTargetsWithGateReport(present: {
    * behaviour rather than silently keeping the old one.
    */
   ownership?: { claudeMd: MonolithicOwnership; agentsMd: MonolithicOwnership };
+  /** The project's `compile.targets` list (mt#6290). See `./declared-targets`. */
+  declared?: readonly string[];
 }): { targets: string[]; gatedOut: MinskyCompileGatedTarget[] } {
   const claudeCodeOnly = present.harness === "claude-code";
   const cursorRulesExists = present.existingOutputs?.cursorRules ?? false;
@@ -249,6 +254,14 @@ export function minskyCompileTargetsWithGateReport(present: {
       `\`minsky compile --target ${target}\` if you want the file anyway; it will then be ` +
       `maintained from that point on.`,
   });
+
+  if (present.declared) {
+    const selected = selectDeclaredTargets(present.declared, present, present.ownership);
+    return {
+      targets: selected.targets,
+      gatedOut: selected.foreign.map((f) => foreignGate(f.target, f.output)),
+    };
+  }
 
   if (present.skills) targets.push("claude-skills");
   if (present.rules) {
@@ -371,6 +384,7 @@ export async function probeMinskyCompileTargetsWithGateReport(
   };
 
   return minskyCompileTargetsWithGateReport({
+    declared: await readDeclaredCompileTargets(workspacePath, fsDeps),
     skills: await pathExists(path.join(workspacePath, ".minsky", "skills")),
     rules: await pathExists(path.join(workspacePath, ".minsky", "rules")),
     agents: await pathExists(path.join(workspacePath, ".minsky", "agents")),
@@ -408,7 +422,7 @@ async function compileSingleMinskyTarget(
     throw new Error(unknownCompileTargetMessage(targetId, compileService.getAvailableTargets()));
   }
 
-  return compileService.compile(
+  const result = await compileService.compile(
     targetId,
     {
       workspacePath,
@@ -421,7 +435,49 @@ async function compileSingleMinskyTarget(
     },
     options.fsDeps
   );
+  return options.check ? staleForUnreadableRuleSources(result) : result;
 }
+
+/**
+ * In `--check`, a target that met a rule source it cannot read is stale, whatever its files
+ * look like (mt#6318). Exported for unit testing.
+ *
+ * Comparing files does not catch every case. A real compile writes no rule file while a rule
+ * source is broken, so the files on disk stay as they were; and the check's own comparison saw
+ * the broken source only through `cursor-rules-ts`, which expects one file per source. A project
+ * without that target, or a broken path-scoped rule that never had a file, passed the check.
+ * This is what keeps the commit step, which runs `compile --check` per target, from letting a
+ * broken rule source through.
+ *
+ * `staleFile` names the source in place of a file and says what to do, in the order to do it:
+ * repair the source, then compile. The instruction is on the first line and the reason after
+ * it, because a reason can have several lines and the commit step shows the first.
+ *
+ * A target whose only output is a file Minsky did not generate is left alone: a `CLAUDE.md` or
+ * `AGENTS.md` without Minsky's banner is the user's own (`monolithic-ownership.ts`), the
+ * compile never writes it, and so it is not stale whatever the rule sources are. That is the
+ * result with no file of ours and a refused output.
+ */
+export function staleForUnreadableRuleSources(
+  result: MinskyCompileServiceResult
+): MinskyCompileServiceResult {
+  const unreadable = (result.skippedSources ?? []).filter((source) => source.kind === "rule");
+  const [first] = unreadable;
+  if (!first) return result;
+  const onlyOutputIsNotOurs =
+    result.filesWritten.length === 0 && (result.skippedForeignOutputs?.length ?? 0) > 0;
+  if (onlyOutputIsNotOurs) return result;
+  return {
+    ...result,
+    stale: true,
+    staleFile:
+      `${unreadableRuleSources(unreadable)}. ${REPAIR_THEN_COMPILE} ` +
+      `Reason: ${unreadable.map((source) => source.reason).join("; ")}`,
+  };
+}
+
+/** What to do about a rule source that cannot be read, in the order to do it. */
+export const REPAIR_THEN_COMPILE = "Repair that source, then compile.";
 
 /**
  * Compile the new-pipeline TypeScript-definition targets.
@@ -451,10 +507,13 @@ export async function runMinskyCompile(
   // mt#573 SC5. Computed once per run, ahead of any target, and merged into
   // whichever result shape is returned below.
   const selectionReasons = await describeRuleSelectionIssues(workspacePath, fsDeps);
-  const withSelectionReasons = (result: MinskyCompileServiceResult): MinskyCompileServiceResult =>
-    selectionReasons.length === 0
-      ? result
-      : { ...result, skipReasons: [...selectionReasons, ...(result.skipReasons ?? [])] };
+  const withSelectionReasons = (result: MinskyCompileServiceResult): MinskyCompileServiceResult => {
+    // One form for every run, one target or several: a list, empty when nothing was left out.
+    const listed = { ...result, skippedSources: result.skippedSources ?? [] };
+    return selectionReasons.length === 0
+      ? listed
+      : { ...listed, skipReasons: [...selectionReasons, ...(result.skipReasons ?? [])] };
+  };
 
   if (options.target) {
     return withSelectionReasons(
@@ -468,7 +527,12 @@ export async function runMinskyCompile(
     workspacePath,
     fsDeps
   );
-  const targetIds = probedTargets.length > 0 ? probedTargets : ["claude-skills"];
+  // The fallback is for a project with no sources yet. A project whose declared targets are all
+  // left alone as the user's files compiles nothing instead.
+  const targetIds =
+    probedTargets.length > 0 || gatedOut.some((g) => g.kind === "foreign")
+      ? probedTargets
+      : ["claude-skills"];
 
   // mt#4986 SC2. A target gated out as FOREIGN never runs, so its own refusal
   // never fires and `skippedForeignOutputs` would be empty — the operator would
@@ -512,6 +576,7 @@ export async function runMinskyCompile(
   const definitionsSkipped: string[] = [];
   const skippedForeignOutputs: { path: string; reason: string }[] = [...gateSkippedForeign];
   const foreignOverwritten: string[] = [];
+  let skippedSources: SkippedSource[] = [];
   let overallStale = false;
 
   for (const targetId of targetIds) {
@@ -531,6 +596,9 @@ export async function runMinskyCompile(
     skippedForeignOutputs.push(...(single.skippedForeignOutputs ?? []));
     // mt#5065: same treatment for the replacements `--overwrite` performed.
     foreignOverwritten.push(...(single.foreignOverwritten ?? []));
+    // A broken rule is left out by every target that reads the rules: it is listed once. A
+    // skill and a rule of one name stay two entries.
+    skippedSources = mergeSkippedSources(skippedSources, single.skippedSources);
   }
 
   return withSelectionReasons({
@@ -540,6 +608,7 @@ export async function runMinskyCompile(
     definitionsSkipped,
     skippedForeignOutputs: skippedForeignOutputs.length > 0 ? skippedForeignOutputs : undefined,
     foreignOverwritten: foreignOverwritten.length > 0 ? foreignOverwritten : undefined,
+    skippedSources,
     check: options.check,
     stale: options.check ? overallStale : undefined,
     targets,

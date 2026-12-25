@@ -572,17 +572,21 @@ describe("sessionCommit branch-freshness CAS check (mt#3049 regression)", () => 
     const bareDir = addLocalRemote(repoDir);
     tmpDirs.push(repoDir, bareDir);
 
-    const branch = execSync("git symbolic-ref --short HEAD", { cwd: repoDir }).toString().trim();
+    const git = (command: string, input?: string) =>
+      execSync(`git ${command}`, { cwd: repoDir, input }).toString().trim();
 
-    // Write a freshness marker claiming a WRONG (stale) sha for origin/<branch>
-    // — the real origin/<branch> sha (captured further below, after fetch)
-    // will differ, so `checkFreshnessCas` must detect the mismatch and abort.
-    // Before the fix, `resolveRefSha`'s `git rev-parse -- <ref>` never
-    // resolved anything, so this always bypassed as "ref-unresolvable" and
-    // the push proceeded regardless of what the marker claimed.
+    // Main moves after the marker, on the file that this call commits. The marker used to name a
+    // made-up sha for the branch itself; since mt#6363 a main that HEAD already contains does not
+    // refuse a push. Before mt#3049, `resolveRefSha`'s `git rev-parse -- <ref>` never resolved
+    // anything, so this always bypassed as "ref-unresolvable" and the push proceeded.
+    const shaAtAllowTime = git("rev-parse HEAD");
+    const blob = git("hash-object -w --stdin", "changed on main");
+    const tree = git("mktree", `100644 blob ${blob}\tpending.txt\n`);
+    const mainCommit = git(`commit-tree ${tree} -p ${shaAtAllowTime} -m "main moves"`);
+    git(`push --quiet origin ${mainCommit}:refs/heads/made-up-main`);
     writeFreshnessMarker(repoDir, {
-      mainRef: `origin/${branch}`,
-      sha: "0".repeat(40),
+      mainRef: "origin/made-up-main",
+      sha: shaAtAllowTime,
       toolName: "mcp__minsky__session_commit",
       ts: new Date().toISOString(),
     });
@@ -602,11 +606,13 @@ describe("sessionCommit branch-freshness CAS check (mt#3049 regression)", () => 
 
     expect(caught).toBeInstanceOf(FreshnessCasError);
     const err = caught as FreshnessCasError;
-    expect(err.capturedSha).toBe("0".repeat(40));
+    expect(err.capturedSha).toBe(shaAtAllowTime);
+    expect(err.currentSha).toBe(mainCommit);
+    expect(err.message).toContain("pending.txt");
     // Review R1 (PR #2183): checkFreshnessCas now threads mainRef back
     // instead of the caller receiving an empty string, losing which ref
     // advanced.
-    expect(err.mainRef).toBe(`origin/${branch}`);
+    expect(err.mainRef).toBe("origin/made-up-main");
     // The commit itself lands locally (freshness is checked AFTER commit,
     // BEFORE push) — the CAS check exists to stop the PUSH, not the commit.
     const log = gitLogOneline(repoDir, 2);

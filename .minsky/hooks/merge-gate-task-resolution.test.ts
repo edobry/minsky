@@ -55,6 +55,11 @@ import {
   type FireLogRecordOptions,
 } from "./fire-log";
 import type { ToolHookInput } from "./types";
+import { makeStandInCli } from "./test-support/stand-in-cli";
+import {
+  privateHomeEnvironment,
+  TRANSPILER_CACHE_OFF,
+} from "../../src/utils/test-utils/private-home";
 
 // ---------------------------------------------------------------------------
 // Shared constants (custom/no-magic-string-duplication)
@@ -156,9 +161,63 @@ function initRepo(branch: string, origin?: string): string {
   return dir;
 }
 
+/**
+ * A stand-in for `src/cli.ts compile --target claude.md --output <file>`, as the growth gate
+ * starts it in a folder that holds one commit's rule sources: the written file is the rule text,
+ * the report names no left-out source, and a rule text that says OVERSIZED is over the ceiling.
+ */
+const STAND_IN_COMPILER = [
+  'import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";',
+  'const out = process.argv[process.argv.indexOf("--output") + 1];',
+  'const dir = ".minsky/rules";',
+  "const names = existsSync(dir) ? readdirSync(dir).sort() : [];",
+  'const text = names.map((name) => readFileSync(dir + "/" + name, "utf-8")).join("");',
+  "writeFileSync(out, text);",
+  "writeFileSync(process.env.COMPILE_REPORT_FILE, JSON.stringify({ skippedSources: [] }));",
+  'const perRuleViolations = text.includes("OVERSIZED") ? [{ id: "fixture", size: 16000 }] : [];',
+  "console.log(JSON.stringify({ perRuleViolations }));",
+].join("\n");
+
+const FIXTURE_RULE = join(".minsky", "rules", "fixture.mdc");
+const BASE_RULE_TEXT = "x".repeat(1000);
+const OVERSIZED_RULE_TEXT = `OVERSIZED${"x".repeat(991)}`;
+
+function commitRule(dir: string, text: string, tag: string): void {
+  // eslint-disable-next-line custom/no-real-fs-in-tests -- a real repository: the gate exports this commit with git
+  mkdirSync(join(dir, ".minsky", "rules"), { recursive: true });
+  // eslint-disable-next-line custom/no-real-fs-in-tests -- same justification
+  writeFileSync(join(dir, FIXTURE_RULE), text);
+  git(dir, "add", FIXTURE_RULE);
+  git(dir, "commit", "-q", "-m", tag);
+  git(dir, "tag", tag);
+}
+
+/**
+ * Give `dir` the commits the forge fixture names, as tags, so the growth gate can measure them:
+ * `base0000` (the merge-base, 1,000 bytes of rule), `cccc3333` (pull request 3, the same size)
+ * and `bbbb2222` (pull request 2, 8,000 bytes more).
+ */
+function addMeasuredCommits(
+  dir: string,
+  options: { compiler?: boolean; rule3?: string } = {}
+): void {
+  if (options.compiler !== false) {
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- a real file: the gate runs it as a process
+    mkdirSync(join(dir, "src"), { recursive: true });
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- same justification
+    writeFileSync(join(dir, "src", "cli.ts"), STAND_IN_COMPILER);
+    git(dir, "add", "src/cli.ts");
+    git(dir, "commit", "-q", "-m", "compiler");
+  }
+  commitRule(dir, BASE_RULE_TEXT, "base0000");
+  commitRule(dir, options.rule3 ?? "y".repeat(1000), "cccc3333");
+  commitRule(dir, "x".repeat(9000), "bbbb2222");
+}
+
 beforeAll(() => {
   taskBranchRepo = initRepo(TASK_BRANCH);
   shellRepo = initRepo(SHELL_BRANCH, FIXTURE_REMOTE);
+  addMeasuredCommits(shellRepo);
   mainBranchRepo = initRepo("main");
 
   nonGitDir = mkdtempSync(join(tmpdir(), "mt3355-nogit-"));
@@ -610,18 +669,16 @@ const PRE_REPO_GATES = [
  * on after the state folder was removed and filled it again, so each run left folders behind
  * (mt#5859). The gates of these tests find this stand-in first, which only notes its arguments.
  */
-const stubBin = mkdtempSync(join(tmpdir(), "mt5859-bin-"));
-const stubCalls = join(stubBin, "calls");
-// eslint-disable-next-line custom/no-real-fs-in-tests -- a real program for the real subprocess
-writeFileSync(join(stubBin, "minsky"), `#!/bin/sh\necho "$*" >> '${stubCalls}'\n`, { mode: 0o755 });
-// eslint-disable-next-line custom/no-real-fs-in-tests -- cleanup of the folder made above
-afterAll(() => rmSync(stubBin, { recursive: true, force: true }));
+const standInCli = makeStandInCli();
+afterAll(() => standInCli.remove());
 
 interface GateRun {
   stdout: string;
   entries: FireLogEntry[];
   /** Head branches the gate asked the fake forge about, i.e. whose pull request it judged. */
   heads: string[];
+  /** The gate's state and home folder, removed by the time the run returns. */
+  stateDir: string;
 }
 
 /**
@@ -657,19 +714,23 @@ function runGate(
         // runtime default — the option is stating what already happens.
         stdout: "pipe",
         stderr: "pipe",
-        env: {
-          PATH: `${stubBin}:${process.env.PATH}`,
-          HOME: stateDir,
+        env: privateHomeEnvironment(stateDir, {
+          PATH: standInCli.path(),
           GH_CONFIG_DIR: stateDir,
           MINSKY_STATE_DIR: stateDir,
-        },
+        }),
       }
     );
     const logPath = join(stateDir, "fire-log.jsonl");
     // eslint-disable-next-line custom/no-real-fs-in-tests -- reads the real log the real subprocess just wrote
     const entries = existsSync(logPath) ? readFireLogEntries({ logPath }) : [];
     const heads = [...result.stderr.toString().matchAll(/^\[fixture-forge\] head=(.*)$/gm)];
-    return { stdout: result.stdout.toString(), entries, heads: heads.map((m) => m[1] ?? "") };
+    return {
+      stdout: result.stdout.toString(),
+      entries,
+      heads: heads.map((m) => m[1] ?? ""),
+      stateDir,
+    };
   } finally {
     // eslint-disable-next-line custom/no-real-fs-in-tests -- cleanup of the isolated state dir
     rmSync(stateDir, { recursive: true, force: true });
@@ -678,23 +739,25 @@ function runGate(
 
 describe("gate subprocess behavior (AT1 / AT2 / AT5)", () => {
   test("a denying gate reaches the stand-in CLI, not the installed one (mt#5859)", async () => {
-    // eslint-disable-next-line custom/no-real-fs-in-tests -- what earlier gate runs noted
-    rmSync(stubCalls, { force: true });
     const repo = initRepo("main");
+    let stateDir: string;
     try {
       git(repo, "remote", "add", "origin", FIXTURE_REMOTE);
-      runGate(REVIEW_GATE, hookInput(CAPTURED.sessionIdInvoked.toolInput, repo), CODEX_BRANCH);
+      const input = hookInput(CAPTURED.sessionIdInvoked.toolInput, repo);
+      ({ stateDir } = runGate(REVIEW_GATE, input, CODEX_BRANCH));
     } finally {
       // eslint-disable-next-line custom/no-real-fs-in-tests -- removes the repository made above
       rmSync(repo, { recursive: true, force: true });
     }
 
-    // The gate does not wait for the call, so this waits for it to be noted. It looks a limited
-    // number of times, so that a call that never comes fails below and leaves no loop behind.
-    // eslint-disable-next-line custom/no-real-fs-in-tests -- written by the real subprocess
-    for (let looks = 0; looks < 500 && !existsSync(stubCalls); looks++) await Bun.sleep(20);
-    // eslint-disable-next-line custom/no-real-fs-in-tests -- written by the real subprocess
-    expect(readFileSync(stubCalls, "utf8")).toStartWith("events emit hook.fired");
+    // The gate does not wait for the call, so this waits for the note of the call that this
+    // gate's process made. A call that never comes fails below.
+    const call = await standInCli.callFrom(stateDir);
+    expect(call.args).toStartWith("events emit hook.fired");
+    // Updating test expectation: the note now also holds the caller's cache setting. The installed
+    // CLI, where a hook finds it before the stand-in, would write Bun's cache under HOME after the
+    // folder's removal; with the cache off it has nothing to write.
+    expect(call.cacheSetting).toBe(TRANSPILER_CACHE_OFF);
   });
 
   test.each([...PRE_REPO_GATES, OOB_GATE])("%s: uses the Codex workspace from main", (gate) => {
@@ -927,79 +990,92 @@ describe("what the call names decides which pull request is judged", () => {
 // Subprocess — whose rules the growth gate measures (mt#5999)
 // ---------------------------------------------------------------------------
 
-describe(`${GROWTH_GATE}: measures the rules of the named pull request`, () => {
+describe(`${GROWTH_GATE}: measures the commits of the named pull request`, () => {
   const RULE_BRANCH = "task/mt-3";
   const RULE_TASK_ID = "mt#3";
   const BREACH = "fixture (16000 chars)";
   const byWorkspace = CAPTURED.sessionIdInvoked.toolInput;
 
-  /** A repo whose stand-in compiler reports an oversized rule, but only in a folder on `branch`. */
-  function initRulesRepo(shellBranch: string, branch: string): string {
+  /** A repo that holds the fixture's commits; pull request 3's head carries `rule3`. */
+  function initRulesRepo(shellBranch: string, rule3?: string, compiler = true): string {
     const dir = initRepo(shellBranch, FIXTURE_REMOTE);
-    const compiler = [
-      'const head = Bun.spawnSync(["git", "rev-parse", "--abbrev-ref", "HEAD"]).stdout.toString();',
-      `const perRuleViolations = head.trim() === "${branch}" ? [{ id: "fixture", size: 16000 }] : [];`,
-      "console.log(JSON.stringify({ perRuleViolations }));",
-    ];
-    // eslint-disable-next-line custom/no-real-fs-in-tests -- a real file: the gate runs it as a process
-    mkdirSync(join(dir, "src"));
-    // eslint-disable-next-line custom/no-real-fs-in-tests -- same justification
-    writeFileSync(join(dir, "src", "cli.ts"), compiler.join("\n"));
-    git(dir, "add", "src/cli.ts");
-    git(dir, "commit", "-q", "-m", "compiler");
+    addMeasuredCommits(dir, { rule3, compiler });
     return dir;
   }
 
   /** Run the gate with the shell in `dir`; the reason and context of its ONE JSON answer. */
-  function measure(dir: string, toolInput: Record<string, unknown>, branch?: string) {
+  function measure(
+    dir: string,
+    toolInput: Record<string, unknown>,
+    branch?: string,
+    shellFolder: string = dir
+  ) {
     try {
-      const { stdout, entries } = runGate(GROWTH_GATE, hookInput(toolInput, dir), branch, dir);
+      const input = hookInput(toolInput, shellFolder);
+      const { stdout, entries } = runGate(GROWTH_GATE, input, branch, dir);
       const answer = (stdout ? JSON.parse(stdout) : {}) as {
         hookSpecificOutput?: { permissionDecisionReason?: string; additionalContext?: string };
       };
       const { permissionDecisionReason = "", additionalContext = "" } =
         answer.hookSpecificOutput ?? {};
-      return { decision: entries[0]?.decision, text: permissionDecisionReason + additionalContext };
+      return {
+        decision: entries[0]?.decision,
+        outcome: entries[0]?.guardOutcome,
+        text: permissionDecisionReason + additionalContext,
+      };
     } finally {
       // eslint-disable-next-line custom/no-real-fs-in-tests -- cleanup of the real repo created above
       rmSync(dir, { recursive: true, force: true });
     }
   }
 
-  test("refuses an oversized rule of the named workspace, not visible from the shell", () => {
-    const dir = initRulesRepo(SHELL_BRANCH, RULE_BRANCH);
+  test("refuses an oversized rule in the head commit of the named pull request", () => {
+    const dir = initRulesRepo(SHELL_BRANCH, OVERSIZED_RULE_TEXT);
     const { decision, text } = measure(dir, byWorkspace, RULE_BRANCH);
     expect(decision).toBe("deny");
     expect(text).toContain(BREACH);
   });
 
-  test("does not blame the named pull request for an oversized rule in the shell's folder", () => {
-    const dir = initRulesRepo(SHELL_BRANCH, SHELL_BRANCH);
-    expect(measure(dir, byWorkspace, RULE_BRANCH).decision).toBe("allow");
+  test("does not blame the pull request for an oversized rule that is only in a folder", () => {
+    const dir = initRulesRepo(SHELL_BRANCH);
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- an uncommitted change in the real repository
+    writeFileSync(join(dir, FIXTURE_RULE), OVERSIZED_RULE_TEXT);
+    expect(measure(dir, { task: RULE_TASK_ID }).decision).toBe("allow");
   });
 
-  test("says that it did not measure when only a task is named and no folder is on its branch", () => {
-    const dir = initRulesRepo(SHELL_BRANCH, SHELL_BRANCH);
-    const { decision, text } = measure(dir, { task: RULE_TASK_ID });
-    expect(decision).toBe("warn");
-    expect(text).toContain("Per-rule ceiling NOT checked");
-    expect(text).toContain(RULE_BRANCH);
-  });
-
-  test("measures the shell's folder for a task when it is on that task's branch", () => {
-    const dir = initRulesRepo(RULE_BRANCH, RULE_BRANCH);
+  test("measures a task's pull request from a folder on another branch", () => {
+    const dir = initRulesRepo(SHELL_BRANCH, OVERSIZED_RULE_TEXT);
     const { decision, text } = measure(dir, { task: RULE_TASK_ID });
     expect(decision).toBe("deny");
     expect(text).toContain(BREACH);
   });
 
-  test("keeps the warning and the refusal in one answer when the compiler cannot run", () => {
-    // Two JSON objects on stdout do not parse as one, and the refusal would be lost with them.
-    const dir = initRepo(SHELL_BRANCH, FIXTURE_REMOTE);
-    const { decision, text } = measure(dir, byWorkspace, "task/mt-2");
+  test("run from a subfolder of the repository, measures and decides as from the root", () => {
+    const dir = initRulesRepo(SHELL_BRANCH, OVERSIZED_RULE_TEXT);
+    const subfolder = join(dir, "src");
+    const { decision, outcome, text } = measure(dir, { task: RULE_TASK_ID }, undefined, subfolder);
     expect(decision).toBe("deny");
-    expect(text).toContain("Could not read per-rule ceiling state");
-    expect(text).toContain("grows CLAUDE.md");
+    expect(outcome).toBe("decided");
+    expect(text).toContain(BREACH);
+  });
+
+  test("refuses growth past the threshold, measured from the two commits", () => {
+    const dir = initRulesRepo(SHELL_BRANCH);
+    const { decision, outcome, text } = measure(dir, byWorkspace, "task/mt-2");
+    expect(decision).toBe("deny");
+    expect(outcome).toBe("decided");
+    expect(text).toContain("grows CLAUDE.md by 8000 bytes");
+  });
+
+  test("refuses in one answer, saying it could not measure, when the compiler cannot run", () => {
+    // Two JSON objects on stdout do not parse as one, and the refusal would be lost with them.
+    const dir = initRulesRepo(SHELL_BRANCH, undefined, false);
+    const { decision, outcome, text } = measure(dir, byWorkspace, "task/mt-2");
+    expect(decision).toBe("deny");
+    expect(outcome).toBe("crashed");
+    expect(text).toContain("could not measure");
+    expect(text).toContain("the compile of head");
+    expect(text).toContain("MINSKY_SKIP_SIZE_JUSTIFICATION=1");
   });
 });
 
@@ -1069,13 +1145,24 @@ describe(`${REVIEW_GATE}: refuses when it has no pull request to check`, () => {
       expect(permissionDecisionReason).toContain(part);
   });
 
-  test.each([EVIDENCE_GATE, "require-deploy-verification-before-merge", GROWTH_GATE, OOB_GATE])(
-    "%s: does not refuse as well",
+  const OTHER_GATES = [EVIDENCE_GATE, "require-deploy-verification-before-merge", GROWTH_GATE];
+
+  test.each([...OTHER_GATES, OOB_GATE])(
+    "%s: does not refuse as well when there is none",
     (gate) => {
-      for (const task of ["mt#9", "mt#503"]) {
-        const { entries } = runGate(gate, hookInput({ task }, shellRepo));
-        expect(entries[0]?.decision).not.toBe("deny");
-      }
+      const { entries } = runGate(gate, hookInput({ task: "mt#9" }, shellRepo));
+      expect(entries[0]?.decision).not.toBe("deny");
     }
   );
+
+  // mt#6355: three of them refuse what GitHub did not answer about. The out-of-band guard does not.
+  test.each(OTHER_GATES)("%s: refuses when GitHub could not be asked", (gate) => {
+    const { entries } = runGate(gate, hookInput({ task: "mt#503" }, shellRepo));
+    expect(entries[0]).toMatchObject({ decision: "deny", guardOutcome: "crashed" });
+  });
+
+  test(`${OOB_GATE}: does not refuse when GitHub could not be asked`, () => {
+    const { entries } = runGate(OOB_GATE, hookInput({ task: "mt#503" }, shellRepo));
+    expect(entries[0]?.decision).not.toBe("deny");
+  });
 });

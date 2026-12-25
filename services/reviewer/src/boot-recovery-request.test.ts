@@ -3,6 +3,7 @@
  */
 
 import { describe, test, expect } from "bun:test";
+import { untilTrue } from "@minsky/shared/test-support/fake-clock";
 import {
   createGithubPullRequestLookup,
   HELD_REQUEST_ACTION,
@@ -188,7 +189,8 @@ describe("boot recovery while GitHub does not answer", () => {
       if (++reads > 1) await answer.promise;
       throw new Error("HTTP 502 (injected)");
     }, [PUSH]);
-    await Bun.sleep(30);
+    // No retry is answered yet, so a review that waited for one would never start.
+    await untilTrue(() => run.reviewed.length > 0);
     const beforeAnswer = [...run.reviewed];
     answer.resolve();
     await run.done;

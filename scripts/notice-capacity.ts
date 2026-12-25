@@ -1,12 +1,19 @@
 #!/usr/bin/env bun
 /**
  * Decides which plan notices are true now and files them in the local outbox (mt#6091). The Ops
- * loop `capacity-notices` runs it every five minutes and sends what it filed. It sends nothing, asks
+ * loop `capacity-notices` runs it every minute and sends what it filed. It sends nothing, asks
  * no provider anything and only reads the database, the tick file and the recorded resets.
  *
- * `--replay <dir>` runs the same code over the stored days as if it had run every five minutes, with
+ * It reads the local tick file first and connects to the database only when a Claude reading was
+ * stored since its last read, or that read is five minutes old. So a used reset is filed within a
+ * minute of its reading, for the chats that wait for it, at the database load of one check in five
+ * minutes. Each read also leaves the newest levels in the outbox for those chats.
+ *
+ * `--replay <dir>` runs the same code over the stored days as if it had run every minute, with
  * an outbox in that directory and every message counted as delivered. It prints when each notice
- * would have come; the texts, which hold real balances, go only to the directory.
+ * would have come; the texts, which hold real balances, go only to the directory. With a third
+ * argument it reads the tick file and the recorded resets from that folder, so it can run over
+ * copies and leave the real state folder alone.
  */
 import { Database } from "bun:sqlite";
 import { existsSync, writeFileSync } from "node:fs";
@@ -20,8 +27,10 @@ import {
   openNoticeOutbox,
 } from "../packages/domain/src/capacity/notice-outbox";
 import {
+  databaseReadDue,
   decideNotices,
   fallsNeededSince,
+  newestLevels,
   STOPPED_TICKS,
   type ClaudeTick,
   type NoticeInput,
@@ -45,7 +54,7 @@ import type { WeekReading } from "../packages/domain/src/capacity/reset-use";
 import { resolveClaudeJsonPath } from "../packages/domain/src/mcp/claude-code-paths";
 
 const PROVIDER = "anthropic";
-const STEP_MS = 5 * 60_000;
+const STEP_MS = 60_000;
 const DAY_MS = 86_400_000;
 /** One week and a day, so the week before the current one is always in sight. */
 const LOOK_BACK_MS = 8 * DAY_MS;
@@ -143,8 +152,11 @@ const grantsAt = (promotions: readonly PromotionEvent[], now: number) =>
   }).grants;
 
 /** `whole` = every stored tick and fall, for the replay. */
-async function readSources(now: number, whole: boolean): Promise<Sources> {
-  const stateDir = defaultCapacityStateDir();
+async function readSources(
+  now: number,
+  whole: boolean,
+  stateDir = defaultCapacityStateDir()
+): Promise<Sources> {
   const ticks = await orNull(() =>
     readTicks(stateDir, whole ? Number.MAX_SAFE_INTEGER : TICK_LIMIT)
   );
@@ -185,29 +197,45 @@ async function check(): Promise<number> {
   const { holdOpsLock } = await import("./capacity-ops-lock");
   holdOpsLock("notices");
   const now = Date.now();
-  const decision = decideNotices(inputAt(await readSources(now, false), now));
-  const outbox = await openNoticeOutbox(defaultCapacityStateDir());
+  const stateDir = defaultCapacityStateDir();
+  const outbox = await openNoticeOutbox(stateDir);
   try {
+    const recent = await orNull(() => readTicks(stateDir, 2 * STOPPED_TICKS));
+    if (!databaseReadDue(recent, outbox.databaseReadAt(), now)) return 0;
+    const sources = await readSources(now, false);
+    const input = inputAt(sources, now);
+    const decision = decideNotices(input);
     outbox.record(decision, now);
+    if (sources.weekly !== null) {
+      outbox.noteDatabaseRead(now);
+      const levels = newestLevels(input.readings ?? [], now);
+      if (levels !== null) outbox.noteLevels(levels);
+    }
+    return decision.incomplete ? NOTICES_INCOMPLETE_EXIT : 0;
   } finally {
     outbox.close();
   }
-  return decision.incomplete ? NOTICES_INCOMPLETE_EXIT : 0;
 }
 
-async function replay(dir: string): Promise<number> {
+async function replay(dir: string, from?: string): Promise<number> {
   if (resolve(dir) === defaultCapacityStateDir()) throw new Error("not into the real state folder");
   if (existsSync(join(dir, NOTICE_OUTBOX_FILE_NAME))) throw new Error("use an empty directory");
   const end = Date.now();
-  const sources = await readSources(end, true);
+  const sources = await readSources(end, true, from && resolve(from));
   const start = sources.weekly?.readings[0]?.observedAt;
   if (start === undefined) throw new Error("no stored readings");
   const outbox = await openNoticeOutbox(dir);
   let checks = 0;
   let incomplete = 0;
   try {
+    let lastReadAt: number | null = null;
     for (let now = start; now <= end; now += STEP_MS) {
-      const decision = decideNotices(inputAt(sources, now));
+      const input = inputAt(sources, now);
+      if (!databaseReadDue(input.ticks, lastReadAt, now)) continue;
+      lastReadAt = now;
+      const decision = decideNotices(input);
+      const levels = newestLevels(input.readings ?? [], now);
+      if (levels !== null) outbox.noteLevels(levels);
       checks++;
       if (decision.incomplete) incomplete++;
       outbox.record(decision, now);
@@ -228,13 +256,13 @@ async function replay(dir: string): Promise<number> {
   return 0;
 }
 
-const [mode, dir] = process.argv.slice(2);
+const [mode, dir, from] = process.argv.slice(2);
 let run: () => Promise<number>;
-if (mode === "--replay" && dir) run = () => replay(dir);
+if (mode === "--replay" && dir) run = () => replay(dir, from);
 else if (mode === undefined && process.env.CAPACITY_OPS === "1") run = check;
 else {
   console.error(
-    "Ops runs this. By hand: bun scripts/notice-capacity.ts --replay <empty directory>"
+    "Ops runs this. By hand: bun scripts/notice-capacity.ts --replay <empty directory> [<copies>]"
   );
   process.exit(2);
 }

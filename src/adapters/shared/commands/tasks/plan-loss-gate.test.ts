@@ -13,9 +13,10 @@ import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
 import type { Task } from "@minsky/domain/tasks/types";
 
 const TASK = "mt#42";
-const NOW = new Date("2026-03-10T12:00:00Z");
-const DAYS_AGO = new Date("2026-03-01T12:00:00Z");
-const AN_HOUR_AGO = new Date("2026-03-10T11:00:00Z");
+// Local noon, not UTC noon: an entry carries the local date, and CI also runs at UTC+14.
+const NOW = new Date(2026, 2, 10, 12);
+const DAYS_AGO = new Date(2026, 2, 1, 12);
+const AN_HOUR_AGO = new Date(2026, 2, 10, 11);
 
 const BAKERY = [
   "## Summary",
@@ -46,9 +47,24 @@ interface SetupOptions {
   spec?: string;
   status?: string;
   createdAt?: Date;
+  now?: Date;
   others?: Task[];
   afterFirstRead?: (state: { spec: string }) => void;
   beforeFirstReplace?: (state: { spec: string }) => void;
+}
+
+/**
+ * A moment that reports the given local day, whatever zone the process runs in.
+ * The tests do not switch the zone of the whole process: once another test file
+ * has replaced `process.env`, a later switch does nothing, and the outcome then
+ * depends on the order of the files.
+ */
+function onLocalDay(iso: string, year: number, month: number, day: number): Date {
+  const moment = new Date(iso);
+  moment.getFullYear = () => year;
+  moment.getMonth = () => month - 1;
+  moment.getDate = () => day;
+  return moment;
 }
 
 function buildSetup(options: SetupOptions = {}) {
@@ -58,6 +74,7 @@ function buildSetup(options: SetupOptions = {}) {
     status: options.status ?? "READY",
     createdAt: options.createdAt ?? DAYS_AGO,
   };
+  const now = () => options.now ?? NOW;
   const others = new Map((options.others ?? []).map((t) => [t.id, t]));
   const current = (): Task => ({
     id: TASK,
@@ -124,9 +141,9 @@ function buildSetup(options: SetupOptions = {}) {
   registerTaskEditTools(
     { addCommand: (c: { name: string }) => (tools[c.name] = c as never) } as never,
     container as never,
-    { now: () => NOW }
+    { now }
   );
-  const editCommand = createTasksEditCommand(undefined, () => taskService, { now: () => NOW });
+  const editCommand = createTasksEditCommand(undefined, () => taskService, { now });
 
   const handlerOf = async (name: string) => {
     const tool = tools[name];
@@ -186,6 +203,15 @@ describe("a full replacement that leaves a criterion out (tasks.edit)", () => {
     expect(s.state.spec).toBe(BAKERY);
   });
 
+  test("mt#6189: `spec: true` beside `specContent` saves like `specContent` alone", async () => {
+    const s = buildSetup();
+    const added = `${BAKERY}\nOne more note.\n`;
+    const reply = await s.edit({ spec: true, specContent: added });
+
+    expect(reply.success).toBe(true);
+    expect(s.state.spec).toBe(added);
+  });
+
   test("is refused, names the line, and saves nothing", async () => {
     const s = buildSetup();
     const reply = await s.edit({ specContent: REWRITTEN });
@@ -238,6 +264,37 @@ describe("a block on top that replaces the older criteria (tasks.spec.patch)", (
     expect(reply.success).toBe(false);
     expect(reply.error).toContain("Current scope");
     expect(s.state.spec).toBe(BAKERY);
+  });
+
+  test("its dry run says that the real call would be refused, and saves nothing", async () => {
+    const s = buildSetup();
+    const reply = await s.patch({ content, dryRun: true });
+
+    expect(reply.success).toBe(true);
+    expect(reply.dryRun).toBe(true);
+    expect(String(reply.wouldBeRefused)).toContain("Current scope");
+    expect(s.state.spec).toBe(BAKERY);
+  });
+
+  test("its dry run says nothing of the kind for an ordinary patch", async () => {
+    const s = buildSetup();
+    const reply = await s.patch({
+      content: "// ... existing code ...\n## Notes\n\nSeen on Monday.\n",
+      dryRun: true,
+    });
+
+    expect(reply.success).toBe(true);
+    expect(reply.wouldBeRefused).toBeUndefined();
+  });
+
+  test("the date of an entry is the local date of the machine, not the UTC date", async () => {
+    // 12:00 UTC on the 10th is 02:00 on the 11th on Kiritimati.
+    const now = onLocalDay("2026-03-10T12:00:00Z", 2026, 3, 11);
+    expect(now.toISOString().slice(0, 10)).toBe("2026-03-10");
+    const s = buildSetup({ now });
+    const id = idFor(await s.patch({ content }), "Current scope");
+    await s.patch({ content, accounting: { [id]: "kept" } });
+    expect(s.state.spec).toContain(`[${id}] kept, 2026-03-11`);
   });
 
   test("passes with an entry for the block, which stands in the saved text", async () => {

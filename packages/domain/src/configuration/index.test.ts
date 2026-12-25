@@ -9,6 +9,7 @@ import type { ConfigurationProvider, ConfigurationFactory, ConfigurationOverride
 import { CustomConfigFactory, createTestProvider } from "./index";
 import { CONFIG_TEST_PATTERNS } from "../../../../src/utils/test-utils/test-constants";
 import { log } from "@minsky/shared/logger";
+import { clock } from "@minsky/shared/test-support/fake-clock";
 
 // Mock the configuration loader to prevent infinite loops
 const mockLoadConfiguration = mock(() =>
@@ -264,36 +265,25 @@ describe("Custom Configuration System", () => {
   });
 
   describe("Performance", () => {
-    test("should load configuration within acceptable time limits", async () => {
-      const startTime = Date.now();
-      const _provider = await createTestProvider({});
-      const endTime = Date.now();
-
-      const loadTime = endTime - startTime;
-      log.debug(`Custom config load time: ${loadTime}ms`);
-
-      // Should load quickly (less than 1 second)
-      expect(loadTime).toBeLessThan(1000);
+    test("should load configuration without waiting for a timer", async () => {
+      // The clock stands still, so a load that pauses or retries after a delay never ends.
+      clock.useFakeTimers();
+      try {
+        const loaded = await createTestProvider({});
+        expect(loaded.get("tasks.backend")).toBeDefined();
+        expect(clock.getTimerCount()).toBe(0);
+      } finally {
+        clock.useRealTimers();
+      }
     });
 
-    test("should access configuration values efficiently", () => {
-      const iterations = 1000;
-      const startTime = Date.now();
+    test("should read values from what was loaded, without loading or copying it again", async () => {
+      const loaded = await createTestProvider({});
+      const config = loaded.getConfig();
 
-      for (let i = 0; i < iterations; i++) {
-        provider.get("tasks.backend"); // Use tasks.backend instead of deprecated backend
-        provider.get(CONFIG_TEST_PATTERNS.PERSISTENCE_BACKEND);
-        provider.has("github.token");
-      }
-
-      const endTime = Date.now();
-      const totalTime = endTime - startTime;
-      const avgTime = totalTime / iterations;
-
-      log.debug(`Average access time: ${avgTime.toFixed(3)}ms per operation`);
-
-      // Should be very fast (less than 1ms per operation on average)
-      expect(avgTime).toBeLessThan(1);
+      expect(loaded.get<unknown>("tasks")).toBe(config.tasks);
+      expect(loaded.has("tasks.backend")).toBe(true);
+      expect(loaded.getConfig()).toBe(config);
     });
   });
 

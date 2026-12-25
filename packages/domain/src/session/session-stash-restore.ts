@@ -54,6 +54,16 @@ export interface SessionUpdateResult {
   session: Session;
   /** Present only when a stash was created during this update. */
   stashRestore?: StashRestoreOutcome;
+  /**
+   * Present when the update merged: what generating the files compiled from `.minsky/` did
+   * afterwards (mt#6301). A failed compile is a warning here, never a failed update.
+   */
+  compile?: import("../compile/run-checkout-compile").CheckoutCompileOutcome;
+  /**
+   * Present when the branch held commits its remote branch lacked and the update had nothing to
+   * merge, or did not push (mt#6396).
+   */
+  remoteState?: import("./session-update-unpushed").SessionRemoteState;
 }
 
 /**
@@ -426,6 +436,36 @@ export async function findSessionUpdateStash(
   if (!match) return undefined;
   const files = await listStashedFiles(workdir, git, match.ref);
   return { ref: match.ref, sha: match.sha, files };
+}
+
+/**
+ * What a second `session_commit` on a clean tree says of work an update parked (mt#6360). Such a
+ * call makes no commit, so it does not restore: the stash may be old, and popping it would change a
+ * tree the caller takes to be clean. Undefined when nothing is parked.
+ */
+export async function reportParkedUpdateStash(
+  workdir: string,
+  git: StashRestoreGitDeps
+): Promise<StashRestoreOutcome | undefined> {
+  try {
+    const parked = await findSessionUpdateStash(workdir, git);
+    if (!parked) return undefined;
+    return {
+      stashed: true,
+      restored: false,
+      stashRef: parked.ref,
+      parkedFiles: parked.files,
+      recovery:
+        `Work parked by an earlier session_update is still in ${parked.ref} and was NOT ` +
+        `restored. In the session workspace, run \`git stash pop ${parked.ref}\` to restore it.`,
+    };
+  } catch (error) {
+    log.warn("Could not check for work parked by an earlier session_update", {
+      workdir,
+      error: getLoggableErrorSummary(error),
+    });
+    return undefined;
+  }
 }
 
 /**

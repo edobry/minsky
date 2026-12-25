@@ -5,7 +5,7 @@
  * Movement is a worker on a step, use of a step's workspace or a pull request opened for it.
  * An edit of a task, a claim on it, and workers or merges elsewhere are no movement, so they
  * are not asked for here. The reading is in `./standing-goals-readers`, the dry run in
- * `scripts/standing-goals.ts`. Nothing here sends a message.
+ * `scripts/standing-goals.ts`. Nothing here sends a message: that is `./standing-goals-speak`.
  */
 
 import { isFiledForLater, type Reading } from "./stalled-chats";
@@ -109,6 +109,8 @@ export interface StepReading {
   /** Its spec, or the first part of a long one. Says when a task was filed for later. */
   spec: string;
   openDependencies: number;
+  /** The open tasks it depends on, where their ids were read; `openDependencies` counts them. */
+  openDependencyIds?: string[];
   /** Open asks that wait for the principal about this step. */
   openAskIds: string[];
   /** A worker whose task this is has started and not ended. */
@@ -120,6 +122,10 @@ export interface StepReading {
   editedMs: number | null;
   /** Shown in the dry run under a step it names. Never counts as movement. */
   claimedMs: number | null;
+  /** When the task was filed. A step filed after its chat was told is the chat's answer. */
+  createdMs?: number;
+  /** Since when its status is BLOCKED, as far as known; null when it is not, or not known. */
+  blockedMs?: number | null;
   /**
    * The tasks between the goal and this step. What holds one of them holds the step too: a
    * step below a blocked umbrella cannot start, whatever its own status says.
@@ -130,8 +136,25 @@ export interface StepReading {
 /** What can hold a task, and with it every step below it. */
 export type StepAbove = Pick<
   StepReading,
-  "id" | "title" | "status" | "tags" | "spec" | "openDependencies" | "openAskIds"
+  | "id"
+  | "title"
+  | "status"
+  | "tags"
+  | "spec"
+  | "openDependencies"
+  | "openDependencyIds"
+  | "openAskIds"
+  | "blockedMs"
 >;
+
+/** An open question to the principal about the goal or a task below it. */
+export interface OpenAsk {
+  id: string;
+  /** The task the question was filed on. */
+  taskId: string;
+  /** When it was filed, or null when that was not read. */
+  createdMs: number | null;
+}
 
 export interface GoalReading {
   id: string;
@@ -139,6 +162,8 @@ export interface GoalReading {
   status: string;
   /** The chat that marked it, by the name it carries in the app. */
   chat: string;
+  /** The running conversation that carries the name, or null when Minsky cannot reach one. */
+  conversationId?: string | null;
   createdMs: number;
   /** Its open child tasks. */
   steps: StepReading[];
@@ -153,6 +178,15 @@ export interface GoalReading {
   busyStretches: number | null;
   /** Tasks the chat said something waits for, with the time it said so. */
   explained: ReadonlyMap<string, number>;
+  /**
+   * Every open question on the goal task itself, on its steps and on the tasks between. A
+   * step's own questions are in its `openAskIds` too; this adds the goal's and the times.
+   */
+  openAsks?: OpenAsk[];
+  /** The goal's spec, or the first part of a long one: it holds the reason when it is BLOCKED. */
+  spec?: string;
+  /** Since when the goal task itself is BLOCKED, as far as known. */
+  blockedMs?: number | null;
   /** Why this one goal could not be read, while the others could. */
   unreadable?: string;
 }
@@ -165,7 +199,9 @@ export type GoalVerdict = { tellChat: boolean } & (
   | { state: "moving"; by: string[] }
   | { state: "standing-still"; sinceMs: number; steps: string[]; overdue: boolean }
   | { state: "no-open-child"; sinceMs: number; overdue: boolean }
-  | { state: "waiting"; reason: "ask" | "stated" | "blocked"; steps: string[] }
+  // `sinceMs`: a goal that waits has not moved either, and its standstill is the same one
+  // before and after the wait. `steps` holds the goal's own id when the goal itself waits.
+  | { state: "waiting"; reason: "ask" | "stated" | "blocked"; steps: string[]; sinceMs: number }
   | { state: "could-not-look"; reason: string }
 );
 
@@ -196,6 +232,40 @@ function stepState(
   if (chain.some((task) => LATER_TITLE_RE.test(task.title) || isFiledForLater(task)))
     return "blocked";
   return "startable";
+}
+
+/** A task that cannot start although nobody set it BLOCKED, with what it waits for. */
+export interface StepHold {
+  /** The step, or a task between the goal and the step. */
+  id: string;
+  /** How many open tasks it depends on. */
+  openDependencies: number;
+  /** Those tasks, where their ids were read. */
+  needs: string[];
+  /** Its title when the title, a tag or its spec files it for later; else null. */
+  later: string | null;
+}
+
+/**
+ * The steps, and the tasks above them, that wait for another open task or are filed for later,
+ * each once. These are the two holds that no status shows. Pure.
+ */
+export function stepHolds(steps: readonly StepReading[]): StepHold[] {
+  const found = new Map<string, StepHold>();
+  for (const step of steps) {
+    const chain: StepAbove[] = [step, ...(step.above ?? [])];
+    for (const task of chain) {
+      const later = LATER_TITLE_RE.test(task.title) || isFiledForLater(task);
+      if (found.has(task.id) || (task.openDependencies === 0 && !later)) continue;
+      found.set(task.id, {
+        id: task.id,
+        openDependencies: task.openDependencies,
+        needs: task.openDependencyIds ?? [],
+        later: later ? task.title : null,
+      });
+    }
+  }
+  return [...found.values()];
 }
 
 function latest(values: Array<number | null>, nowMs: number, fallback: number): number {
@@ -235,9 +305,20 @@ export function decideGoal(
   const busy = goal.chatRunning && (goal.busyStretches ?? 0) >= config.busyStretches;
   const tellChat = overdue && busy;
 
+  const waits = (reason: "ask" | "stated" | "blocked"): GoalVerdict => ({
+    state: "waiting",
+    reason,
+    steps: [goal.id],
+    sinceMs,
+    tellChat: false,
+  });
+  // A goal that is BLOCKED itself waits, whatever its steps could do: that is how its chat
+  // says so in a way the principal's list can show (`./standing-goals-speak`).
+  if (goal.status === "BLOCKED") return waits("blocked");
   if (goal.steps.length === 0) {
-    if (within(goal.explained.get(goal.id), nowMs, config.statementMs))
-      return { state: "waiting", reason: "stated", steps: [goal.id], tellChat: false };
+    // Nothing below it can start, so a question on the goal task itself is what it waits for.
+    if ((goal.openAsks ?? []).some((ask) => ask.taskId === goal.id)) return waits("ask");
+    if (within(goal.explained.get(goal.id), nowMs, config.statementMs)) return waits("stated");
     return { state: "no-open-child", sinceMs, overdue, tellChat };
   }
   const startable = idsIn("startable");
@@ -245,7 +326,7 @@ export function decideGoal(
     return { state: "standing-still", sinceMs, steps: startable, overdue, tellChat };
   for (const reason of ["ask", "stated", "blocked"] as const) {
     const steps = idsIn(reason);
-    if (steps.length > 0) return { state: "waiting", reason, steps, tellChat: false };
+    if (steps.length > 0) return { state: "waiting", reason, steps, sinceMs, tellChat: false };
   }
   return { state: "no-open-child", sinceMs, overdue, tellChat };
 }

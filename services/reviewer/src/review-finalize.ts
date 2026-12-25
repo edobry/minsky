@@ -158,7 +158,7 @@ export interface FinalizeReviewSuccessInput {
  * skip-path timing writes in `runReview` (iterationIndex 0, no token fields) are
  * a different shape and stay there.
  */
-async function writeMainPathTiming(ctx: ReviewRunContext): Promise<void> {
+export async function writeMainPathTiming(ctx: ReviewRunContext): Promise<void> {
   const {
     deps,
     owner,

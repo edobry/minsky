@@ -23,8 +23,8 @@
 //
 // ## Scope
 //
-// Matches on `mcp__minsky__session_pr_merge` AND on `Bash`/`mcp__minsky__session_exec`
-// when invoking `gh api PUT .../pulls/N/merge` (the bypass path).
+// Matches on `mcp__minsky__session_pr_merge` AND on every shell tool
+// (`SHELL_COMMAND_TOOL_NAMES`) when invoking `gh api PUT .../pulls/N/merge` (the bypass path).
 //
 // Reads the PR body via `gh pr view <number> --json body`. Greps for trigger phrases
 // that historically have indicated coupled out-of-band steps. On match, blocks with
@@ -50,7 +50,15 @@
 // @see require-review-before-merge.ts — sibling hook on session_pr_merge (PR-context fetch pattern)
 // @see block-subagent-bypass-merge.ts — sibling hook on Bash gh-api PUT merge (command parsing pattern)
 
-import { readInput, writeOutput, readHostCap, deriveBudgets } from "./types";
+import {
+  readInput,
+  writeOutput,
+  readHostCap,
+  deriveBudgets,
+  runsShellCommand,
+  ignoresHarnessFolder,
+} from "./types";
+import { findGhApiPutMergeSegment } from "./block-subagent-bypass-merge";
 import type { ToolHookInput } from "./types";
 import { deriveRepoFromGit, resolvePrBodyFromTask, fetchPrBody } from "./pr-context";
 import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
@@ -495,6 +503,31 @@ if (import.meta.main) {
   // "edobry/minsky" (consistent with the other three merge gates — no gh
   // call was ever attempted before repo resolution, so this adds no calls).
   const named = extractMergeFromGhApiCommand(command);
+
+  // A terminal or `Monitor` command names its repository itself or has none: the harness's
+  // folder may belong to another one, whose pull request body says nothing about this merge.
+  if (!target && ignoresHarnessFolder(toolName) && !named?.repo) {
+    if (named === null || findGhApiPutMergeSegment(command) === null) recordAndExit("allow");
+    if (isOverrideSet(process.env)) {
+      console.error(`[block-out-of-band-merge] OVERRIDE: ${OVERRIDE_ENV_VAR}, no repository named`);
+      recordAndExit("allow", {
+        overrideEnvVar: OVERRIDE_ENV_VAR,
+        overrideClassification: classifyOverride(OVERRIDE_ENV_VAR),
+      });
+    }
+    writeOutput({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason:
+          "[block-out-of-band-merge] This merge command names no repository, and the folder it " +
+          "runs in is not known, so the pull request body cannot be read. Write the path as " +
+          `repos/<owner>/<repo>/pulls/<number>/merge. Override: ${OVERRIDE_ENV_VAR}=1.`,
+      },
+    });
+    recordAndExit("deny", undefined, "decided");
+  }
+
   const repo = named?.repo ?? deriveRepoFromGit(repoDir);
   if (!repo) {
     // mt#2617 R1 BLOCKING #1: fail-open WITH an audit signal, matching the
@@ -536,7 +569,7 @@ if (import.meta.main) {
     }
     prNumber = resolved.prNumber;
     body = resolved.body;
-  } else if (toolName === "Bash" || toolName === "mcp__minsky__session_exec") {
+  } else if (runsShellCommand(toolName)) {
     const extractedPrNumber = named?.prNumber ?? null;
     // If no PR-merge endpoint in the command, this isn't a merge — allow silently.
     if (extractedPrNumber === null) recordAndExit("allow");

@@ -687,6 +687,7 @@ try {
       TABLE_WRITES_ENABLED: "true",
       TABLE_WRITES_EXECUTE: "true",
       MINSKY_PROJECT: "edobry/minsky",
+      TRANSCRIPT_CHECK_ENABLED: "false",
       PACKAGE_LIFECYCLE_ENABLED: "true",
       PACKAGE_LIFECYCLE_EXECUTE: "false",
     })

@@ -9,6 +9,7 @@ import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
 import { overlappingWork } from "../../../../utils/test-utils/overlapping-work";
+import { privateHomeEnvironment } from "../../../../utils/test-utils/private-home";
 import {
   MARKERS,
   RESULT_PREFIX,
@@ -44,17 +45,16 @@ async function runProbe(scenario: ProbeScenario) {
   // Built from nothing, so no real key, config or state location reaches the child.
   const child = Bun.spawn([process.execPath, PROBE, JSON.stringify(scenario)], {
     cwd: import.meta.dir,
-    env: {
+    // The helper adds the home and switches Bun's transpiler cache off.
+    env: privateHomeEnvironment(home, {
       PATH: process.env.PATH ?? "",
       TMPDIR: scratch,
-      HOME: home,
       XDG_STATE_HOME: join(home, "state"),
       MINSKY_STATE_DIR: join(home, "state"),
       LOGLEVEL: "debug",
       DEBUG: "1",
       MINSKY_LOG_MODE: "HUMAN",
-      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
-    },
+    }),
     stdout: "pipe",
     stderr: "pipe",
     timeout: 20000,

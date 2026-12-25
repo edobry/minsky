@@ -170,7 +170,10 @@ export const DISPOSER_REGISTRY: readonly DisposerRegistration[] = [
     id: "policy-first-route",
     file: "packages/domain/src/ask/transports/policy-resolver.ts",
     symbol: "closeWithPolicy",
-    decidedIn: "packages/domain/src/ask/router.ts (policyFirstRoute)",
+    // Until mt#6154 the decision was made in router.ts (policyFirstRoute). That phase is
+    // removed, so nothing calls this site any more; the entry stays for the stored rows its
+    // population query reads.
+    decidedIn: "nowhere since the router's policy phase was removed; stored rows only",
     disposes: ["closed"],
     eventStream: {
       eventType: "ask.policy_closed",

@@ -12,7 +12,7 @@
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -98,9 +98,18 @@ describe("local sandbox", () => {
   });
 
   test("destroy revokes request transformations and removes ROOT", async () => {
-    await sb.addRequestTransformations([{ match: { host: "127.0.0.1" }, transform: { headers: { "x-api-key": "k" } } }]);
-    await sb.destroy();
-    expect(sb.transformations).toHaveLength(0);
+    // A sandbox of its own: the tests of this file run in a random order, and the others still
+    // need the shared one after this test.
+    const ownRoot = mkdtempSync(join(tmpdir(), "mt5486-unit-destroy-"));
+    const own = new LocalNetworkSandbox({ root: ownRoot, upstreamPort: 9, staged: {}, proxyEnv: false, inheritContainment: true });
+    try {
+      await own.addRequestTransformations([{ match: { host: "127.0.0.1" }, transform: { headers: { "x-api-key": "k" } } }]);
+      await own.destroy();
+      expect(own.transformations).toHaveLength(0);
+      expect(existsSync(ownRoot)).toBe(false);
+    } finally {
+      rmSync(ownRoot, { recursive: true, force: true });
+    }
   });
 });
 

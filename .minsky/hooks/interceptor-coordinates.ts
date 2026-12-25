@@ -378,6 +378,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   ],
   ["block-bulk-process-kill", structuralGate],
   ["block-concurrent-bulk-mutation", structuralGate],
+  ["block-live-cluster-deletion", structuralGate],
   ["block-secret-file-read", structuralGate],
   ["build-claim-injection-detector", lexicalRecorder],
   [
@@ -623,7 +624,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   ["require-duplicate-check-record", structuralGate],
-  ["retrospective-completeness-detector", structuralRecorder],
+  ["retrospective-completeness-detector", lexicalDetector],
   ["retrospective-trigger-scanner", lexicalDetector],
   [
     "silent-stretch-detector",
@@ -641,6 +642,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   // family's other hybrid.
   ["turn-end-stale-state-assertion-scan", lexicalRecorder],
   ["turn-end-own-work-check", structuralRecorder],
+  [
+    "turn-end-unwaited-ask-check",
+    {
+      interventions: [injectAgent, recordReview],
+      mechanism: "structural",
+      role: "judge",
+      note: "Keyed on the ask table and the Stop input's running commands; the chat's words play no part.",
+    },
+  ],
   ["turn-end-unescalated-incident-scan", lexicalDetector],
   ["turn-end-untaken-action-scan", lexicalDetector],
   [
@@ -757,6 +767,21 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       mechanism: "structural",
       role: "judge",
       note: "Decides on a NUMERIC COMPARISON — fill against a token threshold — so it has no paraphrase axis and ADR-024's rung ladder does not govern it (same posture context-fill-gauge records for its own sibling signal). Log-only for a different reason: the threshold is a pre-registered hypothesis, and the calibration stream is how it gets priced before anything acts on it.",
+    },
+  ],
+  [
+    "pr-wait-by-timer",
+    {
+      ...structuralInjector,
+      interventions: [injectAgent, recordReview],
+      note: "Reads tool-call state only (the command's sleep length, the wait's timeout and end state, which pull request tools ran), so it has no paraphrase axis.",
+    },
+  ],
+  [
+    "new-repository-branch-protection",
+    {
+      ...structuralInjector,
+      note: "Reads tool-call state only (the tool's name, its arguments, and the repository address in its result), so it has no paraphrase axis.",
     },
   ],
   [
@@ -910,10 +935,19 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   [
     "session-start",
     {
-      interventions: [recordFramework, mutate],
+      interventions: [recordFramework, mutate, injectAgent],
       mechanism: "structural",
       role: "infrastructure",
-      note: "Writes the `<harness pid> -> conversation id` mapping the MCP stdio proxy reads to attribute calls to the CURRENT conversation — without it, `/clear`, resume and fork leave the proxy stamping the pre-switch conversation onto every call, so an agent's presence claims land under a stranger's id (ADR-006 Layer 3). Also bootstraps the remote environment, but only in remote/web conversations.",
+      note: "Writes the `<harness pid> -> conversation id` mapping the MCP stdio proxy reads to attribute calls to the CURRENT conversation — without it, `/clear`, resume and fork leave the proxy stamping the pre-switch conversation onto every call, so an agent's presence claims land under a stranger's id (ADR-006 Layer 3). After a compaction (`source: compact`) it injects the chat's goal, limits and the person's own words from the chat's note and file (`compaction-note-context.ts`). Also bootstraps the remote environment, but only in remote/web conversations.",
+    },
+  ],
+  [
+    "ensure-compiled",
+    {
+      interventions: [mutate, injectAgent],
+      mechanism: "structural",
+      role: "infrastructure",
+      note: "Runs the compile where generated files are missing when a chat starts, then tells the agent and the person what it did or that it failed. The only chat-start entry that is not itself a generated file: it is `scripts/ensure-compiled.ts`, so it starts in a checkout that has no `.claude/hooks/` yet.",
     },
   ],
   [
@@ -1335,7 +1369,6 @@ export const OUT_OF_MODEL_NAMES: readonly string[] = [
   "record-subagent-invocation",
   "record-turn-anchor",
   "release-work-package-claims-on-session-end",
-  "session-start",
   "stamp-ask-conversation",
   "stamp-pr-author-link",
   "stamp-session-creator-link",

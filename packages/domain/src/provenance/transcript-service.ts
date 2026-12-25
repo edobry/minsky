@@ -27,6 +27,7 @@ import { extractTextFromContent, resolveTranscriptMessageContent } from "./trans
 import { promises as fs } from "fs";
 
 import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-schema";
+import { queuedAsUserLine } from "../transcripts/queued-message";
 import { appendWaitingLines } from "../transcripts/stored-transcript";
 import type { AgentSessionId } from "../transcripts/transcript-source";
 import { isOperatorAuthored, withWorkerLaunch } from "../transcripts/user-line-origin";
@@ -258,8 +259,14 @@ export class AgentTranscriptService {
 
     const row = rows[0];
     if (!row) return null;
-    const messages = row.transcript as TranscriptMessage[];
-    if (!Array.isArray(messages)) return messages;
+    const stored = row.transcript as TranscriptMessage[];
+    if (!Array.isArray(stored)) return stored;
+    // A message he typed while the chat worked is stored as an `attachment` line (mt#5947).
+    // The readers of this method know user and assistant lines, so they get it as a line he
+    // typed, at the same place in the list.
+    const messages = stored.map(
+      (line) => (queuedAsUserLine(line) as TranscriptMessage | null) ?? line
+    );
     return withWorkerLaunch(messages, await findWorkerLaunch(this.db, sessionId));
   }
 

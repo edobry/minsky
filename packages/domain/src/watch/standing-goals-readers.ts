@@ -66,7 +66,8 @@ export interface TaskRow {
 /**
  * Events of one task. A closing (a merge, or a change to a closed status) comes one row each,
  * with both times the same. The status changes that open or reopen a task come as one row with
- * the status "OPEN", and starts of work as one row per kind: when it first and last happened.
+ * the status "OPEN", those to BLOCKED as one row with the status "BLOCKED", and starts of work
+ * as one row per kind: when it first and last happened.
  */
 export interface EventRow {
   task: string;
@@ -98,7 +99,8 @@ export interface GoalRows {
   }>;
   workspaces: Array<{ task: string; usedMs: number }>;
   claims: Array<{ task: string; atMs: number }>;
-  asks: Array<{ task: string; id: string }>;
+  /** Open questions to the principal, by the task each was filed on, with when it was filed. */
+  asks: Array<{ task: string; id: string; createdMs?: number | null }>;
   /** 5-minute stretches of the last hour in which a chat or one of its ended workers called a tool. */
   toolCalls: Array<{ conversationId: string; stretch: number }>;
   /** Workers of the chats that still run, whatever their task: their tool calls are not filed yet. */
@@ -279,20 +281,42 @@ export function assembleGoals(
     return found;
   };
 
+  /**
+   * Since when a task is BLOCKED: its last change to that status on record, else its last edit,
+   * which is at or after the change. Null when it is not BLOCKED.
+   */
+  const blockedMs = (task: TaskRow): number | null => {
+    if (task.status !== "BLOCKED") return null;
+    const changed = latestOf(
+      eventsOf(task.id)
+        .filter((event) => event.kind === "task.status_changed" && event.status === "BLOCKED")
+        .map((event) => event.latestMs),
+      nowMs
+    );
+    return changed ?? latestOf([task.updatedMs], nowMs);
+  };
+
   /** What can hold a task and every step below it. */
-  const holdOf = (task: TaskRow): StepAbove => ({
-    id: task.id,
-    title: task.title,
-    status: task.status,
-    tags: task.tags,
-    spec: task.spec,
+  const holdOf = (task: TaskRow): StepAbove => {
     // A task that is not in the rows cannot be shown to be closed, so it blocks.
-    openDependencies: rows.dependencies.filter((edge) => {
-      const on = tasks.get(edge.on);
-      return edge.step === task.id && (on === undefined || openAt(on));
-    }).length,
-    openAskIds: rows.asks.filter((ask) => ask.task === task.id).map((ask) => ask.id),
-  });
+    const needs = rows.dependencies
+      .filter((edge) => {
+        const on = tasks.get(edge.on);
+        return edge.step === task.id && (on === undefined || openAt(on));
+      })
+      .map((edge) => edge.on);
+    return {
+      id: task.id,
+      title: task.title,
+      status: task.status,
+      tags: task.tags,
+      spec: task.spec,
+      blockedMs: blockedMs(task),
+      openDependencies: needs.length,
+      openDependencyIds: needs,
+      openAskIds: rows.asks.filter((ask) => ask.task === task.id).map((ask) => ask.id),
+    };
+  };
 
   const stepOf = ({ task, above }: { task: TaskRow; above: TaskRow[] }): StepReading => ({
     ...holdOf(task),
@@ -306,6 +330,7 @@ export function assembleGoals(
       nowMs
     ),
     editedMs: latestOf([task.updatedMs], nowMs),
+    createdMs: task.createdMs,
     claimedMs: latestOf(
       rows.claims.filter((claim) => claim.task === task.id).map((claim) => claim.atMs),
       nowMs
@@ -340,6 +365,7 @@ export function assembleGoals(
         title: task?.title ?? "",
         status: task?.status ?? "",
         chat: mark.chat,
+        conversationId: mark.conversationId,
         createdMs: task?.createdMs ?? nowMs,
         steps: [],
         workerRunning: false,
@@ -358,11 +384,18 @@ export function assembleGoals(
     const { steps, between, all, missing } = below(task.id);
     // Work on a task between the goal and its steps counts for the goal itself.
     const own = [task, ...between].map((entry) => work(entry.id));
+    // The goal's own questions first, then those of the tasks between and of the steps.
+    const asked = [task, ...between, ...steps.map((entry) => entry.task)].flatMap((entry) =>
+      rows.asks
+        .filter((ask) => ask.task === entry.id)
+        .map((ask) => ({ id: ask.id, taskId: entry.id, createdMs: ask.createdMs ?? null }))
+    );
     const reading: GoalReading = {
       id: task.id,
       title: task.title,
       status: task.status,
       chat: mark.chat,
+      conversationId: mark.conversationId,
       createdMs: task.createdMs,
       steps: steps.map(stepOf),
       workerRunning: own.some((entry) => entry.workerRunning),
@@ -374,6 +407,9 @@ export function assembleGoals(
       chatRunning: mark.conversationId !== null,
       busyStretches: mark.conversationId === null ? null : busyStretches(mark.conversationId),
       explained: new Map(),
+      openAsks: asked,
+      spec: task.spec,
+      blockedMs: blockedMs(task),
       ...(missing.length > 0
         ? { unreadable: `${missing.join(", ")} is below it, but its task could not be read` }
         : {}),
@@ -490,7 +526,16 @@ export async function queryGoalRows(
   });
 }
 
-/** The ten queries for the goals that fit. */
+/**
+ * The ten queries for the goals that fit. The first two walk the tree once and name its tasks.
+ * Six get those ids as values, so the events, workers, asks and claims are found through the
+ * index on their task column. The last two ask by chat, within hours. What a look costs then
+ * follows the tasks of the goals, not the events and workers on record.
+ *
+ * One part does not keep to that: workers that name no task are found by their start, from the
+ * oldest workspace of these tasks on. The older that workspace, the more workers that part
+ * reads before it keeps those of these workspaces.
+ */
 async function queryRowsOf(
   tx: Queryable,
   goalIds: string[],
@@ -502,20 +547,34 @@ async function queryRowsOf(
   const conversations = valuesOf(conversationIds);
   const now = sql`to_timestamp(${nowMs}::double precision / 1000)`;
   const ms = (column: SQL): SQL => sql`(extract(epoch from ${column}) * 1000)::bigint`;
-  // Every task below a goal. `union` drops what was seen, so parent links in a circle end.
-  const steps = sql`with recursive below(id) as (
-      select from_task_id from task_relationships where type = 'parent' and to_task_id in (${goals})
-      union
-      select r.from_task_id from task_relationships r join below b on r.to_task_id = b.id
-      where r.type = 'parent')
-    select id from below`;
-  const needed = sql`select to_task_id from task_relationships where type = 'depends' and from_task_id in (${steps})`;
-  const inScope = (column: SQL): SQL =>
-    sql`(${column} in (${goals}) or ${column} in (${steps}) or ${column} in (${needed}))`;
   const limit = sql`limit ${MAX_ROWS}::int`;
 
   {
     const read = (query: SQL): Promise<Row[]> => rowsOf(tx, query);
+
+    // The one walk below the goals: every parent link at every depth. `union` drops a link
+    // that was seen, so parent links in a circle end.
+    const children = await read(sql`
+      select goal, step from (
+        with recursive below(goal, step) as (
+          select to_task_id as goal, from_task_id as step from task_relationships
+          where type = 'parent' and to_task_id in (${goals})
+          union
+          select r.to_task_id, r.from_task_id from task_relationships r
+            join below b on r.to_task_id = b.step
+          where r.type = 'parent')
+        select goal, step from below) found ${limit}`);
+    const stepIds = [...new Set(children.map((row) => String(row.step)))];
+    const dependencies = await read(sql`
+      select from_task_id as step, to_task_id as needs from task_relationships
+      where type = 'depends' and from_task_id in (${valuesOf(stepIds)}) ${limit}`);
+    // The goals, the tasks below them and the tasks those need, as values. A statement that
+    // asks for them through the walk instead cannot use the index on its own task column: it
+    // reads its whole table, and `system_events` and `subagent_invocations` only ever grow.
+    const scope = valuesOf([
+      ...new Set([...goalIds, ...stepIds, ...dependencies.map((row) => String(row.needs))]),
+    ]);
+    const inScope = (column: SQL): SQL => sql`${column} in (${scope})`;
 
     const tasks = await read(sql`
       select t.id, t.title, t.status::text as status, t.kind, t.tags,
@@ -524,15 +583,11 @@ async function queryRowsOf(
         ${ms(sql`t.created_at`)} as created, ${ms(sql`t.updated_at`)} as updated
       from tasks t left join task_specs s on s.task_id = t.id
       where ${inScope(sql`t.id`)} ${limit}`);
-    const children = await read(sql`
-      select to_task_id as goal, from_task_id as step from task_relationships
-      where type = 'parent' and (to_task_id in (${goals}) or to_task_id in (${steps})) ${limit}`);
-    const dependencies = await read(sql`
-      select from_task_id as step, to_task_id as needs from task_relationships
-      where type = 'depends' and from_task_id in (${steps}) ${limit}`);
     const events = await read(sql`
       select related_task_id as task, event_type::text as kind,
         case when event_type::text = 'task.status_changed'
+            and payload->>'newStatus' = 'BLOCKED' then 'BLOCKED'
+          when event_type::text = 'task.status_changed'
             and payload->>'newStatus' not in (${closed}) then 'OPEN'
           else payload->>'newStatus' end as status,
         ${ms(sql`min(created_at)`)} as earliest, ${ms(sql`max(created_at)`)} as latest
@@ -542,21 +597,47 @@ async function queryRowsOf(
       group by 1, 2, 3,
         case when event_type::text = 'pr.merged' or payload->>'newStatus' in (${closed})
           then id end ${limit}`);
+    // One row per workspace of these tasks, used or not: their ids and the oldest of them bound
+    // the statement for the workers that name no task.
+    const workspaces = await read(sql`
+      select session as workspace, task_id as task, ${ms(sql`created_at`)} as created,
+        case when last_activity_at is not null and last_activity_at <> ''
+          then ${ms(sql`last_activity_at::timestamptz`)} end as used
+      from sessions where ${inScope(sql`task_id`)} ${limit}`);
+    const workspaceIds = workspaces.map((row) => String(row.workspace));
     // One row per worker: merged per task, an old worker's last tool call hid a newer worker.
-    const workers = await read(sql`
-      select w.task_id as task, ${ms(sql`w.started_at`)} as started,
+    const workerRows = (task: SQL, workspace: SQL, where: SQL, group: SQL): SQL => sql`
+      select ${task} as task, ${ms(sql`w.started_at`)} as started,
         ${ms(sql`max(p."timestamp")`)} as active,
         case when w.ended_at <= ${now} then ${ms(sql`w.ended_at`)} end as ended,
         (w.ended_at is null and w.parent_agent_session_id is not null
           and w.started_at > ${now} - make_interval(hours => ${WORKER_HOURS}::int)) as running
-      from subagent_invocations w left join agent_tool_call_projection p
+      from subagent_invocations w ${workspace} left join agent_tool_call_projection p
         on p.agent_session_id = ${WORKER_CALLS_PREFIX} || w.agent_session_id and p."timestamp" <= ${now}
-      where ${inScope(sql`w.task_id`)} and w.started_at <= ${now}
-      group by w.id ${limit}`);
-    const workspaces = await read(sql`
-      select task_id as task, ${ms(sql`max(last_activity_at::timestamptz)`)} as used from sessions
-      where ${inScope(sql`task_id`)} and last_activity_at is not null and last_activity_at <> ''
-      group by 1 ${limit}`);
+      where ${where} and w.started_at <= ${now}
+      group by ${group}`;
+    const byTask = workerRows(sql`w.task_id`, sql``, inScope(sql`w.task_id`), sql`w.id`);
+    // A worker that names no task counts for the step whose workspace it was given (mt#6195).
+    // No index leads from a workspace to its workers, so they are found by their start, which
+    // has one: from the oldest of these workspaces on, less the hours a worker counts as
+    // running. That moment does not move with the clock, so no worker drops out of a
+    // standstill as hours pass, which would make the standstill look like a new one.
+    const byWorkspace = (): SQL => {
+      const oldestMs = Math.min(...workspaces.map((row) => msOf(row.created)));
+      const from = sql`to_timestamp(${oldestMs - WORKER_HOURS * HOUR_MS}::double precision / 1000)`;
+      return workerRows(
+        sql`s.task_id`,
+        sql`join sessions s on s.session = w.subagent_session_id`,
+        sql`w.task_id not like '%#%' and w.subagent_session_id in (${listOf(workspaceIds)})
+          and w.started_at >= ${from}`,
+        sql`w.id, s.task_id`
+      );
+    };
+    const workers = await read(
+      workspaceIds.length > 0
+        ? sql`${byTask} union all ${byWorkspace()} ${limit}`
+        : sql`${byTask} ${limit}`
+    );
     const claims = await read(sql`
       select t.id as task, ${ms(sql`max(c.last_refreshed_at)`)} as at
       from presence_claims c join tasks t on c.subject_id = replace(t.id, '#', '')
@@ -564,7 +645,8 @@ async function queryRowsOf(
       group by 1 ${limit}`);
     // Commits and reviews make asks of their own, which a machine answers.
     const asks = await read(sql`
-      select parent_task_id as task, coalesce(short_id, id::text) as id from asks
+      select parent_task_id as task, coalesce(short_id, id::text) as id,
+        ${ms(sql`created_at`)} as created from asks
       where ${inScope(sql`parent_task_id`)} and created_at <= ${now}
         and coalesce(responded_at, closed_at, 'infinity') > ${now}
         and (state not in ('cancelled', 'expired') or closed_at > ${now})
@@ -613,9 +695,18 @@ async function queryRowsOf(
         running: row.running === true,
       })),
       // Stored as text; a moment after `nowMs` is left out when the readings are put together.
-      workspaces: workspaces.map((row) => ({ task: String(row.task), usedMs: msOf(row.used) })),
+      // A workspace that was never used has no time, and is no sign of work.
+      workspaces: workspaces.flatMap((row) =>
+        row.used === null || row.used === undefined
+          ? []
+          : [{ task: String(row.task), usedMs: msOf(row.used) }]
+      ),
       claims: claims.map((row) => ({ task: String(row.task), atMs: msOf(row.at) })),
-      asks: asks.map((row) => ({ task: String(row.task), id: String(row.id) })),
+      asks: asks.map((row) => ({
+        task: String(row.task),
+        id: String(row.id),
+        createdMs: nullableMs(row.created),
+      })),
       toolCalls: toolCalls.map((row) => ({
         conversationId: String(row.conversation),
         stretch: Number(row.stretch),

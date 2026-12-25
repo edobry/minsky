@@ -1,6 +1,6 @@
 /** Disposable evaluator targets only. No package loading, user configuration, or executable installation. */
 import { join } from "path";
-import matter from "gray-matter";
+import { parseFrontMatter } from "@minsky/domain/text/front-matter";
 import { readTextFileSync } from "@minsky/shared/fs";
 import {
   buildContent,
@@ -109,7 +109,7 @@ export function resolvePilot(
   const rules: Rule[] = [];
   for (const pilot of pilots) {
     for (const id of pilot.rules) {
-      const { content, data } = matter(sources.get(id) ?? "");
+      const { content, data } = parseFrontMatter(sources.get(id) ?? "", id);
       if (!content.trim()) {
         gaps.push(`missing:${id}`);
         continue;
@@ -126,7 +126,7 @@ export function resolvePilot(
       });
     }
     if (pilot.skill) {
-      const { content, data } = matter(sources.get(pilot.skill) ?? "");
+      const { content, data } = parseFrontMatter(sources.get(pilot.skill) ?? "", pilot.skill);
       if (data.name !== pilot.skill || !content.trim() || !data.description) {
         gaps.push(`missing:${pilot.skill}`);
       } else {

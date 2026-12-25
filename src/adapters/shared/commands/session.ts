@@ -6,6 +6,7 @@
  */
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
+import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
 import { type SessionCommandDependencies, type LazySessionDeps } from "./session/types";
 import {
   createSessionListCommand,
@@ -117,11 +118,21 @@ export async function registerSessionCommands(
     return container.get("persistence") as PersistenceProvider;
   };
 
+  // mt#6168: for the direction lines in the answers of `session.start` and
+  // `session.generate_prompt`. Throws when the service is missing; the lookup reports that
+  // as "could not look" and the command goes on.
+  const getTaskGraphService = (): TaskGraphService => {
+    if (!container?.has("taskGraphService")) {
+      throw new Error("TaskGraphService not available");
+    }
+    return container.get("taskGraphService") as TaskGraphService;
+  };
+
   const commands: AnyCommandDefinition[] = [
     // Basic
     createSessionListCommand(getDeps, getOptionalPersistenceProvider),
     createSessionGetCommand(getDeps, getOptionalPersistenceProvider),
-    createSessionStartCommand(getDeps, getOptionalPersistenceProvider),
+    createSessionStartCommand(getDeps, getOptionalPersistenceProvider, getTaskGraphService),
     createSessionDirCommand(getDeps),
     createSessionSearchCommand(getDeps),
     createSessionExecCommand(getDeps),
@@ -167,7 +178,7 @@ export async function registerSessionCommands(
     // Utility
     createSessionConflictsCommand(getDeps),
     createSessionRepairCommand(getDeps),
-    createSessionGeneratePromptCommand(getDeps),
+    createSessionGeneratePromptCommand(getDeps, getTaskGraphService),
 
     // At-merge state sync (webhook + sweeper + repair-pass entry point)
     createApplyPostMergeStateSyncCommand(getDeps),

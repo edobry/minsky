@@ -25,20 +25,21 @@ export async function analyzeConflictFiles(repoPath: string): Promise<ConflictFi
   try {
     const { stdout: statusOutput } = await execGitWithTimeout(
       "analyze-conflict-files",
-      "status --porcelain",
+      // -z prints names as they are. Without it git quotes and escapes unusual ones.
+      "status --porcelain -z",
       { workdir: repoPath }
     );
 
     const conflictFiles: ConflictFile[] = [];
-    const lines = statusOutput
-      .toString()
-      .trim()
-      .split("\n")
-      .filter((line) => line.trim());
+    const entries = statusOutput.toString().split("\0");
 
-    for (const line of lines) {
+    for (let index = 0; index < entries.length; index++) {
+      const line = entries[index];
+      if (!line) continue;
       const status = line.substring(0, 2);
       const filePath = line.substring(3);
+      // The entry of a rename or copy is followed by the name it came from.
+      if (/[RC]/.test(status)) index++;
 
       let fileStatus: FileConflictStatus;
       let deletionInfo: DeletionInfo | undefined;
@@ -97,7 +98,7 @@ export async function analyzeDeletion(
     // Get the last commit that touched this file
     const { stdout: lastCommit } = await execGitWithTimeout(
       "analyze-deletion-last-commit",
-      `log -n 1 --format=%H -- ${filePath}`,
+      `log -n 1 --format=%H -- ${safeShellQuote(filePath)}`,
       { workdir: repoPath }
     );
 
@@ -172,7 +173,7 @@ export async function checkSessionChangesInBase(
   try {
     // Get session commits not in base
     const { stdout: sessionCommits } = await exec(
-      `git -C ${qRepoPath} rev-list ${baseBranch}..${sessionBranch}`
+      `git -C ${qRepoPath} rev-list ${safeShellQuote(`${baseBranch}..${sessionBranch}`)}`
     );
 
     if (!sessionCommits.toString().trim()) {
@@ -181,10 +182,12 @@ export async function checkSessionChangesInBase(
 
     // Check if the content changes are already in base by comparing trees
     const { stdout: sessionTree } = await exec(
-      `git -C ${qRepoPath} rev-parse ${sessionBranch}^{tree}`
+      `git -C ${qRepoPath} rev-parse ${safeShellQuote(`${sessionBranch}^{tree}`)}`
     );
 
-    const { stdout: baseTree } = await exec(`git -C ${qRepoPath} rev-parse ${baseBranch}^{tree}`);
+    const { stdout: baseTree } = await exec(
+      `git -C ${qRepoPath} rev-parse ${safeShellQuote(`${baseBranch}^{tree}`)}`
+    );
 
     return sessionTree.toString().trim() === baseTree.toString().trim();
   } catch (error) {
@@ -212,10 +215,14 @@ export async function autoResolveDeleteConflicts(
       for (const file of deleteConflicts) {
         if (file.status === FileConflictStatus.DELETED_BY_US) {
           // Accept the deletion (remove the file)
-          await execGitWithTimeout("auto-resolve-rm", `rm "${file.path}"`, { workdir: repoPath });
+          await execGitWithTimeout("auto-resolve-rm", `rm -- ${safeShellQuote(file.path)}`, {
+            workdir: repoPath,
+          });
         } else if (file.status === FileConflictStatus.DELETED_BY_THEM) {
           // Keep the modified file (add it)
-          await execGitWithTimeout("auto-resolve-add", `add "${file.path}"`, { workdir: repoPath });
+          await execGitWithTimeout("auto-resolve-add", `add -- ${safeShellQuote(file.path)}`, {
+            workdir: repoPath,
+          });
         }
       }
 
@@ -315,14 +322,16 @@ export function generateRecoveryCommands(
 
   if (conflictType === ConflictType.DELETE_MODIFY) {
     commands.push("# Accept file deletions (recommended)");
-    conflictFiles.filter((f) => f.deletionInfo).forEach((f) => commands.push(`git rm "${f.path}"`));
+    conflictFiles
+      .filter((f) => f.deletionInfo)
+      .forEach((f) => commands.push(`git rm -- ${safeShellQuote(f.path)}`));
     commands.push('git commit -m "resolve conflicts: accept file deletions"');
   } else {
     commands.push("# Check conflict status");
     commands.push("git status");
     commands.push("");
     commands.push("# Edit each conflicted file to resolve <<<<<<< ======= >>>>>>> markers");
-    conflictFiles.forEach((f) => commands.push(`# Edit: ${f.path}`));
+    conflictFiles.forEach((f) => commands.push(`# Edit: ${f.path.replace(/[\r\n]/g, " ")}`));
     commands.push("");
     commands.push("# After editing, add resolved files");
     commands.push("git add .");

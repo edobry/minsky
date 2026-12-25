@@ -10,22 +10,34 @@
 //   foreground: the worker runs, then SubagentStop, then PostToolUse
 //
 // So a background worker's stop event finds the stored join and closes the dispatch row. A
-// foreground worker's stop event comes before there is anything to find, and this hook closes
-// the row through the same function.
+// foreground worker's stop event comes before there is anything to find. It writes nothing to
+// the database and notes itself as unjoined (mt#6074), and this hook closes the row through
+// the same function, under the exact key.
 //
 // ### Covers
 //   - background and foreground launches, from generated and hand-written prompts
+//   - a background worker that stopped before this hook had stored its launch: its stop is on
+//     record as unjoined, so this hook closes the row as for a foreground launch
 //
 // ### Does NOT cover
 //   - a launch that produced no worker (refused, failed): its row stays `pending`, as before
-//   - a background worker that stops before this hook has written its file: its row stays
-//     `pending`. The shortest worker takes about a second, this hook a fraction of one
+//   - a background worker that stops in the moment between this hook's store and its look for
+//     an unjoined stop, and reads the store before it is written: its row stays `pending`
+//   - a worker whose launch is never reported to this hook: its stop stays on record as
+//     unjoined and its row stays `pending`. No current owner
 //
 // Never blocks: every path exits 0, with diagnostics on stderr.
 
 import type { DispatchStamp } from "@minsky/shared/dispatch-stamp";
-import { launchFromPayload, storeLaunch } from "./agent-launch-join";
+import {
+  clearUnjoinedStop,
+  launchFromPayload,
+  readUnjoinedStop,
+  storeLaunch,
+} from "./agent-launch-join";
 import { recordFireLogEntry } from "./fire-log";
+// Type-only: the module itself is loaded on demand, see `closeFinishedWorker` below.
+import type { StopRecordingResult } from "./record-subagent-invocation";
 import { readInput, type StopHookInput, type ToolHookInput } from "./types";
 
 /** This hook's fire-log identifier. */
@@ -33,7 +45,10 @@ export const GUARD_NAME = "record-agent-launch";
 
 export interface RecordAgentLaunchDeps {
   storeLaunch: (agentId: string, launch: DispatchStamp) => boolean;
-  closeFinishedWorker: (stop: StopHookInput, launch: DispatchStamp) => Promise<void>;
+  closeFinishedWorker: (stop: StopHookInput, launch: DispatchStamp) => Promise<StopRecordingResult>;
+  /** True when this worker's stop event already came and found no launch. */
+  stoppedUnjoined: (agentId: string) => boolean;
+  clearUnjoinedStop: (agentId: string) => void;
 }
 
 const REAL_DEPS: RecordAgentLaunchDeps = {
@@ -42,8 +57,10 @@ const REAL_DEPS: RecordAgentLaunchDeps = {
     // Loaded only here: it brings in the domain bootstrap, which a background launch, the
     // common case, has no use for.
     const { recordSubagentStop } = await import("./record-subagent-invocation");
-    await recordSubagentStop(stop, launch);
+    return recordSubagentStop(stop, launch);
   },
+  stoppedUnjoined: (agentId) => readUnjoinedStop(agentId) !== null,
+  clearUnjoinedStop: (agentId) => clearUnjoinedStop(agentId),
 };
 
 export type RecordAgentLaunchOutcome =
@@ -51,13 +68,19 @@ export type RecordAgentLaunchOutcome =
   | "stored"
   | "stored-and-closed"
   | "store-failed"
-  | "closed-not-stored";
+  | "closed-not-stored"
+  | "stored-not-closed"
+  | "not-stored-not-closed";
 
-/** What a failed store means, which depends on whether anything still needs the join. */
+/** What went wrong, which depends on whether anything still needs the join. */
 export const LAUNCH_WARNINGS: Partial<Record<RecordAgentLaunchOutcome, string>> = {
   "store-failed": "launch not stored; the worker's row will stay pending when it stops",
   "closed-not-stored":
     "launch not stored; the worker had already stopped, so its row did not need the stored launch",
+  "stored-not-closed":
+    "the worker had already stopped and its row was not closed; its stop stays on record as unjoined",
+  "not-stored-not-closed":
+    "launch not stored, and the row of the already stopped worker was not closed; its stop stays on record as unjoined",
 };
 
 /** Store the join, and close the dispatch row when the worker has already stopped. */
@@ -70,20 +93,24 @@ export async function recordAgentLaunch(
 
   const { agentId, launch, workerFinished } = reported;
   const stored = deps.storeLaunch(agentId, launch);
-  if (workerFinished) {
-    await deps.closeFinishedWorker(
-      {
-        hook_event_name: "SubagentStop",
-        session_id: input.session_id,
-        cwd: input.cwd,
-        transcript_path: input.transcript_path,
-        agent_id: agentId,
-      },
-      launch
-    );
-  }
-  if (workerFinished) return stored ? "stored-and-closed" : "closed-not-stored";
-  return stored ? "stored" : "store-failed";
+  // A foreground launch reports only after its worker stopped. A background one normally
+  // reports first, but its worker can stop before the store above was written; that stop is
+  // then on record as unjoined, and nothing else would close the row.
+  if (!workerFinished && !deps.stoppedUnjoined(agentId)) return stored ? "stored" : "store-failed";
+
+  const closed = await deps.closeFinishedWorker(
+    {
+      hook_event_name: "SubagentStop",
+      session_id: input.session_id,
+      cwd: input.cwd,
+      transcript_path: input.transcript_path,
+      agent_id: agentId,
+    },
+    launch
+  );
+  if (closed.outcome !== "recorded") return stored ? "stored-not-closed" : "not-stored-not-closed";
+  deps.clearUnjoinedStop(agentId);
+  return stored ? "stored-and-closed" : "closed-not-stored";
 }
 
 if (import.meta.main) {

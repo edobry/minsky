@@ -11,7 +11,7 @@
 // mt#1938 shipped layer 1 of the three-layer main-red defense:
 // `.claude/hooks/require-review-before-merge.ts` enforces required-checks-status
 // on `mcp__minsky__session_pr_merge` invocations. But the agent's documented
-// bypass-merge convention (`gh api PUT /merge` via Bash / session_exec) goes
+// bypass-merge convention (`gh api PUT /merge` in a shell command) goes
 // through a different invocation path and is NOT covered by layer 1's matcher.
 //
 // On 2026-05-19 the agent invoked the bypass twice under user authorization with
@@ -21,13 +21,13 @@
 // because it's memory-resident, not structurally enforced.
 //
 // This hook closes the structural gap by applying the same `evaluateRequiredChecksStatus`
-// logic from layer 1 to the bypass invocation surface (Bash + session_exec). The pure
+// logic from layer 1 to the bypass invocation surface (`SHELL_COMMAND_TOOL_NAMES`). The pure
 // helpers are imported from `./require-review-before-merge`, so the single source of
 // truth lives in one file.
 //
 // ## Detection
 //
-// Matches Bash + session_exec commands that contain a `gh api ... PUT ... /pulls/<N>/merge`
+// Matches shell commands that contain a `gh api ... PUT ... /pulls/<N>/merge`
 // segment. The segment matcher is shared with `block-subagent-bypass-merge.ts` — both
 // hooks fire on the same surface but with different gates:
 //
@@ -69,7 +69,7 @@
 // @see feedback_verify_ci_fired_on_latest_commit_before_bypass_merging — the
 //      memory this hook makes structural
 
-import { readInput, writeOutput, execSync } from "./types";
+import { readInput, writeOutput, execSync, runsShellCommand } from "./types";
 import type { ToolHookInput } from "./types";
 
 // types.ts's execSync returns this shape but doesn't export the type as named —
@@ -329,7 +329,7 @@ function buildDenial(reason: string): string {
  *     writes a deny decision with reason to stdout via writeOutput.
  */
 export function dispatchBypassCheck(input: BypassDispatchInput): BypassDispatchOutput {
-  if (input.toolName !== "Bash" && input.toolName !== "mcp__minsky__session_exec") {
+  if (!runsShellCommand(input.toolName)) {
     return { kind: "skip" };
   }
   // Subagent context is denied unconditionally by the sibling

@@ -49,7 +49,7 @@ export async function analyzeBranchDivergenceImpl(
   try {
     // Get commit counts
     const result = await deps.execAsync(
-      `git -C ${qRepoPath} rev-list --left-right --count ${baseBranch}...${sessionBranch}`
+      `git -C ${qRepoPath} rev-list --left-right --count ${safeShellQuote(`${baseBranch}...${sessionBranch}`)}`
     );
 
     // Check if result is valid before destructuring
@@ -88,7 +88,7 @@ export async function analyzeBranchDivergenceImpl(
 
     // Get last common commit
     const commonCommitResult = await deps.execAsync(
-      `git -C ${qRepoPath} merge-base ${baseBranch} ${sessionBranch}`
+      `git -C ${qRepoPath} merge-base ${safeShellQuote(baseBranch)} ${safeShellQuote(sessionBranch)}`
     );
 
     // mt#3220: null, not "" — an empty string is the same "looks like an answer"
@@ -225,7 +225,7 @@ export async function checkBranchSwitchConflictsImpl(
     if (uncommittedChanges.length > 0) {
       try {
         await deps.execAsync(
-          `git -C ${qRepoPath} merge-tree $(git -C ${qRepoPath} write-tree) HEAD ${targetBranch}`
+          `git -C ${qRepoPath} merge-tree $(git -C ${qRepoPath} write-tree) HEAD ${safeShellQuote(targetBranch)}`
         );
       } catch (error) {
         wouldLoseChanges = true;

@@ -45,6 +45,9 @@ export interface MergeSyncFields {
   taskUpdateError?: string;
   sessionUpdateError?: string;
   partialFailure?: boolean;
+  /** Boxes of the task that were open when the merge set it to DONE. */
+  openBoxes?: Array<{ id: string; text: string }>;
+  openBoxesNoteError?: string;
 }
 
 export interface MergeSyncReport {
@@ -68,6 +71,28 @@ export function classifyTaskSyncOutcome(result: PostMergeStateSyncResult): TaskS
   if (result.taskStatusUpdated) return "updated";
   if (result.taskId !== undefined) return "already-terminal";
   return "no-task";
+}
+
+/**
+ * The lines that show the open boxes of a task a merge closed: their number,
+ * each box with its id, and why the line in the task was not written. A failed
+ * read is shown as well, since it leaves no boxes to list. Pure.
+ */
+export function openBoxesLines(
+  openBoxes: Array<{ id: string; text: string }> | undefined,
+  noteError: string | undefined
+): string[] {
+  const n = openBoxes?.length ?? 0;
+  if (n === 0) {
+    return noteError === undefined
+      ? []
+      : [`ℹ️  The open boxes of the task could not be read: ${noteError}`];
+  }
+  return [
+    `ℹ️  ${n === 1 ? "1 box of the task is" : `${n} boxes of the task are`} open and not accounted for:`,
+    ...(openBoxes ?? []).map((box) => `   ${box.id}  ${box.text}`),
+    ...(noteError === undefined ? [] : [`   (not noted in the task: ${noteError})`]),
+  ];
 }
 
 /**
@@ -97,6 +122,8 @@ export function buildMergeSyncReport(result: PostMergeStateSyncResult): MergeSyn
       break;
   }
 
+  lines.push(...openBoxesLines(result.openBoxes, result.openBoxesNoteError));
+
   if (result.sessionUpdateError !== undefined) {
     lines.push(`⚠️  Session record NOT updated: ${result.sessionUpdateError}`);
   }
@@ -121,6 +148,10 @@ export function buildMergeSyncReport(result: PostMergeStateSyncResult): MergeSyn
       taskUpdateError: result.taskUpdateError,
       sessionUpdateError: result.sessionUpdateError,
       partialFailure: result.partialFailure,
+      ...(result.openBoxes ? { openBoxes: result.openBoxes } : {}),
+      ...(result.openBoxesNoteError !== undefined
+        ? { openBoxesNoteError: result.openBoxesNoteError }
+        : {}),
     },
   };
 }

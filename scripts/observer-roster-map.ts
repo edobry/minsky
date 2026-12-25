@@ -28,6 +28,7 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
   "Turn-end-untaken-action": ["turn-end-untaken-action-scan"],
   "Turn-end-unwalked-task": ["turn-end-unwalked-task-scan"],
   "Turn-end-own-work": ["turn-end-own-work-check"],
+  "Turn-end-unwaited-ask": ["turn-end-unwaited-ask-check"],
   "Code-mechanism-assertion": ["code-mechanism-assertion-detector"],
   "Negative-existence-claim": ["negative-existence-claim-detector"],
   "Secret-request-in-chat": ["secret-request-in-chat-detector"],
@@ -49,6 +50,8 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
   "Silent-stretch": ["silent-stretch-detector"],
   "Context-fill gauge": ["context-fill-gauge"],
   "Handoff-at-work-boundary": ["handoff-at-work-boundary"],
+  "Timer wait on a pull request": ["pr-wait-by-timer"],
+  "New repository without branch protection": ["new-repository-branch-protection"],
   "Chained-verification-commands": ["chained-verification-commands"],
   "Nonexistent-search-path": ["nonexistent-search-path"],
   "Truncated-outcome-read": ["truncated-outcome-read"],
@@ -80,6 +83,9 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
   ],
   "Turn-starter notes": ["inject-turn-starter"],
   "Composing step": ["compose-step"],
+  // The start hook is lifecycle plumbing in the main; this entry documents the one text it
+  // injects, after a compaction.
+  "After-compaction text": ["session-start"],
   "Memory-capture notice": ["inject-memory-capture"],
   "Answered-ask notice": ["inject-ask-responses"],
   "Ask-conversation stamp": ["stamp-ask-conversation"],
@@ -157,5 +163,6 @@ export const ROSTER_EXEMPT: Record<string, string> = {
   "post-session-start": "lifecycle plumbing, not an observer",
   "rationalization-review": "test fixture",
   "second-guard": "test fixture \u2014 dispatcher ordering test",
-  "session-start": "lifecycle plumbing, not an observer",
+  "ensure-compiled":
+    "chat-start repair of missing generated files, not an observer; silent unless files were missing",
 };

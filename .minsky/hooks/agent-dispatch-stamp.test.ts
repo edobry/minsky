@@ -7,6 +7,7 @@ import {
   extractMinskySessionIdFromPrompt,
   findStampInTranscriptLines,
   parseDispatchStamp,
+  STAMPS_WRITTEN_UNTIL_MS,
   type DispatchStamp,
 } from "./agent-dispatch-stamp";
 import { UNKNOWN_AGENT_TYPE } from "../../src/mcp/subagent-dispatch-tracker";
@@ -86,6 +87,18 @@ describe("findStampInTranscriptLines", () => {
       }),
     ];
     expect(findStampInTranscriptLines(lines)).toBeNull();
+  });
+
+  test("ignores a stamp in a prompt sent after stamps stopped being written", () => {
+    // mt#6074: such a stamp was copied from an older call, and would close that call's row.
+    const prompt = (timestamp: string) => [
+      JSON.stringify({ type: "user", timestamp, content: `task\n\n${stampText(STAMP)}` }),
+    ];
+    const lastSecond = new Date(STAMPS_WRITTEN_UNTIL_MS - 1000).toISOString();
+    const firstSecond = new Date(STAMPS_WRITTEN_UNTIL_MS + 1000).toISOString();
+
+    expect(findStampInTranscriptLines(prompt(lastSecond))).toEqual(STAMP);
+    expect(findStampInTranscriptLines(prompt(firstSecond))).toBeNull();
   });
 
   test("returns null for a transcript with no stamp (pre-mt#2292 subagent)", () => {

@@ -10,7 +10,14 @@ import {
   boolean,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
-import type { AnswerPath, AskKind, AskState, AskOption, ContextRef } from "../../ask/types";
+import type {
+  AnswerPath,
+  AskKind,
+  AskState,
+  AskOption,
+  ContextRef,
+  InChatAnswer,
+} from "../../ask/types";
 import { projectsTable } from "./projects-schema";
 import { shortIdColumn, shortIdUniqueIndex } from "./short-id-column";
 
@@ -174,6 +181,7 @@ export const asksTable = pgTable(
     response: jsonb("response").$type<{
       responder: string;
       answeredVia?: AnswerPath;
+      inChat?: InChatAnswer;
       payload: unknown;
       attentionCost?: unknown;
     }>(),

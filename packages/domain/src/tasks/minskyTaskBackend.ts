@@ -619,6 +619,16 @@ export class MinskyTaskBackend implements TaskBackend {
     };
   }
 
+  /** The texts of several tasks in one query. An id without a text is absent. */
+  async getTaskSpecTexts(ids: string[]): Promise<Record<string, string>> {
+    if (ids.length === 0) return {};
+    const rows = (await this.db
+      .select({ taskId: taskSpecsTable.taskId, content: taskSpecsTable.content })
+      .from(taskSpecsTable)
+      .where(inArray(taskSpecsTable.taskId, ids))) as Array<{ taskId: string; content: string }>;
+    return Object.fromEntries(rows.map((row) => [row.taskId, row.content ?? ""]));
+  }
+
   // ---- Private Helper Methods ----
 
   private mapDbRowToTask(row: {

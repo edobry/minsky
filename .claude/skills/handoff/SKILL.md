@@ -12,7 +12,7 @@ user-invocable: true
 
 # Handoff Skill
 
-Produces a standardized end-of-conversation summary capturing what he wants to reach in his own words, shipped work, queued work, process artifacts, and recommended next sessions. Distinct from `/retrospective` (failure analysis) and `/incident-memo` (multi-incident synthesis): handoff is the multi-success state-capture for resumption.
+Produces a standardized end-of-conversation summary capturing what he wants to reach in his own words, shipped work, what was tried and rejected, queued work, process artifacts, and recommended next sessions. Distinct from `/retrospective` (failure analysis) and `/incident-memo` (multi-incident synthesis): handoff is the multi-success state-capture for resumption.
 
 The structured payload (work queue: task ids + statuses + next actions + operational notes) is
 persisted as a **succession-origin work package** — a claimable `kind: "work-package"` task
@@ -200,6 +200,23 @@ reviewed."_ A pass had cleared that backlog 49 minutes before the handoff was wr
 pointer in the record resolved; the false claim was in the prose, where there was no pointer to
 validate. The next agent acted on it and found the work already done.
 
+**List what was tried and rejected, and why.** The next agent starts cold, and the first idea it
+has is usually the one this conversation already had. Without this list it walks the same dead ends,
+or redoes the whole investigation to be sure. Walk the conversation for every approach that was
+attempted, measured or seriously considered and then dropped, and write one line each:
+
+- **what** was tried, concretely enough to recognise it (the command, the design, the file);
+- **why** it was dropped: what was observed, with the number or the error where there was one;
+- **what would change that**: the condition under which it is worth trying again, or "nothing: it
+  cannot work, because ...".
+
+This is not the investigation log (see the anti-patterns): the log is the path, this is the list of
+doors found closed. A rejection that was a guess and not an observation is marked as a guess, so
+the successor may test it. If nothing was tried and dropped, write "Nothing was tried and
+rejected" and why (for example: the first approach worked). The list goes into the package as
+`## Tried and rejected`; the package is refused when that section is missing or empty, and
+`tasks_package_succeed` refuses in all of its forms: without a new briefing it checks the stored one.
+
 ### 6. Recommend next sessions
 
 In **priority order**, list 1-4 specific next-session kickoffs. Each entry:
@@ -261,6 +278,8 @@ depends on whether this conversation already holds a package** (mt#5133):
     artifacts landed (steps 2-3), and where things stand now.
   - `## Decisions` — contestable judgment made on the principal's behalf, each with its
     rationale: the reasoning that must survive the fold.
+  - `## Tried and rejected` — step 5's list: what was tried, why it was dropped, what would
+    change that. Required: the create and the succeed both refuse a briefing without it.
   - `## Provenance` — which conversation wrote this, when, and from what evidence; any
     non-ref state claim carries its as-of timestamp plus the command that settles it
     (step 5's discipline).
@@ -329,6 +348,12 @@ reworded, and never only his first request. Write "None stated." when the audit 
 - **mt#X** task description (PR #N) — what changed
 - **mt#Y** ...
 
+### Tried and rejected
+
+- <what was tried> — dropped because <what was observed>; worth another try only if <condition>
+
+<!-- Step 5's list. "Nothing was tried and rejected", with why, when that is the case; never leave it out or empty. -->
+
 ### Process artifacts landed
 
 - New rules: ...
@@ -371,6 +396,7 @@ Handoff package [mt#<n>](minsky://task/mt%23<n>) recorded: <short cluster descri
 **Requests:** <counts from the audit> — finished | not finished, N gaps: ...
 **Directions:** <how many on record, ended by him, without a record> — then each one, quoted, one line each
 **Shipped:** mt#X (PR #N), ...
+**Tried and rejected:** <what> — <why>; ... | nothing
 **Queued:** mt#Y (READY) ...
 **Next:** `/implement-task mt#Y`
 **Resume:** <same | new>
@@ -403,7 +429,8 @@ Instead:
    mt#5133 a hop succeeds the package it holds instead of minting a new one, so read the
    briefing's `## Transfers` section first: one line per transfer (seq, origin, when, which
    conversation, its notes), the succession notes being each predecessor's outcome — then
-   the members. When you hand off, step 8's succeed branch appends your own entry to it. (A
+   the members. **Read `## Tried and rejected` before you plan anything**: do not try one of
+   its entries again unless the condition it names now holds, and say so when you do. When you hand off, step 8's succeed branch appends your own entry to it. (A
    handoff written before ADR-046 points at
    `minsky://memory/<uuid>` instead — dereference those with `memory_get`; the rest of this
    guidance applies unchanged.)
@@ -447,7 +474,7 @@ queue, independent of whatever text actually survived into the chat.
 
 ## Anti-patterns
 
-- **Don't include investigation logs.** The conversation has the journey; the handoff has the destination. Raw debug output, MCP errors, dismissed reviewer findings — all noise for the next agent.
+- **Don't include investigation logs.** The conversation has the journey; the handoff has the destination. Raw debug output, MCP errors, dismissed reviewer findings — all noise for the next agent. The approaches that were tried and dropped are NOT log: each goes in `Tried and rejected` with its reason (step 5), one line, without the path that led there.
 - **Don't enumerate every task in the system.** Only tasks this conversation touched (filed, edited, merged, escalated). The reader can `tasks_list` for the rest.
 - **Don't editorialize the work.** "We did great work today" is editorial. "mt#1556 + mt#1558 merged; reviewer service is healthy" is factual.
 - **Don't repeat the retrospective.** If the conversation ran a retrospective, link to where it was produced (in chat or in Notion); don't re-narrate the analysis.

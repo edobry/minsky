@@ -27,8 +27,15 @@
 
 import { ensureHookDomainBootstrap } from "../.minsky/hooks/domain-bootstrap";
 import type { ConversationId } from "@minsky/domain/ids";
+import { ensureGenerated } from "./lib/ensure-generated";
 
 const RUN_E2E = process.argv.includes("--e2e");
+// Before any database write: the run below spawns a generated hook.
+// The hook of the checkout this script is in, wherever it is started from.
+const CHECKOUT = new URL("..", import.meta.url).pathname;
+const HOOK_FILE = ".claude/hooks/stamp-pr-author-link.ts";
+const HOOK = `${CHECKOUT}${HOOK_FILE}`;
+if (RUN_E2E) ensureGenerated(CHECKOUT, [HOOK_FILE]);
 
 interface Step {
   name: string;
@@ -181,7 +188,7 @@ try {
       tool_result: { session: { sessionId: e2eWorkspaceId } },
     };
 
-    const proc = Bun.spawn(["bun", ".claude/hooks/stamp-pr-author-link.ts"], {
+    const proc = Bun.spawn(["bun", HOOK], {
       stdin: new Blob([JSON.stringify(payload)]),
       stdout: "pipe",
       stderr: "pipe",

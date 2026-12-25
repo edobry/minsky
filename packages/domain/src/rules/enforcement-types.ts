@@ -44,6 +44,18 @@ export interface LintMechanism extends CheckBase {
 
 interface OtherMechanism extends CheckBase {
   type: Exclude<CheckType, "eslint">;
+  /**
+   * For a Claude hook that is not a settings command of its own but one guard of a
+   * guard dispatcher: the guard's name in the dispatcher's table. `configPath` is
+   * then the dispatcher's script. Whether the table names the guard is read from
+   * the table (./guard-tables.ts), never written here.
+   */
+  dispatcherGuard?: string;
+  /**
+   * For a git hook that is one step of the pre-commit pipeline: the name the
+   * pipeline gives the step. `configPath` is then the pipeline's file.
+   */
+  pipelineStep?: string;
 }
 
 export type EnforcementMechanism = LintMechanism | OtherMechanism;

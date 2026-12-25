@@ -196,6 +196,33 @@ describe("observability.calibration-review — silent-stretch (mt#2866)", () => 
     }
   });
 
+  // Logs are kept per project root and the review reads only the folder of the
+  // root it runs in. That is what keeps records written under another root (a
+  // canary run, a probe) out of every count: there is no filter on who wrote them.
+  test("records written under another project root are not read", async () => {
+    const reviewed = makeWorkspace();
+    const other = makeWorkspace();
+    await writeAcceptanceFixture(other);
+
+    type Results = { results: Array<{ name: string; exists: boolean; totalFires: number }> };
+    const command = getCommand();
+    const fromReviewed = (await command.execute(
+      { ack: false, json: true },
+      { workspacePath: reviewed }
+    )) as Results;
+    const fromOther = (await command.execute(
+      { ack: false, json: true },
+      { workspacePath: other }
+    )) as Results;
+
+    expect(fromReviewed.results.length).toBeGreaterThan(0);
+    for (const log of fromReviewed.results) {
+      expect(log.exists).toBe(false);
+    }
+    // The records are there to be read: a review of their own root counts them.
+    expect(fromOther.results.find((r) => r.name === "silent-stretch")?.totalFires).toBe(12);
+  });
+
   test("classifies a synthetic silent-stretch log without erroring (text mode)", async () => {
     const workspace = makeWorkspace();
     await writeAcceptanceFixture(workspace);

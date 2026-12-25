@@ -11,7 +11,7 @@
  * behaviour is unchanged from the original.
  */
 
-import matter from "gray-matter";
+import { stringifyFrontMatter } from "../../text/front-matter";
 import { makeAgentTarget, realDynamicImport } from "./agent-target";
 import type { DynamicImportFn } from "./agent-target";
 import type { AgentDefinition } from "../../definitions/types";
@@ -63,11 +63,11 @@ export function buildAgentMd(agent: AgentDefinition): string {
   }
 
   // Ensure a blank line between frontmatter closing delimiter and prompt body.
-  // gray-matter.stringify places content immediately after "---\n" unless the
+  // The stringifier places content immediately after "---\n" unless the
   // content starts with "\n". Hand-authored .md files always have this blank
   // line, so we normalise here for stable output.
   const body = agent.prompt.startsWith("\n") ? agent.prompt : `\n${agent.prompt}`;
-  const compiled = matter.stringify(body, frontmatterData);
+  const compiled = stringifyFrontMatter(body, frontmatterData, `agent "${agent.name}"`);
   // mt#5065: the generation banner on LINE 2, inside the frontmatter as a YAML
   // comment — the same placement `claude-skills` uses. Agents were the one
   // per-file output with no banner at all, which left `.claude/agents/*.md`

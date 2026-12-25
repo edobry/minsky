@@ -269,9 +269,8 @@ Check: nobody does anything, and the checks of part C pass again. If they do not
 
 The cluster comes back by itself, about a minute after Docker. That holds only for a cluster that
 `install.ts` made. Minikube alone leaves its cluster switched off. The programs on the Mac may
-start before it. The Minsky server and Cockpit then connect as soon as they can. **Ops on the Mac
-does not:** its jobs fail until it is started again, although its health page answers. Look at it
-once after a restart, and use the app's menu, Ops daemon, Restart, if a job shows an error.
+start before it. The Minsky server, Cockpit and Ops on the Mac then connect as soon as they can.
+Until Ops has, its health page says that the database is not reachable and which jobs wait.
 
 ## The way back
 
@@ -317,6 +316,9 @@ to 35 more if a long review still runs. Every command can be repeated.
 
    If Ops was stopped in the middle of its job, it says so and writes no schedule. Go on. The Mac
    then runs the job at once.
+
+   If it says that the schedule in the cluster is damaged, it writes none either. Go on: the Mac
+   goes on with its own.
 
 3. Quit the Minsky Cockpit app. Check: this prints nothing.
 

@@ -236,19 +236,18 @@ export const CANARY_DISPOSITIONS: ReadonlyMap<string, CanaryDispositionRecord> =
   [
     "record-turn-anchor",
     pending(
-      "One of the two entities in `scripts/run-guard-canaries.ts`'s own MISSING set — it holds a " +
+      "The one entity left in `scripts/run-guard-canaries.ts`'s own MISSING set — it holds a " +
         "`GuardRegistration` with no `canary`, so the registry canary path applies directly and " +
         "no extraction is needed."
     ),
   ],
+  ["session-start", pending()],
   [
-    "retrospective-completeness-detector",
+    "ensure-compiled",
     pending(
-      "The other entity in the runner's MISSING set — registered with no `canary`, so the " +
-        "registry canary path applies directly."
+      "Fires on SessionStart, and acts only in a checkout whose generated files are missing."
     ),
   ],
-  ["session-start", pending()],
   ["stamp-ask-conversation", pending()],
   ["stamp-pr-author-link", pending()],
   ["stamp-session-creator-link", pending()],

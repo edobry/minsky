@@ -3,7 +3,13 @@ import { loadAdoptionSweeperConfig, startAdoptionSweeper } from "./adoption-swee
 import { loadAlertSinkConfig } from "./alert-sink";
 import { loadAsksReconcileSchedulerConfig } from "./asks-reconcile-scheduler";
 import { loadBootRecoveryConfig } from "./boot-recovery";
-import { loadConfig, parsePositiveIntEnv, RETRIGGER_TOKEN_ENV_VAR } from "./config";
+import {
+  DEFAULT_CHUNK_CONCURRENCY,
+  loadConfig,
+  parseChunkConcurrency,
+  parsePositiveIntEnv,
+  RETRIGGER_TOKEN_ENV_VAR,
+} from "./config";
 import { loadFindingsAggregationConfig } from "./findings-aggregation";
 import { loadMergeStateSweeperConfig } from "./merge-state-sweeper";
 import { loadPrWatchSchedulerConfig } from "./pr-watch-scheduler";
@@ -76,11 +82,50 @@ describe("parsePositiveIntEnv (mt#1086)", () => {
   });
 });
 
+describe("parseChunkConcurrency (mt#6309)", () => {
+  function parse(raw: string | undefined) {
+    const warnings: unknown[] = [];
+    const value = parseChunkConcurrency(raw, {
+      warn: (_message, context) => {
+        warnings.push(context);
+      },
+    });
+    return { value, warnings };
+  }
+
+  test("the default is 3", () => {
+    expect(DEFAULT_CHUNK_CONCURRENCY).toBe(3);
+  });
+
+  test.each([[undefined], [""]])("%p is unset: the default, without a warning", (raw) => {
+    expect(parse(raw)).toEqual({ value: DEFAULT_CHUNK_CONCURRENCY, warnings: [] });
+  });
+
+  test.each([
+    ["1", 1],
+    ["5", 5],
+  ])("%p is used as it is", (raw, value) => {
+    expect(parse(raw)).toEqual({ value, warnings: [] });
+  });
+
+  test.each([["0"], ["-1"], ["abc"], ["2.5"], [" 2 "]])(
+    "%p is invalid: the default, with one warning that names the setting and the value",
+    (raw) => {
+      const { value, warnings } = parse(raw);
+      expect(value).toBe(DEFAULT_CHUNK_CONCURRENCY);
+      expect(warnings).toEqual([
+        expect.objectContaining({ name: "REVIEWER_CHUNK_CONCURRENCY", value: raw }),
+      ]);
+    }
+  );
+});
+
 describe("loadConfig Anthropic auth mode", () => {
   const AUTH = "REVIEWER_ANTHROPIC_AUTH";
   const API_KEY = "ANTHROPIC_API_KEY";
   const SUBSCRIPTION = "subscription";
   const EFFORT = "REVIEWER_CLAUDE_EFFORT";
+  const CHUNK_CONCURRENCY = "REVIEWER_CHUNK_CONCURRENCY";
   const base: Record<string, string> = {
     REVIEWER_PROVIDER: "anthropic",
     MINSKY_REVIEWER_APP_ID: "1",
@@ -88,7 +133,14 @@ describe("loadConfig Anthropic auth mode", () => {
     MINSKY_REVIEWER_INSTALLATION_ID: "2",
     MINSKY_REVIEWER_WEBHOOK_SECRET: "test-secret",
   };
-  const touched = [...Object.keys(base), AUTH, API_KEY, EFFORT, "REVIEWER_OPENAI_AUTH"];
+  const touched = [
+    ...Object.keys(base),
+    AUTH,
+    API_KEY,
+    EFFORT,
+    CHUNK_CONCURRENCY,
+    "REVIEWER_OPENAI_AUTH",
+  ];
   const saved = new Map<string, string | undefined>();
 
   beforeEach(() => {
@@ -126,6 +178,13 @@ describe("loadConfig Anthropic auth mode", () => {
     expect(loadConfig().claudeEffort).toBe("medium");
     process.env[EFFORT] = "extreme";
     expect(() => loadConfig()).toThrow(/REVIEWER_CLAUDE_EFFORT must be one of/);
+  });
+
+  test("REVIEWER_CHUNK_CONCURRENCY reaches the config", () => {
+    process.env[AUTH] = SUBSCRIPTION;
+    expect(loadConfig().chunkConcurrency).toBe(DEFAULT_CHUNK_CONCURRENCY);
+    process.env[CHUNK_CONCURRENCY] = "1";
+    expect(loadConfig().chunkConcurrency).toBe(1);
   });
 
   test("an unknown mode is rejected by name", () => {

@@ -1,4 +1,8 @@
+/* eslint-disable custom/no-real-fs-in-tests -- real shard processes meet through real files, in a mkdtemp folder of their own. */
 import { describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   aggregateShardResults,
   binPackFiles,
@@ -202,66 +206,34 @@ describe("runShardsConcurrently (real Bun.spawn fan-out)", () => {
     expect(result.shardResults.find((r) => r.label === "shard-healthy")?.passed).toBe(true);
   });
 
-  it("runs shards genuinely concurrently, not sequentially (overlapping execution windows, not a wall-clock threshold)", async () => {
-    // R1 BLOCKING fix (mt#2981 PR #2131): the original version of this test asserted
-    // total elapsed time against an absolute threshold (shardCount * SLEEP_MS * 0.75),
-    // which is exactly the kind of environment-sensitive bound that is likely to flake
-    // under CI CPU contention/throttling. Proving concurrency should not depend on how
-    // fast or slow the machine happens to be.
-    //
-    // Instead, each shard subprocess reports its OWN start/end epoch-ms timestamps in
-    // its stdout (measured inside that subprocess, around its own sleep). The test then
-    // checks that at least one pair of DISTINCT shards has an OVERLAPPING execution
-    // window -- proof the underlying `Bun.spawn` calls ran concurrently, not one after
-    // another. This is robust to absolute timing: it holds regardless of how slow the
-    // host is, as long as spawn/process-start latency is smaller than the sleep
-    // duration (a generous 300ms here). It still correctly FAILS if concurrency
-    // regresses to sequential execution: a sequential run guarantees every shard's
-    // window ends before the next one's window starts, so zero pairs would overlap.
-    const SLEEP_MS = 300;
+  it("runs shards concurrently, not sequentially", async () => {
+    // Each shard says that it runs and ends only once all of them do. Run one after another, the
+    // first would wait for shards that start after it, until it gives up without a summary.
+    const GIVE_UP_MS = 6_000;
     const shardCount = 4;
-    const commands = Array.from({ length: shardCount }, (_, i) => ({
-      label: `shard-${i}`,
-      command: [
-        "bun",
-        "-e",
-        `const s = Date.now(); await Bun.sleep(${SLEEP_MS}); const e = Date.now(); ` +
-          `console.log("WINDOW start=" + s + " end=" + e); ` +
-          `console.log("1 pass\\n0 fail\\n1 expect() calls\\nRan 1 tests across 1 file. [${SLEEP_MS}.00ms]")`,
-      ],
-    }));
-
-    const outcomes = await runShardsConcurrently(commands);
-
-    expect(outcomes).toHaveLength(shardCount);
-    expect(aggregateShardResults(outcomes).passed).toBe(true);
-
-    const windows = outcomes.map((o) => {
-      const m = /WINDOW start=(\d+) end=(\d+)/.exec(o.stdout);
-      if (!m) {
-        throw new Error(`shard ${o.label}: no WINDOW marker found in stdout: ${o.stdout}`);
+    const dir = mkdtempSync(join(tmpdir(), "run-tests-sharded-prototype-"));
+    const shard = `
+      import { readdirSync, writeFileSync } from "node:fs";
+      const [dir, own] = process.argv.slice(-2);
+      writeFileSync(dir + "/" + own, "");
+      const givesUpAt = performance.now() + ${GIVE_UP_MS};
+      while (readdirSync(dir).length < ${shardCount}) {
+        if (performance.now() > givesUpAt) process.exit(1);
+        await Bun.sleep(5);
       }
-      return { label: o.label, start: Number(m[1]), end: Number(m[2]) };
-    });
+      console.log("1 pass\\n0 fail\\n1 expect() calls\\nRan 1 tests across 1 file. [1.00ms]");`;
+    try {
+      const outcomes = await runShardsConcurrently(
+        Array.from({ length: shardCount }, (_, i) => ({
+          label: `shard-${i}`,
+          command: ["bun", "-e", shard, dir, String(i)],
+        }))
+      );
 
-    const overlaps = (
-      a: { start: number; end: number },
-      b: { start: number; end: number }
-    ): boolean => a.start < b.end && b.start < a.end;
-
-    let overlappingPairCount = 0;
-    for (let i = 0; i < windows.length; i++) {
-      const wi = windows[i];
-      if (wi === undefined) continue;
-      for (let j = i + 1; j < windows.length; j++) {
-        const wj = windows[j];
-        if (wj === undefined) continue;
-        if (overlaps(wi, wj)) {
-          overlappingPairCount++;
-        }
-      }
+      expect(outcomes.map(({ exitCode }) => exitCode)).toEqual([0, 0, 0, 0]);
+      expect(aggregateShardResults(outcomes).passed).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
-
-    expect(overlappingPairCount).toBeGreaterThan(0);
-  }, 10000);
+  }, 30_000);
 });

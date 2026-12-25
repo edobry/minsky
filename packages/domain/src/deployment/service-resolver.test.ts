@@ -222,8 +222,11 @@ describe("service-resolver", () => {
 });
 
 describe("listDeployableServices (mt#5485)", () => {
+  let root = "";
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
   test("leaves out services declared not-deployed, but not ones that only mention it in a comment", () => {
-    const root = mkdtempSync(join(tmpdir(), "svc-resolver-"));
+    root = mkdtempSync(join(tmpdir(), "svc-resolver-"));
     const write = (name: string, body: string) => {
       mkdirSync(join(root, "services", name), { recursive: true });
       writeFileSync(join(root, "services", name, "deploy.config.ts"), body);

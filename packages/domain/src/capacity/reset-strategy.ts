@@ -122,7 +122,7 @@ function counts(g: GrantView): g is CountingGrant {
 }
 
 /** The grants this strategy may name, the one to use first in front. */
-function countingGrants(grants: readonly GrantView[]): CountingGrant[] {
+export function countingGrants(grants: readonly GrantView[]): CountingGrant[] {
   return grants
     .filter(counts)
     .sort(

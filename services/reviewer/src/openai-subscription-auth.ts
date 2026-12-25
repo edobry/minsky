@@ -14,6 +14,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { SubscriptionTokenError } from "./subscription-limit-error";
 import { parseJsonText } from "@minsky/domain/configuration/parse-config-text";
 
 export const OPENAI_SUBSCRIPTION_TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token";
@@ -140,7 +141,7 @@ export function createSubscriptionTokenSource(
 ): SubscriptionTokenSource {
   let inFlight: Promise<string> | null = null;
   let recoveryRequired = false;
-  const recoveryError = () => new Error("Subscription requires offline recovery");
+  const recoveryError = () => new SubscriptionTokenError("Subscription requires offline recovery");
   function finishRenewal() {
     store.finishRenewal?.();
     recoveryRequired = false;
@@ -150,7 +151,7 @@ export function createSubscriptionTokenSource(
     // Re-read: another caller may have refreshed while this one waited its turn.
     const state = store.read();
     if (!state?.clientId || state.revocationOnly || !state.refreshToken)
-      throw new Error(NOT_SIGNED_IN);
+      throw new SubscriptionTokenError(NOT_SIGNED_IN);
     if (
       state.accessToken &&
       state.accessToken !== staleAccessToken &&
@@ -177,10 +178,10 @@ export function createSubscriptionTokenSource(
       signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
     });
     if (!response.ok) {
-      if (store.exclusivePlan) throw Error("Plan renewal failed");
+      if (store.exclusivePlan) throw new SubscriptionTokenError("Plan renewal failed");
       // The endpoint's error body carries an error code, never a token.
       const body = await response.text();
-      throw new Error(
+      throw new SubscriptionTokenError(
         `OpenAI subscription token refresh failed (HTTP ${response.status}): ${safeTruncate(body, 500, "head")}. ` +
           "If the refresh token is expired or revoked, sign in again."
       );
@@ -250,7 +251,8 @@ export function createSubscriptionTokenSource(
       if (inFlight) return inFlight;
       if (recoveryRequired) throw recoveryError();
       const state = store.read();
-      if (!state?.accessToken || state.revocationOnly) throw new Error(NOT_SIGNED_IN);
+      if (!state?.accessToken || state.revocationOnly)
+        throw new SubscriptionTokenError(NOT_SIGNED_IN);
       if ((state.expiresAtMs ?? 0) - EXPIRY_SKEW_MS > now()) return state.accessToken;
       return serialized(state.accessToken);
     },

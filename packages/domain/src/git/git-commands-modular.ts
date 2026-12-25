@@ -166,26 +166,6 @@ export class ModularGitCommandsManager {
   }
 
   /**
-   * Rebase branch using the provided parameters
-   */
-  async rebaseFromParams(params: {
-    baseBranch: string;
-    featureBranch?: string;
-    repo?: string;
-    preview?: boolean;
-    autoResolve?: boolean;
-    conflictStrategy?: string;
-  }): Promise<{
-    workdir: string;
-    rebased: boolean;
-    conflicts: boolean;
-    conflictDetails?: string;
-    prediction?: { canAutoResolve: boolean; recommendations: string[]; overallComplexity: string };
-  }> {
-    return await this.getOperations().rebase.execute(params);
-  }
-
-  /**
    * Execute operation by name (registry-based execution)
    */
   async executeOperation<TParams, TResult>(

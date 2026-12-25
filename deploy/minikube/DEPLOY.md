@@ -46,7 +46,9 @@ bun deploy.ts --home ~/.local/share/minsky/cluster --profile local-minsky \
 
 The command ends with 0 only when the new version runs, and names its commit. If it was cut off,
 repeat it: it wrote down what it replaced, in `deploy-<service>.json` in the cluster's folder.
-Afterwards the cluster keeps this image and the one before it.
+Afterwards the cluster keeps this image and the one before it. The cluster can also
+[remove old images by itself](INSTALL.md#old-images-in-the-cluster), after a day without a pod. Then
+the image before this one is fetched again when it is needed.
 
 It is for a cluster from `migration.ts --mode prepare`.
 
@@ -99,6 +101,12 @@ bun service.ts --service reviewer --image IMAGE           # then: the Deployment
 - After a way back the old version runs on the newer schema. So a Reviewer migration must leave
   everything in place that the version before it uses.
 - Minsky's own migrations are not applied here. Run `minsky persistence migrate` as before.
+- Both follow one rule for what goes in and when the operator is asked first:
+  [How a database change reaches the live database](../../docs/local-migration-workflow.md).
+  A Reviewer migration that lacks the operator's yes stops the init container. The old pod has
+  ended by then, so no Reviewer runs until `deploy.ts` puts the old version back. The trial names
+  what is pending, but not whether it needs a yes. So get the yes before the swap. A tool that
+  applies files from Git puts nothing back by itself.
 
 ## Ops and its jobs
 

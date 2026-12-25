@@ -3,7 +3,8 @@
  *
  * When a PR's total diff exceeds the size gate, files are grouped into
  * chunks of ~20 and each chunk gets a separate model call with only
- * its files' patches in the prompt. Findings are aggregated across
+ * its files' patches in the prompt. The chunks are reviewed at the same
+ * time, up to a limit, and findings are aggregated in the order of the
  * chunks before composition.
  */
 
@@ -19,7 +20,9 @@ import {
 } from "./prompt";
 import { parseUnifiedDiff } from "@minsky/domain/utils/parse-diff";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
-import type { ReviewerConfig } from "./config";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { mapBounded } from "./bounded-map";
+import { DEFAULT_CHUNK_CONCURRENCY, type ReviewerConfig } from "./config";
 import type { ReviewerToolContext } from "./tools";
 import { callReviewer, type ReviewOutput } from "./providers";
 import {
@@ -470,8 +473,11 @@ export interface RunChunkedReviewInput {
 
 /**
  * Run a chunked review (mt#2120): split the PR's files into chunks, review each
- * chunk in its own model call, and aggregate the per-chunk tool calls + usage +
- * timing into one ReviewOutput. Falls back to a single-pass call when the file
+ * chunk in its own model call, at most `config.chunkConcurrency` at once, and
+ * aggregate the per-chunk tool calls + usage + timing into one ReviewOutput, in
+ * the order of the chunks. When a chunk fails, no other starts, the running ones
+ * are awaited and its error is thrown: a caller that goes on to the next provider
+ * must not find calls to this one still running. Falls back to a single-pass call when the file
  * list is empty (chunkFiles returns []). Returns the same shape as
  * callReviewerWithRetry so the caller's post-model-call flow is unchanged.
  *
@@ -518,6 +524,7 @@ export async function runChunkedReview(input: RunChunkedReviewInput): Promise<Ca
     );
   }
 
+  const chunkConcurrency = config.chunkConcurrency ?? DEFAULT_CHUNK_CONCURRENCY;
   log.info("reviewer.chunked_review_start", {
     event: "reviewer.chunked_review_start",
     owner,
@@ -526,8 +533,45 @@ export async function runChunkedReview(input: RunChunkedReviewInput): Promise<Ca
     totalFiles: fileEntries.length,
     totalDiffLines,
     chunkCount: chunks.length,
+    chunkConcurrency,
     filesPerChunk: chunks.map((c) => c.files.length),
   });
+
+  const reviewChunk = async (chunk: ChunkInfo): Promise<ReviewOutput> => {
+    const chunkDiff = buildChunkDiff(chunk, diff);
+    const chunkPrompt = buildChunkedReviewPrompt(basePromptInput, chunk, chunkDiff);
+
+    const { output: chunkOutput } = await callReviewerWithRetry(
+      config,
+      systemPrompt,
+      chunkPrompt,
+      tools,
+      callReviewerFn,
+      outputToolsActive
+    );
+
+    log.info("reviewer.chunked_review_chunk_complete", {
+      event: "reviewer.chunked_review_chunk_complete",
+      owner,
+      repo,
+      pr: prNumber,
+      chunkIndex: chunk.index,
+      totalChunks: chunk.totalChunks,
+      toolCalls: chunkOutput.toolCalls.length,
+      promptTokens: chunkOutput.usage?.promptTokens ?? 0,
+    });
+    return chunkOutput;
+  };
+  const chunkOutputs = await mapBounded(chunks, chunkConcurrency, reviewChunk, (err, chunk) =>
+    log.warn("reviewer.chunked_review_later_failure", {
+      event: "reviewer.chunked_review_later_failure",
+      owner,
+      repo,
+      pr: prNumber,
+      chunkIndex: chunk.index,
+      error: getLoggableErrorSummary(err),
+    })
+  );
 
   const allToolCalls: ReviewOutput["toolCalls"] = [];
   let totalPromptTokens = 0;
@@ -548,49 +592,26 @@ export async function runChunkedReview(input: RunChunkedReviewInput): Promise<Ca
   // keeps the cost recorded. `chunks` is not empty here, so `every` semantics hold.
   let everyChunkOnPlan = true;
 
-  for (const chunk of chunks) {
-    const chunkDiff = buildChunkDiff(chunk, diff);
-    const chunkPrompt = buildChunkedReviewPrompt(basePromptInput, chunk, chunkDiff);
-
-    const chunkResult = await callReviewerWithRetry(
-      config,
-      systemPrompt,
-      chunkPrompt,
-      tools,
-      callReviewerFn,
-      outputToolsActive
-    );
-
-    allToolCalls.push(...chunkResult.output.toolCalls);
-    everyChunkOnPlan &&= chunkResult.output.subscriptionBilled === true;
-    totalPromptTokens += chunkResult.output.usage?.promptTokens ?? 0;
-    totalCompletionTokens += chunkResult.output.usage?.completionTokens ?? 0;
-    totalReasoningTokens += chunkResult.output.usage?.reasoningTokens ?? 0;
-    totalCachedTokens += chunkResult.output.usage?.cachedTokens ?? 0;
+  for (const chunkOutput of chunkOutputs) {
+    allToolCalls.push(...chunkOutput.toolCalls);
+    everyChunkOnPlan &&= chunkOutput.subscriptionBilled === true;
+    totalPromptTokens += chunkOutput.usage?.promptTokens ?? 0;
+    totalCompletionTokens += chunkOutput.usage?.completionTokens ?? 0;
+    totalReasoningTokens += chunkOutput.usage?.reasoningTokens ?? 0;
+    totalCachedTokens += chunkOutput.usage?.cachedTokens ?? 0;
     // Trim each chunk's scratch before collecting (mt#2739, PR #1884 R1): skips
     // whitespace-only chunks (which would inject leading/dangling separators) and
     // prevents a chunk's trailing blank lines + the next chunk's leading blank
     // lines from combining into a spurious blank-line run at the "\n\n" join.
     // Internal blank-line runs WITHIN a chunk (the actual leak signal) are kept.
-    const chunkText = chunkResult.output.text.trim();
+    const chunkText = chunkOutput.text.trim();
     if (chunkText) chunkTexts.push(chunkText);
 
-    if (chunkResult.output.timing) {
-      allRoundLatencies.push(...chunkResult.output.timing.roundLatenciesMs);
-      totalTimeoutCount += chunkResult.output.timing.timeoutCount;
-      allRetryOutcomes.push(...chunkResult.output.timing.retryOutcomes);
+    if (chunkOutput.timing) {
+      allRoundLatencies.push(...chunkOutput.timing.roundLatenciesMs);
+      totalTimeoutCount += chunkOutput.timing.timeoutCount;
+      allRetryOutcomes.push(...chunkOutput.timing.retryOutcomes);
     }
-
-    log.info("reviewer.chunked_review_chunk_complete", {
-      event: "reviewer.chunked_review_chunk_complete",
-      owner,
-      repo,
-      pr: prNumber,
-      chunkIndex: chunk.index,
-      totalChunks: chunk.totalChunks,
-      toolCalls: chunkResult.output.toolCalls.length,
-      promptTokens: chunkResult.output.usage?.promptTokens ?? 0,
-    });
   }
 
   const totalTokens = totalPromptTokens + totalCompletionTokens;

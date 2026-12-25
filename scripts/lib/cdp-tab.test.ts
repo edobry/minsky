@@ -11,6 +11,7 @@
  *    setup, and that a failed open does not leak the tab.
  */
 import { afterEach, describe, expect, it } from "bun:test";
+import { clock, untilTrue } from "@minsky/shared/test-support/fake-clock";
 import { type CdpSocket, cdp, cdpSend, evaluate, openTab, pollUntil } from "./cdp-tab";
 
 type Sent = { id: number; method: string; params: Record<string, unknown> };
@@ -127,6 +128,7 @@ describe("openTab against a DevTools-shaped server", () => {
       failMethod?: string;
       silentMethod?: string;
       newDelayMs?: number;
+      newHeldUntil?: Promise<void>;
       debuggerUrl?: string;
       refuseUpgrade?: boolean;
     } = {}
@@ -143,6 +145,7 @@ describe("openTab against a DevTools-shaped server", () => {
         if (u.pathname === "/json/new") {
           rec.newTabUrls.push(decodeURIComponent(u.search.slice(1)));
           if (opts.newDelayMs) await Bun.sleep(opts.newDelayMs);
+          await opts.newHeldUntil;
           if (opts.newStatus) return new Response("no", { status: opts.newStatus });
           return Response.json({
             id: "T1",
@@ -217,17 +220,33 @@ describe("openTab against a DevTools-shaped server", () => {
 
   it("applies commandTimeoutMs to the setup commands, and closes the tab when one times out", async () => {
     const { rec, cdpUrl } = startServer({ silentMethod: "Runtime.enable" });
-    await expect(openTab({ cdpUrl, url: "http://x/", commandTimeoutMs: 50 })).rejects.toThrow(
-      "CDP Runtime.enable timed out"
-    );
+    // The limit runs on the test's clock, so that no command before the silent one can reach it.
+    clock.useFakeTimers();
+    try {
+      const failure = openTab({ cdpUrl, url: "http://x/", commandTimeoutMs: 50 }).then(
+        () => "opened",
+        (error: unknown) => String(error)
+      );
+      await untilTrue(() => rec.methods.includes("Runtime.enable"));
+      clock.advanceTimersByTime(50);
+      expect(await failure).toContain("CDP Runtime.enable timed out");
+    } finally {
+      clock.useRealTimers();
+    }
     expect(rec.closedTargets).toEqual(["T1"]);
   });
 
   it("aborts the new-tab request after newTabTimeoutMs", async () => {
-    const { cdpUrl } = startServer({ newDelayMs: 500 });
-    const started = performance.now();
-    await expect(openTab({ cdpUrl, url: "http://x/", newTabTimeoutMs: 50 })).rejects.toThrow();
-    expect(performance.now() - started).toBeLessThan(400);
+    // The server answers only after the request was given up, so nothing but the limit ends it.
+    const givenUp = Promise.withResolvers<void>();
+    const { cdpUrl } = startServer({ newHeldUntil: givenUp.promise });
+    try {
+      await expect(
+        openTab({ cdpUrl, url: "http://x/", newTabTimeoutMs: 50 })
+      ).rejects.toMatchObject({ name: "TimeoutError" });
+    } finally {
+      givenUp.resolve();
+    }
   });
 
   it("puts no deadline on the new-tab request by default", async () => {

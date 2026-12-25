@@ -29,6 +29,13 @@ const DIFF_MAX_BYTES = 32 * 1024 * 1024;
 const staleFilesOfTheServer: StaleFilesFn = (changedFiles, workspacePath) =>
   filesThatRestartInSlices("minsky-mcp", changedFiles, workspacePath);
 
+/**
+ * Told of each HEAD the detector sees the checkout on, once per HEAD in a row, with the files
+ * that differ from the HEAD it saw before (`null`: git could not say). It is told whether or not
+ * the move restarts the server, and also while a restart is already waiting.
+ */
+export type HeadMoveFn = (head: string, changedFiles: string[] | null) => void;
+
 export class StalenessDetector {
   private startupHead: string | null = null;
   private workspacePath: string;
@@ -40,11 +47,14 @@ export class StalenessDetector {
   /** A HEAD whose changes were found not to touch the server. */
   private unaffectedHead: string | null = null;
   private readonly decision: StaleDecision;
+  /** The HEAD `onHeadMove` was last told about; the startup HEAD before any move. */
+  private lastSeenHead: string | null = null;
 
   constructor(
     workspacePath: string,
     exec?: ExecFn,
-    staleFiles: StaleFilesFn = staleFilesOfTheServer
+    staleFiles: StaleFilesFn = staleFilesOfTheServer,
+    private readonly onHeadMove?: HeadMoveFn
   ) {
     this.decision = new StaleDecision(staleFiles, (err) =>
       log.warn("StalenessDetector: could not tell which files the server loads, so it is stale", {
@@ -54,6 +64,7 @@ export class StalenessDetector {
     this.workspacePath = workspacePath;
     this.exec = exec ?? ((cmd, opts) => execSync(cmd, opts as Parameters<typeof execSync>[1]));
     this.startupHead = this.getGitHead();
+    this.lastSeenHead = this.startupHead;
     if (this.startupHead) {
       log.debug(`StalenessDetector: startup HEAD is ${this.startupHead.slice(0, 8)}`);
     }
@@ -77,27 +88,41 @@ export class StalenessDetector {
   }
 
   /**
-   * Every file that differs between the startup HEAD and `currentHead`, or null when git could not
-   * say. Rename detection is off, so a moved file is also listed under the path it had; `-z`,
-   * because git quotes a path with non-ASCII characters otherwise.
+   * Every file that differs between `fromHead` (the startup HEAD unless given) and `currentHead`,
+   * or null when git could not say. Rename detection is off, so a moved file is also listed under
+   * the path it had; `-z`, because git quotes a path with non-ASCII characters otherwise.
    */
-  private changedFiles(currentHead: string): string[] | null {
+  private changedFiles(
+    currentHead: string,
+    fromHead: string | null = this.startupHead
+  ): string[] | null {
     try {
-      return this.exec(
-        `git diff --name-only --no-renames -z ${this.startupHead} ${currentHead} --`,
-        {
-          cwd: this.workspacePath,
-          timeout: 5000,
-          stdio: ["pipe", "pipe", "pipe"],
-          maxBuffer: DIFF_MAX_BYTES,
-        }
-      )
+      return this.exec(`git diff --name-only --no-renames -z ${fromHead} ${currentHead} --`, {
+        cwd: this.workspacePath,
+        timeout: 5000,
+        stdio: ["pipe", "pipe", "pipe"],
+        maxBuffer: DIFF_MAX_BYTES,
+      })
         .toString()
         .split("\0")
         .filter((path) => path !== "");
     } catch {
       // intentional-swallow: null is the documented answer; the next check asks git again.
       return null;
+    }
+  }
+
+  /** Tells the listener of a HEAD it was not told of last. Its failure is logged, not thrown. */
+  private tellOfHeadMove(currentHead: string): void {
+    if (!this.onHeadMove || currentHead === this.lastSeenHead) return;
+    const changedFiles = this.changedFiles(currentHead, this.lastSeenHead);
+    this.lastSeenHead = currentHead;
+    try {
+      this.onHeadMove(currentHead, changedFiles);
+    } catch (err) {
+      log.warn("StalenessDetector: the listener for a moved HEAD failed", {
+        error: getLoggableErrorSummary(err),
+      });
     }
   }
 
@@ -153,8 +178,14 @@ export class StalenessDetector {
     // as asked and its missing restart shows.
     this.lastAskedAtMs = nowMs;
 
-    // Already detected as stale — return cached message
+    // Already detected as stale — return cached message. The checkout can still move while the
+    // restart waits for running calls, so a listener is told of such a move at the usual pace.
     if (this.isStale) {
+      if (this.onHeadMove && nowMs - this.lastCheckTime >= CHECK_INTERVAL_MS) {
+        this.lastCheckTime = nowMs;
+        const head = this.getGitHead();
+        if (head) this.tellOfHeadMove(head);
+      }
       return this.staleMessage;
     }
 
@@ -174,6 +205,9 @@ export class StalenessDetector {
 
     // Check current HEAD
     const currentHead = this.getGitHead();
+    // Before the question whether the move restarts the server: a move that changes only rules
+    // restarts nothing and is still one to tell of.
+    if (currentHead) this.tellOfHeadMove(currentHead);
     if (!currentHead || currentHead === this.startupHead || currentHead === this.unaffectedHead) {
       return null;
     }

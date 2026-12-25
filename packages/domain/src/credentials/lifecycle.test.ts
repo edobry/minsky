@@ -18,7 +18,7 @@
  */
 /* eslint-disable custom/no-real-fs-in-tests -- mt#1426: testing real fs write semantics (mode 0600, yaml content, sibling metadata) is the point */
 import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
-import { mkdtemp, rm } from "fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "fs/promises";
 import { existsSync, readFileSync, statSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -249,6 +249,84 @@ describe("removeCredential", () => {
     const after = await listCredentials(await hermeticProviders());
     expect(after.find((c) => c.provider === "supabase")?.configured).toBe(false);
     expect(after.find((c) => c.provider === "supabase")?.lastValidatedAt).toBeUndefined();
+  });
+});
+
+describe("a key supplied through a key file", () => {
+  const KEY = "made-up-key-in-a-file";
+
+  /** A config naming a key file for `provider`, and no key of its own. */
+  async function configureKeyFile(provider: string): Promise<string> {
+    const keyFile = join(tempHome, "bakery.txt");
+    const dir = join(tempHome, ".config", "minsky");
+    await mkdir(dir, { recursive: true });
+    await writeFile(keyFile, `${KEY}\n`);
+    await writeFile(
+      join(dir, "config.yaml"),
+      `ai:\n  providers:\n    ${provider}:\n      apiKeyFile: ${keyFile}\n`
+    );
+    return keyFile;
+  }
+
+  const configured = async (provider: string) =>
+    (await listCredentials(await hermeticProviders())).find((c) => c.provider === provider)
+      ?.configured;
+
+  it.each(["morph", "anthropic", "google"])(
+    "%s: is listed, and after remove is neither listed nor rechecked",
+    async (id) => {
+      const keyFile = await configureKeyFile(id);
+      expect(await configured(id)).toBe(true);
+
+      const result = await removeCredential(id);
+
+      // mt#6390: was `{ removed, alsoUnset }`; a removal now also names the backups.
+      expect(result).toEqual({
+        removed: true,
+        alsoUnset: [`ai.providers.${id}.apiKeyFile`],
+        backupFiles: [join(tempHome, ".config", "minsky", "config.yaml.backup")],
+      });
+      expect(await configured(id)).toBe(false);
+      expect((await recheckCredential(id)).configured).toBe(false);
+      expect(readFileSync(keyFile, "utf8")).toBe(`${KEY}\n`);
+    }
+  );
+
+  it.each(["anthropic", "google"])("%s: recheck sends the key from the file", async (id) => {
+    await configureKeyFile(id);
+    const sent: string[] = [];
+    globalThis.fetch = mock(async (_url: unknown, init?: RequestInit) => {
+      sent.push(...new Headers(init?.headers).values());
+      return new Response(JSON.stringify({ data: [], models: [] }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    await recheckCredential(id);
+
+    expect(sent).toContain(KEY);
+  });
+});
+
+describe("a GitHub token file, which nothing reads", () => {
+  it("is not listed or rechecked as a key, and remove leaves it and says so", async () => {
+    const tokenFile = join(tempHome, "bakery.txt");
+    const dir = join(tempHome, ".config", "minsky");
+    await mkdir(dir, { recursive: true });
+    await writeFile(tokenFile, "made-up-token-in-a-file\n");
+    await writeFile(join(dir, "config.yaml"), `github:\n  tokenFile: ${tokenFile}\n`);
+    const calls = setFetchSequence([]);
+    const listed = async () =>
+      (await listCredentials(await hermeticProviders())).find((c) => c.provider === "github")
+        ?.configured;
+
+    expect(await listed()).toBe(false);
+    expect((await recheckCredential("github")).configured).toBe(false);
+    expect(calls.calls).toBe(0);
+
+    const result = await removeCredential("github");
+
+    expect(result).toEqual({ removed: true, leftSet: ["github.tokenFile"] });
+    expect(readFileSync(join(dir, "config.yaml"), "utf8")).toContain("tokenFile");
+    expect(readFileSync(tokenFile, "utf8")).toBe("made-up-token-in-a-file\n");
   });
 });
 

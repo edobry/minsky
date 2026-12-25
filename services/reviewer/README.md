@@ -365,7 +365,8 @@ bun scripts/smoke-claude-cli-review.ts --execute   # one real review of a sample
 
 How a review runs:
 
-- One CLI run per review, or per chunk of a large diff. The run returns a single object, constrained
+- One CLI run per review, or per part of a large diff; parts run at the same time (see
+  [Large changes are reviewed in parts](#large-changes-are-reviewed-in-parts)). The run returns a single object, constrained
   by a JSON schema, holding the findings, the spec verification, the documentation-impact assessment
   and the conclusion. Each part is validated and handled the same way as the OpenAI provider's
   output tool calls.
@@ -437,7 +438,7 @@ Tier: 2
 Fallback reviewer: the openai plan had no usage left. Same model family as the author (anthropic).
 ```
 
-When every usable provider is out of usage, no review is posted and the failure is reported like any other failed review. It is retried automatically only when the sweeper is on: with `SWEEPER_ENABLED=true` (it is off by default), the sweeper dispatches the head again on a later pass (every `SWEEPER_INTERVAL_MS`, 10 minutes by default). With the sweeper off, retrigger the review yourself (`/review`, or a new push). There is no separate deferred state and no reset-time schedule: the plans' limit errors do not say when usage returns. Only a usage limit or a refusal by Claude (HTTP 401 or 403, or no sign-in at all) triggers the fallback; any other error fails the review as before.
+When every usable provider is out of usage, no review is posted and the failure is reported like any other failed review. It is retried automatically only when the sweeper is on: with `SWEEPER_ENABLED=true` (it is off by default), the sweeper dispatches the head again on a later pass (every `SWEEPER_INTERVAL_MS`, 10 minutes by default), for as long as no plan has usage: such a try is not counted as a failed one ("A review that keeps failing" below). With the sweeper off, retrigger the review yourself (`/review`, or a new push). There is no separate deferred state and no reset-time schedule: the plans' limit errors do not say when usage returns. Only a usage limit or a refusal by Claude (HTTP 401 or 403, or no sign-in at all) triggers the fallback; any other error fails the review as before.
 
 All attempts for one review run under a single in-flight marker and against the same fetched head, so a fallback cannot be overtaken by another review of that head.
 
@@ -923,8 +924,9 @@ The external sink is **disabled by default**. It fails open — a sink error nev
 
 Path A only ever sees a review that reached `submitReview`. A review that dies **earlier** — the
 model provider rejecting the prompt, credit exhaustion, a provider outage, the tool-loop timeout,
-a GitHub diff too large to fetch — writes no circuit-breaker row, so Path A never reports it.
-Path B covers those.
+a GitHub diff too large to fetch — is not a refused posting, so Path A does not report it. Path B
+covers those. When such failures make the sweeper give a commit up, that is reported once more, in
+the same two ways as Path A: see "A review that keeps failing".
 
 `failure-alert.ts` is the seam. Every `failed_at_reviewer` write (both `server.ts` and
 `boot-recovery.ts`, each on its resolve and its throw path) goes through `recordReviewFailure`,
@@ -1114,6 +1116,152 @@ The service keeps no state on local disk that it needs back in API-key mode (the
   reviewed scope. Independent of the flag above by design, so the cost lever can run without
   changing what the reviewer blocks on. When both are on, the downgrade pass bounds itself to the
   same narrowed diff the model was shown.
+
+### Large changes are reviewed in parts
+
+A change with more than 20 files, more than 2000 lines of diff, more than 300,000 characters of diff,
+or one file with more than 150,000 of them, is split into parts of up to 20 files. Each part is one model call that sees only its own files.
+The results are combined into one review, in the order of the parts.
+
+- `REVIEWER_CHUNK_CONCURRENCY=3` — how many parts of one review run at the same time. A split review
+  then takes about as long as its slowest part, as long as it has no more parts than this. `1` reviews
+  the parts one after another. A value that is not a whole number above 0 is ignored: the default is
+  used, and `reviewer.chunk_concurrency_invalid` is logged at startup.
+
+With `REVIEWER_ANTHROPIC_AUTH=subscription` each part is its own `claude` process, so the host can see
+this many processes for every review that is running.
+
+When a part fails, no other part starts. The review waits for the parts that are already running and
+then fails with the first error, or goes on to the next provider. The log line
+`reviewer.chunked_review_start` carries the number of parts (`chunkCount`) and the limit in use
+(`chunkConcurrency`).
+
+### A second review for changes that can delete or migrate
+
+**It ships switched off.** Nothing below happens until `REVIEWER_SECOND_REVIEW=true` is set: every
+change gets one review, as before. Switching it on is a decision about cost. Run over the pull
+requests merged on one day (2026-12-22), the rule below named 55 of 289, about one in five, and each
+named change costs one more full review when its review approves. That is one day's figure.
+
+When it is on, some changes are approved only after two reviews of the same commit. When a review is about to
+approve and the diff is one the rule below names, the reviewer reviews the commit once more as if
+for the first time: no earlier reviews in the prompt, the whole diff, the first-round instructions.
+A later round mostly checks whether earlier findings are settled, so it rarely finds a new fault.
+The second review looks for faults again.
+
+Only the second review's verdict is posted, as one review. Its body begins with a line that says
+it is the second review's verdict and which files made the rule name the change. A blocking
+finding of the second review makes the verdict "changes requested", with the findings posted
+like any others. A first review that already asks for changes is posted as it is, with no second
+review.
+
+**The rule** (`src/diff-risk.ts`, one function, `assessDiffRisk`) reads the diff only: file paths
+and added lines. It never reads the title, the description or the labels. It names a change that
+has any of these:
+
+| Kind                                 | What it matches                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A file in a migration folder         | Any file under a folder named `migrations`, for example `packages/domain/src/storage/migrations/` and `services/reviewer/migrations/`, also when it is deleted or moved away                                                                                                                                                                                                                                         |
+| SQL that drops, deletes or truncates | `DROP ...`, `ALTER TABLE ... DROP`, `TRUNCATE`, `DELETE FROM` (in capitals outside `.sql` files), and a Drizzle delete on a database handle (`db.delete(`, `tx.delete(`, `this.db.delete(`), also when the formatter put `.delete(table)` on the line after the handle                                                                                                                                               |
+| A recursive deletion of files        | `rm -r` in any spelling, `find -delete`, `find -exec rm`, `xargs rm`, `git clean`, `rimraf`, `rmtree`, and `rm` / `rmSync` / `rmdir` with `recursive`                                                                                                                                                                                                                                                                |
+| A script that changes live data      | In a script (`scripts/`, `deploy/`, a shell file, a workflow, a `Makefile`, `justfile`, `Dockerfile` or `package.json`): `psql`, `pg_restore`, `dropdb`, a migration run (`drizzle-kit`, the Drizzle migrator, `persistence migrate`, `supabase db push`), `UPDATE ... SET`, `INSERT INTO`, `kubectl delete`, `minikube delete`, `helm uninstall`, removing container volumes, and the `--execute` or `--apply` flag |
+
+It does not read removed lines, lines that are only a comment, or test files (a test in a
+migration folder is still named by its path). What a comment is depends on the file: `//`, `/*`
+and `* ` in files with C-style comments, `--` in SQL, `#` elsewhere. So `*) rm -rf "$dir" ;;` in
+a shell script is read: it is the default branch of a `case`. In a document (`.md`, `.mdx`,
+`.mdc`, `.txt`, `.rst`) it reads only lines that are a command: inside a code fence that the diff
+shows, indented by four spaces, or starting with `$ `. A sentence that mentions a dangerous command
+is not named.
+
+A moved file is read as what it is after the move, by its new path: a test or a document that
+became a script is a script. The old path still counts for the migration folder, so a file moved
+out of one is named. A path that git writes in quotes is read, and a file whose path cannot be read
+from the diff has its lines read as a script's.
+
+A dangerous change that the rule does not recognize gets one review, like any other change.
+
+**Once per commit.** The posted review records the commit and the outcome in a marker at the start
+of its text, right behind the line that names the reviewed commit where the submit writes one. A later review of the same commit, such as one requested by hand, reads it: if the
+commit's second review approved, it is not run again, and the review says so. If it asked for
+changes, a later approval of the same commit gets a new second review first. While a review runs,
+the in-flight marker keeps the sweeper and a second delivery from starting another. After a restart
+nothing has been posted yet, so the review starts again from the beginning.
+
+**When the second review cannot run** (the plan has no usage left, the sign-in is refused, it runs
+out of time after the usual one retry, the model returns nothing usable, or any other error):
+
+- No review is posted, so the pull request is not approved.
+- The reviewer posts one comment, "Second review did not run", that says why in plain words and
+  that the commit is not approved. A later failure on the same pull request updates that comment. A
+  failed `minsky-reviewer/findings` check carries the same reason.
+- When a review of a change the rule names is posted after that, whatever its verdict, the comment
+  is changed to "Second review: no longer pending" with the commit and the verdict. A comment about
+  an earlier commit stays as it is when the rule no longer names the change, and so does any such
+  comment once the setting is switched off: switched off, the reviewer does not look for it.
+- The sweeper starts the review again, up to a limit. It looks for a posted review of the head commit, finds none,
+  and runs the review from the start: `startSweeper` → `runSweep` → `detectMissingReview` →
+  `startMissingReviews` → `retriggerViaRunReview` → `runReview`. A new commit starts it as well.
+- A second review that is stopped by a used-up plan does not move to the other plan within the same
+  run. On the next sweep the whole review starts again: if the plan is still used up, the first
+  review meets the limit, and with `REVIEWER_ROUTE_BY_AUTHOR=true` the review goes to the other plan.
+
+The sweeper does not go on for ever: see "A review that keeps failing" below. Each of its tries
+runs the first review again and, when that approves, the second. Switching the setting off ends that
+as well: the next sweep then posts the first review's verdict. The "did not run" comment of that
+commit stays, under that verdict.
+
+An error after the second review's verdict is posted is a different case: the review is on the pull
+request, so no comment and no failed check say otherwise. The error is logged on the
+`reviewer.second_review` line as `failed_after_posting` and handled like the same error after any
+other review.
+
+**The setting.** `REVIEWER_SECOND_REVIEW` is read once at startup. `true`: on. `false`, unset or
+empty: off, and every change gets one review. Any other value leaves it off and logs
+`reviewer.second_review_setting_invalid`, so that a misspelt value cannot switch on something that
+costs a review per change unnoticed. In the Minikube install the row is in
+`deploy/minikube/reviewer-settings.ts`: set its value to `"true"` and install again.
+
+**Cost.** Each second review is one more full review of the whole diff, on top of the review that
+approved (the figures for one review are under "Network-call timeouts" below). Every one logs a
+line `reviewer.second_review` with the pull request, the head commit, the rule's reasons, the outcome
+(`approved`, `changes-requested`, `comment` or `failed`) and the duration. Both reviews write a
+`review_timing` row for the same commit and round.
+
+### A review that keeps failing
+
+The sweeper starts a commit's review again as long as none is posted, but only until 6 tries have
+failed (`FAILED_REVIEW_LIMIT` in `src/failed-review.ts`, where the figures behind the number are).
+With a sweep every 10 minutes that is a little under an hour.
+
+**What counts:** a review whose model call failed or ran out of time, a review that returned nothing
+usable, and a second review that could not run. Every start counts, whether a webhook, a `/review` or
+the sweeper made it. A review that moves to another provider and succeeds there is not a failure.
+
+**What does not:** a try that ends because the plan has no usage left or the provider refused the
+sign-in, a pull request whose diff GitHub refuses to serve because it is too large, any other GitHub
+read that fails, a review broken off by a shutdown, and a posting that fails for a passing reason,
+such as a 502. A posting that GitHub refuses for good has its own limit: two in a row (Path A under
+"Operator alerts"). With a failed review between them the two are not in a row, and then the limit of
+6 tries of any kind ends it.
+
+**What happens then.** The next sweep leaves the commit alone. It writes one comment on the pull
+request that says the reviewer stopped, for which commit and why, creates one ask to the operator (and
+an alert, when the external sink is on), and logs `sweeper.review_given_up` once with the pull request,
+the commit, the number of tries and the last failure. The comment and the ask do not wait for each
+other. One that cannot be written is tried again by the next sweep. A comment that somebody deletes is
+written again while the commit stays the head without a review.
+
+**To start it again:** a comment that says only `/review`. That is one more try; if it fails, the
+commit stays given up. A new commit starts from zero, and a posted review clears the count.
+
+**Limit: a used-up plan has no end here.** While no plan has usage left, or the sign-in is refused, the
+sweeper starts each waiting review again every 10 minutes for as long as that lasts. Each such try is
+refused before a review is paid. One case costs more: when the first review still gets through and only
+the second is refused, that first review was paid.
+
+The count is in the row of the commit in `reviewer_submission_failures`, so a restart does not lose
+it. `error_class` there says what the last try failed of.
 
 ### Network-call timeouts
 

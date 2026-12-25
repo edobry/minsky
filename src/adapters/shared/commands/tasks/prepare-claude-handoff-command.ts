@@ -23,6 +23,8 @@ import { ResourceNotFoundError } from "@minsky/domain/errors";
 import { log } from "@minsky/shared/logger";
 import type { SessionProviderInterface } from "@minsky/domain/session/types";
 import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
+import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
+import { directionsField } from "./direction-field";
 import { sessionStartCallerDir } from "../session/session-start-caller-dir";
 
 export { CLAUDE_HANDOFF_COMMAND_ID };
@@ -84,10 +86,24 @@ const prepareParams = {
   callerActorId: CALLER_ACTOR_ID_PARAM,
 } as const;
 
+/**
+ * The checks of a handoff that read the disk or the database. Production passes none and gets
+ * the real ones. A test passes its own, so that what the command answers for a session that
+ * is ready can be tested without a workspace on disk.
+ */
+export type HandoffReadinessChecks = Partial<
+  Pick<
+    ClaudeHandoffDeps,
+    "resolveSessionDir" | "workspaceReady" | "dependenciesReady" | "lastSessionActivityMs"
+  >
+>;
+
 export function createPrepareClaudeHandoffCommand(
   getSessionProvider: () => Promise<SessionProviderInterface>,
   getTaskService: () => TaskServiceInterface,
-  getPersistenceProvider: () => unknown = () => undefined
+  getPersistenceProvider: () => unknown = () => undefined,
+  getTaskGraphService?: () => TaskGraphService,
+  readinessChecks: HandoffReadinessChecks = {}
 ) {
   return defineCommand({
     id: CLAUDE_HANDOFF_COMMAND_ID,
@@ -109,6 +125,19 @@ export function createPrepareClaudeHandoffCommand(
       const deps: ClaudeHandoffDeps = {
         env: process.env,
         now: () => Date.now(),
+        // mt#6168: a handoff is a hand-out, so the worker's first opening shows the lines again.
+        directions: (id) =>
+          directionsField(
+            id,
+            () => {
+              if (!getTaskGraphService) throw new Error("TaskGraphService not available");
+              return { taskService, graph: getTaskGraphService() };
+            },
+            {
+              conversation: typeof params.callerActorId === "string" ? params.callerActorId : null,
+              when: "handing-out",
+            }
+          ),
         task: async (id) => {
           try {
             const task = await taskService.getTask(id);
@@ -152,8 +181,13 @@ export function createPrepareClaudeHandoffCommand(
             noStatusUpdate: true,
             callerDir: sessionStartCallerDir(context),
           });
-          // Carry the structured install outcome; never discard a failed install.
-          return { sessionId: started.sessionId, dependencies: started.dependencies };
+          // Carry the structured install outcome; never discard a failed install. The same for
+          // the compile of the new workspace: its warning, or its "skipped", is on the result.
+          return {
+            sessionId: started.sessionId,
+            dependencies: started.dependencies,
+            compile: started.compile,
+          };
         },
         workspaceReady: async (dir) => {
           const { existsSync } = await import("fs");
@@ -183,6 +217,7 @@ export function createPrepareClaudeHandoffCommand(
         },
         // Progress and recovery detail go to the log, never into the structured result.
         diagnostics: (line) => log.debug(`[tasks.prepare-claude-handoff] ${line}`),
+        ...readinessChecks,
       };
 
       return prepareClaudeHandoff(
