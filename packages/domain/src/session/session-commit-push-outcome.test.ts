@@ -304,6 +304,24 @@ describe("sessionCommit resumable push (mt#3049 AT2)", () => {
     expect(remoteLog).toContain("pending push");
   });
 
+  test("a local branch named like a remote cannot confirm a pending push", async () => {
+    const repoDir = await makeTmpDirtyGitRepo();
+    const bareDir = `${repoDir}.bare`;
+    tmpDirs.push(repoDir, bareDir);
+    execSync(`git init --bare "${bareDir}"`, { stdio: "ignore" });
+    const git = (command: string) => execSync(`git ${command}`, { cwd: repoDir }).toString().trim();
+    git(`remote add origin "${bareDir}"`);
+    git("add -A");
+    git('commit -m "pending"');
+    const branch = git("branch --show-current");
+    git(`branch origin/${branch}`);
+    const session = "shadowed-remote";
+    const provider = makeSessionProvider(makeSessionRecord({ sessionId: session }), repoDir);
+    const result = await sessionCommit({ session, message: "retry" }, provider);
+    expect(result.resumedPush).toBe(true);
+    expect(git(`ls-remote origin refs/heads/${branch}`).split("\t")[0]).toBe(git("rev-parse HEAD"));
+  });
+
   test("a repeat call on a tree already fully in sync with origin returns the plain no-op", async () => {
     const repoDir = await makeTmpDirtyGitRepo();
     const bareDir = `${repoDir}.bare`;

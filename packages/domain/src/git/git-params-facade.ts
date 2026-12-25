@@ -10,7 +10,9 @@
 import { modularGitCommandsManager } from "./git-commands-modular";
 import type { MergePrResult } from "./merge-pr-operations";
 import type { CloneResult } from "./clone-operations";
-import type { PushResult } from "./push-operations";
+import { verifyRemoteRefAdvanced, type PushResult } from "./push-operations";
+import { inspectPush, localPushDeps, UNKNOWN_ACTIVITY } from "./push-claims";
+import type { PushEvidence } from "./status-operations";
 import type { BranchResult, PrResult } from "./types";
 import type { EnhancedMergeResult } from "./conflict-detection";
 import { execAsync } from "@minsky/shared/exec";
@@ -214,13 +216,65 @@ export async function pullFromParams(params: {
 }
 
 /**
- * Get working tree status for the main workspace.
+ * Check the remote and the local command independently. A hook can outlive publication.
  */
-export async function statusFromParams(params: {
-  repo?: string;
-  repairLock?: boolean;
-}): Promise<StatusResult> {
-  return statusImpl({ repoPath: params.repo, repairLock: params.repairLock }, defaultExecDeps);
+async function inspectOrigin(
+  workdir: string,
+  branch: string,
+  localCommit: string | null,
+  verify: typeof verifyRemoteRefAdvanced
+): Promise<PushEvidence> {
+  const unknown: PushEvidence = {
+    branch,
+    localCommit,
+    remoteCommit: null,
+    remoteState: "unknown",
+    ...UNKNOWN_ACTIVITY,
+  };
+  if (!localCommit || !branch || branch === "(detached)") return unknown;
+  const deps = localPushDeps(defaultExecDeps.execAsync);
+  const before = await inspectPush(workdir, branch, localCommit, deps);
+  const remote = await verify(workdir, branch, localCommit, defaultExecDeps, { exactRef: true });
+  const { generation, ...activity } = await inspectPush(workdir, branch, localCommit, deps);
+  if (before.activity !== activity.activity || before.generation !== generation)
+    return { ...unknown, ...activity };
+  return {
+    ...activity,
+    branch,
+    localCommit,
+    remoteCommit: remote.remoteSha ?? null,
+    remoteState: remote.confirmed
+      ? "matches"
+      : remote.branchMissing
+        ? "absent"
+        : remote.remoteSha
+          ? "different"
+          : "unknown",
+  };
+}
+export async function statusFromParams(
+  params: {
+    pushEvidence?: boolean;
+    repo?: string;
+    repairLock?: boolean;
+  },
+  verify = verifyRemoteRefAdvanced
+): Promise<StatusResult> {
+  if (params.repairLock && params.pushEvidence)
+    throw Error("Push evidence is read-only and cannot be combined with lock repair");
+  return statusImpl(
+    {
+      repoPath: params.repo,
+      repairLock: params.repairLock,
+      ...(params.pushEvidence
+        ? {
+            inspectOrigin: (workdir: string, branch: string, commit: string | null) =>
+              inspectOrigin(workdir, branch, commit, verify),
+          }
+        : {}),
+    },
+    defaultExecDeps
+  );
 }
 
 /**

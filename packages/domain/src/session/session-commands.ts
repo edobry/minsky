@@ -11,7 +11,7 @@ import {
   getLoggableErrorSummary,
 } from "../errors/index";
 import { log } from "@minsky/shared/logger";
-import { safeShellQuote } from "@minsky/shared/exec";
+import { execAsync, safeShellQuote } from "@minsky/shared/exec";
 import { raceAgainstTimeout } from "@minsky/shared/timeout";
 import type { PersistenceProvider } from "../persistence/types";
 import type { TokenProvider } from "../auth/token-provider";
@@ -19,6 +19,8 @@ import type { GitServiceInterface } from "../git/types";
 import {
   DEFAULT_PUSH_CONFIRM_TIMEOUT_MS,
   redactPushCredentials,
+  samePushDestination,
+  verifyRemoteRefAdvanced,
   type PushWithConfirmationConfig,
   type PushWithConfirmationResult,
 } from "../git/push-operations";
@@ -290,6 +292,8 @@ export async function pushSessionCommitWithFallback(
     pushTimeoutMs: number;
     session?: string;
     callSignal?: AbortSignal;
+    resume?: boolean;
+    expectedSha?: string;
     startPushLimit?: PushWithConfirmationConfig["startPushLimit"];
   },
   deps: {
@@ -313,6 +317,7 @@ export async function pushSessionCommitWithFallback(
   const pushConfig: PushWithConfirmationConfig = {
     pushTimeoutMs: config.pushTimeoutMs,
     branch: pushParams.branch,
+    ...(config.resume ? { resume: true, expectedSha: config.expectedSha } : {}),
     ...(config.callSignal ? { callSignal: config.callSignal } : {}),
     ...(config.startPushLimit ? { startPushLimit: config.startPushLimit } : {}),
   };
@@ -1178,7 +1183,8 @@ export async function sessionCommit(
  */
 async function collectCommitMetadata(
   gitService: Pick<GitServiceInterface, "getCurrentBranch" | "execInRepository">,
-  workdir: string
+  workdir: string,
+  pinned?: { branch: string; sha: string }
 ): Promise<{
   branch?: string;
   shortHash?: string;
@@ -1194,13 +1200,14 @@ async function collectCommitMetadata(
   // Branch name
   let branch: string | undefined;
   try {
-    branch = await gitService.getCurrentBranch(workdir);
+    branch = pinned?.branch ?? (await gitService.getCurrentBranch(workdir));
   } catch (err) {
     log.debug("Failed to get branch name", {
       error: getLoggableErrorSummary(err),
     });
   }
 
+  const revision = pinned ? ` ${safeShellQuote(pinned.sha)} --` : "";
   // Author, subject, timestamp, short hash
   let shortHash: string | undefined;
   let subject: string | undefined;
@@ -1231,7 +1238,7 @@ async function collectCommitMetadata(
     // user-controlled input).
     const pretty = await gitService.execInRepository(
       workdir,
-      "git log -1 --pretty=format:'%h%x00%s%x00%an%x00%ae%x00%aI'"
+      `git log -1 --pretty=format:'%h%x00%s%x00%an%x00%ae%x00%aI'${revision}`
     );
     const parts = pretty.trim().split("\u0000");
     if (parts.length >= 5) {
@@ -1254,7 +1261,7 @@ async function collectCommitMetadata(
   try {
     const shortstat = await gitService.execInRepository(
       workdir,
-      "git show -1 --shortstat --pretty=format:"
+      `git show -1 --shortstat --pretty=format:${revision}`
     );
     const line = shortstat
       .split("\n")
@@ -1283,7 +1290,7 @@ async function collectCommitMetadata(
   try {
     const nameStatus = await gitService.execInRepository(
       workdir,
-      "git show -1 -M -C --name-status --pretty=format:"
+      `git show -1 -M -C --name-status --pretty=format:${revision}`
     );
     const lines = nameStatus
       .split("\n")
@@ -1390,6 +1397,16 @@ async function tryResumePendingPush(
     return NOTHING_KNOWN;
   }
 
+  if (
+    !(await samePushDestination((push) =>
+      gitService.execInRepository(
+        workdir,
+        push ? "git remote get-url --push --all origin" : "git remote get-url --all origin"
+      )
+    ))
+  ) {
+    return pushNotKnown("Could not verify a single common fetch and push destination.");
+  }
   try {
     await gitService.execInRepository(workdir, "git fetch origin --prune --no-tags --quiet");
   } catch (error) {
@@ -1406,25 +1423,18 @@ async function tryResumePendingPush(
     return NOTHING_KNOWN;
   }
 
-  let remoteSha: string | null = null;
-  try {
-    // `--verify --end-of-options`, NOT a trailing `--` — see the identical
-    // fix + full explanation on the CAS check's `resolveRefSha` above in
-    // this file: `git rev-parse -- <ref>` treats `--`-terminated arguments
-    // as pathspecs and never actually resolves the ref to a SHA.
-    remoteSha = (
-      await gitService.execInRepository(
-        workdir,
-        `git rev-parse --verify --end-of-options ${safeShellQuote(`origin/${branch}`)}`
-      )
-    ).trim();
-  } catch {
-    // origin/<branch> doesn't exist yet — the branch was never pushed at
-    // all, which is itself a pending-push condition, not an error.
-    remoteSha = null;
+  const verification = await verifyRemoteRefAdvanced(
+    workdir,
+    branch,
+    headSha,
+    { execAsync },
+    { exactRef: true }
+  );
+  if (!verification.confirmed && !verification.branchMissing && !verification.remoteSha) {
+    return pushNotKnown("Could not verify the remote branch for this checkout.");
   }
-
-  if (remoteSha === headSha) {
+  const remoteSha = verification.remoteSha ?? null;
+  if (verification.confirmed) {
     // Local and remote already agree — genuinely nothing to resume.
     return { lastCommit: { pushState: "landed" } };
   }
@@ -1445,11 +1455,17 @@ async function tryResumePendingPush(
   const pushOutcome = await pushSessionCommitWithFallback(
     deps.tokenProvider,
     { repo: workdir, branch },
-    { pushTimeoutMs: deps.pushTimeoutMs, session: deps.session, callSignal: deps.callSignal },
+    {
+      pushTimeoutMs: deps.pushTimeoutMs,
+      session: deps.session,
+      callSignal: deps.callSignal,
+      resume: true,
+      expectedSha: headSha,
+    },
     { pushFromParamsWithConfirmation }
   );
 
-  const metadata = await collectCommitMetadata(gitService, workdir);
+  const metadata = await collectCommitMetadata(gitService, workdir, { branch, sha: headSha });
 
   const resumed: SessionCommitResult = {
     success: true,

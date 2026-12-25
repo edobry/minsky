@@ -493,6 +493,22 @@ describe("verifyRemoteRefAdvanced", () => {
   const SHA_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
   const SHA_B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+  test.each([
+    `${SHA_A}\trefs/heads/other`,
+    "not-an-id\trefs/heads/main",
+    `${SHA_A}\trefs/heads/main\n${SHA_B}\trefs/heads/main`,
+  ])("does not trust ambiguous remote evidence %s", async (stdout) => {
+    const { deps } = makeDeps([
+      [/ remote get-url /, { stdout: "one" }],
+      [RX_LS_REMOTE, { stdout }],
+    ]);
+    const check = await verifyRemoteRefAdvanced(WORKDIR, "main", SHA_A, deps, { exactRef: true });
+    expect(check.confirmed).toBe(false);
+    expect(check.remoteSha).toBeUndefined();
+    expect(check.branchMissing).toBeUndefined();
+    expect(check.checkError).toContain("unexpected");
+  });
+
   test("confirmed:true when the remote branch head matches expectedSha", async () => {
     const { deps } = makeDeps([[RX_LS_REMOTE, { stdout: `${SHA_A}\trefs/heads/task/mt-3177\n` }]]);
 
