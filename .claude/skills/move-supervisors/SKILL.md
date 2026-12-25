@@ -65,8 +65,11 @@ the caller. Each holder must run its own commands from its verified conversation
 
 Run `bun scripts/supervisor-handover/rehearse.ts` to check the register in isolation.
 Expect one winner, nine refusals and an exit of 1 for the retired holder's check.
-This does not exercise the apps' guards. For that rehearsal, set `OWNERS_FILE` to
-a fresh private fixture for every actor. A minimal fixture is
+This does not exercise the apps' guards. For each guard rehearsal, use **one shared
+disposable register**. Set `OWNERS_FILE` to the same absolute path for every actor
+in both apps and verify that each sees the same state. Start the cancellation run
+and the release/claim run from separate fresh copies of the initial state. Never
+point a rehearsal at the real register. A minimal fixture is
 
 ```json
 {"example":{"holder":"old","app":"claude","phase":"active","since":"2026-01-01T00:00:00Z","log":[]}}
@@ -136,7 +139,10 @@ because command arguments may be visible to other processes.
 bun scripts/supervisor-handover/message-claude-chat.ts --app Codex --from "Mover" --to "Example supervisor" --message "Please confirm receipt only."
 ```
 
-For an approved send, repeat with `--execute`. A successful preview exits 0.
+Check the preview's conversation ID against the intended recipient independently.
+For an approved send, repeat the same command with
+`--conversation "$VERIFIED_CONVERSATION_ID" --execute`. A title can move to
+another chat. Stop if the identity changed. A successful preview exits 0.
 An invalid target or a failure before writing exits 1. Exit 2 means the outcome is
 uncertain, even if the socket replied. A missing or ambiguous title requires
 a fresh identity check. The helper depends on version-specific local metadata.

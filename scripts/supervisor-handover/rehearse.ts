@@ -4,7 +4,15 @@
  * show that separate CLI processes observe one release. No live register or chat.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -53,6 +61,19 @@ async function rehearse(home: string) {
   assert.equal(retired.code, 1);
   assert.equal((await run("claim", AREA, BY, "other", EXECUTE)).code, 1);
 
+  // Simulate a writer holding the lock while the register is being replaced.
+  // Reading before acquiring would hit a missing file. Check the specific refusal,
+  // not elapsed time. The contender must leave the writer's lock in place.
+  const lock = `${file}.lock`;
+  const saved = `${file}.saved`;
+  mkdirSync(lock);
+  renameSync(file, saved);
+  const blocked = await run(...claim);
+  assert.equal(blocked.code, 1);
+  assert.match(blocked.stderr, /Register locked/);
+  renameSync(saved, file);
+  rmdirSync(lock);
+
   const results = await Promise.all(Array.from({ length: ATTEMPTS }, () => run(...claim)));
   const winners = results.filter(({ code }) => code === 0).length;
   const refused = results.filter(({ code }) => code === 1);
@@ -65,7 +86,12 @@ async function rehearse(home: string) {
   assert.equal(state.phase, "active");
   assert.equal(state.holder, NEXT);
   assert.equal(state.log.length, 3);
-  return { winners, refused: refused.length, retiredCheck: retired.code };
+  return {
+    lockRefused: blocked.code,
+    winners,
+    refused: refused.length,
+    retiredCheck: retired.code,
+  };
 }
 
 const home = mkdtempSync(join(tmpdir(), "supervisor-rehearsal-"));

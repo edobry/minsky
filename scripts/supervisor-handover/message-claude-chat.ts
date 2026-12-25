@@ -9,7 +9,8 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 
 const USAGE =
-  'Use --app APP --from SENDER --to "Exact title" --message TEXT. Add --execute to send.';
+  'Use --app APP --from SENDER --to "Exact title" --message TEXT. ' +
+  "Repeat with --conversation ID --execute to send.";
 const UNCONFIRMED = {
   exitCode: 2,
   message: "Delivery unconfirmed. Verify receipt with the recipient before retrying.",
@@ -46,22 +47,24 @@ function parse(args: string[]) {
       app: { type: "string" },
       to: { type: "string" },
       message: { type: "string" },
+      conversation: { type: "string" },
       execute: { type: "boolean" },
     },
   });
-  const { from, app, to, message, execute } = values;
+  const { from, app, to, message, conversation, execute } = values;
   if (
     tokens.filter((token) => token.kind === "option").length !== Object.keys(values).length ||
     !from?.trim() ||
     !app?.trim() ||
     !to?.trim() ||
     !message?.trim() ||
+    (execute && !conversation?.trim()) ||
     /[\r\n\]]/.test(from) ||
     /[\r\n\]]/.test(app)
   ) {
     throw new Error(USAGE);
   }
-  return { from, app, to, message, execute };
+  return { from, app, to, message, conversation, execute };
 }
 
 function select(title: string, messenger: Messenger): Target | string {
@@ -82,7 +85,11 @@ function select(title: string, messenger: Messenger): Target | string {
   const target = matches[0];
   if (!target || matches.length !== 1) return `${matches.length} running chats with that title.`;
   const { pid, sessionId: conversation, messagingSocketPath: path } = target;
-  if (!conversation?.trim() || !path || !isAbsolute(path) || !messenger.isSocket(path)) {
+  // The preview embeds this ID in a command. It must be one literal argument.
+  if (!conversation || !/^[A-Za-z0-9_.][A-Za-z0-9_.-]*$/.test(conversation)) {
+    return "Cannot verify the conversation ID.";
+  }
+  if (!path || !isAbsolute(path) || !messenger.isSocket(path)) {
     return "Cannot verify the target conversation and its local socket.";
   }
   if (
@@ -129,10 +136,15 @@ export async function runMessage(
     return { exitCode: 1, message: "Not sent. Could not verify the live chat roster." };
   }
   if (typeof target === "string") return { exitCode: 1, message: `Not sent. ${target}` };
+  if (input.conversation !== undefined && input.conversation !== target.conversation) {
+    return { exitCode: 1, message: "Not sent. The target conversation changed. Preview again." };
+  }
   if (!input.execute) {
     return {
       exitCode: 0,
-      message: `Preview. One message to chat process ${target.pid}. Repeat with --execute to send.`,
+      message:
+        `Preview. One message to chat process ${target.pid}. ` +
+        `Repeat with --conversation ${target.conversation} --execute to send.`,
     };
   }
 

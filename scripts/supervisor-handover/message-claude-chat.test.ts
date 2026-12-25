@@ -6,11 +6,13 @@ const PATH = "/tmp/chat.sock";
 const SOURCE = "Source";
 const TEXT = "Private message\nSecond line";
 const REQUEST = ["--app", "Codex", "--from", SOURCE, "--to", TITLE, "--message", TEXT];
-const EXECUTE = [...REQUEST, "--execute"];
-const TARGET = { pid: 34, name: TITLE, sessionId: "conversation", messagingSocketPath: PATH };
+const TARGET = { pid: 34, name: TITLE, sessionId: "chat-123", messagingSocketPath: PATH };
+const CONVERSATION = "--conversation";
+const EXECUTE = [...REQUEST, CONVERSATION, TARGET.sessionId, "--execute"];
 
 function fixture(...entries: { pid: number; name: string; messagingSocketPath?: string }[]) {
   const files = new Map(entries.map((entry) => [`${entry.pid}.json`, JSON.stringify(entry)]));
+  const connections: string[] = [];
   const sends: { path: string; frame: string }[] = [];
   const messenger: Messenger = {
     files: () => [...files.keys(), "34.secret.key"],
@@ -22,15 +24,49 @@ function fixture(...entries: { pid: number; name: string; messagingSocketPath?: 
     },
     isSocket: (path) => path === PATH,
     send: async (path, frame, confirm) => {
+      connections.push(path);
       if (!confirm()) return "not-written";
       sends.push({ path, frame });
       return "unconfirmed";
     },
   };
-  return { messenger, files, sends };
+  return { messenger, files, sends, connections };
 }
 
 describe("message to a running Claude chat", () => {
+  test("execution requires the previewed conversation ID before connecting", async () => {
+    const { messenger, connections } = fixture(TARGET);
+    const result = await runMessage([...REQUEST, "--execute"], messenger);
+    expect(result.exitCode).toBe(1);
+    expect(result.message).toContain(CONVERSATION);
+    expect(connections).toHaveLength(0);
+  });
+
+  test("preview rejects unsafe roster IDs before suggesting a command", async () => {
+    const { messenger, connections, files } = fixture(TARGET);
+    for (const sessionId of ["chat\nextra", "chat$(other)", "chat --option", "-option"]) {
+      files.set(`${TARGET.pid}.json`, JSON.stringify({ ...TARGET, sessionId }));
+      const preview = await runMessage(REQUEST, messenger);
+      expect(preview.exitCode).toBe(1);
+      expect(preview.message).not.toContain(sessionId);
+    }
+    expect(connections).toHaveLength(0);
+  });
+
+  test("the same title cannot redirect a message after preview", async () => {
+    const { messenger, files, connections } = fixture(TARGET);
+    const preview = await runMessage(REQUEST, messenger);
+    expect(preview.exitCode).toBe(0);
+    expect(preview.message).toContain(`${CONVERSATION} ${TARGET.sessionId}`);
+    files.set(`${TARGET.pid}.json`, JSON.stringify({ ...TARGET, sessionId: "replacement" }));
+
+    const result = await runMessage(EXECUTE, messenger);
+
+    expect(result.exitCode).toBe(1);
+    expect(result.message).toContain("changed");
+    expect(connections).toHaveLength(0);
+  });
+
   test("an exact title is required even if there is only one partial match", async () => {
     const { messenger, sends } = fixture({ ...TARGET, name: TITLE.toLowerCase() });
     const result = await runMessage(EXECUTE, messenger);
