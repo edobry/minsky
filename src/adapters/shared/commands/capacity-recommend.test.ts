@@ -9,6 +9,9 @@ import { describe, expect, test } from "bun:test";
 import { classifyTool } from "@minsky/shared/tool-effect";
 import {
   setup,
+  bothClients,
+  history,
+  resetFixture,
   NOW,
   HOUR,
   NATIVE,
@@ -17,14 +20,10 @@ import {
   row,
   transports,
 } from "./capacity-recommend-fixtures";
-import { CODEX_SESSION_LOG_SOURCE } from "@minsky/domain/capacity/codex-source";
 import type { CapacityCollectRequest } from "@minsky/domain/capacity/collector";
 import { answerOf } from "@minsky/domain/capacity/snapshot-cache";
 import type { CachedReading } from "@minsky/domain/capacity/snapshot-cache";
-import {
-  verifyNativeClaudeAccount,
-  verifyNativeCodexAccount,
-} from "@minsky/domain/capacity/subscriptions";
+import { verifyNativeClaudeAccount } from "@minsky/domain/capacity/subscriptions";
 import { SqliteSnapshotStore } from "@minsky/domain/capacity/sqlite-snapshot-store";
 import { recentPaceFrom } from "@minsky/domain/capacity/recommendation";
 import type { RecentReading } from "@minsky/domain/capacity/recent-history";
@@ -50,7 +49,6 @@ import {
 const UNVERIFIED = "identity-unverified" as const;
 const CATALOG_UNAVAILABLE = "catalog-unavailable";
 const ABOVE_SUSTAINABLE = "recent-pace-above-sustainable";
-const SESSION = "0193a3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b";
 
 const DEMAND = { "all/300": { low: 2, high: 5 }, "all/10080": 3 };
 
@@ -233,35 +231,14 @@ describe("capacity.recommend execution", () => {
   });
 
   test("Codex is read from the environment's session when one is present", async () => {
-    const codexRows: CachedReading[] = [
-      {
-        provider: "openai",
-        accountRef: NATIVE,
-        limitId: "codex",
-        scope: "none",
-        durationMinutes: 10_080,
-        source: CODEX_SESSION_LOG_SOURCE,
-        usedPercent: 10,
-        observedAt: NOW - 10_000,
-        resetAt: NOW + 24 * HOUR,
-        receivedAt: NOW - 10_000,
-        share: null,
-        epoch: 0,
-      },
-    ];
+    const clients = bothClients(READINGS, NOW + 24 * HOUR);
     const requests: CapacityCollectRequest[] = [];
     const { command } = setup({
-      env: () => ({ CODEX_THREAD_ID: SESSION }),
-      collect: async (request) =>
-        (requests.push(request), request.provider === "anthropic")
-          ? claudeSnapshot(READINGS)
-          : {
-              kind: "collected",
-              provider: "openai",
-              accountRef: NATIVE,
-              readings: codexRows,
-              accountState: { latestAnswer: answerOf(codexRows), boundaries: {} },
-            },
+      ...clients,
+      collect: async (request) => {
+        requests.push(request);
+        return clients.collect(request);
+      },
       verify: async (request, ref) => {
         const proof = verifyNativeClaudeAccount({
           accountUuid: NATIVE,
@@ -311,16 +288,6 @@ describe("capacity.recommend trust boundary", () => {
     const result = await command.execute({ demand: { "not a key": 3 } }, { interface: "cli" });
     expect(result).toEqual({ kind: "rejected", reason: "invalid-request" });
   });
-});
-
-const history = (usedPercent: number, minutesAgo: number): RecentReading => ({
-  limitId: "claude",
-  scope: "all",
-  durationMinutes: 300,
-  observedAt: NOW - minutesAgo * 60_000,
-  receivedAt: NOW - minutesAgo * 60_000,
-  usedPercent,
-  resetAt: NOW + 2 * HOUR,
 });
 
 describe("capacity.recommend recent pace (review regressions)", () => {
@@ -428,45 +395,8 @@ describe("capacity.recommend identity and filters (review regressions)", () => {
 });
 
 describe("capacity.recommend Codex models come from the local catalog (review regressions)", () => {
-  const codexRows: CachedReading[] = [
-    {
-      ...row("none", 10_080, 10),
-      provider: "openai",
-      limitId: "codex",
-      source: CODEX_SESSION_LOG_SOURCE,
-    },
-  ];
   const withCodex = (codexModels: RecommendCommandDeps["codexModels"]) =>
-    setup({
-      env: () => ({ CODEX_THREAD_ID: SESSION }),
-      codexModels,
-      collect: async (request) =>
-        request.provider === "anthropic"
-          ? claudeSnapshot(READINGS)
-          : {
-              kind: "collected",
-              provider: "openai",
-              accountRef: NATIVE,
-              readings: codexRows,
-              accountState: { latestAnswer: answerOf(codexRows), boundaries: {} },
-            },
-      verify: async (request, ref) => {
-        const proof =
-          request.provider === "anthropic"
-            ? verifyNativeClaudeAccount({
-                accountUuid: NATIVE,
-                usageCache: { accountUuid: NATIVE },
-              })
-            : verifyNativeCodexAccount(
-                JSON.stringify({
-                  type: "session_meta",
-                  payload: { id: SESSION, account_scoped: true, creator_account_id: NATIVE },
-                }),
-                SESSION
-              );
-        return proof.matches(ref) ? proof : null;
-      },
-    });
+    setup({ ...bothClients(), codexModels });
   type Detail = {
     kind: string;
     decision: { kind: string; account?: string; model?: string };
@@ -821,39 +751,10 @@ describe("capacity.recommend running work (mt#5588)", () => {
   });
 
   test("a Codex answer says nothing about Claude workers and does not look for them", async () => {
-    const codexRow: CachedReading = {
-      ...row("none", 10_080, 10),
-      provider: "openai",
-      limitId: "codex",
-      source: CODEX_SESSION_LOG_SOURCE,
-    };
     let looked = 0;
     const answer = await ask(
       {
-        env: () => ({ CODEX_THREAD_ID: SESSION }),
-        collect: async (request) => ({
-          kind: "collected",
-          provider: request.provider,
-          accountRef: NATIVE,
-          readings: request.provider === "openai" ? [codexRow] : READINGS,
-          accountState: {
-            latestAnswer: answerOf(request.provider === "openai" ? [codexRow] : READINGS),
-            boundaries: {},
-          },
-        }),
-        verify: async (request) =>
-          request.provider === "openai"
-            ? verifyNativeCodexAccount(
-                JSON.stringify({
-                  type: "session_meta",
-                  payload: { id: SESSION, account_scoped: true, creator_account_id: NATIVE },
-                }),
-                SESSION
-              )
-            : verifyNativeClaudeAccount({
-                accountUuid: NATIVE,
-                usageCache: { accountUuid: NATIVE },
-              }),
+        ...bothClients(),
         runningWork: async () => {
           looked += 1;
           return FIVE;
@@ -964,81 +865,164 @@ describe("capacity.recommend promotion context (mt#5692)", () => {
 });
 
 describe("capacity.recommend Fable reset strategy (mt#5589)", () => {
-  type Answer = Record<string, unknown> & {
-    decision: { kind: string; account?: string; model?: string };
-    summary: string;
-    reasons: string[];
-    options: { model: string; fit: string }[];
-    resetStrategy?: {
-      state: string;
-      text: string;
-      backs: string[];
-      sharedPointsBack: number | null;
-    };
-  };
   type Promotions = NonNullable<RecommendCommandDeps["promotions"]>;
-  const SEEN = NOW - 2 * HOUR;
-  const grantOf = (id: string, scope: string, endsAt: string, count: number) => [
-    {
-      action: "record",
-      record: {
-        id,
-        provider: "anthropic",
-        plan: null,
-        source: "operator-observed",
-        observedAt: SEEN,
-        timezone: "America/New_York",
-        start: { exact: SEEN, notBefore: null, notAfter: null },
-        endsAt,
-        terms: { kind: "reset-grant", count, resetScope: [scope], models: null, surfaces: null },
-      },
-    },
-    { action: "confirm", id, confirmedAt: SEEN, availability: "shown" },
-  ];
-  const eventsOf = (changes: readonly object[]): PromotionEvent[] =>
-    changes.map((raw, i) => ({
-      seq: i + 1,
-      appliedAt: NOW - HOUR,
-      change: promotionChangeSchema.parse(raw),
-    }));
-  const FABLE_RESET = grantOf("fable-reset", "model:fable", "2027-02-01T12:00:00-05:00", 1);
-  const WHOLE_WEEK_RESET = grantOf("whole-week-reset", "all", "2026-12-25T02:59:00-05:00", 1);
-  const events = eventsOf(FABLE_RESET);
-  const own = accountBindingFor("anthropic", NATIVE);
-  const recordedAs =
-    (given: PromotionEvent[]): Promotions =>
-    async (binding) =>
-      binding === own ? given : [];
-  const recorded = recordedAs(events);
-  const nothing: Promotions = async () => [];
-
-  const weeks = (shared: number, fable: number, renewsIn = 48 * HOUR) =>
-    [
-      row("all", 300, 20, NOW - 10_000, NOW + 2 * HOUR),
-      row("all", 10_080, shared, NOW - 10_000, NOW + renewsIn),
-      { ...row("model:fable", 10_080, fable, NOW - 10_000, NOW + renewsIn), share: 0.5 },
-    ] satisfies CachedReading[];
-  const FABLE_WEEK = "model:fable/10080";
-  /** 33 of the 40 Fable points left: Fable is tight, so today Opus leads. */
-  const HARD_JOB = { "all/300": 5, "all/10080": 17, [FABLE_WEEK]: 33 };
-  const ask = async (
-    promotions: Promotions | undefined,
-    input: object = {},
-    overrides: Partial<RecommendCommandDeps> = {}
-  ) => {
-    const { command } = setup({
-      collect: async () => claudeSnapshot(weeks(40, 60)),
-      ...(promotions === undefined ? {} : { promotions }),
-      ...overrides,
-    });
-    return (await command.execute(
-      { demand: HARD_JOB, detail: true, ...input },
-      { interface: "cli" }
-    )) as Answer;
-  };
-  /** The answer without the two blocks that describe recorded promotions. */
-  const advice = ({ promotions: _p, resetStrategy: _r, ...rest }: Answer) => rest;
+  const {
+    ask,
+    advice,
+    weeks,
+    SEEN,
+    HARD_JOB,
+    FABLE_WEEK,
+    FABLE_RESET,
+    WHOLE_WEEK_RESET,
+    eventsOf,
+    events,
+    recordedAs,
+    recorded,
+    nothing,
+  } = resetFixture();
   const HARD = { difficulty: "hard" };
+
+  describe("routine work with no demand estimate (mt#6215)", () => {
+    const routine = { demand: undefined };
+    const fableAdvice = "Use Fable for routine work.";
+    const sonnetAdvice = "Use Sonnet for routine work.";
+    const withWeeks = (shared: number, fable: number, share: number | null = 0.5) => ({
+      collect: async () => claudeSnapshot(weeks(shared, fable, 48 * HOUR, share)),
+    });
+
+    test("both the default and explicit routine ranking include the two-burst boundary", async () => {
+      for (const input of [routine, { demand: {}, difficulty: "routine", detail: false }]) {
+        const answer = await ask(recorded, input, withWeeks(94, 88));
+        expect(answer.decision).toEqual({ kind: "assign", account: "claude", model: "fable" });
+        expect(answer.reasons).toContain("reset-backed");
+        expect(answer.summary).toStartWith("Use claude/fable for routine work");
+        expect(answer.summary).toEndWith(RESET_BACKED_SENTENCE);
+        expect(answer.resetStrategy?.text).toContain(fableAdvice);
+      }
+    });
+
+    test("a fast recent pace can make Fable tight without spending the hard-work reserve", async () => {
+      const recent = async () => [
+        {
+          ...history(50, 30),
+          scope: "model:fable",
+          durationMinutes: 10_080,
+          resetAt: NOW + 48 * HOUR,
+        },
+      ];
+      const answer = await ask(recorded, routine, { recent });
+      expect(answer.options[0]).toMatchObject({ model: "fable", fit: "tight", resetBacked: true });
+      expect(answer.resetStrategy?.text).toContain(fableAdvice);
+    });
+
+    test("the hard-work reserve applies to the planned Fable balance", async () => {
+      const aged = weeks(40, 87).map((r) => ({ ...r, observedAt: NOW - HOUR / 6 }));
+      for (const given of [
+        withWeeks(40, 88.1),
+        withWeeks(70, 96),
+        { collect: async () => claudeSnapshot(aged) },
+      ]) {
+        const answer = await ask(recorded, routine, given);
+        expect(answer.decision.model).toBe("sonnet");
+        expect(answer.reasons).not.toContain("reset-backed");
+        expect(answer.resetStrategy?.text).toContain(sonnetAdvice);
+        expect(answer.resetStrategy?.text).toContain("Fewer than 12 Fable points remain.");
+      }
+    });
+
+    test("uses the reported share to keep enough shared points for both bursts", async () => {
+      const tight = await ask(recorded, routine, withWeeks(91.1, 60, 0.75));
+      expect(tight.decision.model).toBe("sonnet");
+      expect(tight.resetStrategy?.text).toContain(sonnetAdvice);
+      expect(tight.resetStrategy?.text).toContain("9 shared points");
+      const enough = await ask(recorded, routine, withWeeks(91, 60, 0.75));
+      expect(enough.decision.model).toBe("fable");
+    });
+
+    test("aged shared use also counts toward the reserve", async () => {
+      const aged = weeks(90, 60, 48 * HOUR, 0.75).map((r) => ({
+        ...r,
+        observedAt: NOW - HOUR / 6,
+      }));
+      const answer = await ask(recorded, routine, { collect: async () => claudeSnapshot(aged) });
+      expect(answer.decision.model).toBe("sonnet");
+      expect(answer.resetStrategy?.text).toContain("9 shared points");
+    });
+
+    test("an unknown share leaves the ordinary Sonnet order in place", async () => {
+      const answer = await ask(recorded, routine, withWeeks(40, 60, null));
+      expect(answer.decision.model).toBe("sonnet");
+      expect(answer.resetStrategy?.text).toContain(sonnetAdvice);
+      expect(answer.resetStrategy?.text).toContain("share of the shared week is unknown");
+    });
+
+    test("a malformed share still prevents assignment to the account", async () => {
+      // normalize.ts rejects the whole account for a share outside (0, 1].
+      for (const share of [0, -0.1, 1.1]) {
+        const answer = await ask(recorded, routine, withWeeks(40, 60, share));
+        expect(answer.decision).toEqual({ kind: "none" });
+        expect(answer.reasons).toContain("no-eligible-assignment");
+        expect(answer.reasons).not.toContain("reset-backed");
+      }
+    });
+
+    test("a missing or mismatched week cannot give Fable priority", async () => {
+      const different = weeks(40, 60).map((r) =>
+        r.scope === "model:fable" ? { ...r, resetAt: NOW + HOUR } : r
+      );
+      for (const rows of [different, READINGS]) {
+        const answer = await ask(recorded, routine, { collect: async () => claudeSnapshot(rows) });
+        expect(answer.decision.model).toBe("sonnet");
+        expect(answer.resetStrategy?.text).toContain(sonnetAdvice);
+        expect(answer.reasons).not.toContain("reset-backed");
+      }
+    });
+
+    test("a Fable reset cannot move a routine assignment from Codex to Claude", async () => {
+      // The shared five-hour pace makes every Claude option tight. Codex still fits.
+      const clients = bothClients(weeks(40, 60));
+      const inputs = { ...clients, recent: async () => [history(0, 10)] };
+      const answer = await ask(recorded, routine, inputs);
+      expect(answer.decision).toMatchObject({ kind: "assign", account: "codex" });
+      expect(answer.options).toContainEqual(
+        expect.objectContaining({ model: "fable", fit: "tight" })
+      );
+      expect(advice(answer)).toEqual(await ask(undefined, routine, inputs));
+    });
+
+    test("without a confirmed Fable reset the ordinary Sonnet order remains", async () => {
+      for (const source of [nothing, recordedAs(eventsOf(WHOLE_WEEK_RESET))]) {
+        const answer = await ask(source, routine);
+        expect(answer.decision.model).toBe("sonnet");
+        expect(answer.reasons).not.toContain("reset-backed");
+      }
+    });
+
+    test("a pin or model filter takes precedence over the routine strategy", async () => {
+      const pinned = await ask(recorded, { ...routine, pin: { account: "claude", model: "opus" } });
+      expect(pinned.decision.model).toBe("opus");
+      expect(pinned.resetStrategy?.text).toContain("Use Opus for routine work.");
+      const filtered = await ask(recorded, { ...routine, models: ["sonnet"] });
+      expect(filtered.decision.model).toBe("sonnet");
+      expect(filtered.resetStrategy?.text).toContain(sonnetAdvice);
+      expect(filtered.reasons).not.toContain("reset-backed");
+    });
+
+    test("no reset adds room to a nearly full shared week", async () => {
+      const answer = await ask(recorded, routine, withWeeks(94.1, 40));
+      expect(answer.decision.kind).toBe("wait");
+      expect(answer.resetStrategy?.text).not.toContain(fableAdvice);
+      expect(answer.resetStrategy?.text).not.toContain(sonnetAdvice);
+    });
+  });
+
+  test("hard work without an estimate can use the room held back for it", async () => {
+    const collect = async () => claudeSnapshot(weeks(70, 90));
+    const answer = await ask(recorded, { ...HARD, demand: undefined }, { collect });
+    expect(answer.decision.model).toBe("fable");
+    expect(answer.reasons).toContain("reset-backed");
+  });
 
   test("hard work goes to Fable while a reset is recorded, and the summary says why", async () => {
     const answer = await ask(recorded, HARD);
@@ -1118,7 +1102,7 @@ describe("capacity.recommend Fable reset strategy (mt#5589)", () => {
     expect(offer.reason).toEndWith(` ${RESET_BACKED_SENTENCE}`);
   });
 
-  test("without hard, the advice equals the one without a reset, and the strategy is shown", async () => {
+  test("a routine estimate keeps the usual ranking and still shows the strategy", async () => {
     const today = await ask(undefined);
     expect(today.decision).toMatchObject({ kind: "assign", model: "opus" });
     for (const input of [{}, { difficulty: "routine" }]) {
@@ -1195,6 +1179,17 @@ describe("capacity.recommend Fable reset strategy (mt#5589)", () => {
       })
     );
     const collect = async () => claudeSnapshot(weeks(22.1, 0.4));
+
+    test("a reset that looks used no longer promotes routine work", async () => {
+      const answer = await ask(
+        recorded,
+        { demand: undefined },
+        { collect, weekly: async () => before }
+      );
+      expect(answer.decision.model).toBe("sonnet");
+      expect(answer.resetStrategy).toMatchObject({ state: "reset-looks-used", backs: [] });
+      expect(answer.reasons).not.toContain("reset-backed");
+    });
 
     test("the one recorded reset looks used: it is reported and backs Fable no more", async () => {
       const asked: unknown[] = [];
@@ -1358,6 +1353,18 @@ describe("capacity.recommend answers from the last reading and by room", () => {
   });
   const ask = async (overrides: Partial<RecommendCommandDeps>, input: object = {}) =>
     (await setup(overrides).command.execute(input, { interface: "cli" })) as Answer;
+
+  test("twelve stored readings after a fall supply the pace for an aged balance", async () => {
+    const readings = Array.from({ length: 12 }, (_, i) => stored(i, 118 - i * 10));
+    const answer = await ask({
+      collect: async () => claudeSnapshot(weekAt(11, 8)),
+      recent: async () => [stored(85, 128), ...readings],
+    });
+    expect(answer.binding?.pace.recentPerHour).toBeCloseTo(6);
+    expect(answer.reasons).toContain(AGED);
+    expect(answer.reasons).not.toContain("pace-unknown");
+    expect(answer.summary).toContain("0.8 points added");
+  });
 
   test("a reading 8 minutes old with stored readings gives an answer with a pace", async () => {
     const answer = await ask({

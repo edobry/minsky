@@ -26,9 +26,9 @@ export const NEARLY_FULL_ROOM_POINTS = 6;
 
 /**
  * Which Claude model is named first when options are ranked by room alone, that is when the
- * caller stated no cost estimate. The principal's choice (2026-12-22): Sonnet for routine work,
- * Opus for hard work. Fable follows Opus for hard work because it leads only while a recorded
- * reset backs it, which is ranked before this order. Haiku is last in both: the project rules
+ * caller stated no cost estimate. The default order starts with Sonnet for routine work,
+ * Opus for hard work. A recorded Fable reset can take precedence over either order when
+ * reset-strategy.ts allows it. Haiku is last in both: the project rules
  * allow it only for simple search and formatting. A model not listed (another provider's) comes
  * after every listed one; such models keep their input order among themselves.
  */

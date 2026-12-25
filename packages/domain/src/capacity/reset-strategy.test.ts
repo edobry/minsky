@@ -32,6 +32,11 @@ const USE_NOW = "use-reset-now";
 const NEARLY_FULL = "shared-week-nearly-full";
 const PREFER = "prefer-fable";
 
+// mt#6215 replaces the unconditional Sonnet advice with the same reserve in every strategy.
+const ROUTINE_RULE =
+  "For routine work without an estimate, consider Fable only if both weeks cover " +
+  "12 Fable points, including 6 for hard work.";
+
 const recordOf = (id: string, over: { endsAt?: string; terms?: object } = {}) => ({
   action: "record",
   record: {
@@ -129,7 +134,7 @@ describe("prefer Fable while a reset is recorded", () => {
     expect(s.text).toBe(
       "A Fable reset is recorded (3, use by 2027-02-15 23:59 PST, last confirmed 2026-12-22). " +
         "Give hard work to Fable instead of Opus: a reset gives back the shared points Fable " +
-        "uses, 15 so far. Routine work stays on Sonnet."
+        `uses, 15 so far. ${ROUTINE_RULE}`
     );
   });
 
@@ -159,7 +164,7 @@ describe("how old the readings are", () => {
 
   test("the text says it when they are older than the 90-second horizon", () => {
     expect(strategyOf({ shared: 40, fable: 30, age: 20 * MINUTE }).text).toEndWith(
-      `Routine work stays on Sonnet. ${AGE}`
+      `${ROUTINE_RULE} ${AGE}`
     );
     const whole = { grants: WHOLE_WEEK_GRANT };
     expect(strategyOf({ shared: 40, fable: 30, age: 20 * MINUTE }, whole).text).toEndWith(AGE);
@@ -288,7 +293,7 @@ describe("which reset first", () => {
     expect(strategyOf({ shared: 40, fable: 30 }, { grants: BOTH }).text).toBe(
       "A Fable reset is recorded (3, use by 2027-02-15 23:59 PST, last confirmed 2026-12-22). " +
         "Give hard work to Fable instead of Opus: a reset gives back the shared points Fable " +
-        "uses, 15 so far. Routine work stays on Sonnet. A whole-week reset is recorded (1, use " +
+        `uses, 15 so far. ${ROUTINE_RULE} A whole-week reset is recorded (1, use ` +
         "by 2026-12-25 02:59 EST, last confirmed 2026-12-22). It gives back all shared points " +
         "used, 40 so far. It expires before any Fable reset and clears Fable as well, so use it " +
         "first. Unused after 2026-12-25 02:59 EST it is lost."

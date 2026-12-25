@@ -1,6 +1,7 @@
 /**
  * The Fable reset strategy (mt#5589): while a Fable reset is recorded and unused, hard work goes to
  * Fable, because using the reset gives back the shared weekly points that Fable used.
+ * Routine work can follow when both planned weekly balances leave room for hard work.
  *
  * `resetStrategy` turns the recorded grants and the two weekly readings into what to do now:
  * prefer Fable, use a reset, or keep it because the week renews first. Pure and advisory: it reads
@@ -20,7 +21,14 @@
  */
 import { localTime, type GrantView } from "./promotions";
 import { ASSESSMENT_HORIZON_MS } from "./provider-assessment";
-import { span, type Recommendation, type RecommendationResult } from "./recommendation";
+import { NEARLY_FULL_ROOM_POINTS } from "./planning-balance";
+import {
+  buildRecommendation,
+  span,
+  type Recommendation,
+  type RecommendationRequest,
+  type RecommendationResult,
+} from "./recommendation";
 import {
   FABLE_SCOPE,
   SAME_RENEWAL_MS,
@@ -44,6 +52,8 @@ const HOUR_MS = 3_600_000;
 /** Below this many shared points a reset is not worth calling a refund. */
 const LEAST_REFUND = 1;
 
+// One ordinary half hour of use, plus another held for hard work.
+const ROUTINE_FABLE_POINTS = 2 * NEARLY_FULL_ROOM_POINTS;
 const FABLE = "fable";
 const weekKey = (scope: string) => `${scope}/${WEEK_MINUTES}`;
 
@@ -66,7 +76,7 @@ export type ResetStrategyState =
 export interface ResetStrategy {
   readonly state: ResetStrategyState;
   readonly text: string;
-  /** Models to rank first for hard work: Fable while a Fable reset counts, else none. */
+  /** A Fable reset backs hard work and, with room in both weeks, routine work. */
   readonly backs: readonly string[];
   /** The reset to use first: the one that expires first. */
   readonly reset: {
@@ -152,7 +162,7 @@ interface Weeks {
 }
 
 /** Both weekly readings of one current week, or null when they cannot be compared. */
-function weeksOf({ now, readings, pacePerHour }: ResetStrategyInput): Weeks | null {
+function weeksOf({ now, readings, pacePerHour }: Omit<ResetStrategyInput, "hard">): Weeks | null {
   const newest = (scope: string) => {
     const [reading] = readings
       .filter((r) => r.scope === scope && r.durationMinutes === WEEK_MINUTES)
@@ -167,7 +177,7 @@ function weeksOf({ now, readings, pacePerHour }: ResetStrategyInput): Weeks | nu
       perHour: pacePerHour?.[weekKey(scope)] ?? null,
       resetAt,
       observedAt,
-      share,
+      share: share !== null && share > 0 && share <= 1 ? share : null,
     };
   };
   const shared = newest(SHARED_SCOPE);
@@ -260,7 +270,8 @@ function preferFableText(
     `A Fable reset is recorded (${factsOf(fable)}).`,
     "Give hard work to Fable instead of Opus: a reset gives back the shared points Fable uses, " +
       `${soFar(back)}.`,
-    "Routine work stays on Sonnet.",
+    "For routine work without an estimate, consider Fable only if both weeks cover " +
+      `${ROUTINE_FABLE_POINTS} Fable points, including ${NEARLY_FULL_ROOM_POINTS} for hard work.`,
     ...(ceiling === null
       ? []
       : [
@@ -475,4 +486,73 @@ export function explainResetBacked(r: Recommendation, usual: RecommendationResul
   if (r.decision.kind !== "assign" || top?.resetBacked !== true || before === undefined) return r;
   if (before.account === top.account && before.model === top.model) return r;
   return { ...r, summary: `${r.summary} ${RESET_BACKED_SENTENCE}` };
+}
+
+/** Why a reset cannot promote routine work, or null if both planned weeks have room. */
+function routineLimit(usual: Recommendation, account: string, weeks: Weeks | null): string | null {
+  const top = usual.options[0];
+  if (top?.pinned) return "This model was pinned.";
+  const option = usual.options.find((o) => o.account === account && o.model === FABLE);
+  if (option === undefined) return "Fable is outside the eligible choices.";
+  if (weeks === null) return "The two current weeks could not be compared.";
+  const share = weeks.fable.share;
+  if (share === null) return "Fable's share of the shared week is unknown.";
+
+  const room = (scope: string) => {
+    const window = option.windows.find(
+      ({ allowance }) => allowance.scope === scope && allowance.durationMinutes === WEEK_MINUTES
+    );
+    return window === undefined || window.plannedUsedPercent === null
+      ? null
+      : FULL_PERCENT - window.plannedUsedPercent;
+  };
+  const fable = room(FABLE_SCOPE);
+  const shared = room(SHARED_SCOPE);
+  if (fable === null || shared === null) return "A weekly balance is unavailable.";
+  if (fable < ROUTINE_FABLE_POINTS)
+    return `Fewer than ${ROUTINE_FABLE_POINTS} Fable points remain.`;
+  const needed = Math.max(NEARLY_FULL_ROOM_POINTS, ROUTINE_FABLE_POINTS * share);
+  if (shared < needed) return `Routine work on Fable needs at least ${needed} shared points.`;
+  if (option.fit !== "fits" && option.fit !== "tight") return "Fable has no confirmed fit.";
+  return null;
+}
+
+/**
+ * Rank with the recorded grant only after computing the actual balances. Routine advice never
+ * moves work between accounts. Hard work keeps the existing ranking, including estimated jobs.
+ */
+export function recommendWithReset(
+  request: Omit<RecommendationRequest, "resetBacked">,
+  account: string,
+  input: Omit<ResetStrategyInput, "hard"> | null
+): { result: RecommendationResult; strategy: ResetStrategy | null } {
+  const usual = buildRecommendation(request);
+  const hard = request.difficulty === "hard";
+  const strategy = input === null ? null : resetStrategy({ ...input, hard });
+  const unchanged = { result: usual, strategy };
+  if (input === null || usual.kind !== "recommendation" || !strategy?.backs.includes(FABLE)) {
+    return unchanged;
+  }
+  if (
+    !hard &&
+    (usual.decision.kind !== "assign" ||
+      usual.decision.account !== account ||
+      request.roomOnly === undefined ||
+      Object.keys(request.demand ?? {}).length > 0 ||
+      request.demandByAccount !== undefined)
+  ) {
+    return unchanged;
+  }
+
+  const limit = hard ? null : routineLimit(usual, account, weeksOf(input));
+  const resetBacked = strategy.backs.map((model) => ({ account, model }));
+  const ranked = limit === null ? buildRecommendation({ ...request, resetBacked }) : usual;
+  if (ranked.kind !== "recommendation") return { result: ranked, strategy };
+  const result = explainResetBacked(ranked, usual);
+  if (hard || result.decision.kind !== "assign") return { result, strategy };
+  const model = result.decision.model;
+  const name = model.charAt(0).toUpperCase() + model.slice(1);
+  const why = limit ?? (model === FABLE ? "" : "The usual ranking takes precedence.");
+  const text = [strategy.text, `Use ${name} for routine work.`, why].filter(Boolean).join(" ");
+  return { result, strategy: { ...strategy, text } };
 }

@@ -6693,7 +6693,7 @@
                 },
                 {
                   "flags": ["--difficulty"],
-                  "description": "hard = design, unclear bugs, risky changes, review of important code: Fable is ranked first while it fits and a Fable reset is recorded. Without a cost estimate it also sets which Claude model is named first: Sonnet for routine or absent, Opus for hard.",
+                  "description": "Use hard for design, unclear bugs, risky changes and important reviews. Without an estimate, Claude normally ranks Sonnet first for routine work and Opus for hard work. A confirmed Fable reset favors Fable for hard work and, with enough weekly room, routine work without an estimate.",
                   "takesValue": true,
                   "values": ["hard", "routine"]
                 },
