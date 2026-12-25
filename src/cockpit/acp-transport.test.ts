@@ -602,8 +602,7 @@ describe("AcpTransport — connection.closed vs exit/error race (mt#4943 PR #361
   async function closeOutput(transport: AcpTransport, proc: FakeAcpAgentProcess): Promise<void> {
     clock.useFakeTimers();
     proc.stdout.end();
-    const graceTimer = () => transport["procState"].get(proc)?.closedGraceTimer ?? null;
-    await untilTrue(() => graceTimer() !== null);
+    await untilTrue(() => transport.isCloseGracePending(proc));
   }
 
   /** Lets the window pass, and then a turn of the event loop, in which a rejection would surface. */

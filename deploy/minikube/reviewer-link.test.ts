@@ -1014,14 +1014,19 @@ describe("real forward and port check (synthetic processes and loopback only)", 
       sleep: (ms) => Bun.sleep(Math.min(ms, 5)),
     });
     const run = runHelper(target, f.adapters);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<string>((resolve) => {
+      timer = setTimeout(() => resolve("still waiting"), 3000);
+    });
     try {
-      expect(await Promise.race([run, Bun.sleep(3000).then(() => "still waiting")])).toBe("shown");
-      await Bun.sleep(100);
+      expect(await Promise.race([run, timeout])).toBe("shown");
+      await untilTrue(() => forward?.alive() === false);
       expect(await createPortCheck(port)()).toBe(true);
       expect(f.out.findLastIndex((t) => t === CLEAR_DISPLAY)).toBeGreaterThan(
         f.out.findIndex((t) => t.includes(SECRET))
       );
     } finally {
+      clearTimeout(timer);
       pressEnter();
       forward?.stop();
       await run;
