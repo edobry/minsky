@@ -12,8 +12,9 @@
  * annotations. USER_EXPLICIT can start a worker, and text is never provenance.
  * GENERIC carries a potential result. No inference from adjacency or status.
  *
- * Records with missing types, non-JSON values or integers outside JS safe range
- * are counted without their contents. JSON lines use JS number precision. Unrecognized fields,
+ * Reject missing types, non-JSON values, unsafe integers, duplicate members in
+ * JSON lines and numeric tokens that cannot round-trip as JS numbers.
+ * Already parsed objects cannot reveal prior rounding or discarded members. Unrecognized fields,
  * malformed call entries and non-string identifiers are omitted from projection.
  * Times and argument strings are opaque. No redaction or storage happens here.
  */
@@ -72,6 +73,7 @@ function canonical(value: unknown): unknown {
     typeof value === "boolean" ||
     (typeof value === "number" &&
       Number.isFinite(value) &&
+      !Object.is(value, -0) &&
       (!Number.isInteger(value) || Number.isSafeInteger(value)))
   )
     return value;
@@ -89,9 +91,48 @@ function canonical(value: unknown): unknown {
   throw new Error("Invalid step value");
 }
 
+// Compare decimal values without first rounding both sides through Number.
+// Moving the decimal point changes only the power of ten, including in 1.0e-1.
+function decimal(token: string): string {
+  const [mantissa = "", exponent = "0"] = token.split(/[eE]/);
+  const [whole = "", fraction = ""] = mantissa.split(".");
+  const digits = `${whole}${fraction}`.replace(/^-?0*/, "");
+  const sign = token.startsWith("-") ? "-" : "";
+  if (!digits) return `${sign}0`;
+  let end = digits.length;
+  while (digits[end - 1] === "0") end--;
+  const power = Number(exponent) - fraction.length + digits.length - end;
+  return `${sign}${digits.slice(0, end)}e${power}`;
+}
+
+/** JSON.parse checks syntax. Inspect tokens in the original, valid line before
+ * using its parsed fields: object construction hides duplicates and rounds numbers.
+ * Consume strings whole so quoted braces, digits and escaped keys stay in context. */
+function losslessLine(line: string) {
+  const parsed = parseJsonlLine(line);
+  if (!parsed) return null;
+  const objects: Set<string>[] = [];
+  const tokens = /("(?:[^"\\]|\\.)*")(\s*:)?|[{}]|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+  for (const [token, quoted, colon] of line.matchAll(tokens)) {
+    if (token === "{") objects.push(new Set());
+    else if (token === "}") objects.pop();
+    else if (quoted) {
+      if (!colon) continue;
+      const names = objects.at(-1);
+      const key: string = JSON.parse(quoted);
+      if (!names || names.has(key)) return null;
+      names.add(key);
+    } else {
+      const number = Number(token);
+      if (!Number.isFinite(number) || decimal(token) !== decimal(String(number))) return null;
+    }
+  }
+  return parsed;
+}
+
 function decode(record: unknown, conversationId: string) {
   try {
-    const row = canonical(typeof record === "string" ? parseJsonlLine(record) : record);
+    const row = canonical(typeof record === "string" ? losslessLine(record) : record);
     if (!object(row) || !label(row.type)) return;
     const key = createHash("sha256")
       .update(JSON.stringify([conversationId, row]))

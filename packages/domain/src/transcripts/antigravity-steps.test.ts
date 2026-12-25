@@ -197,4 +197,41 @@ describe("Antigravity full steps", () => {
     expect(diagnostics).toEqual({ malformed: 2, replayed: 0 });
     expect(steps.map((step) => step.content)).toEqual([USER.content]);
   });
+
+  test("a rounded CLI decimal cannot disappear as a replay or alter an argument", () => {
+    const { steps, diagnostics } = read(
+      '{"type":"USER_INPUT","content":0.1}',
+      '{"type":"USER_INPUT","content":0.10000000000000001}',
+      '{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"lookup","args":[1e-400]}]}',
+      '{"type":"GENERIC","outcome":1.0000000000000001}'
+    );
+    expect(steps.map((step) => step.content)).toEqual([0.1]);
+    expect(diagnostics).toEqual({ malformed: 3, replayed: 0 });
+  });
+
+  test("equivalent decimal and exponent spellings replay as the same JSON value", () => {
+    const { steps, diagnostics } = read(
+      '{"type":"USER_INPUT","content":[0.10,1e-1,-10.00,2.35e+2,1.20e-10]}',
+      { type: "USER_INPUT", content: [0.1, 0.1, -10, 235, 1.2e-10] }
+    );
+    expect(steps).toHaveLength(1);
+    expect(diagnostics).toEqual({ malformed: 0, replayed: 1 });
+  });
+
+  test("rejects duplicate decoded members even in nested calls before linking", () => {
+    const { steps, diagnostics } = read(
+      PLAN,
+      '{"type":"GENERIC","tool_call_id":"other","tool_call_id":"call-1"}',
+      '{"type":"GENERIC","tool_call_id":"other","tool_call_\\u0069d" : "call-1"}',
+      '{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"lookup","id":"other","id":"call-1"}]}',
+      '{"type":"USER_INPUT","origin":{"kind":"hook","kind":"human"}}'
+    );
+    expect(steps.map((step) => step.type)).toEqual([PLAN.type]);
+    expect(diagnostics).toEqual({ malformed: 4, replayed: 0 });
+  });
+
+  test("does not interpret quoted punctuation or keys in siblings as conflicting fields", () => {
+    const row = { ...USER, content: ['}"key":0.10000000000000001\\\\', { "\\": 1 }, { "\\": 2 }] };
+    expect(read(JSON.stringify(row)).steps[0]?.content).toEqual(row.content);
+  });
 });
