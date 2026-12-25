@@ -135,6 +135,21 @@ describe("declared identity is read from the SDK v2 handler context (mt#5160)", 
     await close();
   });
 
+  test("handoff preparation uses the resolved actor even if the client supplies another", async () => {
+    const name = "tasks.prepare-claude-handoff";
+    const { client, seenActorIds, close } = await connectedServer(name);
+    try {
+      await client.callTool({
+        name,
+        arguments: { taskId: "mt#1", callerActorId: "operator" },
+        _meta: { [AGENT_ID_META_KEY]: DECLARED_AGENT_ID },
+      });
+      expect(seenActorIds).toEqual([DECLARED_AGENT_ID]);
+    } finally {
+      await close();
+    }
+  });
+
   test("asks.respond gets the caller's id, and a value sent by the caller is overwritten (mt#2898)", async () => {
     const { client, seenActorIds, close } = await connectedServer("asks.respond");
 

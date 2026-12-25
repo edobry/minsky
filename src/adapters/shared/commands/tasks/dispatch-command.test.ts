@@ -19,6 +19,8 @@ import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import { ValidationError } from "@minsky/domain/errors";
 import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
+import { captureWorkspaceEvents } from "../../../../utils/test-utils/workspace-events.ts";
+import { peerActivityFor, peerSourcesFrom } from "./peer-activity";
 import { FakePersistenceProvider } from "@minsky/domain/persistence/fake-persistence-provider";
 import { SessionStatus } from "@minsky/domain/session/types";
 import type { SessionRecord } from "@minsky/domain/session/types";
@@ -42,6 +44,8 @@ function makeCommand() {
     throwingDep as never
   );
 }
+
+const CLAUDE_CALLER = "com.anthropic.claude-code:conv:2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61";
 
 const validPremise = {
   premiseClaim: "cold-start-migrate is red because of this PR's new init slug-stamping",
@@ -348,10 +352,11 @@ describe("tasks_dispatch existing-task mode: type default + crash-safety resume 
 
   function makeCommandWithFixtures(
     taskService: FakeTaskService,
-    sessionProvider: FakeSessionProvider
+    sessionProvider: FakeSessionProvider,
+    provider = new FakePersistenceProvider()
   ) {
     return createTasksDispatchCommand(
-      () => new FakePersistenceProvider(),
+      () => provider,
       async () => sessionProvider,
       throwingDep as never, // getTaskGraphService — never touched (no parentTaskId in these tests)
       () => taskService
@@ -382,10 +387,11 @@ describe("tasks_dispatch existing-task mode: type default + crash-safety resume 
       TASK_STATUS.IN_PROGRESS,
       {}
     );
-    const cmd = makeCommandWithFixtures(taskService, sessionProvider);
+    const { provider, events } = captureWorkspaceEvents();
+    const cmd = makeCommandWithFixtures(taskService, sessionProvider, provider);
 
     const result = (await cmd.execute({
-      taskId: "mt#9102",
+      taskId: "9102",
       instructions: "do the thing",
       type: "implementation",
       ...validPremise,
@@ -393,6 +399,7 @@ describe("tasks_dispatch existing-task mode: type default + crash-safety resume 
 
     expect(result.success).toBe(true);
     expect(result.resumed).toBe(true);
+    expect(events).toEqual([]);
     expect(result.sessionId).toBe(sessionRecord?.sessionId);
     expect(result.statusWalk).toEqual([]);
     // No new session was created — the store still holds exactly the one stranded session.
@@ -546,7 +553,7 @@ describe("tasks_dispatch harness check reads the MCP caller, not the daemon env 
         taskId: "mt#4510",
         instructions: "i",
         type: "implementation",
-        callerActorId: "com.anthropic.claude-code:conv:2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61",
+        callerActorId: CLAUDE_CALLER,
         ...validPremise,
       } as never);
     } catch (error) {
@@ -682,7 +689,7 @@ describe("tasks_dispatch prompt shape follows the MCP caller (mt#5413)", () => {
       taskId,
       instructions: "do the thing",
       type: "implementation",
-      callerActorId: "com.anthropic.claude-code:conv:2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61",
+      callerActorId: CLAUDE_CALLER,
       ...validPremise,
     } as never)) as Record<string, unknown>;
 
@@ -738,8 +745,9 @@ describe("tasks_dispatch title mode (mt#6105)", () => {
       });
       return { sessionId };
     };
+    const { events, provider } = captureWorkspaceEvents();
     const cmd = createTasksDispatchCommand(
-      () => new FakePersistenceProvider(),
+      () => provider,
       async () => sessionProvider,
       throwingDep as never, // no parentTaskId in these tests
       () => taskService,
@@ -762,8 +770,41 @@ describe("tasks_dispatch title mode (mt#6105)", () => {
         return taskService.getTask(taskId);
       },
     });
-    return { taskService, sessionProvider, dispatch, specWrites };
+    return { taskService, sessionProvider, dispatch, specWrites, events, provider };
   }
+
+  test("records one workspace that another conversation sees without a claim", async () => {
+    const { dispatch, events, sessionProvider, provider } = makeFixtures();
+    const actor = CLAUDE_CALLER;
+    const { success, taskId, sessionId } = await dispatch({ callerActorId: actor });
+    expect(success).toBe(true);
+    expect(events).toHaveLength(1);
+    const [startedEvent] = events;
+    if (!startedEvent || typeof sessionId !== "string" || typeof taskId !== "string") {
+      throw new Error("Expected the dispatch to return a workspace and record its start");
+    }
+
+    expect(events).toMatchObject([
+      {
+        eventType: "session.started",
+        actor,
+        relatedTaskId: taskId,
+        relatedSessionId: sessionId,
+        payload: { taskId, sessionId },
+      },
+    ]);
+    const peers = await peerActivityFor({
+      taskId,
+      callerActorId: "com.openai.codex:conv:b5984143-9714-4286-9f26-209ee58c2607",
+      resolveSources: peerSourcesFrom(() => provider),
+      sessionRecords: () => sessionProvider.listSessions(),
+    });
+    expect(peers?.unread).toBeUndefined();
+    expect(peers?.claims).toEqual([]);
+    expect(peers?.sessions).toEqual([
+      { actorId: actor, sessionId, startedAt: startedEvent.createdAt },
+    ]);
+  });
 
   test("walks the new task to READY and returns a session and a prompt", async () => {
     const { taskService, dispatch } = makeFixtures();
@@ -779,7 +820,7 @@ describe("tasks_dispatch title mode (mt#6105)", () => {
   });
 
   test("closes the new task and names it when the session cannot start", async () => {
-    const { taskService, dispatch, specWrites } = makeFixtures("clone failed");
+    const { taskService, dispatch, specWrites, events } = makeFixtures("clone failed");
 
     const failure = await dispatch().then(
       () => null,
@@ -788,13 +829,14 @@ describe("tasks_dispatch title mode (mt#6105)", () => {
 
     const [task] = await taskService.listTasks();
     expect(task?.status).toBe(TASK_STATUS.CLOSED);
+    expect(events).toEqual([]);
     expect(failure?.message).toContain("clone failed");
     expect(failure?.message).toContain(`${task?.id} was created by this call and has been closed`);
     expect(specWrites).toEqual(["do the thing\n\n## No worker was started\n\nclone failed\n"]);
   });
 
   test("names the session too when the failure comes after it started", async () => {
-    const { taskService, sessionProvider, dispatch } = makeFixtures();
+    const { taskService, sessionProvider, dispatch, events } = makeFixtures();
     const lookupFailed = async () => {
       throw new ValidationError("no session directory");
     };
@@ -810,6 +852,7 @@ describe("tasks_dispatch title mode (mt#6105)", () => {
 
     const [task] = await taskService.listTasks();
     expect(task?.status).toBe(TASK_STATUS.CLOSED);
+    expect(events).toHaveLength(1);
     expect(failure).toBeInstanceOf(ValidationError);
     expect(failure?.message).toContain(`Session session-for-${task?.id} had already been started`);
   });
