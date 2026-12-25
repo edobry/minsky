@@ -40,7 +40,7 @@ describe("the plan view, one reading per state", () => {
     );
     expect(
       within(plan).getByText(
-        /^The plan sets that for Thu 12:30 AM, inside these times\. The reset comes next\./
+        /^The plan sets that for Thu 12:30 AM, inside these times\. With the reset, the week is used up/
       )
     ).toBeDefined();
     expect(row(plan, "You").textContent).toBe("Nothing needs you.");

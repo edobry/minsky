@@ -158,7 +158,9 @@ describe("the run-out condition while a reset is left", () => {
       overlap.now
     );
     expect(view.verdict).toContain(NO_RESET_CONDITION);
-    expect(view.sub).toContain("The week is used up Thursday between 12:20 AM and 12:45 AM.");
+    expect(view.sub).toContain(
+      "With the reset, the week is used up Thursday between 12:20 AM and 12:45 AM."
+    );
     expect(view.sub).not.toContain("both run out in these times");
   });
 

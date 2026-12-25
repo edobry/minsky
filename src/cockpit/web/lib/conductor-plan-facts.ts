@@ -101,6 +101,8 @@ export type VerdictPoint =
       at: number;
       range: WhenAt;
       assumesNoReset?: true;
+      /** The measured forecast includes the reset. */
+      usesReset?: true;
       /** The range has no real latest time; `at` is then its earliest. */
       open: boolean;
     }
@@ -108,7 +110,9 @@ export type VerdictPoint =
   | { kind: "paused-until"; at: number }
   | { kind: "last-reading"; at: number; percent: number };
 
-const runsOut = (level: LevelId, range: WhenAt): Extract<VerdictPoint, { kind: "runs-out" }> => ({
+export type RunOutPoint = Extract<VerdictPoint, { kind: "runs-out" }>;
+
+const runsOut = (level: LevelId, range: WhenAt): RunOutPoint => ({
   kind: "runs-out",
   level,
   at: range.open ? range.earliest : midOf(range),
@@ -117,14 +121,14 @@ const runsOut = (level: LevelId, range: WhenAt): Extract<VerdictPoint, { kind: "
 });
 
 /** The preferred run-out for this level, carrying the condition of its own forecast. */
-export function runOutForLevel(
-  read: PaceRead,
-  id: LevelId
-): Extract<VerdictPoint, { kind: "runs-out" }> | null {
+export function runOutForLevel(read: PaceRead, id: LevelId): RunOutPoint | null {
   if (id === "shared-week") {
     // The measured scenario takes precedence, even if its times equal the level's own range.
     const forecast = scenarioOf(read).empty;
-    if (forecast.state === "at") return runsOut(id, forecast);
+    if (forecast.state === "at") {
+      const point = runsOut(id, forecast);
+      return resetPending(read) ? { ...point, usesReset: true } : point;
+    }
   }
   const level = readLevel(read, id);
   if (level?.emptyAt.state !== "at") return null;

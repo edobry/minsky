@@ -32,7 +32,7 @@ describe("on plan with a planned run-out tonight", () => {
   test("the next sentence calls it planned and says what happens after", () => {
     // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
     expect(view.sub).toBe(
-      "The plan sets that for Thu 12:30 AM, inside these times. The reset comes next. The week is used up Thursday between 11:30 AM and 1:00 PM; after that nothing can work until it renews Tuesday at 2:00 AM."
+      "The plan sets that for Thu 12:30 AM, inside these times. With the reset, the week is used up Thursday between 11:30 AM and 1:00 PM; after that nothing can work until it renews Tuesday at 2:00 AM."
     );
   });
   test("nothing needs the principal", () => {

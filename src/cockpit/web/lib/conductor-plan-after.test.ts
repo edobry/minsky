@@ -76,6 +76,22 @@ describe("a run-out that the plan aims at, against the plan's time", () => {
     expect(subOf(withWeekEnd(read, emptyAt))).toBe(sentences(INSIDE));
   });
 
+  test("a target seconds before the range in the same displayed minute stays planned", () => {
+    const noon = at(2, 12);
+    const emptyAt = p.range(noon + 5_000, at(2, 13));
+    expect(subOf(withWeekEnd(BEFORE.read, emptyAt))).toBe(sentences(PLANNED));
+  });
+
+  test("a target seconds after the range in the same displayed minute stays planned", () => {
+    const { read } = BEFORE;
+    if (!("targets" in read.plan)) throw new Error("fixture");
+    const noon = at(2, 12);
+    const targets = [{ level: "shared-week" as const, percent: 100, at: noon + 45_000 }];
+    const emptyAt = p.range(at(2, 11), noon + 5_000);
+    const reading = withWeekEnd({ ...read, plan: { ...read.plan, targets } }, emptyAt);
+    expect(subOf(reading)).toBe(sentences(PLANNED));
+  });
+
   test("a gap that both ends give alike is said once", () => {
     const { read } = BEFORE;
     const emptyAt = p.range(at(2, 10), at(2, 10) + 20_000);

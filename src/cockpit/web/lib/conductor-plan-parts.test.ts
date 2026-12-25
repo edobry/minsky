@@ -252,7 +252,7 @@ describe("what follows the verdict states nothing the page could not read", () =
     expect(view.verdict).toBe(FABLE_RUNS_OUT);
     // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
     expect(view.sub).toBe(
-      `Whether the plan sets that is unknown: ${NOT_KNOWN}. The reset comes next. The week is used up Thursday between 11:30 AM and 1:00 PM; after that nothing can work until it renews Tuesday at 2:00 AM.`
+      `Whether the plan sets that is unknown: ${NOT_KNOWN}. With the reset, the week is used up Thursday between 11:30 AM and 1:00 PM; after that nothing can work until it renews Tuesday at 2:00 AM.`
     );
     expect(view.sub).not.toContain("The plan does not set that");
   });
