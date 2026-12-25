@@ -481,6 +481,19 @@ every merge waits for it. On CI (`CI=true` or `CI=1`) nothing is limited.
 - **`session commit`** allows its commit phase 12 minutes by default
   (`commitTimeoutMs`), which includes the wait.
 
+### Full-workspace lint runs
+
+`minsky tools validate lint` (MCP `validate_lint`), `bun run lint`, `lint:strict` and
+`lint:fix` share one ESLint place across local workspaces. Type checks keep their
+own places. To set the number of lint jobs, use the same limit-file convention
+at `~/.local/state/minsky/machine-slots/lint/limit` (zero disables the limit).
+CI, staged-file hooks, merge checks and direct ESLint invocations are outside this pool.
+
+After 300 seconds waiting, or if the place files cannot be used, lint runs anyway.
+The scripts report this on stderr. Validation returns `waitedForPlaceMs` and, when
+applicable, `ranWithoutPlace`. A client with a shorter deadline may stop waiting
+before lint finishes.
+
 ## Configuration Files
 
 ### Pre-commit Hook Configuration

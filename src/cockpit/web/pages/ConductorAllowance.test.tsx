@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { startFakeClock, stopFakeClock, passTime } from "../test-utils/fake-clock";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createTestQueryClient } from "../test-utils/query-client";
@@ -51,7 +51,7 @@ test("checks separate Antigravity groups automatically once without a manual act
   expect(overview.getByText("Renewal passed")).toBeDefined();
   expect(overview.getByText("0%")).toBeDefined();
   expect(overview.getByText(/Out of quota/)).toBeDefined();
-  expect(overview.getByText("Claude and GPT")).toBeDefined();
+  expect(overview.getByText("Other models")).toBeDefined();
   expect(reads).toBe(1);
 });
 test("does not show raw provider errors", async () => {
@@ -95,15 +95,23 @@ test("keeps the conservative usable weekly amount when the shared week binds", (
       />
     </QueryClientProvider>
   );
-  expect(screen.getByText(/Fable can use/).textContent).toContain("12.39%");
+  expect(
+    within(screen.getByRole("group", { name: "Claude" })).getByText(/Fable can use/).textContent
+  ).toContain("12.39%");
 });
 
-function showClaude(week: number, short: number | null, age = 0, share: number | null = 0.5) {
+function showClaude(
+  week: number,
+  short: number | null,
+  age = 0,
+  share: number | null = 0.5,
+  renewal = NOW + 86400000
+) {
   const row = {
     durationMinutes: 10080,
     observedAt: NOW - age,
     expiresAt: NOW - age + 90000,
-    resetAt: NOW + 86400000,
+    resetAt: renewal,
     review: null,
     run: null,
   };
@@ -143,7 +151,7 @@ test("leads with a near-empty shared week and keeps the raw Fable cap in closed 
   expect(raw.closest("details")?.open).toBe(false);
   fireEvent.click(claude.getByText("All Claude limits"));
   expect(raw.closest("details")?.open).toBe(true);
-  expect(screen.getByText("81%")).toBeDefined();
+  expect(within(screen.getByRole("group", { name: "Codex" })).getByText("81%")).toBeDefined();
 });
 test("an exhausted five-hour window blocks Fable despite weekly room", () => {
   const claude = showClaude(50, 0);
@@ -160,6 +168,9 @@ test("does not assert a current verdict about an old reading", () => {
   const claude = showClaude(1, 80, 120000);
   expect(claude.getByText(/Stale/)).toBeDefined();
   expect(claude.queryByText("Claude is almost out")).toBeNull();
+  const outlook = screen.getByRole("region", { name: "Work outlook" });
+  expect(outlook.textContent).toMatch(/Claude was nearly out on Dec/);
+  expect(outlook.textContent).not.toContain("Claude has room");
 });
 test("missing conversion data leaves usable Fable unknown", () => {
   const claude = showClaude(1, 80, 0, null);
@@ -206,7 +217,10 @@ test("the short pause never hides a nearly empty shared week or its separate ren
   const week = claude.getByText(/Shared week almost out/);
   expect(week.textContent).toContain("1%");
   expect(week.textContent).toContain("Renews");
-  expect(week.closest("details")).toBeNull();
+  expect(week.closest("details")).toBe(screen.getByText(/Limits, renewals/).closest("details"));
+  expect(screen.getByRole("region", { name: "Work outlook" }).textContent).toContain(
+    week.textContent?.match(/[0-9]+%/)?.[0]
+  );
   expect(claude.getByText(/Fable is paused/)).toBeDefined();
 });
 test("keeps the short balance visible even when the weekly fraction is smaller", () => {
@@ -214,13 +228,19 @@ test("keeps the short balance visible even when the weekly fraction is smaller",
   expect(claude.getByText(/Fable can use/).textContent).toContain("2%");
   const short = claude.getByText(/Shared 5-hour limit almost out/);
   expect(short.textContent).toContain("4%");
-  expect(short.closest("details")).toBeNull();
+  expect(short.closest("details")).toBe(screen.getByText(/Limits, renewals/).closest("details"));
+  expect(screen.getByRole("region", { name: "Work outlook" }).textContent).toContain(
+    short.textContent?.match(/[0-9]+%/)?.[0]
+  );
 });
 
 test("keeps the shared weekly renewal beside a tighter short limit and the separate Fable cap", () => {
   const claude = showClaude(40, 1);
   const week = claude.getByText(/Shared week · 40%/);
-  expect(week.closest("details")).toBeNull();
+  expect(week.closest("details")).toBe(screen.getByText(/Limits, renewals/).closest("details"));
+  expect(screen.getByRole("region", { name: "Work outlook" }).textContent).toContain(
+    week.textContent?.match(/[0-9]+%/)?.[0]
+  );
   expect(week.textContent).toContain("Renews");
   const short = claude.getByText("Shared 5-hour limit");
   expect(short.parentElement?.textContent).toContain("Renews");
@@ -231,7 +251,222 @@ test("marks both exhausted shared periods as hard stops before disclosure", () =
   const claude = showClaude(0, 0);
   expect(claude.getByText("Claude is out of quota")).toBeDefined();
   const short = claude.getByText(/Shared 5-hour limit empty/);
-  expect(short.closest("details")).toBeNull();
+  expect(short.closest("details")).toBe(screen.getByText(/Limits, renewals/).closest("details"));
+  expect(screen.getByRole("region", { name: "Work outlook" }).textContent).toContain(
+    short.textContent?.match(/[0-9]+%/)?.[0]
+  );
   expect(short.textContent).toContain("Renews");
   expect(short.classList.contains("text-warn-red")).toBe(true);
+});
+
+test("keeps provider order while loading, aging and exhausting Codex", () => {
+  const client = createTestQueryClient();
+  const view = (left: number, time: number) => {
+    const rows = [
+      {
+        scope: "none",
+        label: "Codex weekly",
+        durationMinutes: 10080,
+        observedAt: NOW,
+        expiresAt: NOW + 90000,
+        resetAt: NOW + 86400000,
+        review: null,
+        run: null,
+        left,
+      },
+    ];
+    return (
+      <QueryClientProvider client={client}>
+        <ConductorAllowance
+          snapshots={[{ source: "Codex", rows }]}
+          nowMs={time}
+          claudeLoading={true}
+          codexLoading={false}
+        />
+      </QueryClientProvider>
+    );
+  };
+  const page = render(view(70, NOW));
+  const order = () =>
+    screen
+      .getAllByRole("group", { name: /^(Claude|Codex)$/ })
+      .map((el) => el.getAttribute("aria-label"));
+  expect(order()).toEqual(["Claude", "Codex"]);
+  page.rerender(view(0, NOW));
+  expect(order()).toEqual(["Claude", "Codex"]);
+  page.rerender(view(70, NOW + 120000));
+  expect(order()).toEqual(["Claude", "Codex"]);
+});
+test("a full Antigravity window can have a known balance without a renewal time", async () => {
+  const load = async () => ({
+    observedAt: NOW,
+    groups: [
+      {
+        models: "Claude and GPT" as const,
+        availability: "unknown" as const,
+        weekly: { remainingFraction: 1, resetsAt: null },
+        fiveHour: { remainingFraction: 1, resetsAt: null },
+        expired: [],
+      },
+    ],
+  });
+  render(
+    <QueryClientProvider client={createTestQueryClient()}>
+      <ConductorAllowance
+        snapshots={[]}
+        nowMs={NOW}
+        claudeLoading={false}
+        codexLoading={false}
+        load={load}
+      />
+    </QueryClientProvider>
+  );
+  const group = within(await screen.findByRole("group", { name: "Other models" }));
+  expect(group.getByText("100%")).toBeDefined();
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("No confirmed spare capacity");
+  expect(screen.getByRole("region", { name: "Work outlook" }).textContent).toContain(
+    "4 unconfirmed"
+  );
+  expect(group.getAllByText(/Full · no renewal time reported/).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/GPT/)).toBeNull();
+});
+
+test("puts a work outlook before fixed provider groups without adding unlike pools", () => {
+  showClaude(1, 75);
+  const outlook = screen.getByRole("region", { name: "Work outlook" });
+  expect(within(outlook).getByText(/Codex has room/)).toBeDefined();
+  expect(outlook.textContent).toContain("81%");
+  expect(outlook.textContent).not.toContain("16%");
+  expect(outlook.textContent).toContain("Claude is nearly out");
+  expect(outlook.textContent).toContain("Claude");
+  expect(outlook.textContent).toContain("5 hours");
+  expect(outlook.textContent).toContain("Weekly");
+  expect(
+    outlook.compareDocumentPosition(screen.getByRole("group", { name: "Claude" })) &
+      Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy();
+});
+test("retains the constrained last weekly ceiling with its age, never past renewal", () => {
+  const claude = showClaude(1, 75, 120000);
+  expect(claude.getByText(/Last usable Fable ceiling/).textContent).toContain("2%");
+  expect(screen.queryByText(/Work can continue/)).toBeNull();
+});
+
+test("retains a dated Antigravity observation on transport failure, but clears it on denial", async () => {
+  startFakeClock();
+  let fail = false;
+  const load = async () => {
+    if (fail) throw new TypeError("Failed to fetch");
+    return {
+      observedAt: NOW,
+      groups: [
+        {
+          models: "Gemini" as const,
+          availability: "headroom" as const,
+          weekly: { remainingFraction: 0.72, resetsAt: null },
+          fiveHour: { remainingFraction: 0.87, resetsAt: null },
+          expired: [],
+        },
+      ],
+    };
+  };
+  const client = createTestQueryClient();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <ConductorAllowance
+        snapshots={[]}
+        nowMs={NOW}
+        claudeLoading={false}
+        codexLoading={false}
+        load={load}
+        refreshMs={30000}
+      />
+    </QueryClientProvider>
+  );
+  await passTime(1);
+  const outlook = screen.getByRole("region", { name: "Work outlook" });
+  await waitFor(() => expect(outlook.textContent).toContain("72%"));
+  fail = true;
+  await passTime(30000);
+  await waitFor(() => expect(outlook.textContent).toContain("Last 72%"));
+  let denied = true;
+  view.rerender(
+    <QueryClientProvider client={client}>
+      <ConductorAllowance
+        snapshots={[]}
+        nowMs={NOW}
+        claudeLoading={false}
+        codexLoading={false}
+        load={async () => {
+          if (!denied) throw new TypeError("offline");
+          throw new Error("denied");
+        }}
+      />
+    </QueryClientProvider>
+  );
+  await client.invalidateQueries();
+  await passTime(1);
+  await waitFor(() => expect(outlook.textContent).not.toContain("72%"));
+  denied = false;
+  await client.invalidateQueries();
+  await passTime(10);
+  expect(outlook.textContent).not.toContain("72%");
+});
+
+test("a passed renewal retires the dated Fable ceiling", () => {
+  const claude = showClaude(1, 75, 120000, 0.5, NOW - 1);
+  expect(claude.queryByText(/Last usable Fable ceiling/)).toBeNull();
+  expect(screen.queryByText(/Claude was nearly out/)).toBeNull();
+  expect(screen.getByRole("region", { name: "Work outlook" }).textContent).toContain(
+    "Renewal passed"
+  );
+});
+
+test("returning to the visible page within the interval retries a denied Antigravity read", async () => {
+  startFakeClock();
+  const original = Object.getOwnPropertyDescriptor(document, "hidden");
+  const visibility = (hidden: boolean) => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+    fireEvent(document, new Event("visibilitychange"));
+  };
+  let calls = 0;
+  const load = async () => {
+    if (++calls === 1) throw new Error("denied");
+    return {
+      observedAt: NOW,
+      groups: [
+        {
+          models: "Gemini" as const,
+          availability: "headroom" as const,
+          weekly: { remainingFraction: 0.72, resetsAt: null },
+          fiveHour: { remainingFraction: 0.87, resetsAt: null },
+          expired: [],
+        },
+      ],
+    };
+  };
+  try {
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ConductorAllowance
+          snapshots={[]}
+          nowMs={NOW}
+          claudeLoading={false}
+          codexLoading={false}
+          load={load}
+          refreshMs={30000}
+        />
+      </QueryClientProvider>
+    );
+    await screen.findByText("Limits unavailable");
+    visibility(true);
+    await passTime(1);
+    visibility(false);
+    await passTime(1);
+    expect(calls).toBe(2);
+    await screen.findByRole("group", { name: "Gemini" });
+  } finally {
+    if (original) Object.defineProperty(document, "hidden", original);
+    else Reflect.deleteProperty(document, "hidden");
+  }
 });
