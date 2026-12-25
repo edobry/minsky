@@ -12,7 +12,7 @@ import {
 import { moment, pct, weekdayShort, why, type Clock } from "../lib/conductor-plan-format";
 import { cn } from "../lib/utils";
 
-const TITLE = "The shared week";
+const TITLE = "Claude · The shared week";
 /** The width assumed until the page has measured the room it has. */
 const FIRST_WIDTH = 358;
 /** A day's name is written only where its column has room for it. */
@@ -37,7 +37,7 @@ function useWidth() {
   return [ref, width] as const;
 }
 
-function Legend() {
+function Legend({ planned, projected }: { planned: boolean; projected: boolean }) {
   const mark = "mr-1.5 inline-block w-5 border-t-[3px] align-middle";
   return (
     <p className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
@@ -45,14 +45,18 @@ function Legend() {
         <i className={cn(mark, "border-foreground")} />
         measured
       </span>
-      <span>
-        <i className={cn(mark, "border-t-[1.5px] border-muted-foreground")} />
-        the plan
-      </span>
-      <span>
-        <i className={cn(mark, "border-dotted border-primary")} />
-        at this pace
-      </span>
+      {planned && (
+        <span>
+          <i className={cn(mark, "border-t-[1.5px] border-muted-foreground")} />
+          planned usage
+        </span>
+      )}
+      {projected && (
+        <span>
+          <i className={cn(mark, "border-dotted border-primary")} />
+          projected usage
+        </span>
+      )}
     </p>
   );
 }
@@ -76,7 +80,7 @@ export function ConductorPlanPicture({
       : "the plan can't be read";
     return (
       <section aria-label={TITLE} className="mt-6 lg:mt-0">
-        <h2 className="text-sm font-semibold">{TITLE}</h2>
+        <h3 className="sr-only">{TITLE}</h3>
         <p className="mt-1 text-sm text-muted-foreground">No picture: {reason}.</p>
       </section>
     );
@@ -98,9 +102,10 @@ export function ConductorPlanPicture({
       : `Renews ${moment(to, clock)}.`;
   return (
     <section aria-label={TITLE} className="mt-6 lg:mt-0">
-      <h2 className="text-sm font-semibold">{TITLE}</h2>
+      <h3 className="sr-only">{TITLE}</h3>
       <p className="mt-0.5 text-sm text-muted-foreground">
-        How much of the week is used. {caption}
+        Claude’s shared weekly allowance · percent used. At 100%, this subscription has no weekly
+        allowance left. {caption}
       </p>
       <div ref={ref}>
         <svg
@@ -269,7 +274,7 @@ export function ConductorPlanPicture({
           })}
         </svg>
       </div>
-      <Legend />
+      <Legend planned={!!picture.plan} projected={!!band} />
     </section>
   );
 }

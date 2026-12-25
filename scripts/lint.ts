@@ -1,0 +1,20 @@
+#!/usr/bin/env bun
+import { machineLintPlaces, runInLintPlace } from "../src/utils/machine-slots";
+
+const { result, waitedForPlaceMs, ranWithoutPlace } = await runInLintPlace(
+  machineLintPlaces(),
+  () =>
+    Bun.spawn(["bunx", "--no-install", "eslint", ".", ...Bun.argv.slice(2)], {
+      stdin: "inherit",
+      stdout: "inherit",
+      stderr: "inherit",
+    }).exited,
+  undefined,
+  () => console.error("Waiting for a free ESLint place on this machine")
+);
+if (ranWithoutPlace && ranWithoutPlace !== "not-limited") {
+  console.error(`ESLint ran without a place (${ranWithoutPlace}) after ${waitedForPlaceMs} ms`);
+} else if (waitedForPlaceMs >= 1000) {
+  console.error(`ESLint waited ${waitedForPlaceMs} ms for a place`);
+}
+process.exitCode = result;

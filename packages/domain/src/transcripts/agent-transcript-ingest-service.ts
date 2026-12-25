@@ -53,7 +53,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, notInArray, sql } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
@@ -77,7 +77,12 @@ import {
   type ConnectionFailureKind,
 } from "../persistence/connection-failure";
 import type { DiscoveredSession, RawTurnLine, TranscriptSource } from "./transcript-source";
-import { CODEX_HARNESS, ConversationHarnessConflict, isSidecarLineType } from "./transcript-source";
+import {
+  SUPPLIED_HARNESSES,
+  isSuppliedHarness,
+  ConversationHarnessConflict,
+  isSidecarLineType,
+} from "./transcript-source";
 import { type AttachmentRow, buildAttachmentRow } from "./attachment-row-builder";
 import { classifyWriteOutcome, writeStoredTurnsForIngest, writeTailTurns } from "./turn-writer";
 import {
@@ -193,7 +198,7 @@ async function checkFileOwner(db: PostgresJsDatabase, id: ConversationId) {
     .from(agentTranscriptsTable)
     .where(eq(agentTranscriptsTable.agentSessionId, id))
     .limit(1);
-  if (owner?.harness === CODEX_HARNESS) throw new ConversationHarnessConflict();
+  if (isSuppliedHarness(owner?.harness)) throw new ConversationHarnessConflict();
 }
 
 /**
@@ -493,7 +498,7 @@ export class AgentTranscriptIngestService {
         .limit(1);
 
       hadOwner = rows.length > 0;
-      if (rows[0]?.harness === CODEX_HARNESS || harness === CODEX_HARNESS) {
+      if (isSuppliedHarness(rows[0]?.harness) || isSuppliedHarness(harness)) {
         return { ingested: 0, error: new ConversationHarnessConflict() };
       }
 
@@ -1396,7 +1401,7 @@ export class AgentTranscriptIngestService {
         .where(
           and(
             eq(agentTranscriptsTable.agentSessionId, agentSessionId as ConversationId),
-            ne(agentTranscriptsTable.harness, CODEX_HARNESS),
+            notInArray(agentTranscriptsTable.harness, [...SUPPLIED_HARNESSES]),
             // mt#3836: compare a canonical STRING, not the array itself.
             //
             // Interpolating a JS array into a `sql` template does NOT bind a
@@ -1517,7 +1522,7 @@ export class AgentTranscriptIngestService {
         .onConflictDoUpdate({
           target: agentTranscriptsTable.agentSessionId,
           // A competing writer's conversation cannot inherit this file's failure.
-          setWhere: ne(agentTranscriptsTable.harness, CODEX_HARNESS),
+          setWhere: notInArray(agentTranscriptsTable.harness, [...SUPPLIED_HARNESSES]),
           set: {
             ingestFailureCount: sql`${agentTranscriptsTable.ingestFailureCount} + 1`,
             ingestLastError: message,
