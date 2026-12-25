@@ -72,6 +72,34 @@ allowance the last answer left out and unknown usage. A reading from before a re
 planned with for the time after it. A client or snapshot store that cannot be read is not
 assessed, as before.
 
+### Checking the advice afterwards
+
+Run `bun --no-env-file scripts/report-planning-balance.ts --since 2026-12-20T12:00Z --until 2026-12-25T12:00Z`
+with the start and end of the period to check. Use timestamps with a zone. The start is included
+and the end excluded. The command reads the local decision ledger and the signed-in Claude
+account's stored weekly history. It contacts no provider and prints only aggregates.
+
+`decisions` counts the last attempt of each decision in the range that used an older reading.
+The ledger stores ages and reasons, so the report reconstructs the plan with the current rule
+at the recorded decision time. It matches the exact reading time, using only evidence received
+by then. The ledger names the client, not a subscription. If the account changed, restrict the
+range to the current account. Missing or ambiguous evidence, a missing model and no next
+reading in the same renewal count as `unknown`. A shortfall is the next reading minus planned
+usage in percentage points, floored at zero. It includes use after the decision. For Fable the
+larger shortfall counts once. `distinctReadingTimes` shows how many different snapshots underlie
+the comparisons. Of the assignments with a usable reading in the next hour (`withinHour`),
+`nearLimit` counts those followed by 98% or more on either applicable allowance within that hour.
+
+`pairs` compares every pair of readings 5 to 30 minutes apart within the same allowance and
+renewal. It treats the earlier reading as the last available and checks the plan against the
+later one. `unprojected` uses the earlier reading alone and `lastHour` uses only the previous
+hour for pace. The summary gives the median, 95th percentile, maximum and number over two points.
+
+Lower the reading age limit or raise the room floor if two `assign` answers reach that 98%
+threshold within any five days (`maxNearLimitInFiveDays`), or if more than 5% of planned pairs
+fall short by more than two points (`pairs.planned.overTwo` divided by `pairs.planned.count`).
+The report changes no settings.
+
 ### No estimate: ranked by room
 
 `--demand` is optional. An allowance with no estimate, or with `null`, is judged by the room it has
