@@ -142,7 +142,9 @@ interface PublicationDeps {
 // does not write. Keep the recovery time across subsequent single-target publications.
 const RECOVERED_AT = "$recoveredAt";
 export const PAGE_FOLDER = "src/cockpit/web/dist";
-const STATE_KEYS = new Set(["dist", PAGE_FOLDER, RECOVERED_AT]);
+const pendingKey = (target: string) => `$pending:${target}`;
+const TARGETS = ["dist", PAGE_FOLDER];
+const STATE_KEYS = new Set([...TARGETS, ...TARGETS.map(pendingKey), RECOVERED_AT]);
 
 function readStartTimes(path: string, deps: PublicationDeps): Record<string, number> {
   let raw: string;
@@ -160,6 +162,10 @@ function readStartTimes(path: string, deps: PublicationDeps): Record<string, num
       !Array.isArray(times) &&
       Object.keys(times).length > 0 &&
       Object.keys(times).every((key) => STATE_KEYS.has(key)) &&
+      TARGETS.every((target) => {
+        const pending = times[pendingKey(target)];
+        return pending === undefined || pending >= (times[target] ?? 0);
+      }) &&
       Object.values(times).every(
         (time) => typeof time === "number" && Number.isSafeInteger(time) && time >= 0
       )
@@ -196,26 +202,43 @@ export function publishBuild(
       if ((startTimes[RECOVERED_AT] ?? -1) >= startedAt) {
         throw new Error("Build predates publication state recovery, start a new build.");
       }
+      const interrupted: string[] = [];
       for (const { source, target } of parts) {
         const folder = join(root, target);
-        // The page is installed after ordinary files and migration metadata. On
-        // first publication, the bundle alone does not make dist usable.
-        const entries =
-          target === PAGE_FOLDER ? ["index.html"] : ["minsky.js", "cockpit-web/index.html"];
-        if (
-          (startTimes[target] ?? 0) > startedAt &&
-          entries.every((entry) =>
+        const pending = pendingKey(target);
+        const reservation = startTimes[pending] ?? 0;
+        const completed = startTimes[target] ?? 0;
+        if (Math.max(reservation, completed) > startedAt) {
+          // Entry points prove only that there is something to preserve. They can
+          // be from a previous build, so only the completion record permits a skip.
+          const entries =
+            target === PAGE_FOLDER ? ["index.html"] : ["minsky.js", "cockpit-web/index.html"];
+          const present = entries.every((entry) =>
             statSync(join(folder, entry), { throwIfNoEntry: false })?.isFile()
-          )
-        ) {
-          skipped.push(target);
-          continue;
+          );
+          if (reservation > startedAt && (present || target in startTimes)) {
+            interrupted.push(target);
+            continue;
+          }
+          if (present) {
+            skipped.push(target);
+            continue;
+          }
         }
-        // Reserve precedence before touching assets. A retry with the same start can
-        // finish an interrupted publication, but an older build cannot roll it back.
-        startTimes[target] = startedAt;
+
+        // A first publication can stop before there is anything to serve. Keep its
+        // fence during restoration, even if the only available build started earlier.
+        startTimes[pending] = Math.max(reservation, completed, startedAt);
         replaceBuildRecord(statePath, startTimes, deps.rename);
         (deps.publish ?? publishFolder)(source, folder);
+        startTimes[target] = startedAt;
+        delete startTimes[pending];
+        replaceBuildRecord(statePath, startTimes, deps.rename);
+      }
+      if (interrupted.length) {
+        throw new Error(
+          `Interrupted newer publication of ${interrupted.join(", ")}, start a new build.`
+        );
       }
     },
     LOCK

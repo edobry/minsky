@@ -178,6 +178,7 @@ test("a new build clears away what stopped ones left, and nothing of a running o
   expect(existsSync(join(root, `dist.new-${process.ppid}`))).toBe(true);
 });
 
+const RETRY_MESSAGE = "start a new build";
 const STATE = "dist.new.json";
 const DIST = "dist";
 const WEB = "src/cockpit/web/dist";
@@ -190,7 +191,8 @@ test("a failed state rename leaves the previous record and page intact", () => {
 
   const failRename = (from: string, to: string) => {
     expect(to).toBe(join(root, STATE));
-    expect(JSON.parse(read(from))).toEqual({ dist: 20 });
+    // The previous completion survives alongside the new reservation.
+    expect(JSON.parse(read(from))).toEqual({ dist: 10, "$pending:dist": 20 });
     expect(JSON.parse(read(root, STATE))).toEqual({ dist: 10 });
     throw new Error("rename denied");
   };
@@ -210,7 +212,10 @@ test("an interrupted folder update fences only its own target", () => {
   };
   expect(() => publishBuild(root, 20, parts, { publish: stop })).toThrow("interrupted");
   writeBuild(1);
-  expect(publishBuild(root, 10, [...parts, { source: built, target: WEB }])).toEqual([DIST]);
+  // A pending target fails the overall build, but does not block the separate web target.
+  expect(() => publishBuild(root, 10, [...parts, { source: built, target: WEB }])).toThrow(
+    RETRY_MESSAGE
+  );
   expect(readAll(inUse).migrations).toBe(2);
   expect(readAll(join(root, WEB)).migrations).toBe(1);
 });
@@ -224,10 +229,10 @@ test.each(["{", "null", "[]", '{"dist":"bad"}', '{"dist":-1}', '{"dits":20}'])(
     write(root, STATE, damaged);
     writeBuild(1);
 
-    expect(() => publishBuild(root, 10, parts, { now: () => 30 })).toThrow("start a new build");
+    expect(() => publishBuild(root, 10, parts, { now: () => 30 })).toThrow(RETRY_MESSAGE);
     expect(publishBuild(root, 31, [{ source: built, target: WEB }])).toEqual([]);
     // Recovery must fail both entrypoints, since ordinary skips are logged as success.
-    expect(() => publishBuild(root, 30, parts)).toThrow("start a new build");
+    expect(() => publishBuild(root, 30, parts)).toThrow(RETRY_MESSAGE);
     expect(readAll(inUse).page).toBe("page-2.js");
     expect(publishBuild(root, 31, parts)).toEqual([]);
     expect(readAll(inUse).page).toBe("page-1.js");
@@ -284,3 +289,35 @@ test("a first full build stopped after minsky.js still needs its bundled page", 
   expect(publishBuild(root, 10, parts)).toEqual([DIST, WEB]);
   expect(readAll(inUse).migrations).toBe(2);
 });
+
+test.each(["reservation", "bundle", "completion"])(
+  "a stopped update after %s cannot pass off the old page as a completed build",
+  (stage) => {
+    const parts = [{ source: built, target: DIST }];
+    writeBuild(1);
+    publishBuild(root, 10, parts);
+    writeBuild(3);
+    const publish = () => {
+      if (stage === "completion") return publishFolder(built, inUse);
+      if (stage === "bundle") write(inUse, "minsky.js", "bundle 3");
+      throw new Error("stopped");
+    };
+    const rename = (from: string, to: string) => {
+      if (stage === "completion" && JSON.parse(read(from)).dist === 30) {
+        throw new Error("stopped");
+      }
+      renameSync(from, to);
+    };
+
+    expect(() => publishBuild(root, 30, parts, { publish, rename })).toThrow("stopped");
+    writeBuild(2);
+    expect(() => publishBuild(root, 20, parts)).toThrow(RETRY_MESSAGE);
+    expect(read(inUse, "minsky.js")).toBe(stage === "reservation" ? "bundle 1" : "bundle 3");
+    expect(readAll(inUse).page).toBe(stage === "completion" ? "page-3.js" : "page-1.js");
+
+    writeBuild(3);
+    expect(publishBuild(root, 30, parts)).toEqual([]);
+    expect(publishBuild(root, 20, parts)).toEqual([DIST]);
+    expect(readAll(inUse).page).toBe("page-3.js");
+  }
+);

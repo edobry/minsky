@@ -16,6 +16,9 @@ disables the rule for that line and says why.
 If a build reports invalid publication state in `dist.new.json`, it has preserved the
 served files and recorded when it detected the damage. Builds already in progress also
 fail so older work cannot replace those files. Leave the record and lock in place.
+An interrupted newer publication also requires a fresh build. Older builds can
+restore a missing first publication, but cannot confirm a pending update just because
+the previous page is present. Other targets may still publish independently.
 Start a fresh `bun run build` from the checkout root to publish both the bundle and
 Cockpit page, or `bun run cockpit:build` for a page-only build.
 
