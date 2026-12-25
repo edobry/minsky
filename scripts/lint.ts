@@ -4,7 +4,7 @@ import { machineLintPlaces, runInLintPlace } from "../src/utils/machine-slots";
 const { result, waitedForPlaceMs, ranWithoutPlace } = await runInLintPlace(
   machineLintPlaces(),
   () =>
-    Bun.spawn(["eslint", ".", ...Bun.argv.slice(2)], {
+    Bun.spawn(["bunx", "--no-install", "eslint", ".", ...Bun.argv.slice(2)], {
       stdin: "inherit",
       stdout: "inherit",
       stderr: "inherit",
