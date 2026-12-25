@@ -30,6 +30,7 @@ import {
 
 // ── Fixture: a realistic transcript with tool_use blocks ─────────────────────
 
+const STORED_READ_FAILURE = "simulated stored-rows read failure";
 const SESSION_A = "aaaaaaaa-0000-0000-0000-000000000001";
 const TS1 = "2026-01-01T10:00:00.000Z";
 const TS2 = "2026-01-01T10:01:00.000Z";
@@ -238,7 +239,7 @@ function makeDb(
             if (isTurnsQuery) return Promise.resolve(turnRows);
             if (isStoredRowsQuery) {
               return options.failStoredRowsQuery
-                ? Promise.reject(new Error("simulated stored-rows read failure"))
+                ? Promise.reject(new Error(STORED_READ_FAILURE))
                 : Promise.resolve([...projectionStore.values()].map((row) => ({ ...row })));
             }
             if (isSkippedCountQuery) return Promise.resolve([{ n: skippedNonArrayCount }]);
@@ -897,6 +898,20 @@ describe("writes only what differs from the stored rows (mt#5941)", () => {
     expect(result.firstError).toEqual(new Error(message));
   });
 
+  test("a malformed turn read cannot look like an empty successful projection", async () => {
+    const db = makeDb(undefined as unknown as FakeTurnRow[], new Map());
+    const result = await new ToolCallProjectionPipeline(asDb(db)).runForSession(SESSION_A);
+    expect(result.turnsErrored).toBe(1);
+    expect(result.firstError).toBeInstanceOf(Error);
+  });
+
+  test("a failed projection read counts as an error even when no calls remain", async () => {
+    const db = makeDb([], new Map(), 0, { failStoredRowsQuery: true });
+    const result = await new ToolCallProjectionPipeline(asDb(db)).runForSession(SESSION_A);
+    expect(result.turnsErrored).toBe(1);
+    expect(result.firstError).toEqual(new Error(STORED_READ_FAILURE));
+  });
+
   test("when the stored rows cannot be read, nothing is written or deleted, and the run says so", async () => {
     const store = new Map<string, FakeProjectionRow>();
     const log: StatementLog = [];
@@ -905,7 +920,7 @@ describe("writes only what differs from the stored rows (mt#5941)", () => {
     const result = await new ToolCallProjectionPipeline(asDb(db)).runForSession(SESSION_A);
 
     expect(result).toMatchObject({ turnsErrored: 2, toolCallsProjected: 0, rowsWritten: 0 });
-    expect(result.firstError).toEqual(new Error("simulated stored-rows read failure"));
+    expect(result.firstError).toEqual(new Error(STORED_READ_FAILURE));
     expect(log).not.toContain("delete");
     expect(inserts(log)).toEqual([]);
   });

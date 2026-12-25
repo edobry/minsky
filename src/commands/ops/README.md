@@ -122,14 +122,28 @@ up to three tables in descending order of updates per day, even if none exceeded
 Each entry gives the table name (`table`), `updatesPerDay`, `insertsPerDay` and the
 table's limit (`maxUpdatesPerDay`).
 
-When the job skips the comparison, `too-early` includes only `hours` alongside the mode
-and outcome. `first-reading` and `restarted` carry no comparison figures.
+For table writes, `too-early` includes only `hours` alongside the mode and outcome.
+`first-reading` and `restarted` carry no table comparison figures.
+
+A caller that supplies index readings also gets an `indexes` field on any outcome.
+The scheduled job does not collect these readings. Index figures never trigger task filing.
+`total` and `invalid` describe the supplied snapshot. `compared` counts valid indexes with
+at least five days of comparable history. Of those, `noScans` counts indexes of at least
+40 MiB with zero observed scans. An inactive index may still enforce a constraint.
+
+`largestInvalid`, `largestIdle` and `largestActive` each list up to three indexes, largest
+first. The latter two use the same size and time thresholds. Entries give `table`, `name`,
+`bytes`, `unique`, `constraint`, elapsed `hours` and the change in `scans`. Invalid entries
+have null hours and scans. A conflicting database ID sets `unavailable`. An older snapshot
+sets `stale` and leaves the newer baseline intact. Neither yields a scan comparison.
+Database resets and counter decreases interrupt the window. An individual reset can go
+undetected if the counter catches up between readings.
 
 In dry-run a finding is the warning `table_writes.rewritten_tables` in the log. Live, it also
 becomes a task with the tag `table-writes`, unless one is open. When nothing is wrong it files
 nothing.
 
-It covers any repeated job that writes unchanged rows, whatever the code looks like. It does
+The scheduled check covers repeated writes of unchanged rows, whatever the code looks like. It does
 not cover slow or repeated reads, unused indexes, waste below the limits, or the time before a
 crash or restore of the database, which resets the counters.
 

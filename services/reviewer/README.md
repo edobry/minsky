@@ -1192,9 +1192,11 @@ nothing has been posted yet, so the review starts again from the beginning.
 out of time after the usual one retry, the model returns nothing usable, or any other error):
 
 - No review is posted, so the pull request is not approved.
-- The reviewer posts one comment, "Second review did not run", that says why in plain words and
-  that the commit is not approved. A later failure on the same pull request updates that comment. A
-  failed `minsky-reviewer/findings` check carries the same reason.
+- A failed `minsky-reviewer/findings` check explains why the second review could not run.
+  If the provider rejects an API key or the account has run out of credit, the reviewer skips
+  the comment when it recognizes that refusal before posting. Otherwise it posts one comment,
+  "Second review did not run", with the reason and the unapproved commit. Later failures that
+  call for a comment update the same one.
 - When a review of a change the rule names is posted after that, whatever its verdict, the comment
   is changed to "Second review: no longer pending" with the commit and the verdict. A comment about
   an earlier commit stays as it is when the rule no longer names the change, and so does any such
@@ -1238,8 +1240,10 @@ With a sweep every 10 minutes that is a little under an hour.
 usable, and a second review that could not run. Every start counts, whether a webhook, a `/review` or
 the sweeper made it. A review that moves to another provider and succeeds there is not a failure.
 
-**What does not:** a try that ends because the plan has no usage left or the provider refused the
-sign-in, a pull request whose diff GitHub refuses to serve because it is too large, any other GitHub
+**What does not:** a try that ends because the plan has no usage left, the provider refused the
+sign-in, or the reviewer recognized a rejected API key or exhausted account credit. This applies
+to both the first and second reviews. Other exclusions include a pull request whose diff GitHub
+refuses to serve because it is too large, any other GitHub
 read that fails, a review broken off by a shutdown, and a posting that fails for a passing reason,
 such as a 502. A posting that GitHub refuses for good has its own limit: two in a row (Path A under
 "Operator alerts"). With a failed review between them the two are not in a row, and then the limit of

@@ -13,6 +13,9 @@ export const HTTP_OK = 200;
 // Time constants
 export const MINUTE_IN_SECONDS = 60;
 
+/** Oldest reading used for capacity planning. 95% of pauses were under 24 min (2026-12-22). */
+export const LAST_READING_MAX_AGE_MS = 30 * 60_000;
+
 // Timeout constants
 export const DEFAULT_TIMEOUT_MS = 30000;
 

@@ -4,7 +4,7 @@
  * reading made from a fixture by changing the one block that names the state.
  */
 import { describe, expect, test } from "bun:test";
-import type { PaceRead } from "./conductor-plan";
+import { checkPaceRead, type PaceRead } from "./conductor-plan";
 import { planView, type PlanView } from "./conductor-plan-words";
 import { fixtures } from "./conductor-plan.states.fixtures";
 
@@ -15,6 +15,59 @@ const viewWith = (name: "behind" | "tonight", change: Partial<PaceRead>): PlanVi
 };
 const row = (view: PlanView, label: string) =>
   view.rows.find((item) => item.label === label)?.line.text ?? "";
+
+describe("an assignment without a shared-week pace target", () => {
+  const { now, read } = fixtures.tonight;
+  const clock = { now, timeZone: UTC };
+  const absent = { known: false, reason: "not-in-plan" };
+  const plan = { ...read.plan, name: "North only", targets: [], pacePerHourNow: absent };
+  const assignment = {
+    ...read,
+    plan,
+    course: { state: "none", reason: "plan-states-no-course" },
+    today: { state: "unknown", reason: "no-day" },
+    verdict: { value: "no-pace-target", usedPercent: 61 },
+  };
+  const view = (changes: Record<string, unknown>) =>
+    planView(checkPaceRead({ ...assignment, ...changes }), clock);
+  const levelsWith = (name: string, fields: Record<string, unknown>) =>
+    read.levels.map((level) => (level.level === name ? { ...level, ...fields } : level));
+  const oldAge = 31 * 60_000;
+
+  test("reports the assignment when the reading and instructions agree", () => {
+    expect(view({})).toMatchObject({ verdict: "North only", tone: "calm" });
+  });
+
+  test("a window explicitly reported as unknown does not imply a pause", () => {
+    const levels = levelsWith("five-hour", { state: "unknown", reason: "no-reading" });
+    expect(view({ levels })).toMatchObject({ verdict: "North only", tone: "calm" });
+  });
+
+  test.each([
+    ["mismatched usage", { verdict: { ...assignment.verdict, usedPercent: 58 } }],
+    ["negative usage", { verdict: { ...assignment.verdict, usedPercent: -1 } }],
+    ["a target", { plan: { ...plan, targets: [{ level: "shared-week", percent: 80, at: now }] } }],
+    ["a daily share", { plan: { ...plan, dailySharePoints: { known: true, value: 2 } } }],
+    ["a pace", { plan: { ...plan, pacePerHourNow: { known: true, value: 1 } } }],
+    ["a course", { course: read.course }],
+    ["missing course information", { course: undefined }],
+    ["a stop", { plan: { ...plan, stopLinePercent: { known: true, value: 61 } } }],
+    ["a binding daily limit", { today: { ...read.today, limitPercent: 61 } }],
+    ["a pause", { levels: levelsWith("five-hour", { usedPercent: 100 }) }],
+    ["missing window", { levels: read.levels.filter((level) => level.level !== "five-hour") }],
+    ["missing time", { assembledAt: null }],
+    [
+      "stale reading",
+      { levels: levelsWith("shared-week", { ageMs: oldAge, readAt: now - oldAge }) },
+    ],
+    ["wrong age", { levels: levelsWith("shared-week", { readAt: now - oldAge }) }],
+    ["renewal", { levels: levelsWith("shared-week", { renewsAt: now }) }],
+    ["future plan", { plan: { ...plan, chosenAt: now + 1 } }],
+    ["ended plan", { plan: { ...plan, validUntil: { known: true, value: now } } }],
+  ] as const)("rejects a conflicting verdict with %s", (_reason, changes) => {
+    expect(view(changes)).toMatchObject({ verdict: "Can't tell.", tone: "cant-tell" });
+  });
+});
 
 describe("ahead of plan", () => {
   const view = viewWith("behind", {
