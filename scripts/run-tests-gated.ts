@@ -18,6 +18,7 @@
  * otherwise.
  */
 
+import { enableSynchronousStdout } from "@minsky/shared/stdout-sync";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -491,6 +492,7 @@ export async function runGate({
 }
 
 if (import.meta.main) {
+  enableSynchronousStdout();
   // mt#3562: scope the selection to the branch's diff. Set
   // MINSKY_PREPUSH_FULL_SUITE=1 to force the pre-change behavior.
   const forceFull = process.env.MINSKY_PREPUSH_FULL_SUITE === "1";

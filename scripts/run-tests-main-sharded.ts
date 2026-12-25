@@ -124,6 +124,7 @@
  * Either one would replace the per-shard JUnit report this script judges each
  * shard by (bun honours only the last), so passing one is refused.
  */
+import { enableSynchronousStdout } from "@minsky/shared/stdout-sync";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
@@ -1227,6 +1228,7 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
 }
 
 if (import.meta.main) {
+  enableSynchronousStdout();
   const files = discoverTestFiles();
   const profile = planMainSuite(files, process.argv.slice(2));
   const exitCode = await runShardedSuite({
