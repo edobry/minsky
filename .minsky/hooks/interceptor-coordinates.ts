@@ -317,6 +317,14 @@ const regenStep: InterceptorCoordinates = {
   role: "infrastructure",
 };
 
+const retrospectiveStageHealth: InterceptorCoordinates = {
+  interventions: [recordFramework],
+  mechanism: "structural",
+  role: "infrastructure",
+  point: "UserPromptSubmit",
+  note: "The retrospective scanner records stage health on UserPromptSubmit. The Stop hook turn-end-retro-scan calls the same recorder. Neither stage has its own registration.",
+};
+
 /** A calibration-first detector that injects an advisory and records evidence. */
 const lexicalDetector: InterceptorCoordinates = {
   interventions: [injectAgent, recordReview],
@@ -626,6 +634,8 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   ["require-duplicate-check-record", structuralGate],
   ["retrospective-completeness-detector", lexicalDetector],
   ["retrospective-trigger-scanner", lexicalDetector],
+  ["retrospective-trigger-confirm", retrospectiveStageHealth],
+  ["retrospective-trigger-nomination", retrospectiveStageHealth],
   [
     "silent-stretch-detector",
     { interventions: [injectAgent, recordReview], mechanism: "structural", role: "judge" },
@@ -1093,6 +1103,14 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   // before the retirement still resolves rather than reading as unknown
   // -------------------------------------------------------------------------
   [
+    "stop-at-decision-scan",
+    {
+      ...lexicalRecorder,
+      point: "Stop",
+      note: "Retired in fbf4c3e95. The Stop registration only recorded findings. It checked closing-message phrases after a task evidence write.",
+    },
+  ],
+  [
     "migration-guard-and-duplicate-content-check",
     {
       ...structuralGate,
@@ -1369,6 +1387,9 @@ export const OUT_OF_MODEL_NAMES: readonly string[] = [
   "record-subagent-invocation",
   "record-turn-anchor",
   "release-work-package-claims-on-session-end",
+  // Stage health records only feed the framework's recovery check.
+  "retrospective-trigger-confirm",
+  "retrospective-trigger-nomination",
   "stamp-ask-conversation",
   "stamp-pr-author-link",
   "stamp-session-creator-link",
