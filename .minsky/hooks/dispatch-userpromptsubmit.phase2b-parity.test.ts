@@ -20,9 +20,9 @@
 // @see mt#2687 — this migration
 
 import { describe, test, expect, afterEach } from "bun:test";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { ClaudeHookInput } from "./types";
 import type { DispatchContext } from "./registry";
 import { GUARD_REGISTRY, getGuardsForEvent } from "./registry";
@@ -240,16 +240,24 @@ afterEach(() => {
 
 describe("Phase 2b parity: auto-session-title", () => {
   test("dispatcher run() and CLI produce the same sessionTitle for the same label file content", async () => {
-    const { run } = await import("./auto-session-title");
+    const { run, sessionLabelPath, titleAppliedMarkerPath } = await import("./auto-session-title");
 
-    const cliSessionId = "parity-auto-title-cli";
-    const runSessionId = "parity-auto-title-run";
-    const label = { taskId: "mt#9999", title: "Parity fixture" };
-    // The guard titles a conversation at most once (mt#5289); these ids are fixed.
-    rmSync(`/tmp/claude-session-title-applied-${cliSessionId}`, { force: true });
-    rmSync(`/tmp/claude-session-title-applied-${runSessionId}`, { force: true });
-    writeFileSync(`/tmp/claude-session-label-${cliSessionId}.json`, JSON.stringify(label));
-    writeFileSync(`/tmp/claude-session-label-${runSessionId}.json`, JSON.stringify(label));
+    // The hook prefixes the same id differently for labels and at-most-once markers.
+    // A slash in the id puts both kinds of file under private directories (mt#6228).
+    const labelPrefix = dirname(sessionLabelPath("/"));
+    const labelDir = mkdtempSync(`${labelPrefix}phase2b-`);
+    tmpDirs.push(labelDir);
+    const fixtureId = labelDir.slice(labelPrefix.length);
+    const markerDir = titleAppliedMarkerPath(fixtureId);
+    // Only register the marker directory for cleanup if we created it exclusively.
+    mkdirSync(markerDir, { mode: 0o700 });
+    tmpDirs.push(markerDir);
+
+    const cliSessionId = `${fixtureId}/cli`;
+    const runSessionId = `${fixtureId}/run`;
+    const label = JSON.stringify({ taskId: "mt#9999", title: "Parity fixture" });
+    writeFileSync(sessionLabelPath(cliSessionId), label);
+    writeFileSync(sessionLabelPath(runSessionId), label);
 
     const cliResult = await invokeHookCli(
       "auto-session-title.ts",
