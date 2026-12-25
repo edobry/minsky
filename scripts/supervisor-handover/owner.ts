@@ -155,7 +155,10 @@ function change(area: Area, input: Change, isFile: Register["isFile"]): string {
   area.phase = "released";
   area.holder = null;
   area.app = null;
-  return `released by ${input.by}. Only ${input.app} ${input.to} may claim it`;
+  return (
+    `released by ${input.by}. Destination ${input.app} ${input.to}. ` +
+    "Claim matches --by to the ID only"
+  );
 }
 
 // Match the existing private writer's mkdir lock and contention budget across checkouts.
