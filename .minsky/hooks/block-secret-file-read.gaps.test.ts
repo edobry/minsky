@@ -637,6 +637,48 @@ describe("round three: a protected file read through Minsky's file readers", () 
   });
 });
 
+describe("repository search pathspecs", () => {
+  const search = (path: string, cwd = "/repo") =>
+    findForCall(input(`mcp__minsky__${REPO_SEARCH}`, { path, pattern: ":(top).env" }, cwd));
+
+  test.each([
+    ":(top).env",
+    ":/.npmrc",
+    ":/:.env.local",
+    "::.mcp.json",
+    ":(literal).netrc",
+    ":(icase)docs/KEY.PEM",
+    ":(icase,top,literal).ENV",
+    ":(literal,top).config/minsky/notes.pub",
+    ":(icase).AWS/CREDENTIALS",
+    ":(attr:label=a\\,exclude,icase).ENV",
+    ":/:!folder/.env",
+  ])("reports the supplied pathspec when it names a protected file %s", (path) => {
+    expect(search(path)).toEqual([{ segment: path, reader: REPO_SEARCH, path, kind: "file-read" }]);
+  });
+
+  test.each([
+    ":/!docs/.env",
+    ":/^:docs/.npmrc",
+    ":(top,exclude)docs/.env",
+    ":(exclude,literal)key.pem",
+    ":(icase,exclude,top).config/minsky/anything",
+    ":(literal).env.example",
+    ":(icase,top)ID_RSA.PUB",
+    ":/src/main.ts",
+    ":(literal)docs/credentials.md",
+  ])("allows exclusions and ordinary paths even with a protected-looking pattern %s", (path) => {
+    expect(search(path)).toEqual([]);
+  });
+
+  test("resolves the unprefixed path in a protected folder", () => {
+    const path = ":(literal)../minsky/notes.md";
+    expect(search(path, "/repo/.config/other")).toEqual([
+      { segment: path, reader: REPO_SEARCH, path, kind: "file-read" },
+    ]);
+  });
+});
+
 describe("round three: a content search of a protected file through Minsky's search tools", () => {
   const refused: Call[] = [
     [SESSION_SEARCH, { sessionId: WORKSPACE, query: MADE_UP_NAME, include_pattern: ".env" }],

@@ -1991,8 +1991,23 @@ function fileReadHits(reader: string, path: string, root: string): SecretReadHit
   return refused ? [{ segment: path, reader, path, kind: "file-read" }] : [];
 }
 
-/** A git pathspec that EXCLUDES what it names: `:!path`, `:^path`, `:(exclude)path`. */
-const EXCLUDING_PATHSPEC = /^:(!|\^|\(exclude\))/;
+/** The positive pattern after Git's pathspec magic, or null for an exclusion. */
+function repoSearchPattern(path: string): string | null {
+  if (!path.startsWith(":")) return path;
+  if (path.startsWith(":(")) {
+    const end = path.indexOf(")");
+    if (end < 0) return path;
+    // An escaped comma in an attribute value does not start another magic word.
+    const words: string[] = path.slice(2, end).match(/(?:\\.|[^,\\])+/g) ?? [];
+    if (words.some((word) => word === "exclude" || word === "!" || word === "^")) return null;
+    const pattern = path.slice(end + 1);
+    return words.includes("icase") ? pattern.toLowerCase() : pattern;
+  }
+  // The short signature can combine top (/) with exclusion (! or ^).
+  // A second colon terminates the signature, even when the signature is empty.
+  const prefix = /^:[/!^]*:?/.exec(path)?.[0] ?? ":";
+  return /[!^]/.test(prefix) ? null : path.slice(prefix.length);
+}
 
 /** One entry per tool: the hits for that tool's input. `cwd` is the caller's directory. */
 const MINSKY_READERS: Readonly<
@@ -2020,14 +2035,14 @@ const MINSKY_READERS: Readonly<
   // `git grep -n`: always returns the matching lines. `path` is a pathspec.
   [REPO_SEARCH_TOOL]: (toolInput, cwd) => {
     const path = textOf(toolInput.path);
-    if (EXCLUDING_PATHSPEC.test(path)) return [];
-    const searchRoot = resolveFrom(cwd, path || ".");
-    const named =
-      path !== "" && isRefusedForRead(path)
-        ? path
-        : isProtectedKeyPath(searchRoot)
-          ? searchRoot
-          : null;
+    const pattern = repoSearchPattern(path);
+    if (pattern === null) return [];
+    const searchRoot = resolveFrom(cwd, pattern || ".");
+    const refused =
+      isRefusedForRead(pattern) ||
+      isProtectedKeyPath(searchRoot) ||
+      (pattern !== path && (isRefusedForRead(path) || isProtectedKeyPath(resolveFrom(cwd, path))));
+    const named = refused ? path || searchRoot : null;
     return named === null
       ? []
       : [{ segment: named, reader: REPO_SEARCH_TOOL, path: named, kind: "file-read" }];
