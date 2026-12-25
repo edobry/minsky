@@ -3,9 +3,11 @@
  * GET /api/cockpit/session-film/sessions (mt#3184).
  */
 import { describe, test, expect, afterEach } from "bun:test";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import type { Server } from "http";
 import express from "express";
 import {
+  assembleFilmEvents,
   mountSessionFilmRoutes,
   filterAdmissiblePickerRows,
   type SessionFilmRouteOptions,
@@ -35,8 +37,44 @@ afterEach(async () => {
 });
 
 const VALID_ID = "12345678-1234-1234-1234-123456789012";
-// mt#3225: the live-repro shape — a real, ingested subagent transcript id.
-const AGENT_ID = "agent-ae944bce40bdc1dd6";
+const AGENT_ID = "agent-a1000000000000001";
+
+describe("film event assembly", () => {
+  afterEach(() => clock.useRealTimers());
+
+  test("a stalled spawn projection still emits a kind target at the enrichment deadline", async () => {
+    clock.useFakeTimers();
+    const lookupBudgetMs = 5;
+    const inputs = Promise.resolve({
+      transcript: [
+        {
+          type: "assistant" as const,
+          role: "assistant" as const,
+          timestamp: "2026-12-25T10:00:00.000Z",
+          content: [
+            {
+              type: "tool_use",
+              id: "synthetic-spawn",
+              name: "Agent",
+              input: { subagent_type: "Explore" },
+            },
+          ],
+        },
+      ],
+      context: { agentSessionId: VALID_ID, userTurnActor: { kind: "principal" as const } },
+      ingestedAt: null,
+    });
+
+    const film = assembleFilmEvents(
+      inputs,
+      () => new Promise<ReadonlyMap<string, string>>(() => {}),
+      lookupBudgetMs
+    );
+    await pass(lookupBudgetMs);
+
+    expect((await film)?.events.map((event) => event.target.id)).toEqual(["agents:Explore"]);
+  });
+});
 
 function fakeEvent(overrides: Partial<SemanticEvent> = {}): SemanticEvent {
   return {

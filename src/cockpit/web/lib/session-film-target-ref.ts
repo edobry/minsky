@@ -17,7 +17,7 @@
  * @see src/cockpit/web/lib/entity-codec.ts — RoutableEntityType / the mt#3174 id-space
  */
 import type { EventRealm } from "@minsky/domain/transcripts/event-schema";
-import { looksLikeConversationId } from "../../conversation-id-space";
+import { looksLikeConversationId } from "@minsky/shared/constants";
 import type { RoutableEntityType } from "./entity-codec";
 
 /** The subset of `EventTarget` this module reads. */
@@ -64,11 +64,55 @@ export function parseRoutableTarget(target: TargetLike): RoutableTargetRef | nul
 const SPAWN_TARGET_PREFIX = "agents:spawn:";
 const SPAWN_LABEL_SUFFIX_LENGTH = 6;
 
-function parseSpawnTarget(target: TargetLike): { childId: string; kind: string } | null {
+interface SpawnTargetRef {
+  childId: string;
+  kind: string;
+}
+
+function parseSpawnTarget(target: TargetLike): SpawnTargetRef | null {
   if (target.realm !== "agents" || !target.id.startsWith(SPAWN_TARGET_PREFIX)) return null;
   const [childId, ...kindParts] = target.id.slice(SPAWN_TARGET_PREFIX.length).split(":");
   const kind = kindParts.join(":");
   return childId && kind && looksLikeConversationId(childId) ? { childId, kind } : null;
+}
+
+function formatSpawnLabel(kind: string, suffix: string): string {
+  return `${kind} · ${suffix}`;
+}
+
+/** Extend a label only when its short suffix matches another child's in this film. */
+export function buildFilmSpawnLabels(
+  events: readonly { target: TargetLike }[]
+): ReadonlyMap<string, string> {
+  const groups = new Map<string, Map<string, SpawnTargetRef>>();
+  for (const { target } of events) {
+    const spawn = parseSpawnTarget(target);
+    if (!spawn) continue;
+    const shortLabel = formatSpawnLabel(
+      spawn.kind,
+      spawn.childId.slice(-SPAWN_LABEL_SUFFIX_LENGTH)
+    );
+    const group = groups.get(shortLabel) ?? new Map<string, SpawnTargetRef>();
+    group.set(target.id, spawn);
+    groups.set(shortLabel, group);
+  }
+
+  const labels = new Map<string, string>();
+  for (const group of groups.values()) {
+    if (group.size < 2) continue;
+    const children = [...group.values()];
+    for (const [id, spawn] of group) {
+      let suffix = spawn.childId.slice(-SPAWN_LABEL_SUFFIX_LENGTH);
+      while (
+        suffix.length < spawn.childId.length &&
+        children.some(({ childId }) => childId !== spawn.childId && childId.endsWith(suffix))
+      ) {
+        suffix = spawn.childId.slice(-(suffix.length + 1));
+      }
+      labels.set(id, formatSpawnLabel(spawn.kind, suffix));
+    }
+  }
+  return labels;
 }
 
 /**
@@ -92,9 +136,17 @@ function parseSpawnTarget(target: TargetLike): { childId: string; kind: string }
  * {@link isUnknownRealmTarget} for the muted-styling signal consumers should
  * pair with this.
  */
-export function targetDisplayLabel(target: TargetLike): string {
+export function targetDisplayLabel(
+  target: TargetLike,
+  spawnLabels?: ReadonlyMap<string, string>
+): string {
   const spawn = parseSpawnTarget(target);
-  if (spawn) return `${spawn.kind} · ${spawn.childId.slice(-SPAWN_LABEL_SUFFIX_LENGTH)}`;
+  if (spawn) {
+    return (
+      spawnLabels?.get(target.id) ??
+      formatSpawnLabel(spawn.kind, spawn.childId.slice(-SPAWN_LABEL_SUFFIX_LENGTH))
+    );
+  }
   const { realm, id } = target;
   if (realm === "repo" && id.startsWith("file:")) {
     const rest = id.slice("file:".length);

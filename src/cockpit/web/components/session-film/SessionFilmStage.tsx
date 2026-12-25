@@ -115,6 +115,7 @@ import type { AgentFoldState, EntityFoldState, WorldFoldState } from "../../lib/
 import type { BatchRow } from "../../lib/session-film-batches";
 import { guardDocReceiptPath } from "../../lib/session-film-links";
 import {
+  buildFilmSpawnLabels,
   deriveFilmSubjectAgentId,
   resolveTargetDestination,
   targetDisplayLabel,
@@ -395,6 +396,7 @@ export function SessionFilmStage({
     () => (events ? deriveFilmSubjectAgentId(events) : null),
     [events]
   );
+  const spawnLabels = useMemo(() => buildFilmSpawnLabels(events ?? []), [events]);
   const selectedDestination = selectedEntity
     ? resolveTargetDestination(selectedEntity, subjectAgentId)
     : null;
@@ -763,6 +765,7 @@ export function SessionFilmStage({
             // parent on the agents bearing by construction (the tidy-tree
             // layout places it as a child of the agents realm root).
             if (isSpawnBud) {
+              const spawnLabel = (node.entityId && spawnLabels.get(node.entityId)) ?? node.label;
               return (
                 <g
                   key={node.id}
@@ -777,14 +780,14 @@ export function SessionFilmStage({
                   onPointerDown={(event) => event.stopPropagation()}
                   onClick={() => node.entityId && selectEntity(node.entityId)}
                   onMouseEnter={(e) =>
-                    showHoverTooltip(e, nodeTooltipText(node.label, node.realm, entity))
+                    showHoverTooltip(e, nodeTooltipText(spawnLabel, node.realm, entity))
                   }
                   onMouseMove={moveHoverTooltip}
                   onMouseLeave={hideHoverTooltip}
                   role="button"
-                  aria-label={`${node.label} (spawn: ${spawnKindLabel(entity?.raw)})`}
+                  aria-label={`${spawnLabel} (spawn: ${spawnKindLabel(entity?.raw)})`}
                 >
-                  <title>{nodeTooltipText(node.label, node.realm, entity)}</title>
+                  <title>{nodeTooltipText(spawnLabel, node.realm, entity)}</title>
                   <rect
                     x={-5}
                     y={-5}
@@ -801,7 +804,7 @@ export function SessionFilmStage({
                     textAnchor="middle"
                     className="fill-muted-foreground text-[8px] font-mono"
                   >
-                    {node.label}
+                    {spawnLabel}
                   </text>
                 </g>
               );
@@ -1078,7 +1081,7 @@ export function SessionFilmStage({
               <div className="truncate font-semibold text-foreground">
                 {selectedDestination.kind === "entity" && !selectedChildConversation
                   ? selectedDestination.id
-                  : targetDisplayLabel(selectedEntity)}
+                  : targetDisplayLabel(selectedEntity, spawnLabels)}
               </div>
               {!selectedChildConversation && (
                 <div className="break-all font-mono text-[10px] text-muted-foreground">

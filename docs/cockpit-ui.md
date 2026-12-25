@@ -548,6 +548,14 @@ and the row marked.
 state is per-view only — nothing is remembered between visits, so a historical
 conversation reads the same on any day.
 
+### Opening a subagent from the Film tab
+
+Select a spawn node to open its inspector. When the film has a link to the
+child conversation, the stage and event ribbon show the subagent kind with a
+distinguishing suffix. **Open child conversation** goes straight to that
+conversation. When the child link is unavailable, the node shows the subagent
+kind and the inspector says there is no Cockpit page for that target.
+
 ### A subagent conversation opens with its dispatch brief
 
 A conversation dispatched by another agent begins with the brief that agent

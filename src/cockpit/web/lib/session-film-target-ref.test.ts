@@ -4,6 +4,7 @@
 import { describe, test, expect } from "bun:test";
 import type { EventRealm } from "@minsky/domain/transcripts/event-schema";
 import {
+  buildFilmSpawnLabels,
   deriveFilmSubjectAgentId,
   isSelfReferenceTarget,
   isUnknownRealmTarget,
@@ -241,6 +242,22 @@ describe("resolveTargetDestination (mt#3793)", () => {
 
     expect(targetDisplayLabel(target("agent-a1234567890000001"))).toBe("Explore · 000001");
     expect(targetDisplayLabel(target("agent-a1234567890000002"))).toBe("Explore · 000002");
+  });
+
+  test("a film extends colliding child suffixes consistently across its events", () => {
+    const target = (child: string) => ({
+      realm: "agents" as const,
+      id: `agents:spawn:${child}:Explore`,
+    });
+    const north = target("agent-a1234567890abcdef");
+    const south = target("agent-a1234567891abcdef");
+    const west = target("agent-a1234567891abcdee");
+
+    const labels = buildFilmSpawnLabels([north, south, north, west].map((target) => ({ target })));
+
+    expect(targetDisplayLabel(north, labels)).toBe("Explore · 0abcdef");
+    expect(targetDisplayLabel(south, labels)).toBe("Explore · 1abcdef");
+    expect(targetDisplayLabel(west, labels)).toBe("Explore · abcdee");
   });
 
   test("an invalid child id has no destination", () => {
