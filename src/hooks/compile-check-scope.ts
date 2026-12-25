@@ -39,6 +39,10 @@ export async function commitCompileTargets(
     if ((await runGit(["check-ignore", "--", LOCAL_SKILLS])).trim() !== LOCAL_SKILLS)
       return targets;
     if (await runGit(["ls-files", "--cached", "--", LOCAL_SKILLS])) return targets;
+    // A staged deletion of the last tracked entry leaves the index and directory empty.
+    if (await runGit(["diff", "--cached", "--name-only", "--no-renames", "--", LOCAL_SKILLS])) {
+      return targets;
+    }
   } catch {
     // A non-ignored directory also returns nonzero. Keep the check on any uncertainty.
     return targets;

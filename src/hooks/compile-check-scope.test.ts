@@ -134,6 +134,26 @@ describe("runCompileCheck", () => {
     expect((await runStep()).result).toMatchObject(refused);
   });
 
+  for (const action of ["edit", "delete"]) {
+    test(`a staged ${action} of just the tracked Codex skill runs the check`, async () => {
+      const output = ".agents/skills/demo/SKILL.md";
+      stageSkill(".agents/skills/\n");
+      await runMinskyCompile({ workspacePath: root, target: "claude-skills" });
+      const compiled = String(readFileSync(join(root, ".claude/skills/demo/SKILL.md")));
+      write(output, compiled);
+      git("add", "--force", output);
+      git("commit", "--quiet", "--message", "tracked skill");
+      if (action === "edit") {
+        write(output, compiled.replace("First.", "Changed."));
+        git("add", "--update");
+      } else {
+        git("rm", "--quiet", output);
+      }
+      expect(git("diff", "--cached", "--name-only").trim()).toBe(output);
+      expect((await runStep()).result).toMatchObject(refused);
+    });
+  }
+
   test("a source staged without its output is refused", async () => {
     write(RULE, ruleText("Second."));
     git("add", RULE);
