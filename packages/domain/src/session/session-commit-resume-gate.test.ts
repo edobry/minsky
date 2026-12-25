@@ -210,11 +210,12 @@ const localHead = (repo: string) => git(repo, "rev-parse HEAD");
 
 describe("copies of the initial Git history", () => {
   test("a local commit and push leave other checkouts and their origins unchanged", async () => {
-    const first = await copyInitialBranch();
-    const second = await copyInitialBranch();
+    const first = await makeBranchFromMain(FILE_COUNT);
+    const second = await makeBranchFromMain(FILE_COUNT);
     const initial = localHead(first);
     const assertFresh = (repo: string) => {
       expect(localHead(repo)).toBe(initial);
+      expect(git(repo, "rev-parse refs/heads/main")).toBe(initial);
       expect(git(repo, "rev-parse origin/main")).toBe(initial);
       expect(git(repo, "ls-remote origin refs/heads/main").split("\t")[0]).toBe(initial);
       expect(git(repo, "branch --show-current")).toBe(BRANCH);
@@ -231,7 +232,7 @@ describe("copies of the initial Git history", () => {
     expect(localHead(first)).not.toBe(initial);
     expect(remoteHead(first)).toBe(localHead(first));
     assertFresh(second);
-    assertFresh(await copyInitialBranch());
+    assertFresh(await makeBranchFromMain(FILE_COUNT));
   });
 });
 
