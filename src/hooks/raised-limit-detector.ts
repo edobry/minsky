@@ -293,16 +293,17 @@ const STOP_WORDS = new Set([
 ]);
 
 /**
- * Isolate the stated cause while preserving causal direction:
- * - `<effect> because/since <cause>` -> evaluate `<cause>`
- * - `<cause>, so/therefore/thus <consequence>` -> evaluate `<cause>`
+ * Isolate the stated cause while preserving causal direction and outer clause boundaries:
+ * 1. Drop any consequence after `so`/`therefore`/`thus` first so a nested `because` inside the
+ *    consequence cannot override the stated cause.
+ * 2. Then, if `because`/`since` remains in the cause segment, evaluate what follows it.
  */
 function extractCauseText(reason: string): string {
   let cause = reason;
-  const becauseMatch = CAUSE_FOLLOWS.exec(cause);
-  if (becauseMatch) cause = cause.slice(becauseMatch.index + becauseMatch[0].length);
   const soMatch = CONSEQUENCE_FOLLOWS.exec(cause);
   if (soMatch) cause = cause.slice(0, soMatch.index);
+  const becauseMatch = CAUSE_FOLLOWS.exec(cause);
+  if (becauseMatch) cause = cause.slice(becauseMatch.index + becauseMatch[0].length);
   return cause.trim();
 }
 

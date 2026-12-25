@@ -220,6 +220,14 @@ describe("evaluateRaisedLimits", () => {
       "a timeout symptom paired with a concrete cause",
       "the step timed out because generation now checks three projects",
     ],
+    [
+      "a concrete cause before so even when the consequence has a nested because-timeout",
+      "the check now covers three projects, so we raised the limit because the step timed out",
+    ],
+    [
+      "a concrete cause after because followed by a consequence after so",
+      "the step timed out because generation now checks three projects, so 15 s was not enough",
+    ],
     ["a follow-up", "slow when many workers run, cause unknown, mt#5999 finds it"],
     [
       "a follow-up alongside a timeout restatement",
@@ -241,6 +249,10 @@ describe("evaluateRaisedLimits", () => {
     [
       "a busy-machine excuse paired with a budget-exceeded consequence",
       "the machine was busy, so the operation exceeded its budget",
+    ],
+    [
+      "a busy-machine excuse before so even when the consequence has a nested because",
+      "the machine was busy, so we raised the limit because the step failed to finish",
     ],
     [
       "a budget-exceeded symptom caused by a busy machine",
