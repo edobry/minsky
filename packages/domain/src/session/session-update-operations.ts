@@ -9,7 +9,7 @@ import { parsePrDescriptionFromCommitMessage } from "./session-utils";
 import type { SessionUpdateParameters } from "../schemas";
 import { log } from "@minsky/shared/logger";
 import { type GitServiceInterface } from "../git";
-import { ConflictDetectionService } from "../git/conflict-detection";
+import { ConflictDetectionService, fetchUpdateBase } from "../git/conflict-detection";
 import type { SessionProviderInterface, SessionRecord, Session } from "../session";
 import { resolveSessionContextWithFeedback } from "./session-context-resolver";
 import { assertDeletionAllowedForPush } from "./mass-deletion-gate";
@@ -61,6 +61,7 @@ export interface UpdateSessionDependencies {
   getWorkingDirectory?: () => string;
   /** Replaceable in tests: the dry run's conflict check, which otherwise runs git. */
   predictConflicts?: typeof ConflictDetectionService.predictConflicts;
+  fetchUpdateBase?: typeof fetchUpdateBase;
   /** Replaceable in tests: the compile of the updated workspace. Defaults to the real one. */
   compileCheckout?: CompileCheckout;
   /** Replaceable in tests: how the workspace is read before and after what may compile. */
@@ -276,7 +277,7 @@ export async function updateSessionImpl(
     noStash,
     noPush,
     force,
-    skipConflictCheck: _skipConflictCheck,
+    skipConflictCheck,
     autoResolveDeleteConflicts,
     dryRun,
     skipIfAlreadyMerged,
@@ -571,8 +572,10 @@ export async function updateSessionImpl(
     try {
       // Fetch latest changes
       log.debug("Fetching latest changes", { workdir, remote: remote || "origin" });
-      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-      await deps.gitService.fetchLatest!(workdir, remote || "origin");
+      if (!deps.gitService.fetchLatest) {
+        throw new MinskyError("Cannot update without fetching the latest changes.");
+      }
+      await deps.gitService.fetchLatest(workdir, remote || "origin");
       log.debug("Latest changes fetched");
 
       // Pre-push safety check: detect if origin/<currentBranch> has advanced beyond local.
@@ -650,7 +653,6 @@ export async function updateSessionImpl(
 
       // Determine target branch for merge - use actual default branch from repo instead of hardcoding "main"
       const branchToMerge = branch || (await deps.gitService.fetchDefaultBranch(workdir));
-      const remoteBranchToMerge = `${remote || "origin"}/${branchToMerge}`;
 
       const unpushedQuery: UnpushedQuery = {
         workdir,
@@ -678,12 +680,15 @@ export async function updateSessionImpl(
       if (dryRun) {
         log.cli("🔍 Performing dry run conflict check...");
 
+        // A dry run has no real merge to check the index. Always predict, even when
+        // the caller opted out of prediction for a real update. Merge into the workspace.
+        // smartSessionUpdate always refreshes and merges origin, even when the earlier
+        // fetch and publish target another remote. Force merges the local branch instead.
+        const source = force
+          ? branchToMerge
+          : await (deps.fetchUpdateBase ?? fetchUpdateBase)(workdir, branchToMerge);
         const predictConflicts = deps.predictConflicts ?? ConflictDetectionService.predictConflicts;
-        const conflictPrediction = await predictConflicts(
-          workdir,
-          currentBranch,
-          remoteBranchToMerge
-        );
+        const conflictPrediction = await predictConflicts(workdir, source, currentBranch);
 
         if (conflictPrediction.hasConflicts) {
           log.cli("⚠️  Conflicts detected during dry run:");
@@ -726,6 +731,7 @@ export async function updateSessionImpl(
           normalizedBaseBranch,
           {
             skipIfAlreadyMerged,
+            skipConflictCheck,
             autoResolveConflicts: autoResolveDeleteConflicts,
             ...(heldEnv ? { env: heldEnv } : {}),
           }

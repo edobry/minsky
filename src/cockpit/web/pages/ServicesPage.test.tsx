@@ -129,9 +129,12 @@ const OPS_PAYLOAD = {
   anomalies: { ...DAEMON_PAYLOAD.anomalies, loopErroring: false, loopOverdue: false },
 };
 
-function stubHealthy() {
+function stubHealthy(hostSleep: unknown = { state: "none" }) {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
+    if (url === "/api/host-sleep") {
+      return hostSleep instanceof Response ? hostSleep : Response.json(hostSleep);
+    }
     const json = (payload: unknown) =>
       new Response(JSON.stringify({ state: "ok", payload }), {
         status: 200,
@@ -148,7 +151,9 @@ function stubHealthy() {
 }
 
 function renderServices(path = "/services") {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[path]}>
@@ -165,7 +170,40 @@ afterEach(() => {
   cleanup();
 });
 
+const UNAVAILABLE = "Host sleep data unavailable.";
+
 describe("ServicesPage", () => {
+  test("shows the local date, time and length of a host sleep", async () => {
+    const sleptAtMs = Date.parse(NOW);
+    stubHealthy({ state: "recorded", sleptAtMs, wokeAtMs: sleptAtMs + 180_000 });
+    renderServices();
+    const line = await screen.findByText(/Mac last slept/);
+    expect(line.textContent).toContain(
+      new Date(sleptAtMs).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
+    );
+    expect(line.textContent).toContain("for 3m");
+    expect(line.textContent).toContain("macOS kernel");
+  });
+
+  test("reports a successful empty sample", async () => {
+    stubHealthy();
+    renderServices();
+    expect(await screen.findByText("No Mac sleep recorded since boot.")).toBeDefined();
+  });
+
+  test("an incomplete interval is unavailable", async () => {
+    stubHealthy({ state: "recorded", sleptAtMs: Date.parse(NOW) });
+    renderServices();
+    expect(await screen.findByText(UNAVAILABLE)).toBeDefined();
+  });
+
+  test("a failed sleep request does not hide service health", async () => {
+    stubHealthy(new Response(null, { status: 503 }));
+    renderServices();
+    expect(await screen.findByText(UNAVAILABLE)).toBeDefined();
+    expect(await screen.findByText(/package-lifecycle/)).toBeDefined();
+  });
+
   test("every card settles to healthy content, none crashed", async () => {
     stubHealthy();
     const { container } = renderServices();
@@ -210,18 +248,26 @@ describe("ServicesPage", () => {
 describe("ServicesPage fragment scroll", () => {
   const OriginalResizeObserver = globalThis.ResizeObserver;
   const originalScrollIntoView = Element.prototype.scrollIntoView;
-  let resizeCallbacks: Array<() => void> = [];
+  let resizeCallbacks: Array<(changed: Element) => void> = [];
   let scrolledIds: string[] = [];
 
   beforeEach(() => {
     resizeCallbacks = [];
     scrolledIds = [];
     globalThis.ResizeObserver = class {
+      private observed = new Set<Element>();
+
       constructor(cb: () => void) {
-        resizeCallbacks.push(cb);
+        resizeCallbacks.push((changed) => {
+          if (this.observed.has(changed)) cb();
+        });
       }
-      observe() {}
-      unobserve() {}
+      observe(element: Element) {
+        this.observed.add(element);
+      }
+      unobserve(element: Element) {
+        this.observed.delete(element);
+      }
       disconnect() {
         resizeCallbacks = [];
       }
@@ -236,18 +282,34 @@ describe("ServicesPage fragment scroll", () => {
     Element.prototype.scrollIntoView = originalScrollIntoView;
   });
 
+  test("a wrapped host reading moves the card even when the grid size stays fixed", async () => {
+    stubHealthy();
+    renderServices("/services#reviewer-bot-status");
+    const header = screen.getByRole("banner");
+    await waitFor(() => expect(scrolledIds).toEqual(["reviewer-bot-status"]));
+
+    resizeCallbacks.forEach((notify) => notify(header));
+    expect(scrolledIds).toEqual(["reviewer-bot-status", "reviewer-bot-status"]);
+
+    window.dispatchEvent(new Event("wheel"));
+    resizeCallbacks.forEach((notify) => notify(header));
+    expect(scrolledIds.length).toBe(2);
+  });
+
   test("a cold fragment visit re-aligns when the layout grows, until the reader scrolls", async () => {
     stubHealthy();
-    renderServices("/services#embeddings-health");
+    const { container } = renderServices("/services#embeddings-health");
     await waitFor(() => expect(scrolledIds).toEqual(["embeddings-health"]));
+    const grid = container.querySelector("#embeddings-health")?.parentElement;
+    if (!grid) throw new Error("Missing services grid");
 
     // Cards finish loading and the grid grows: the target is re-aligned.
-    resizeCallbacks.forEach((cb) => cb());
+    resizeCallbacks.forEach((cb) => cb(grid));
     expect(scrolledIds).toEqual(["embeddings-health", "embeddings-health"]);
 
     // The reader scrolls: later resizes (polling refreshes) must not snap back.
     window.dispatchEvent(new Event("wheel"));
-    resizeCallbacks.forEach((cb) => cb());
+    resizeCallbacks.forEach((cb) => cb(grid));
     expect(scrolledIds.length).toBe(2);
   });
 });

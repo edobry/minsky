@@ -320,6 +320,16 @@ palette (Cmd-K, "Services"), or from the home page: each service name in the cal
 line links to that service's card (`/services#<widget-id>`), and `details →`
 opens the page itself.
 
+Above the cards, Services shows the Mac’s most recent completed sleep since
+boot. The start time appears in your local time zone. The duration comes from
+the macOS kernel’s sleep and wake times. It describes the host and does not
+establish how long any one service was unavailable.
+
+- **No Mac sleep recorded since boot** means the kernel returned an empty
+  sleep and wake record.
+- **Host sleep data unavailable** means the host does not support the reading
+  or Cockpit could not get a valid pair of times. The Mac may still have slept.
+
 These services are single instances shared by every project, so the page shows
 instance-wide status whatever project filter is active, and says so while a
 specific project is selected. Credentials and the cockpit's own system info stay
