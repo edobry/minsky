@@ -7,10 +7,9 @@ import { readCodexConversation, type CodexRolloutPart } from "./codex-rollout";
 import { scrubValueDeep } from "./credential-scrubber";
 import { lockChat, referencesForAppend } from "./stored-transcript";
 import { writeCapturedLines } from "./transcript-line-capture";
+import { CODEX_HARNESS, ConversationHarnessConflict } from "./transcript-source";
 import { WORKER_CONVERSATION_PREFIX } from "./turn-extractor";
 import { classifyWriteOutcome, writeStoredTurns } from "./turn-writer";
-
-const HARNESS = "codex";
 
 /**
  * Supply the whole ordered history on every call. Ordinals index the public
@@ -42,7 +41,7 @@ export async function ingestCodexConversation(
     ) {
       throw new Error("Invalid Codex timestamp");
     }
-    return { ...value, timestamp, harness: HARNESS };
+    return { ...value, timestamp, harness: CODEX_HARNESS };
   });
 
   return db.transaction(async (tx) => {
@@ -53,8 +52,7 @@ export async function ingestCodexConversation(
       .from(chats)
       .where(chat)
       .for("update");
-    if (prior && prior.harness !== HARNESS)
-      throw new Error("Conversation belongs to another harness");
+    if (prior && prior.harness !== CODEX_HARNESS) throw new ConversationHarnessConflict();
     const existing = prior ? prior.transcript : [];
     if (!Array.isArray(existing) || !Bun.deepEquals(existing, lines.slice(0, existing.length))) {
       throw new Error("Changed Codex transcript prefix");
@@ -93,7 +91,7 @@ export async function ingestCodexConversation(
     else
       await tx
         .insert(chats)
-        .values({ agentSessionId: conversationId, harness: HARNESS, ...fields });
+        .values({ agentSessionId: conversationId, harness: CODEX_HARNESS, ...fields });
     await writeCapturedLines(
       tx,
       added.map((line, i) => ({

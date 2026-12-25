@@ -301,6 +301,18 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       expect((await referencesOf(id))?.tasks).toEqual(["mt#60"]);
       const lines = await transcriptOf(id);
       expect(lines).toHaveLength(7);
+      const readable = await new AgentTranscriptService(db).getTranscript(id);
+      expect(readable?.map((message) => message.uuid)).toEqual(uuids(lines));
+      expect(readable?.[2]).toMatchObject({
+        type: "user",
+        origin: { kind: "peer" },
+        message: { content: peer },
+      });
+      expect(readable?.[3]).toMatchObject({
+        type: "user",
+        timestamp: at(1),
+        message: { content: [{ type: "text", text: "queued mt#60" }] },
+      });
       const captured =
         await client`SELECT line FROM transcript_lines WHERE agent_session_id=${id} ORDER BY line_ordinal`;
       expect(captured.map((row) => row.line)).toEqual(lines);
@@ -341,6 +353,9 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
             header(id),
             prompt(`visible ${token}`),
             item({ type: "reasoning", text: hidden }),
+            { type: "unsupported", payload: hidden, timestamp: at(1) },
+            { ...prompt(hidden), timestamp: undefined },
+            { ...prompt(hidden), timestamp: "unparseable" },
             item({ type: "function_call", name: "shell", arguments: hidden }),
             item({ type: "message", role: "developer", content: hidden }),
             reply,
@@ -369,6 +384,45 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       const worker = `agent-${id}` as ConversationId;
       await expect(ingestCodexConversation(db, [first(worker)])).rejects.toThrow("identity");
       expect(await versions(worker)).toHaveLength(0);
+    });
+
+    test("rejects Claude writes to an existing Codex conversation even with new ordinals", async () => {
+      const id = newChat();
+      await ingestCodexConversation(db, [first(id)]);
+      const prior = await versions(id);
+      await expect(ingest(id, chat())).rejects.toThrow("harness");
+      expect(await versions(id)).toEqual(prior);
+    });
+
+    test("rechecks ownership when a Codex writer lands during the Claude read", async () => {
+      const id = newChat();
+      let prior: Awaited<ReturnType<typeof versions>> | undefined;
+      class RacingFiles extends ChatFiles {
+        override async *readSessionRaw() {
+          await ingestCodexConversation(db, [first(id)]);
+          prior = await versions(id);
+          this.lines.set(id, [typed("racing writer", 5)]);
+          return yield* super.readSessionRaw(id);
+        }
+      }
+      const source = new RacingFiles();
+      const writer = new AgentTranscriptIngestService(db, source);
+      const result = await writer.ingestSession(source.discovered(id));
+      expect(result.error?.message).toContain("harness");
+      if (!prior) throw new Error("Concurrent insert did not run");
+      expect(await versions(id)).toEqual(prior);
+    });
+
+    test("keeps unattributed prompts searchable without assigning them to a person", async () => {
+      const id = newChat();
+      const text = "indigo unknown";
+      await ingestCodexConversation(db, [
+        { records: [header(id), item({ type: "message", role: "user", content: text }), reply] },
+      ]);
+      const search = new TranscriptFtsService(db);
+      const options = { sessionId: id, mode: "exact", role: "user" } as const;
+      expect(await search.searchText(text, { ...options, originKind: "unknown" })).toHaveLength(1);
+      expect(await search.searchText(text, { ...options, originKind: "human" })).toHaveLength(0);
     });
 
     test("checks captured lines independently before appending", async () => {
