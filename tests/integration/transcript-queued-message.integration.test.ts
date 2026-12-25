@@ -21,11 +21,14 @@ import { agentTranscriptTurnsTable } from "@minsky/domain/storage/schemas/agent-
 import { agentTranscriptsTable } from "@minsky/domain/storage/schemas/agent-transcripts-schema";
 import { AgentTranscriptIngestService } from "@minsky/domain/transcripts/agent-transcript-ingest-service";
 import { ingestCodexConversation } from "@minsky/domain/transcripts/codex-ingest";
+import { ingestAntigravityConversation } from "@minsky/domain/transcripts/antigravity-ingest";
+import { readAntigravitySteps } from "@minsky/domain/transcripts/antigravity-steps";
 import { TranscriptFtsService } from "@minsky/domain/transcripts/transcript-fts-service";
 import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
 import { FilePositionLostError, type FilePosition } from "@minsky/domain/transcripts/jsonl-lines";
 import { belongsInTranscript } from "@minsky/domain/transcripts/queued-message";
 import { appendWaitingLines } from "@minsky/domain/transcripts/stored-transcript";
+import { ConversationHarnessConflict } from "@minsky/domain/transcripts/transcript-source";
 import type {
   DiscoveredSession,
   RawTurnLine,
@@ -222,6 +225,290 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
   });
   afterAll(async () => {
     await client.end({ timeout: 5 });
+  });
+
+  describe("supplied Antigravity full steps", () => {
+    const prompt = (content: string, source = "USER_EXPLICIT") => ({
+      created_at: at(1),
+      step_index: 1,
+      type: "USER_INPUT",
+      source,
+      content,
+    });
+    const human = { ...prompt("confirmed violet plum"), origin: { kind: "human" } };
+    const firstId = "first";
+    const secondId = "second";
+    const lookup = "lookupInventory";
+    const plan = {
+      type: "PLANNER_RESPONSE",
+      step_index: 2,
+      created_at: at(2),
+      content: "blue orchard",
+      tool_calls: [
+        { id: firstId, name: lookup, args: { word: "fruit" } },
+        { id: secondId, name: lookup, args: { word: "color" } },
+      ],
+    };
+    const generic = { type: "GENERIC", created_at: at(3), step_index: 3 };
+    const steps = [
+      prompt("unconfirmed silver"),
+      { ...human, content: "self designated" },
+      prompt("peer violet", "PEER"),
+      prompt("worker violet", "WORKER"),
+      prompt("hook violet", "HOOK"),
+      { type: "SYSTEM_MESSAGE", created_at: at(1), content: "system violet" },
+      human,
+      plan,
+      { ...generic, tool_call_id: secondId, content: "blue result", outcome: false },
+      { ...generic, content: "orphan result", status: "DONE" },
+      { ...generic, tool_call_id: firstId, content: "plum result" },
+    ];
+    const trusted = (id: ConversationId) =>
+      new Set(readAntigravitySteps(id, [human]).steps.map((step) => step.key));
+    const versions = (id: ConversationId) => client`
+      SELECT xmin::text AS version,'chat' AS kind,0 AS n,0 AS ordinal FROM agent_transcripts WHERE agent_session_id=${id}
+      UNION ALL SELECT xmin::text,'line',line_ordinal,0 FROM transcript_lines WHERE agent_session_id=${id}
+      UNION ALL SELECT xmin::text,'turn',turn_index,0 FROM agent_transcript_turns WHERE agent_session_id=${id}
+      UNION ALL SELECT xmin::text,'call',turn_index,ordinal FROM agent_tool_call_projection WHERE agent_session_id=${id}
+      ORDER BY kind,n,ordinal`;
+    test.each(["app", "CLI"])(
+      "preserves %s origins, times and repeated indices across append, replay and rebuild",
+      async (source) => {
+        const id = newChat();
+        const input = source === "app" ? steps : steps.map((step) => JSON.stringify(step));
+        const save = (records: unknown[]) =>
+          ingestAntigravityConversation(db, id, records, trusted(id));
+        const prefix = input.filter((_, i) => i < 4);
+        expect((await save(prefix)).appended).toBe(prefix.length);
+        expect((await save([...input, ...input])).appended).toBe(steps.length - prefix.length);
+        const before = await versions(id);
+        expect((await save(input)).appended).toBe(0);
+        const replay = await db.transaction(
+          (tx) => ingestAntigravityConversation(tx, id, input, trusted(id)),
+          { accessMode: "read only" }
+        );
+        expect(replay.appended).toBe(0);
+        expect(await versions(id)).toEqual(before);
+        const [session] =
+          await client`select harness, started_at, last_ingested_jsonl_timestamp from agent_transcripts where agent_session_id=${id}`;
+        expect(session?.harness).toBe("antigravity");
+        expect(new Date(session?.started_at).toISOString()).toBe(at(1));
+        expect(new Date(session?.last_ingested_jsonl_timestamp).toISOString()).toBe(at(3));
+        const captured =
+          await client`select line from transcript_lines where agent_session_id=${id} order by line_ordinal`;
+        expect(captured.map((r) => r.line)).toEqual(await transcriptOf(id));
+        const turns = await turnsOf(id);
+        expect(turns.map((t) => t.userOrigin)).toEqual([
+          "unknown",
+          "unknown",
+          "peer",
+          "worker",
+          "hook",
+          "human",
+        ]);
+        expect(turns.at(-1)?.endedAt?.toISOString()).toBe(at(2));
+        await writeStoredTurns(db, id);
+        expect(await turnsOf(id)).toEqual(turns);
+        const search = new TranscriptFtsService(db);
+        const find = (query: string) =>
+          search.searchText(query, { sessionId: id, mode: "exact", originKind: "human" });
+        expect(await find("confirmed violet plum")).toHaveLength(1);
+        expect(await find("self designated")).toHaveLength(0);
+        expect(await find("system violet")).toHaveLength(0);
+        expect(
+          await search.searchText("blue orchard", {
+            sessionId: id,
+            mode: "exact",
+            role: "assistant",
+          })
+        ).toHaveLength(1);
+      }
+    );
+
+    test("queries tool names independently of prose and matches only explicit results", async () => {
+      const id = newChat();
+      await ingestAntigravityConversation(db, id, steps);
+      const index =
+        await client`select ordinal, turn_index, timestamp from agent_tool_call_projection
+        where agent_session_id=${id} and tool_name=${lookup} order by ordinal`;
+      expect(
+        index.map((r) => [r.ordinal, r.turn_index, new Date(r.timestamp).toISOString()])
+      ).toEqual([
+        [0, 5, at(2)],
+        [1, 5, at(2)],
+      ]);
+      const calls = (await turnsOf(id)).at(-1)?.toolCalls;
+      expect(calls).toEqual(
+        plan.tool_calls.map(({ id: callId, name, args }) => ({
+          type: "tool_use",
+          id: callId,
+          name,
+          input: args,
+        }))
+      );
+      const lines = await transcriptOf(id);
+      expect(lines[8]?.antigravity).toMatchObject({
+        outcome: false,
+        result: { linked: true, callId: secondId, callIndex: 1 },
+      });
+      expect(lines[9]?.antigravity).toMatchObject({ result: { linked: false } });
+      expect(lines[9]?.message).toBeUndefined();
+      expect(lines[10]?.antigravity).toMatchObject({
+        result: { linked: true, callId: firstId, callIndex: 0 },
+      });
+      expect(lines[10]?.antigravity).not.toHaveProperty("outcome");
+    });
+
+    test("scrubs nested inputs and results before writing every representation", async () => {
+      const id = newChat();
+      const token = `ghp_${"d".repeat(36)}`;
+      await ingestAntigravityConversation(db, id, [
+        prompt(token),
+        {
+          ...plan,
+          tool_calls: [{ name: lookup, args: { inner: [token] }, outcome: { text: token } }],
+        },
+        { ...generic, content: { text: token } },
+      ]);
+      const rows = await client`select line from transcript_lines where agent_session_id=${id}`;
+      const data = JSON.stringify([rows, await turnsOf(id), await transcriptOf(id)]);
+      expect(data.includes(token)).toBe(false);
+      expect(data.includes("REDACTED")).toBe(true);
+    });
+
+    test("rejects harness collisions in both directions and changed or shortened prefixes", async () => {
+      const id = newChat();
+      const other = newChat();
+      await ingest(other, [typed("prior", 1)]);
+      await expect(ingestAntigravityConversation(db, other, steps)).rejects.toThrow("harness");
+      await ingestAntigravityConversation(db, id, steps);
+      const before = await versions(id);
+      await expect(ingest(id, [typed("overwrite", 1)])).rejects.toThrow("harness");
+      await expect(ingestAntigravityConversation(db, id, [prompt("alternative")])).rejects.toThrow(
+        "prefix"
+      );
+      await expect(ingestAntigravityConversation(db, id, steps.slice(0, 3))).rejects.toThrow(
+        "prefix"
+      );
+      await expect(ingestAntigravityConversation(db, id, steps, trusted(id))).rejects.toThrow(
+        "prefix"
+      );
+      expect(await versions(id)).toEqual(before);
+      await client`delete from transcript_lines where agent_session_id=${id} and line_ordinal=0`;
+      await expect(ingestAntigravityConversation(db, id, [...steps, plan])).rejects.toThrow(
+        "capture prefix"
+      );
+    });
+
+    test.each([false, true])(
+      "rejects a file read racing the first supplied insert (empty=%s)",
+      async (empty) => {
+        const id = newChat();
+        let before: Awaited<ReturnType<typeof versions>> | undefined;
+        class RacingFiles extends ChatFiles {
+          override async *readSessionRaw() {
+            await ingestAntigravityConversation(db, id, steps);
+            before = await versions(id);
+            if (!empty) this.lines.set(id, [typed("concurrent file", 5)]);
+            return yield* super.readSessionRaw(id);
+          }
+        }
+        const source = new RacingFiles();
+        const { error } = await new AgentTranscriptIngestService(db, source).ingestSession(
+          source.discovered(id)
+        );
+        expect(error?.message).toContain("harness");
+        if (!before) throw new Error("Concurrent insert did not run");
+        expect(await versions(id)).toEqual(before);
+      }
+    );
+
+    test.each([false, true])(
+      "cannot overwrite a competing commit outside the advisory lock (existing=%s)",
+      async (existing) => {
+        const id = newChat();
+        if (existing) await ingestAntigravityConversation(db, id, [prompt("start")]);
+        const writing = Promise.withResolvers<void>();
+        const observed = drizzle(client, {
+          logger: {
+            logQuery(query) {
+              if (/^(insert into|update) "agent_transcripts"/i.test(query)) writing.resolve();
+            },
+          },
+        });
+        let saving: Promise<unknown> | undefined;
+        await db.transaction(async (tx) => {
+          // Hold the conflicting change uncommitted until the supplied writer has read
+          // the old state and attempts to write. The row or unique key blocks it.
+          if (existing)
+            await tx
+              .update(agentTranscriptsTable)
+              .set({ cwd: "competing" })
+              .where(eq(agentTranscriptsTable.agentSessionId, id));
+          else
+            await tx
+              .insert(agentTranscriptsTable)
+              .values({ agentSessionId: id, harness: "claude_code", transcript: [] });
+          saving = ingestAntigravityConversation(observed, id, [prompt("start"), plan]);
+          await Promise.race([writing.promise, saving]);
+        });
+        if (!saving) throw new Error("No competing write");
+        if (existing)
+          await expect(saving).rejects.toThrow("Concurrent Antigravity transcript change");
+        else await expect(saving).rejects.toThrow(ConversationHarnessConflict);
+        const [chat] =
+          await client`SELECT harness,cwd FROM agent_transcripts WHERE agent_session_id=${id}`;
+        expect(chat?.harness).toBe(existing ? "antigravity" : "claude_code");
+        if (existing) expect(chat?.cwd).toBe("competing");
+        expect(await transcriptOf(id)).toHaveLength(existing ? 1 : 0);
+      }
+    );
+    test("keeps supplied conversations separate from Codex in both directions", async () => {
+      const id = newChat();
+      const other = newChat();
+      const codex = (chat: ConversationId) =>
+        ingestCodexConversation(db, [
+          {
+            records: [
+              { type: "session_meta", payload: { id: chat, source: "vscode" } },
+              {
+                type: "response_item",
+                timestamp: at(1),
+                payload: {
+                  type: "message",
+                  role: "assistant",
+                  phase: "final_answer",
+                  content: "other",
+                },
+              },
+            ],
+          },
+        ]);
+      await codex(other);
+      await expect(ingestAntigravityConversation(db, other, steps)).rejects.toThrow("harness");
+      await ingestAntigravityConversation(db, id, steps);
+      await expect(codex(id)).rejects.toThrow("harness");
+    });
+    test("a refused tool projection rolls back captures, turns and the transcript together", async () => {
+      const id = newChat();
+      await db.transaction(async (tx) => {
+        await tx.execute(
+          sql`ALTER TABLE agent_tool_call_projection ADD CONSTRAINT refuse_supplied_test CHECK (false) NOT VALID`
+        );
+        try {
+          await expect(ingestAntigravityConversation(tx, id, steps)).rejects.toThrow("projection");
+          const rows = await tx.execute(
+            sql`select count(*)::int as n from agent_transcripts where agent_session_id=${id}`
+          );
+          expect(rows[0]?.["n"]).toBe(0);
+        } finally {
+          await tx.execute(
+            sql`ALTER TABLE agent_tool_call_projection DROP CONSTRAINT refuse_supplied_test`
+          );
+        }
+      });
+      expect(await versions(id)).toHaveLength(0);
+    });
   });
 
   describe("supplied Codex rollout parts", () => {
