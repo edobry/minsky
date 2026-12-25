@@ -1000,10 +1000,11 @@ test("stopped checks leave dated balances visible without suggesting an automati
     /checked in the background|comparisons resume/
   );
   fireEvent.paste(screen.getByLabelText("Paste local reading"), {
-    clipboardData: { getData: () => claudeText(CLAUDE_NOW, { automaticChecks: "stopped" }) },
+    clipboardData: { getData: () => claudeText(CLAUDE_NOW, { automaticChecks: "running" }) },
   });
   await screen.findByText(/Claude: last observed.*Imported/);
-  expect(screen.queryByText(stoppedNotice)).toBeNull();
+  // Host collection status remains visible independently of the imported balances.
+  expect(screen.getByText(stoppedNotice)).toBeDefined();
 });
 
 test("a stopped checker preserves overdue and incomplete reading details", async () => {

@@ -331,7 +331,15 @@ describe("Antigravity quota on the private Conductor page", () => {
     expect(calls).toBe(0);
   });
   test("returns only sanitized groups and read time to both owner paths", async () => {
-    const buckets = [{ id: "gemini-weekly", window: "weekly", remaining_fraction: 0.35 }];
+    const buckets = [
+      { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.35 },
+      {
+        id: "gemini-5h",
+        window: "5h",
+        remaining_fraction: 0.2,
+        reset_time: "2000-01-01T00:00:00Z",
+      },
+    ];
     const s = await start({
       overrideConductorUsage: async () =>
         JSON.stringify({
@@ -351,11 +359,18 @@ describe("Antigravity quota on the private Conductor page", () => {
         groups: [
           {
             models: "Gemini",
+            expired: ["fiveHour"],
             weekly: { remainingFraction: 0.35, resetsAt: null },
             fiveHour: null,
             availability: "unknown",
           },
-          { models: "Claude and GPT", weekly: null, fiveHour: null, availability: "unknown" },
+          {
+            models: "Claude and GPT",
+            expired: [],
+            weekly: null,
+            fiveHour: null,
+            availability: "unknown",
+          },
         ],
       });
     }

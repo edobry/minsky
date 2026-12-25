@@ -637,8 +637,9 @@ export function ConductorPage({
         claudeLoading={claude.loading}
         codexLoading={codex.loading}
       />
-      {visibleStamp && snapshots.includes(visibleStamp) && (
+      {visibleStamp && (
         <ReadingStamp
+          hostOnly={!snapshots.includes(visibleStamp)}
           item={visibleStamp}
           nowMs={time}
           automatic
@@ -871,12 +872,14 @@ function ReadingStamp({
   nowMs,
   automatic,
   checksStopped,
+  hostOnly,
   notice,
 }: {
   item: Snapshot;
   nowMs: number;
   automatic: boolean;
   checksStopped: boolean;
+  hostOnly?: boolean;
   notice?: BoostNotice | null;
 }) {
   const times = item.rows.flatMap((row) => (row.observedAt == null ? [] : [row.observedAt]));
@@ -888,7 +891,7 @@ function ReadingStamp({
   const explainIncomplete = aged && automatic && item.source !== codexSource && incomplete;
   return (
     <p className={cn(small, "mt-2")}>
-      {item.source}:{" "}
+      {hostOnly ? "Claude on this Mac" : item.source}:{" "}
       {observed == null
         ? "time not reported"
         : `last observed ${stamp(observed)} · ${ageOf(nowMs - observed)}`}

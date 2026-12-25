@@ -11,7 +11,7 @@ import {
 } from "../lib/conductor";
 import { cn } from "../lib/utils";
 
-type Groups = AntigravityPlan["groups"];
+type Groups = Array<AntigravityPlan["groups"][number] & { expired: ("weekly" | "fiveHour")[] }>;
 type Reading = { observedAt: number; groups: Groups };
 export type GroupLoader = () => Promise<Reading>;
 const denied = "Only the Cockpit owner can check these limits.";
@@ -52,6 +52,7 @@ function groupRows(group: Groups[number], observedAt: number): PlanRow[] {
     const limit = group[key];
     return {
       label,
+      issue: group.expired.includes(key) ? "Renewal passed" : undefined,
       observedAt,
       expiresAt: observedAt + provisionalHorizon,
       left: limit ? limit.remainingFraction * 100 : null,
@@ -170,7 +171,7 @@ function Limits({
         <p className={cn(muted, "mt-2")}>
           {"unknown" in fable
             ? "Usable Fable allowance unknown."
-            : `Fable can use ${percent(fable.usable)} of its week${aged ? " at last reading" : ""}. ${fable.binds === "shared" ? "Shared week limits use." : fable.binds === "both" ? "Both weekly limits apply." : "Fable’s week limits use."}`}
+            : `Fable can use ${fable.usable.toLocaleString(undefined, { maximumFractionDigits: 2 }) + "%"} of its week${aged ? " at last reading" : ""}. ${fable.binds === "shared" ? "Shared week limits use." : fable.binds === "both" ? "Both weekly limits apply." : "Fable’s week limits use."}`}
         </p>
       )}
     </div>

@@ -699,7 +699,21 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
           res.status(503).json({ status: "unavailable" });
           return;
         }
-        res.json({ observedAt, groups });
+        // The current plan drops passed renewals. Ask the same parser which windows
+        // were valid before expiry, retaining only their names, never the old balances.
+        const history = antigravityPlan(stdout, false, 0).groups;
+        const windows = ["weekly", "fiveHour"] as const;
+        res.json({
+          observedAt,
+          groups: groups.map((group) => {
+            const prior = history.find((entry) => entry.models === group.models);
+            const expired = windows.filter((key) => {
+              const reset = prior?.[key]?.resetsAt;
+              return !group[key] && reset && Date.parse(reset) <= observedAt;
+            });
+            return { ...group, expired };
+          }),
+        });
       });
       const readCodex = opts.overrideConductorCodex ?? liveCodexReading;
       app.post(CONDUCTOR_CODEX_READING_PATH, async (req, res) => {
