@@ -20,6 +20,6 @@
   "task-lifecycle": "sha256:76c048c1b945bf05a279604ded79485bb56cebdfb1a7938eac908dd935b2b2eb",
   "terminal-command-best-practices": "sha256:e33a2147c786081265d5c0408f592a987318a33ba02bca90a7941f148115ebac",
   "terminology-workspace-conversation": "sha256:d7510904f90ac0d4144218a62415e015b2db7858fe38f81d1a6ccaac9ef28e50",
-  "user-preferences": "sha256:c82be1390ecdfac7fe0cc425da85713647ba9c50603b42fae8ed90381fec0757",
+  "user-preferences": "sha256:761927cd7d78f718e2bbf3ea0c681dcf691e55f0a659047e98348413e614b72c",
   "work-completion": "sha256:bcee05260ff0076dc8ac3b90dd8ec1df1e342477729110ff18f864d725630f78"
 }
