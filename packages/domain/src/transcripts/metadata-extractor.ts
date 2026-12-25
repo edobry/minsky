@@ -2,15 +2,14 @@
  * MetadataExtractor — pure functions for extracting task IDs and PR numbers
  * from transcript text content.
  *
- * Runs as a post-ingest pass over agent_transcripts rows: reads each row's
- * transcript JSONB, extracts references, and UPDATEs related_task_ids and
- * related_pr_numbers columns.
+ * Shared by incremental transcript saves and the whole-transcript metadata pipeline.
  *
  * @see mt#1329 — this file
  * @see mt#1313 — Transcript search: harness-agnostic ingestion
  */
 
 import { queuedAsUserLine } from "./queued-message";
+import { hasPeerOrigin } from "./user-line-origin";
 import type { RawTurnLine } from "./transcript-source";
 
 // ── Patterns ──────────────────────────────────────────────────────────────────
@@ -98,6 +97,7 @@ export function extractMetadata(transcript: TranscriptLine[] | RawTurnLine[]): E
   const textParts: string[] = [];
 
   for (const line of transcript as Array<Record<string, unknown>>) {
+    if (line["type"] === "user" && hasPeerOrigin(line)) continue;
     const turn = queuedAsUserLine(line) ?? line;
     const userText = turn["userText"];
     if (typeof userText === "string" && userText.length > 0) {

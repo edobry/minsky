@@ -12,6 +12,9 @@ user-invocable: true
 
 # Handoff Skill
 
+When a supervisor changes apps, use `/move-supervisors` alongside this handoff.
+Only the named successor may take over after release. Keep the request audit below.
+
 Produces a standardized end-of-conversation summary capturing what he wants to reach in his own words, shipped work, what was tried and rejected, queued work, process artifacts, and recommended next sessions. Distinct from `/retrospective` (failure analysis) and `/incident-memo` (multi-incident synthesis): handoff is the multi-success state-capture for resumption.
 
 The structured payload (work queue: task ids + statuses + next actions + operational notes) is

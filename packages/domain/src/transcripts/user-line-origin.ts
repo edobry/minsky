@@ -304,6 +304,17 @@ function cameFromAnotherChat(line: unknown): boolean {
   return readField(line, "fromConnector") === true && readField(line, "textNotTyped") === true;
 }
 
+/** For reference extraction, a peer marker counts even on a compact summary.
+ * Turn classification still assigns one origin according to its own precedence. */
+export function hasPeerOrigin(line: unknown): boolean {
+  if (cameFromAnotherChat(line)) return true;
+  return [readOriginKind(line), readPromptSource(line)].some((value) => {
+    if (!value) return false;
+    const kind = normalizeKind(value).toLowerCase();
+    return kind === "peer" || kind === OTHER_CHAT_ORIGIN;
+  });
+}
+
 /**
  * `promptSource` values that describe HOW an operator's own prompt reached the
  * harness rather than who wrote it. `typed` is the interactive case; `queued` is
