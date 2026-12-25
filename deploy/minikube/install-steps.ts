@@ -1,4 +1,5 @@
 /** What `install.ts install` sets up, step by step. Each step first looks whether it is done. */
+import { keepLiveData } from "./keep-live-data";
 import { migration } from "./migration";
 import type { Mac } from "./mac";
 
@@ -763,6 +764,7 @@ export function installSteps(mac: Mac, settings: Settings): Step[] {
     certificates(mac, settings),
     backupKey(mac, settings),
     ...cluster(mac, settings),
+    keepLiveData(mac, kubectl, NAMESPACE),
     {
       name: "Images of the database, the Reviewer and Ops, marked so that the node keeps them",
       done: allPinned,

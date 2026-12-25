@@ -63,6 +63,32 @@ is removed. Only this Mac reaches the cluster, on `127.0.0.1`:
 
 The cluster comes back by itself after a restart of Docker or the Mac.
 
+## Protection against deletion
+
+During `install`, the Kubernetes API server gets a policy and binding named `keep-live-data`.
+The API refuses to delete the `local-minsky` namespace, its StatefulSets, volume claims and
+Secrets, and any persistent volume whose claim reference points to that namespace. This also
+applies to bulk deletions. Unprotected objects named by the same command can still be deleted.
+
+On an existing installation, rerun `install` to preview the change. If all other steps are
+already done, `install --execute` applies only the policy and binding. This step needs no pod,
+image or restart.
+
+An intentional deletion of protected objects requires removing the binding first. The API
+refusal gives the command with this cluster's kubeconfig and context, ready to copy into
+Bash or Zsh. For the default installation it is:
+
+```bash
+kubectl --kubeconfig="$HOME/.local/share/minsky/cluster/kubeconfig" --context=local-minsky delete validatingadmissionpolicybinding keep-live-data
+```
+
+This lifts every protection listed above. Rerun `install --execute` with the original installation
+options to restore the binding. Ordinary edits and scaling still work. The policy does not cover
+edits that erase data or credentials, SQL, or actions that remove the Minikube node, its Docker
+volumes or its files.
+See the [command guard](../../docs/architecture/hooks/block-live-cluster-deletion.md) for its
+separate coverage.
+
 ## Move the database in
 
 1. Stop every program that uses the old database, then stop its container with
