@@ -26,7 +26,7 @@
  * @see mt#3184 — this task
  */
 import type express from "express";
-import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { TranscriptMessage } from "@minsky/domain/provenance/transcript-service";
@@ -186,13 +186,15 @@ async function resolveUserTurnActor(
   return parent ? { kind: "agent", agentSessionId: parent } : { kind: "principal" };
 }
 
-/** Read rows from the link projection with the child and parent in the same project. */
-async function fetchFilmSpawnChildren(
+/** Read link rows when the child and parent share a known project. */
+export function filmSpawnLinkQuery(
   db: PostgresJsDatabase,
   parentId: string
-): Promise<ReadonlyMap<string, string>> {
+): PromiseLike<{ toolUseId: string | null; childId: string }[]> & {
+  toSQL(): { sql: string; params: unknown[] };
+} {
   const parentTranscript = alias(agentTranscriptsTable, "film_spawn_parent");
-  const rows = await db
+  return db
     .select({
       toolUseId: agentSpawnsTable.parentToolUseId,
       childId: agentTranscriptsTable.agentSessionId,
@@ -210,9 +212,16 @@ async function fetchFilmSpawnChildren(
       and(
         eq(agentSpawnsTable.parentAgentSessionId, parentId),
         isNotNull(agentSpawnsTable.parentToolUseId),
-        sql`${agentTranscriptsTable.projectId} IS NOT DISTINCT FROM ${parentTranscript.projectId}`
+        eq(agentTranscriptsTable.projectId, parentTranscript.projectId)
       )
     );
+}
+
+async function fetchFilmSpawnChildren(
+  db: PostgresJsDatabase,
+  parentId: string
+): Promise<ReadonlyMap<string, string>> {
+  const rows = await filmSpawnLinkQuery(db, parentId);
 
   const children = new Map<string, string>();
   for (const { toolUseId, childId } of rows) {

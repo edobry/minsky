@@ -3,11 +3,14 @@
  * GET /api/cockpit/session-film/sessions (mt#3184).
  */
 import { describe, test, expect, afterEach } from "bun:test";
+import { Database } from "bun:sqlite";
+import { drizzle } from "drizzle-orm/postgres-js";
 import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import type { Server } from "http";
 import express from "express";
 import {
   assembleFilmEvents,
+  filmSpawnLinkQuery,
   mountSessionFilmRoutes,
   filterAdmissiblePickerRows,
   type SessionFilmRouteOptions,
@@ -38,6 +41,48 @@ afterEach(async () => {
 
 const VALID_ID = "12345678-1234-1234-1234-123456789012";
 const AGENT_ID = "agent-a1000000000000001";
+
+describe("film spawn projection", () => {
+  test("requires a known project shared by the parent and child", () => {
+    using fixture = new Database(":memory:");
+    fixture.exec(`
+      CREATE TABLE agent_transcripts (agent_session_id TEXT PRIMARY KEY, project_id TEXT);
+      CREATE TABLE agent_spawns (
+        parent_agent_session_id TEXT, parent_tool_use_id TEXT, child_agent_session_id TEXT
+      );
+    `);
+    const unknownParent = "30000000-0000-4000-8000-000000000000";
+    const sameProject = "40000000-0000-4000-8000-000000000001";
+    const otherProject = "40000000-0000-4000-8000-000000000002";
+    const sameChild = "agent-a2000000000000001";
+    const otherChild = "agent-a2000000000000002";
+    const unknownChild = "agent-a2000000000000003";
+    const insertTranscript = fixture.query("INSERT INTO agent_transcripts VALUES (?, ?)");
+    insertTranscript.run(VALID_ID, sameProject);
+    insertTranscript.run(unknownParent, null);
+    insertTranscript.run(sameChild, sameProject);
+    insertTranscript.run(otherChild, otherProject);
+    insertTranscript.run(unknownChild, null);
+    const insertSpawn = fixture.query("INSERT INTO agent_spawns VALUES (?, ?, ?)");
+    insertSpawn.run(VALID_ID, "same-project-call", sameChild);
+    insertSpawn.run(VALID_ID, "other-project-call", otherChild);
+    insertSpawn.run(VALID_ID, "unknown-project-call", unknownChild);
+    insertSpawn.run(unknownParent, "unattributed-call", unknownChild);
+    const db = drizzle.mock();
+
+    function findChildren(parentId: string) {
+      // Equality and NULL use the same comparison semantics in both SQL engines.
+      const { sql, params } = filmSpawnLinkQuery(db, parentId).toSQL();
+      if (!params.every((param) => typeof param === "string")) {
+        throw new TypeError("Expected text bindings for the parent conversation");
+      }
+      return fixture.query(sql).values(...params);
+    }
+
+    expect(findChildren(VALID_ID)).toEqual([["same-project-call", sameChild]]);
+    expect(findChildren(unknownParent)).toEqual([]);
+  });
+});
 
 describe("film event assembly", () => {
   afterEach(() => clock.useRealTimers());
