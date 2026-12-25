@@ -544,22 +544,30 @@ Consequences:
 - An idle connection behaves the same with and without TLS: postgres-js closes it after one
   `idleTimeout`, before either bound applies, and the next query opens a new one.
 
+### Direct clients
+
+The Reviewer runtime, project provisioning, setup connectivity probes and migration status
+reads in `persistence check` and `persistence migrate` use the same socket implementation as the
+shared pool. So do local capacity history, recent history, subscription binding and the Cockpit's
+Conductor Codex reading. Scripts that use the Reviewer runtime or capacity history options
+inherit this protection.
+
+These direct clients use a **60-second** inactivity bound without TLS and **120 seconds** with
+TLS, independent of the shared pool's `idleTimeout`. The sampling intervals described above
+also apply. Connection attempts have a shorter deadline of 5 seconds for capacity clients and
+10 seconds for the others. A custom setup probe deadline can extend the base inactivity bound
+to the connection deadline plus 250 ms, so the driver can report a connection timeout before
+a socket reset causes a retry.
+
 ### Not covered
 
-**Connections that are not built by `buildPostgresClient`.** Only the shared pool has the bound.
-These build their client another way and can still wait without end on a half-open connection:
-
-- The LISTEN/NOTIFY connection (`buildListenPostgresClient`). It is idle by design, so an inactivity
-  bound cannot tell a dead one from a healthy one.
-- The Reviewer service. It builds its own client in `services/reviewer/src/db/client.ts`.
-- `persistence migrate` and `persistence check`
-  (`postgres-migration-operations.ts`, `validation-operations.ts`) and project provisioning
-  (`project/provision.ts`), which open a client through `createPostgresClientWithOptionalTls` or
-  `createPostgresClientForTarget`.
-- The capacity code that calls `postgres(...)` directly: `capacity/local-history-store.ts`,
-  `capacity/recent-history.ts`, `capacity/subscription-binding.ts`, and the Cockpit's
-  `src/cockpit/conductor-codex-reading.ts`.
-- Scripts under `scripts/` and `services/reviewer/scripts/` that call `postgres(...)` directly.
+- LISTEN/NOTIFY connections can stay silent indefinitely while healthy.
+- Migration statements can legitimately run without traffic. Schema migration execution,
+  including target database preparation, and `migrate-capacity-identity` retain their own limits.
+  The Reviewer uses a separate client for applying migrations, both at startup and in its
+  standalone migration command. Startup verification and reporting use the bounded runtime pool.
+- One-off scripts and diagnostics that construct their own `postgres(...)` client without the
+  shared socket options can still wait indefinitely on a half-open connection.
 
 Shared pool startup and connection validation use an overall deadline across authentication
 retries. That deadline ends when the probe succeeds. It does not cover subsequent queries, idle
