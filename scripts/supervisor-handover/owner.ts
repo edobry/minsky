@@ -45,12 +45,13 @@ const areaSchema = z
 type Area = z.infer<typeof areaSchema>;
 const target = { area: label, by: label };
 const mutation = { ...target, execute: z.boolean().optional() };
+const nomination = { ...mutation, to: label, app: APP };
 const request = z.discriminatedUnion("command", [
   z.strictObject({ command: z.literal("status") }),
   z.strictObject({ command: z.literal("check"), ...target }),
-  z.strictObject({ command: z.literal("prepare"), ...mutation, to: label, app: APP }),
-  z.strictObject({ command: z.literal("cancel"), ...mutation }),
-  z.strictObject({ command: z.literal("release"), ...mutation, note: label }),
+  z.strictObject({ command: z.literal("prepare"), ...nomination }),
+  z.strictObject({ command: z.literal("cancel"), ...nomination }),
+  z.strictObject({ command: z.literal("release"), ...nomination, note: label }),
   z.strictObject({ command: z.literal("claim"), ...mutation }),
 ]);
 type Request = z.infer<typeof request>;
@@ -75,7 +76,7 @@ function parse(args: string[]): Request {
   if (!parsed.success || positionals.length > 2 || count !== Object.keys(values).length) {
     throw new Error(
       "Use status or check|prepare|cancel|release|claim AREA --by ID. " +
-        "Prepare needs --to ID --app claude|antigravity|codex. Release needs --note FILE. " +
+        "Prepare, cancel and release need --to ID --app claude|antigravity|codex. Release also needs --note FILE. " +
         "Add --execute to apply a change."
     );
   }
@@ -140,10 +141,13 @@ function change(area: Area, input: Change, isFile: Register["isFile"]): string {
 
   if (area.phase !== "preparing" || !area.next)
     throw new Error("Refused. First prepare a successor.");
+  if (input.to !== area.next.id || input.app !== area.next.app) {
+    throw new Error("Refused. Prepared successor differs. Check status and preview again.");
+  }
   if (input.command === "cancel") {
     area.phase = "active";
     delete area.next;
-    return `move cancelled. ${area.holder} holds it`;
+    return `move to ${input.app} ${input.to} cancelled. ${area.holder} holds it`;
   }
 
   if (!isFile(input.note)) throw new Error("Refused. --note must name an existing handover file.");
@@ -151,7 +155,7 @@ function change(area: Area, input: Change, isFile: Register["isFile"]): string {
   area.phase = "released";
   area.holder = null;
   area.app = null;
-  return `released by ${input.by}. Only ${area.next.id} may claim it`;
+  return `released by ${input.by}. Only ${input.app} ${input.to} may claim it`;
 }
 
 // Match the existing private writer's mkdir lock and contention budget across checkouts.
