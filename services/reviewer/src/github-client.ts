@@ -17,7 +17,12 @@ import type { ReviewerConfig } from "./config";
 // forms. Keeping the type defined here preserves one source of truth for the
 // shape `fetchListFiles` produces.
 import { isDiffTooLargeError, reconstructDiff } from "./diff-reconstruction";
-import { CHINESE_WALL_MARKER, isBotReviewerEntry, type PriorReview } from "./prior-review-summary";
+import {
+  CHINESE_WALL_MARKER,
+  countBlockingFindings,
+  isBotReviewerEntry,
+  type PriorReview,
+} from "./prior-review-summary";
 import {
   parseProvenance,
   PROVENANCE_MARKER_START,
@@ -430,47 +435,71 @@ function shortenReviewText(text: string, limit: number): string {
   return `${safeTruncate(text, limit - 1, "head")}…`;
 }
 
-function fitReviewBody(body: string, event: string): string {
-  if (body.length <= REVIEW_BODY_LIMIT) return body;
-
-  // The head marker must stay on the first line. Keep the bot identity and
-  // second-review markers too, even when almost no space remains for prose.
-  const notice = `**${event}** — Review shortened to fit GitHub. Omitted details are not published in full.`;
-  const lines = body.split("\n");
-  const required = new Set<number>();
-  let inline = false;
-  let provenanceIndex = -1;
-  for (const [i, line] of lines.entries()) {
-    if (line.startsWith(PROVENANCE_MARKER_START) && line.endsWith(PROVENANCE_MARKER_END)) {
-      provenanceIndex = i;
-    }
-    // Both the structured composer and legacy bold prose put the location
-    // and summary on the severity line. Rationale can span many more lines.
-    const inlineHeading =
-      line === "## Unanchored findings" || line.startsWith("**Findings that could not be anchored");
-    inline ||= inlineHeading;
-    if (
-      inlineHeading ||
-      (inline && (line === "" || line.startsWith("- "))) ||
-      line.includes("[BLOCKING]") ||
-      line.startsWith("<!-- minsky-") ||
-      line.includes(CHINESE_WALL_MARKER) ||
-      line === "## Findings"
-    ) {
-      required.add(i);
-    }
+function fitReviewBody(body: string, event: string, degraded: ReviewInlineComment[]): string {
+  function formatDegraded(comment: ReviewInlineComment, summaryOnly: boolean): string {
+    const where =
+      typeof comment.path === "string" && comment.path.length > 0
+        ? `\`${comment.path}\``
+        : "_unknown file_";
+    const text = summaryOnly ? comment.body.trimStart().split(/\r?\n/, 1)[0] : comment.body;
+    return `- ${where}: ${text}`;
   }
 
-  // Reserve one newline for every retained line. Only shrink the provenance
-  // when it crowds out required content. Keep all gate decisions and counts,
-  // and serialize the object again so no cut can corrupt the JSON marker.
-  const remaining = () =>
-    REVIEW_BODY_LIMIT -
-    notice.length -
-    2 -
-    [...required].reduce((size, i) => size + (lines[i]?.length ?? 0) + 1, 0);
-  if (remaining() < 0 && provenanceIndex >= 0) {
-    const data = parseProvenance(lines[provenanceIndex] ?? "");
+  const complete =
+    degraded.length === 0
+      ? body
+      : [
+          body,
+          "",
+          "---",
+          "",
+          "**Findings that could not be anchored to a line** — reported here so they are not lost:",
+          "",
+          ...degraded.map((comment) => formatDegraded(comment, false)),
+        ].join("\n");
+  if (complete.length <= REVIEW_BODY_LIMIT) return complete;
+
+  // Rebuild from complete summary lines only. An arbitrary prefix of the rationale
+  // can leave a Markdown fence open and hide every later finding and the notice.
+  const source = body.split("\n");
+  const lines: string[] = [];
+  const preserveNext = (prefix: string) => {
+    const line = source[lines.length];
+    if (line?.startsWith(prefix)) lines.push(line);
+  };
+  preserveNext("<!-- minsky-reviewed-head:");
+  preserveNext("<!-- minsky-reviewer:second-review ");
+  preserveNext("> **Second review.**");
+  if (source[lines.length] === "") lines.push("");
+  preserveNext(`**${CHINESE_WALL_MARKER}`);
+  lines.push(
+    "",
+    `**${event}** — Review shortened to fit GitHub. Omitted details are not published in full. There is no guaranteed full public copy.`,
+    ""
+  );
+
+  // Use the same line-start rule as the reviewer. Legacy findings can omit a
+  // file location, while a severity mention in mid-sentence is only prose.
+  const blockers = source.filter((line) => countBlockingFindings(line) > 0);
+  if (blockers.length) lines.push("## Findings", "", ...blockers);
+  const heading = "## Unanchored findings";
+  const start = source.lastIndexOf(heading);
+  const unanchored =
+    start < 0 ? [] : source.slice(start + 1).filter((line) => /^- `.+:\d+` — /.test(line));
+  // Keep object boundaries. A Markdown list inside a comment is still detail.
+  for (const comment of degraded) unanchored.push(formatDegraded(comment, true));
+  if (unanchored.length) lines.push("", heading, "", ...unanchored);
+
+  const provenance = source.find(
+    (line) => line.startsWith(PROVENANCE_MARKER_START) && line.endsWith(PROVENANCE_MARKER_END)
+  );
+  const provenanceIndex = lines.length;
+  if (provenance) lines.push(provenance);
+  // Only shrink the provenance when it crowds out required content. Keep all
+  // gate decisions and counts, and reserialize so no cut corrupts the JSON.
+  const remaining = () => REVIEW_BODY_LIMIT - lines.join("\n").length;
+  if (remaining() < 0 && provenance) {
+    const data = parseProvenance(provenance);
     if (data) {
       for (let cap = REVIEW_BODY_LIMIT / 2; cap >= 2 && remaining() < 0; cap /= 2) {
         const clip = (value: string) => shortenReviewText(value, cap);
@@ -497,24 +526,12 @@ function fitReviewBody(body: string, event: string): string {
       }
     }
   }
-
-  let available = remaining();
-  if (available < 0) {
+  if (remaining() < 0) {
     throw new Error(
       "Review cannot fit GitHub's body limit without losing required findings or metadata"
     );
   }
-  const output: string[] = [];
-  for (const [i, line] of lines.entries()) {
-    if (required.has(i)) {
-      output.push(line);
-    } else if (available > 1) {
-      const kept = shortenReviewText(line, available - 1);
-      output.push(kept);
-      available -= kept.length + 1;
-    }
-  }
-  return [...output, "", notice].join("\n");
+  return lines.join("\n");
 }
 
 export async function submitReview(
@@ -594,26 +611,8 @@ export async function submitReview(
     anchorable.push(c);
   }
 
-  // PR #2722 R2: fold degraded findings into the review body so an unusable
-  // anchor costs the finding its LOCATION, not its existence. Appended after
-  // the caller's body — including the provenance HTML comment, which readers
-  // locate by marker rather than by position, so trailing content is safe.
-  const finalBody =
-    degraded.length === 0
-      ? body
-      : [
-          body,
-          "",
-          "---",
-          "",
-          "**Findings that could not be anchored to a line** — reported here so they are not lost:",
-          "",
-          ...degraded.map((c) => {
-            const where =
-              typeof c.path === "string" && c.path.length > 0 ? `\`${c.path}\`` : "_unknown file_";
-            return `- ${where}: ${c.body}`;
-          }),
-        ].join("\n");
+  // Fold degraded findings in before checking the final size.
+  const finalBody = fitReviewBody(body, event, degraded);
 
   // mt#1086 PR #969 R2 BLOCKING #1: propagate AbortSignal via request: { signal }.
   const response = await withTimeout("github.pulls.createReview", timeoutMs, (signal) => {
@@ -654,7 +653,7 @@ export async function submitReview(
       repo,
       pull_number: prNumber,
       event,
-      body: fitReviewBody(finalBody, event),
+      body: finalBody,
       ...(reviewedHead ? { commit_id: reviewedHead } : {}),
       ...(comments !== undefined ? { comments: comments as CreateReviewParams["comments"] } : {}),
       request: { signal },

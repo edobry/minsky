@@ -21,6 +21,7 @@ import type { Octokit } from "@octokit/rest";
 import type { ReviewerConfig } from "./config";
 import { CHINESE_WALL_MARKER, MINSKY_REVIEWER_BOT_LOGIN } from "./prior-review-summary";
 import { parseProvenance, serializeProvenance } from "./review-provenance";
+import { secondReviewHeader, secondReviewOutcomeAt, withSecondReviewHeader } from "./second-review";
 import { captureConsoleLogs, findLogEvent } from "./test-helpers/log-capture";
 import {
   createOctokit,
@@ -750,6 +751,74 @@ describe("submitReview body size", () => {
     ]);
     expect(result).toContain("`foo.ts`: guard access");
     expect(result).toContain("`bar.ts`: fix race");
+  });
+
+  test("drops fenced rationale as a unit so later blockers and the notice stay visible", async () => {
+    const body = [
+      marker,
+      "## Findings",
+      first,
+      "  Example:",
+      "```ts",
+      "x".repeat(limit),
+      "```",
+      last,
+    ];
+    const result = await posted(body.join("\n"));
+    expect(result.includes("```")).toBe(false);
+    expect(result).toContain(first);
+    expect(result).toContain(last);
+    expect(result).toContain("shortened");
+  });
+
+  test("keeps legacy blockers with or without a path and any supported bullet", async () => {
+    const headers = [
+      "+ [BLOCKING] foo.ts:7 — verify input",
+      "**[BLOCKING]** Missing permission check",
+      "• **[BLOCKING]** Reject duplicate records",
+      "12. [blocking] Validate paths",
+      "* [BLOCKING] Malformed input",
+    ];
+    const result = await posted([marker, "x".repeat(limit), ...headers].join("\n"));
+    for (const header of headers) expect(result).toContain(header);
+  });
+
+  test("ignores severity mentions and list items in oversized explanations", async () => {
+    const explanation = [
+      "  See [BLOCKING] above for the reason. ".repeat(2_000),
+      `- The label [BLOCKING] means this is required. ${"x".repeat(limit)}`,
+    ].join("\n");
+    const result = await posted([marker, first, explanation, last].join("\n"), [
+      { path: "x.ts", line: 0, body: `avoid double send\n${"- optional item\n".repeat(5_000)}` },
+      { path: "y.ts", line: 0, body: "retry separately" },
+    ]);
+    expect(result).toContain(first);
+    expect(result).toContain(last);
+    expect(result).toContain("avoid double send");
+    expect(result).toContain("retry separately");
+    expect(result).not.toContain("optional item");
+    expect(result).not.toContain("See [BLOCKING]");
+  });
+
+  test("reserves both second review lines ahead of lengthy provenance", async () => {
+    const sha = "b".repeat(40);
+    const head = `<!-- minsky-reviewed-head:${sha} -->\n`;
+    const header = secondReviewHeader(sha, "changes-requested", {
+      reasons: [
+        { kind: "migration-folder", path: "migrations/add.sql" },
+        { kind: "destructive-sql", path: "scripts/remove.sql" },
+      ],
+    });
+    const summary = "s".repeat(limit - 520 - serializeProvenance(metadata).length);
+    const provenance = serializeProvenance({ ...metadata, conclusion: { event, summary } });
+    const body = [`**${CHINESE_WALL_MARKER} (Chinese-wall)**`, summary, first, last, provenance];
+    const result = await posted(head + withSecondReviewHeader(body.join("\n"), header));
+    expect(result.startsWith(head + header)).toBe(true);
+    expect(secondReviewOutcomeAt([result], sha)).toBe("changes-requested");
+    expect(parseProvenance(result)?.findings).toEqual(metadata.findings);
+    expect(result).toContain(first);
+    expect(result).toContain(last);
+    expect(result).toContain("no guaranteed full public copy");
   });
 
   test("refuses a body whose blocker summaries alone cannot fit", async () => {
