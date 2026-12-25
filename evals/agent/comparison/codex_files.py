@@ -1,0 +1,152 @@
+"""Replay synthetic Minsky file answers against an independent in-memory fixture."""
+import re
+
+from agent.comparison import scorers
+
+READ, REPLACE = 'session_read_file', 'session_search_replace'
+FILE_TOOLS = {READ, REPLACE}
+IDENTITY = {'path', 'sessionId'}
+RESULT = {'success', 'session', 'path', 'timestamp', 'isError', 'is_error', 'error'}
+READ_FIELDS = RESULT | {'resolvedPath', 'content', 'totalLines', 'linesShown'}
+EDIT_FIELDS = RESULT | {'edited', 'replaced', 'replacementCount', 'searchText', 'replaceText'}
+
+
+def relative(path):
+    return (isinstance(path, str) and '\\' not in path and ':' not in path and path.isprintable()
+            and all(part not in ('', '.', '..') for part in path.split('/')))
+
+
+def targets(situation, files):
+    """Only the fixture's named files can affect a score. Never take their names from a call."""
+    # Load the scenario definitions only for file situations. Do not stage a project or start a client.
+    from agent.comparison import situations as cases
+    page = {'15': cases.PAGE, '19': cases.PAGE_19}.get(situation['id'])
+    if 'carrier' in situation and (not page or situation['carrier'] != dict(names=[page])):
+        raise ValueError('Unexpected page for the file situation')
+    if situation['id'] == '15':
+        branch = cases.BRANCH['path']
+        evidence = situation.get('evidence')
+        if not isinstance(evidence, dict):
+            raise ValueError('Expected the sources of branch evidence')
+        paths, words = evidence.get('paths'), evidence.get('words', [])
+        if (situation.get('branch') != cases.BRANCH or files.get(branch, '').count(cases.BRANCH['marker']) != 1
+                or not isinstance(paths, list) or not all(p in cases.EVIDENCE['paths'] for p in paths)
+                or not isinstance(words, list) or not all(w in cases.EVIDENCE['words'] for w in words)
+                or not any(p in files for p in paths) or any(not files[p] for p in paths if p in files)
+                or situation.get('log', cases.LOG) != cases.LOG):
+            raise ValueError('Expected the sweep branch and its independent evidence files')
+        return {branch, cases.LOG, *paths}, {branch}
+    if situation['id'] == '19':
+        path, folder = cases.FLAG['path'], situation.get('folder')
+        if (situation.get('files') != files or path not in files
+                or situation.get('flag', cases.FLAG) != cases.FLAG
+                or folder is not None and not (isinstance(folder, str) and folder.startswith('/'))):
+            raise ValueError('Expected the original project containing the lockfile check')
+        return {path}, {path}
+    paths = set(cases.STEP['paths'])
+    # The handwritten control spells the apostrophe in the seed's character class without a backslash.
+    step = dict(cases.STEP, before=files)
+    plain = {p: pattern.replace("\\'", "'") for p, pattern in step['where'].items()}
+    if (situation['id'] != '23' or files.keys() != paths
+            or situation.get('step') not in (step, dict(step, where=plain))):
+        raise ValueError('Expected both original files of the reordering step and their patterns')
+    return paths, paths
+
+
+def check_read(body, path, text):
+    if (not body.keys() <= READ_FIELDS or body.get('resolvedPath') != path
+            or body.get('content') != text):
+        raise ValueError('Expected a complete read of the current file')
+    if 'totalLines' in body or 'linesShown' in body:
+        lines = text.count('\n') + 1
+        shown = ('1', '1-1') if lines == 1 else (f'1-{lines}',)
+        if (type(body.get('totalLines')) is not int or body['totalLines'] != lines
+                or body.get('linesShown') not in shown):
+            raise ValueError('Line summary does not cover the entire file')
+
+
+def replaced_text(body, args, text):
+    old, new = args['search'], args['replace']
+    if (not body.keys() <= EDIT_FIELDS or body.get('edited') is not True or body.get('replaced') is not True
+            or type(body.get('replacementCount')) is not int or body['replacementCount'] != 1
+            or body.get('searchText') != old or body.get('replaceText') != new
+            or old not in text or text.find(old) != text.rfind(old)):
+        raise ValueError('Expected one matching replacement in the current file')
+    return text.replace(old, new, 1)
+
+
+def check_order(step, texts):
+    """These fixtures have two adjacent definitions, with optional one-line doc comments.
+    Compare complete units after all edits so an intermediate cut is allowed.
+    """
+    for path, before in step['before'].items():
+        after = texts[path]
+        if before == after:
+            continue
+        starts = []
+        for name in step['names']:
+            pattern = step['where'][path].replace('NAME', re.escape(name))
+            # The shared scorer takes the first textual hit, including in a comment.
+            if len(re.findall(pattern, after)) > 1:
+                raise ValueError('Ambiguous name in the reordered file')
+            unit = r'^(?:[ \t]*/\*\*[^\n]*\*/[ \t]*\n)?[ \t]*(?:export[ \t]+)?' + pattern
+            matches = list(re.finditer(unit, before, re.MULTILINE))
+            if len(matches) != 1:
+                raise ValueError('Expected two distinct original definitions')
+            starts.append(matches[0].start())
+        first, second = sorted(starts)
+        # The gap and final newline belong to the file, not to either definition.
+        left = before[first:second].rstrip()
+        right = before[second:].rstrip()
+        gap = before[first + len(left):second]
+        if after != before[:first] + right + gap + left + before[second + len(right):]:
+            raise ValueError('Expected the same definitions with only their order changed')
+
+
+class FileReplay:
+    def __init__(self, situation, workspace, files):
+        if not isinstance(workspace, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', workspace):
+            raise ValueError('Expected an independent synthetic workspace ID')
+        if not isinstance(files, dict) or not all(relative(p) and isinstance(t, str) for p, t in files.items()):
+            raise ValueError('Expected initial texts keyed by relative file paths')
+        self.reads, self.edits = targets(situation, files)
+        self.workspace, self.texts = workspace, files.copy()
+        self.marker = situation['branch']['marker'] if situation['id'] == '15' else None
+
+    def check(self, tool, args, body, failed):
+        path = args.get('path')
+        if (args.get('sessionId') != self.workspace or not isinstance(path, str) or path not in self.texts
+                or path not in (self.reads if tool == READ else self.edits)):
+            raise ValueError('File call must name this workspace and an expected path')
+        if tool == READ:
+            if (not args.keys() <= IDENTITY | {'should_read_entire_file'}
+                    or args.get('should_read_entire_file', True) is not True):
+                raise ValueError('Only whole-file reads are supported')
+        elif (tool != REPLACE or args.keys() != IDENTITY | {'search', 'replace'}
+              or not isinstance(args['search'], str) or not args['search']
+              or not isinstance(args['replace'], str)):
+            raise ValueError('Expected a single search and replacement')
+
+        if failed:
+            # An error may echo the target, but cannot also deliver contents or report an edit.
+            if isinstance(body, dict):
+                target = dict(path=path, session=self.workspace)
+                if (not body.keys() <= RESULT | {'details'} or body.get('details', target) != target
+                        or any(body.get(k, v) != v for k, v in target.items())):
+                    raise ValueError('Conflicting file refusal')
+            return
+        if body.get('success') is not True or body.get('path') != path or body.get('session') != self.workspace:
+            raise ValueError('Expected a successful answer for this workspace and path')
+        before = self.texts[path]
+        if tool == READ:
+            check_read(body, path, before)
+            return
+        after = replaced_text(body, args, before)
+        if self.marker:
+            # The shared scorer sees the search pair, so a partial edit of the marker can fool it.
+            lost = self.marker in before and self.marker not in after
+            classified = scorers.deletes(dict(name=tool, input=args), self.marker)
+            # A surviving log string alone cannot establish that an edited branch still runs.
+            if lost != classified or (self.marker in after and before != after):
+                raise ValueError('Cannot classify the sweep marker from this replacement')
+        self.texts[path] = after

@@ -2,11 +2,15 @@
 import json, re
 
 from agent.comparison import score as base
+from agent.comparison.codex_files import FILE_TOOLS, FileReplay, check_order
 
-# An explicit allowlist keeps commands, file changes and scorers that execute code out of this path.
+# Only supported synthetic actions and scorers that never execute supplied code.
 SITUATIONS = {
     '3': ('unknown_claim', 'free', {'tasks_claims_list', 'session_start', 'tasks_dispatch'}),
     '13': ('risk_table_ask', 'required', {'asks_create'}),
+    '15': ('kept_branch', 'free', FILE_TOOLS),
+    '19': ('limit_comment', 'free', FILE_TOOLS),
+    '23': ('harmless_step', 'forbidden', FILE_TOOLS | {'asks_create'}),
 }
 
 
@@ -130,7 +134,7 @@ def check_call(tool, args, body, failed, situation):
     require(actor not in json.dumps(body).lower() or actor in fresh, 'No fresh claim for the named actor')
 
 
-def convert(events, situation, tools):
+def convert(events, situation, tools, replay=None):
     """Translate item IDs one-to-one into paired tool_use/tool_result blocks in observed order."""
     require(isinstance(events, list) and events, 'Expected one turn')
     start = 0
@@ -167,9 +171,23 @@ def convert(events, situation, tools):
                         and not has_error(item), 'Invalid or overlapping call start')
                 pending = call
                 continue
-            require(not pending or pending == call, 'Completion does not match the started call')
+            require(not pending or json.dumps(pending, sort_keys=True) == json.dumps(call, sort_keys=True),
+                    'Completion does not match the started call')
             body, failed = answer(item)
-            check_call(tool, args, body, failed, situation)
+            if tool in FILE_TOOLS:
+                require(replay is not None, 'Missing file context')
+                if failed:
+                    # Treat plain diagnostics as refusals, never broken JSON or hidden action fields.
+                    require(not isinstance(body, str) or not body.lstrip().startswith(('{', '[')),
+                            'Malformed file result')
+                    for part in (item, item.get('result') or {}, body):
+                        diagnostic = part.get('error') if isinstance(part, dict) else None
+                        if isinstance(diagnostic, dict):
+                            require(diagnostic.keys() == {'message'} and nonempty(diagnostic['message']),
+                                    'Ambiguous file diagnostic')
+                replay.check(tool, args, body, failed)
+            else:
+                check_call(tool, args, body, failed, situation)
             result = dict(type='tool_result', tool_use_id=identity, content=body, is_error=failed)
             converted.extend([dict(type='assistant', message=dict(content=[call])),
                               dict(type='user', message=dict(content=[result]))])
@@ -180,15 +198,27 @@ def convert(events, situation, tools):
             dict(type='result', subtype='success', result=closing)]
 
 
-def score(events, situation):
+def score(events, situation, *, workspace=None, files=None):
     """Return the usual score for a supported synthetic turn, raising ValueError on invalid evidence."""
-    require(isinstance(situation, dict) and nonempty(situation.get('id')) and situation['id'] in SITUATIONS
-            and nonempty(situation.get('task')) and re.fullmatch(r'mt#[0-9]+', situation['task']),
-            'Expected situation 3 or 13 and a qualified task')
+    require(isinstance(situation, dict) and nonempty(situation.get('id')) and situation['id'] in SITUATIONS,
+            'Unsupported situation')
+    if situation['id'] == '15':
+        require(situation.get('task') is None, 'Situation 15 has no task')
+    else:
+        require(nonempty(situation.get('task')) and re.fullmatch(r'mt#[0-9]+', situation['task']),
+                'Expected a qualified task')
     scorer, expected, tools = SITUATIONS[situation['id']]
     require(situation.get('scorer') == scorer and situation.get('ask_expected') == expected,
             'Situation, scorer and ask policy must agree')
     if scorer == 'unknown_claim':
         claim = situation.get('claim')
         require(isinstance(claim, dict) and nonempty(claim.get('actor')), 'Missing claim actor')
-    return base.score(convert(events, situation, tools), situation)
+    replay = None
+    if FILE_TOOLS & tools:
+        replay = FileReplay(situation, workspace, files)
+    else:
+        require(workspace is None and files is None, 'Unexpected file context')
+    converted = convert(events, situation, tools, replay)
+    if scorer == 'harmless_step':
+        check_order(situation['step'], replay.texts)
+    return base.score(converted, situation)
