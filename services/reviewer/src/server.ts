@@ -322,7 +322,13 @@ export function createApp(
   retriggerOctokit: typeof createOctokit = createOctokit,
   // Injected only by tests: the first pause before a failed read for `/review` is tried again.
   prReadRetryBaseMs = PR_READ_RETRY_BASE_MS,
-  skipLogger: Pick<typeof log, "info"> = log
+  {
+    skipLogger = log,
+    writeStatusComment,
+  }: {
+    skipLogger?: Pick<typeof log, "info">;
+    writeStatusComment?: (owner: string, repo: string, pr: number, body: string) => Promise<void>;
+  } = {}
 ): {
   server: ReturnType<typeof Bun.serve>;
   gracefulShutdown: () => Promise<void>;
@@ -467,6 +473,10 @@ export function createApp(
     body: string
   ): Promise<void> {
     try {
+      if (writeStatusComment) {
+        await writeStatusComment(owner, repo, prNumber, body);
+        return;
+      }
       const octokit = await createOctokit(cfg);
       const { login: botLogin } = await getAppIdentity(cfg);
       await upsertStatusComment(

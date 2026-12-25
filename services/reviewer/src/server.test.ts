@@ -916,6 +916,7 @@ describe("webhook storage and held requests", () => {
     const stored: string[] = [];
     const reviews: number[] = [];
     const skipped: unknown[] = [];
+    const statusTargets: number[] = [];
     const db = {
       insert: () => ({
         values: ({ deliveryId }: { deliveryId: string }) => ({
@@ -951,7 +952,12 @@ describe("webhook storage and held requests", () => {
       undefined,
       async () => github as unknown as Awaited<ReturnType<typeof createOctokit>>,
       undefined,
-      { info: (_message, fields) => skipped.push(fields) }
+      {
+        skipLogger: { info: (_message, fields) => skipped.push(fields) },
+        writeStatusComment: async (_owner, _repo, number) => {
+          statusTargets.push(number);
+        },
+      }
     );
     if (hold) app.work.hold();
     const base = `http://localhost:${app.server.port}`;
@@ -962,7 +968,7 @@ describe("webhook storage and held requests", () => {
         body: JSON.stringify({ pr: 7, owner: "edobry", repo: "minsky" }),
       });
     const push = () => sendWebhook(base, buildPRPayload({ prNumber: 7 }));
-    return { ...app, base, skipped, retrigger, push, stored, reviews };
+    return { ...app, base, skipped, statusTargets, retrigger, push, stored, reviews };
   }
 
   const COMMENT_EVENT = "issue_comment";
@@ -987,6 +993,7 @@ describe("webhook storage and held requests", () => {
         expect(res.status).toBe(200);
         expect(app.stored).toEqual([]);
         expect(app.reviews).toEqual([]);
+        expect(app.statusTargets).toEqual([]);
         expect(app.skipped).toEqual([{ event: "webhook_skipped_issue_comment" }]);
       } finally {
         app.server.stop(true);
@@ -1034,7 +1041,10 @@ describe("webhook storage and held requests", () => {
       const res = await sendWebhook(app.base, commentBody(pr, "/review"), COMMENT_EVENT);
       expect(res.status).toBe(200);
       expect(app.stored).toEqual(["delivery-001", "held-delivery-001"]);
+      await app.work.close(app.drainTimeoutMs);
       expect(app.reviews).toEqual([issue.number]);
+      // Pending, in progress and completed all update the PR that received /review.
+      expect(app.statusTargets).toEqual([issue.number, issue.number, issue.number]);
     } finally {
       app.server.stop(true);
     }
