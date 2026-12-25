@@ -131,6 +131,26 @@ describe("idle work", () => {
     expect(check(absorbed, [{ ...sent, step: undefined }])[0]?.decision).toBe(UNCERTAIN);
   });
 
+  test.each([
+    { step: undefined },
+    { step: undefined, progress: true },
+    { receiver: "unknown" },
+    { fresh: false },
+    { automations: [{ id: TURN, effect: "status" }] },
+  ])("keeps an unassignable receipt unresolved across JSON replay %j", async (patch) => {
+    const observation = { ...current, ...patch, contacts: [WAKE] };
+    const previous = checkContinuity(register, { observations: [observation] });
+    expect(previous[0]?.decision).toBe(UNCERTAIN);
+    const input = JSON.stringify({ observations: [current], previous });
+    const replay = await runContinuity(JSON.stringify(register), input);
+    expect(replay).toMatchObject([{ decision: UNCERTAIN, contradictory: true }]);
+  });
+
+  test("isolates a rejected receipt from the prior holder", () => {
+    const rejected = check({ holder: OTHER, contacts: [WAKE] });
+    expect(check({}, rejected)[0]?.decision).toBe(CHECK);
+  });
+
   test.each([{ progress: true }, { automations: [{ id: OTHER, effect: "progress" }] }])(
     "does not resolve a named contact with unidentified progress %j",
     (patch) => {

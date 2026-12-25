@@ -31,7 +31,9 @@
  * ordinary replies without progress. Append new sends even when using previous. Keep a
  * stable step ID across checks. pending retains unresolved contacts on other steps for
  * this tenure. Verified progress releases them on switching away. Older results cannot
- * restore omitted history: reconcile receipts against the transcript before use. Recheck
+ * restore omitted history: reconcile receipts against the transcript before use.
+ * A rejected observation with receipts for this holder sets contradictory. Rebuild
+ * the affected history from verified receipts before resuming contact. Recheck
  * the transcript before acting on any suggestion. No message is sent or state retained.
  */
 import { lstatSync, readFileSync } from "node:fs";
@@ -79,6 +81,7 @@ const pendingContact = z.strictObject({
   followed: z.boolean(),
   failed: z.boolean(),
 });
+const receipt = z.object({ ...identity, contacts: z.array(id).min(1) });
 const prior = z.object({
   ...identity,
   pending: z.array(pendingContact).default([]),
@@ -108,7 +111,7 @@ type Decision =
 
 function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean) {
   const { holder, app, since } = owner;
-  const same = (row: z.infer<typeof prior> | z.infer<typeof observation>) =>
+  const same = (row: Pick<z.infer<typeof prior>, keyof typeof identity>) =>
     row.area === area && row.holder === holder && row.app === app && row.since === since;
   const history = input.previous.filter(same);
   const old = history[0];
@@ -133,30 +136,39 @@ function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean)
     seenIdle: old?.seenIdle ?? false,
     newBoundary: false,
   };
-  const result = (decision: Decision, reason: string) => ({ ...state, decision, reason });
-  if (ambiguous || state.contradictory) return result(UNCERTAIN, "ambiguous ownership or history");
-  if (owner.phase !== "active" || app !== APP || !holder) {
-    return result(UNCERTAIN, "requires active Codex holder");
-  }
   const candidates = input.observations.filter(
     (row) => typeof row === "object" && row !== null && "area" in row && row.area === area
   );
-  if (candidates.length !== 1) return result(UNCERTAIN, "missing or ambiguous observation");
+  const result = (decision: Decision, reason: string) => ({ ...state, decision, reason });
+  // A rejected observation cannot prove progress. Its receipts still rule out
+  // treating the next empty list as evidence that nobody contacted this holder.
+  const reject = (reason: string) => {
+    state.contradictory ||= candidates.some((candidate) => {
+      const supplied = receipt.safeParse(candidate);
+      return supplied.success && same(supplied.data);
+    });
+    return result(UNCERTAIN, reason);
+  };
+  if (ambiguous || state.contradictory) return reject("ambiguous ownership or history");
+  if (owner.phase !== "active" || app !== APP || !holder) {
+    return reject("requires active Codex holder");
+  }
+  if (candidates.length !== 1) return reject("missing or ambiguous observation");
   const parsed = observation.safeParse(candidates[0]);
   if (!parsed.success || !same(parsed.data) || !parsed.data.fresh) {
-    return result(UNCERTAIN, "invalid, mismatched or stale observation");
+    return reject("invalid, mismatched or stale observation");
   }
   const row = parsed.data;
   const { ordinary, automations, contacts, step, receiver, eligibility, executor } = row;
   const turns = [ordinary, ...automations.map((turn) => turn.id)];
-  if (new Set(turns).size !== turns.length) return result(UNCERTAIN, "conflicting turn IDs");
+  if (new Set(turns).size !== turns.length) return reject("conflicting turn IDs");
 
   if (receiver === UNKNOWN || automations.some((turn) => turn.effect === UNKNOWN)) {
-    return result(UNCERTAIN, "unverified receiver or automation");
+    return reject("unverified receiver or automation");
   }
   const progress = row.progress || automations.some((turn) => turn.effect === PROGRESS);
   if (!step && (progress || contacts.length)) {
-    return result(UNCERTAIN, "unattributed progress or contact");
+    return reject("unattributed progress or contact");
   }
 
   const sameBoundary = ordinary === old?.ordinary;
