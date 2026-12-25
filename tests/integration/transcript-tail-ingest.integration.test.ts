@@ -34,6 +34,14 @@ import type {
   RawTurnLine,
   TranscriptSource,
 } from "@minsky/domain/transcripts/transcript-source";
+import { detectToolCallProjectionDrift } from "@minsky/domain/transcripts/tool-call-projection-drift";
+import { computeArgFingerprint } from "@minsky/domain/transcripts/tool-call-projection-fields";
+import {
+  DEFAULT_PROJECT_ALL_BATCH_SIZE,
+  ToolCallProjectionPipeline,
+} from "@minsky/domain/transcripts/tool-call-projection-pipeline";
+import { ingestCodexConversation } from "@minsky/domain/transcripts/codex-ingest";
+import { QUESTION_TOOL } from "@minsky/domain/transcripts/codex-rollout";
 import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
 import {
   extractTurnsForAllTranscripts,
@@ -314,6 +322,182 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
 
   afterAll(async () => {
     await client.end({ timeout: 5 });
+  });
+
+  describe("tool call projection drift", () => {
+    const send = "SendMessage";
+    const read = "Read";
+    const one = { path: "a" };
+    const two = { path: "b" };
+    const clean = (conversationId: ConversationId) => ({
+      conversationId,
+      skippedNonArray: 0,
+      differences: [],
+    });
+    test("shows both directions after early insertion and checks the sequence after normal re-ingest", async () => {
+      const id = newChat();
+      const other = newChat();
+      const original = [
+        user("one", 2),
+        answer("work", 3, call(send, one), call(send, one)),
+        user("two", 4),
+        answer("end", 5, call(read, two)),
+      ];
+      await ingest(id, original);
+      await ingest(other, original);
+      expect(await detectToolCallProjectionDrift(db, [])).toEqual([]);
+      expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
+
+      // A turn-only reparse picks up an earlier exchange. Both old target turns
+      // still exist, with exactly the old total number of calls across the chat.
+      await db
+        .update(agentTranscriptsTable)
+        .set({ transcript: [user("early", 0), answer("early reply", 1), ...original] })
+        .where(eq(agentTranscriptsTable.agentSessionId, id));
+      await writeStoredTurns(db, id);
+      const before = (await storedOf(id)).calls;
+      const reports = await detectToolCallProjectionDrift(db, [other, id, other]);
+      expect(reports).toEqual([
+        clean(other),
+        {
+          ...clean(id),
+          differences: [
+            {
+              toolName: send,
+              server: null,
+              sourceOnly: [
+                { turnIndex: 1, ordinal: 0 },
+                { turnIndex: 1, ordinal: 1 },
+              ],
+              projectionOnly: [
+                { turnIndex: 0, ordinal: 0 },
+                { turnIndex: 0, ordinal: 1 },
+              ],
+              missingTurns: [],
+            },
+            {
+              toolName: read,
+              server: null,
+              sourceOnly: [{ turnIndex: 2, ordinal: 0 }],
+              projectionOnly: [{ turnIndex: 1, ordinal: 0 }],
+              missingTurns: [],
+            },
+          ],
+        },
+      ]);
+      expect((await storedOf(id)).calls).toEqual(before);
+      await ingest(id, [user("next", 6)]);
+      expect((await storedOf(id)).calls.map((row) => row.slice(0, 4))).toEqual([
+        [1, 0, send, computeArgFingerprint(one)],
+        [1, 1, send, computeArgFingerprint(one)],
+        [2, 0, read, computeArgFingerprint(two)],
+      ]);
+      expect(await detectToolCallProjectionDrift(db, [id, other])).toEqual([
+        clean(id),
+        clean(other),
+      ]);
+    });
+    test("rejects batches larger than one projection page", async () => {
+      const ids = Array.from({ length: DEFAULT_PROJECT_ALL_BATCH_SIZE + 1 }, newChat);
+      await expect(detectToolCallProjectionDrift(db, ids)).rejects.toThrow(RangeError);
+    });
+
+    test("counts an unreadable JSON null separately from a SQL null with a stale call", async () => {
+      const id = newChat();
+      await ingest(id, [
+        user("one", 0),
+        answer("work", 1, call(read)),
+        user("two", 2),
+        answer("more", 3, call(read)),
+      ]);
+      await client`UPDATE agent_transcript_turns SET tool_calls = CASE WHEN turn_index = 0 THEN 'null'::jsonb ELSE NULL END WHERE agent_session_id = ${id}`;
+      expect(await detectToolCallProjectionDrift(db, [id])).toEqual([
+        {
+          conversationId: id,
+          skippedNonArray: 1,
+          differences: [
+            {
+              toolName: read,
+              server: null,
+              sourceOnly: [],
+              projectionOnly: [{ turnIndex: 1, ordinal: 0 }],
+              missingTurns: [],
+            },
+          ],
+        },
+      ]);
+    });
+
+    test("recognizes a public question from supplied Codex parts when its projection is missing", async () => {
+      const id = newChat();
+      await ingestCodexConversation(db, [
+        {
+          records: [
+            { type: "session_meta", payload: { id, source: "vscode" } },
+            {
+              type: "response_item",
+              timestamp: at(1),
+              payload: {
+                type: "function_call",
+                name: "request_user_input_async",
+                arguments: JSON.stringify({ questions: [{ title: "Which sample?" }] }),
+              },
+            },
+          ],
+        },
+      ]);
+      // Model missing projection independently of whether this writer later
+      // refreshes its own calls. Only the synthetic fixture is affected.
+      await db
+        .delete(agentToolCallProjectionTable)
+        .where(eq(agentToolCallProjectionTable.agentSessionId, id));
+      expect(await detectToolCallProjectionDrift(db, [id])).toEqual([
+        {
+          ...clean(id),
+          differences: [
+            {
+              toolName: QUESTION_TOOL,
+              server: null,
+              sourceOnly: [{ turnIndex: 0, ordinal: 0 }],
+              projectionOnly: [],
+              missingTurns: [],
+            },
+          ],
+        },
+      ]);
+    });
+
+    test("separates missing turns and respects the writer's zero-turn safeguard", async () => {
+      const id = newChat();
+      await ingest(id, [user("one", 0), answer("work", 1, call(read))]);
+      await db
+        .delete(agentTranscriptTurnsTable)
+        .where(eq(agentTranscriptTurnsTable.agentSessionId, id));
+      const pipeline = new ToolCallProjectionPipeline(db);
+      expect((await pipeline.runForSession(id)).orphansDeleted).toBe(0);
+      const position = { turnIndex: 0, ordinal: 0 };
+      expect(await detectToolCallProjectionDrift(db, [id])).toEqual([
+        {
+          ...clean(id),
+          differences: [
+            {
+              toolName: read,
+              server: null,
+              sourceOnly: [],
+              projectionOnly: [position],
+              missingTurns: [position],
+            },
+          ],
+        },
+      ]);
+      await db
+        .update(agentTranscriptsTable)
+        .set({ transcript: [user("no calls", 0)] })
+        .where(eq(agentTranscriptsTable.agentSessionId, id));
+      await writeStoredTurns(db, id);
+      expect((await pipeline.runForSession(id)).orphansDeleted).toBe(1);
+      expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
+    });
   });
 
   describe("ingest at the end of a chat (mt#5974)", () => {
