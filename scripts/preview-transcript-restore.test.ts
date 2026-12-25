@@ -97,6 +97,13 @@ describe("transcript restore dry run", () => {
       { connectionString: " " },
       { connectionString: sentinel },
       { connectionString: "postgres:///missing-host" },
+      { connectionString: `${url}?database=other` },
+      { connectionString: `${url}?%64atabase=other` },
+      { connectionString: `${url}?host=other` },
+      { connectionString: "postgres://host1,host2/scratch" },
+      { connectionString: "postgres://login:unescaped@intermediate@host/scratch" },
+      { connectionString: "postgres://host:0/scratch" },
+      { connectionString: "postgres://host/scratch", pgPort: "6500" },
       { connectionString: `${url}?default_transaction_read_only=off` },
       { connectionString: `${url}?options=ignored` },
     ]) {

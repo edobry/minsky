@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { databaseTarget } from "../packages/domain/src/configuration/database-address";
 import type { previewAllTranscriptRestores } from "../packages/domain/src/transcripts/transcript-restore-preview";
 
 const selection = "--use-configured-database";
@@ -9,6 +10,7 @@ or writes are supported. --execute is refused.`;
 const failure = { code: 1, message: "Transcript preview failed." };
 type Report = Awaited<ReturnType<typeof previewAllTranscriptRestores>>;
 interface Target {
+  pgPort?: string;
   backend?: string;
   source?: string;
   connectionString?: string;
@@ -54,18 +56,19 @@ function summary({ model, conversations, candidates, workers, excluded }: Report
   } satisfies Report);
 }
 
-function selected({ backend, source, connectionString }: Target) {
+function selected({ backend, source, connectionString, pgPort }: Target) {
   if (backend !== "postgres" || !source || source === "defaults" || !connectionString)
     throw new Error("Missing configured Postgres");
   const url = new URL(connectionString);
   if (
-    !["postgres:", "postgresql:"].includes(url.protocol) ||
-    !url.hostname ||
+    !databaseTarget(connectionString, { PGPORT: pgPort }) ||
+    url.port === "0" ||
     url.pathname.length < 2 ||
-    url.hash ||
+    // postgres-js splits scalar hosts on colons.
+    url.hostname.startsWith("[") ||
     // postgres-js applies URL settings after the startup options supplied below.
     [...url.searchParams.keys()].some((key) =>
-      ["options", "default_transaction_read_only", "transaction_read_only"].includes(
+      ["user", "options", "default_transaction_read_only", "transaction_read_only"].includes(
         key.toLowerCase()
       )
     ) ||
@@ -133,6 +136,7 @@ async function commandRuntime() {
     const { config, effectiveValues } = await loadConfiguration();
     return {
       backend: config.persistence?.backend,
+      pgPort: process.env.PGPORT,
       source: effectiveValues["persistence.postgres.connectionString"]?.source,
       connectionString: config.persistence?.postgres?.connectionString,
     };
