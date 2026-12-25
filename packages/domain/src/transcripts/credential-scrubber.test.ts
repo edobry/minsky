@@ -574,6 +574,18 @@ describe("database URL credentials", () => {
       }
     });
 
+    test(`${scheme} apostrophes in prose and userinfo are not JSON quotes`, () => {
+      for (const user of ["user", "user',more"]) {
+        const url = dbUrl(scheme, "123',fakeApostropheTail", user);
+        const json = JSON.stringify({ note: `Try: '${url}'` });
+        for (const input of [json, JSON.stringify({ json })]) {
+          const { text } = scrubText(input);
+          expect(text.includes("fakeApostropheTail")).toBe(false);
+          JSON.parse(text);
+        }
+      }
+    });
+
     test(`${scheme} host query preserves the next JSON element`, () => {
       const input = JSON.stringify([`${dbUrl(scheme, "fakeQuerySecret")}?retry=1`, "next"]);
       const { text } = scrubText(input);
