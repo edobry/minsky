@@ -9,7 +9,8 @@ import {
 } from "../errors/index";
 import { clientFromAgentId } from "../runtime/harness-detection";
 import { withDeadline } from "../utils/deadline";
-import { BLOCKING_WAIT_KEY } from "./edit";
+import { BLOCKING_WAIT_KEY, REPLACED_RECEIPTS_METADATA_KEY } from "./edit";
+import { blockingWaitDigest, receiptHash } from "./receipt-digest";
 import { isTerminal, type OpenAskState } from "./state-machine";
 import type { Ask, AskState } from "./types";
 import {
@@ -56,16 +57,7 @@ export interface BlockingWaitDependencies extends AskWaitForResponseDependencies
   claim?: boolean;
 }
 
-// Bind the receipt to the original question and owner. Even a process-scoped
-// client without conversation attribution must present the original receipt.
-// Compare tuples rather than object serialization (jsonb can reorder keys).
-type Scope = Pick<
-  Ask,
-  "kind" | "title" | "question" | "options" | "contextRefs" | "parentTaskId" | "parentSessionId"
->;
-function receiptHash(waiterId: string): string {
-  return new Bun.CryptoHasher("sha256").update(waiterId).digest("hex");
-}
+export { blockingWaitDigest };
 
 // Spend one ordinary poll interval on uncertain filing. The second retry
 // waits twice as long as the first. This does not bound a known pending Ask.
@@ -104,24 +96,6 @@ async function locateFiling(
   const routing = ask.state === "detected" || ask.state === "classified";
   // A response may already be recorded. Recovery only locates the row.
   return { recovery: routing ? "routing" : "matched", asks: [{ id: ask.id }] };
-}
-
-export function blockingWaitDigest(waiterId: string, scope: Scope): string {
-  const scopeHash = new Bun.CryptoHasher("sha256")
-    .update(
-      JSON.stringify([
-        waiterId,
-        scope.kind,
-        scope.title,
-        scope.question,
-        scope.parentTaskId,
-        scope.parentSessionId,
-        scope.contextRefs?.map((ref) => [ref.kind, ref.ref, ref.description]),
-        scope.options?.map((option) => [option.value, option.label, option.description]),
-      ])
-    )
-    .digest("hex");
-  return `${receiptHash(waiterId)}.${scopeHash}`;
 }
 
 function explicitApproval(ask: Ask, payload: unknown): boolean {
@@ -344,8 +318,18 @@ function endOfWait(ask: Ask, waiterId: string): EndedWait | undefined {
     };
   }
   if (receipt !== blockingWaitDigest(waiterId, ask)) {
-    if (receipt.split(".")[0] !== receiptHash(waiterId)) {
-      throw new ValidationError(`This waiterId is not the receipt of ${about.ask}`);
+    const mine = receiptHash(waiterId);
+    if (receipt.split(".")[0] !== mine) {
+      const replaced = ask.metadata[REPLACED_RECEIPTS_METADATA_KEY];
+      if (!Array.isArray(replaced) || !replaced.includes(mine)) {
+        throw new ValidationError(`This waiterId is not the receipt of ${about.ask}`);
+      }
+      return {
+        ...about,
+        status: "edited",
+        reason:
+          "The chat that filed this Ask changed it and was given a new receipt with that edit, so this receipt cannot take its answer",
+      };
     }
     return {
       ...about,

@@ -5,17 +5,10 @@
 // it still asked for approval before adjusting tests. Asking before a test is deleted or
 // an assertion loosened is a different thing and stays allowed.
 
-/* eslint-disable custom/no-real-fs-in-tests -- the test's purpose is to compare the real
-   rule sources with the generated file an agent reads. */
-
 import { describe, test, expect } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { expectedOn, flat, missingFrom, read, SHORT_TEXTS } from "./always-loaded-text";
 
-const REPO_ROOT = join(import.meta.dir, "../..");
-
-const readFlat = (relPath: string): string =>
-  (readFileSync(join(REPO_ROOT, relPath), "utf8") as string).replace(/\s+/g, " ");
+const readFlat = (relPath: string): string => flat(read(relPath));
 
 /** A demand for approval ahead of adjusting a test or an expectation. */
 const APPROVAL_BEFORE_ADJUSTING =
@@ -48,14 +41,31 @@ describe("a corrected test expectation needs no approval, on every surface (mt#6
     );
   });
 
+  // The short text grants the same in its own words.
+  const granted = [
+    "correcting an expectation needs no approval",
+    "(a corrected expectation is not one)",
+  ];
+  const grantedShort = [
+    "correcting an expectation to changed, documented behavior needs no approval",
+    "(a corrected expectation is not one)",
+  ];
+
+  function expectGrant(text: string, sentences: string[]): void {
+    expect(text).not.toMatch(APPROVAL_BEFORE_ADJUSTING);
+    expect(text).not.toMatch(ADJUSTING_AFTER_APPROVAL);
+    expect(missingFrom(text, sentences)).toEqual([]);
+  }
+
   for (const surface of [".minsky/rules/tests.mdc", "AGENTS.md"]) {
     test(`${surface} says the same`, () => {
-      const text = readFlat(surface);
+      expectGrant(readFlat(surface), expectedOn(surface, granted, grantedShort));
+    });
+  }
 
-      expect(text).not.toMatch(APPROVAL_BEFORE_ADJUSTING);
-      expect(text).not.toMatch(ADJUSTING_AFTER_APPROVAL);
-      expect(text).toContain("correcting an expectation needs no approval");
-      expect(text).toContain("(a corrected expectation is not one)");
+  for (const [name, text] of SHORT_TEXTS) {
+    test(`${name} says the same`, () => {
+      expectGrant(flat(text), grantedShort);
     });
   }
 });

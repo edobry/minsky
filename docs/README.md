@@ -50,6 +50,7 @@ For the brand foundation (locked myth, cultural code, vocabulary), see the [`min
 ### Configuration
 
 - [**Configuration Guide**](./configuration-guide.md) — Configuration overview
+- [**Short Always-Loaded Text**](./short-always-loaded-text.md) — The `compile.shortText` setting: how to switch it on and back
 - [**Configuration Validation Guide**](./configuration-validation-guide.md) — Validation patterns
 - [**Repository Configuration**](./repository-configuration.md) — Repository backend configuration
 - [**Packs**](./packs.md) — The provisional `packs` setting and the table of what Minsky ships into a project

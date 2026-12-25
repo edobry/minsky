@@ -1,13 +1,13 @@
 """The run manifest: what every session of one counted run must share, and the check against it.
 
-One commit for both arms and every session, both always-loaded texts, the scoped rules, one client by its
-absolute path and version, the full model name, the effort level, whether the hooks run, the turn limit,
-and the scorer and the runner.
+One commit for both arms and every session, both always-loaded texts and the listed name of the short one,
+the scoped rules, one client by its absolute path and version, the full model name, the effort level,
+whether the hooks run, the hook entries left out, the turn limit, and the scorer and the runner.
 
 From `evals/`, in a clean checkout:
 
-  python3.13 -B -m agent.comparison.pins --short-source FILE --client /ABSOLUTE/PATH --model FULL-NAME --effort LEVEL \
-      [--no-hooks] [--max-turns N] --out pins.json
+  python3.13 -B -m agent.comparison.pins --short-source FILE [--text NAME] --client /ABSOLUTE/PATH --model FULL-NAME \
+      --effort LEVEL [--no-hooks] [--max-turns N] --out pins.json
 
 `run.py --pins pins.json` checks the manifest before each session (a difference starts no model) and after
 it (a difference makes the record not valid). Every record carries the SHA-256 of the manifest file as
@@ -23,7 +23,7 @@ from agent.comparison import arms, score
 HERE = Path(__file__).resolve().parent
 # The files that make up the runner; `runner_sha256` is run.py's, as rescore.py writes it.
 RUNNER_FILES = ('run.py', 'arms.py', 'pins.py', 'score.py', 'cost.ts', 'situations.py', 'scorers.py', 'closing_question.ts',
-                'examples.py', 'batch.py')
+                'examples.py', 'batch.py', 'pairs.py', 'transcript.py')
 # `scripts/cli-entry.ts` runs this build of the shim in place of the commit's source when it exists.
 SHIM_BUNDLE = 'dist/mcp-shim.js'
 
@@ -48,7 +48,8 @@ HOOKS = {True: 'on', False: 'off by request'}  # as `harness.hooks` in a record
 MAX_TURNS = 50
 
 
-def build(short_source, client_path, model, effort, *, hooks=True, max_turns=MAX_TURNS, root=None):
+def build(short_source, client_path, model, effort, *, hooks=True, max_turns=MAX_TURNS, root=None,
+          text=arms.DEFAULT_TEXT):
     """The manifest of the checkout ROOT as it is now. Refused for a tree that differs from its commit.
     HOOKS and MAX_TURNS are what `run.py --no-hooks` and `--max-turns` set: a session without hooks or with
     another turn limit is another kind of session, so it belongs to another run."""
@@ -62,9 +63,10 @@ def build(short_source, client_path, model, effort, *, hooks=True, max_turns=MAX
         told = {}
         for arm in arms.ARMS:
             (Path(t) / arm).mkdir()
-            arms.write(Path(t) / arm, arm, short_source, commit, root)
+            arms.write(Path(t) / arm, arm, short_source, commit, root, text)
             told[arm] = arms.describe(Path(t) / arm)
         differ = arms.difference(Path(t) / 'today', Path(t) / 'short')
+        left = arms.split_hooks(json.loads((Path(t) / 'today/.claude/settings.json').read_text()))[1]
     client.invalid(differ == arms.allowed_difference(),
                    'the arms differ in other files than the listed ones: ' + ', '.join(differ))
     files = told['short']['instruction_files']
@@ -72,6 +74,8 @@ def build(short_source, client_path, model, effort, *, hooks=True, max_turns=MAX
         version=1, commit=commit,
         texts={arm: told[arm]['text'] for arm in arms.ARMS},
         short_source_sha256=sha256_file(short_source),
+        short_text=text,
+        hooks_left_out=left,
         scoped_rules={name: dict(globs=globs, scope_from=source,
                                  files={p: files[p] for p in (f'.minsky/rules/{name}.mdc', f'.claude/rules/{name}.md')})
                       for name, (globs, source) in arms.SCOPED.items()},
@@ -113,7 +117,8 @@ def differences(manifest, now):
 def problems(manifest, short_source, model, effort, *, hooks=True, max_turns=MAX_TURNS, root=None):
     """Why a session may not start under MANIFEST: what differs now. Empty when nothing does."""
     try:
-        now = build(short_source, manifest['client'].get('path'), model, effort, hooks=hooks, max_turns=max_turns, root=root)
+        now = build(short_source, manifest['client'].get('path'), model, effort, hooks=hooks, max_turns=max_turns, root=root,
+                    text=manifest.get('short_text'))
     except client.HarnessInvalid as e:
         return [str(e)]
     return differences(manifest, now)
@@ -148,7 +153,8 @@ def after(manifest, record, root=None):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--short-source', required=True, help='the frozen short text (base-frozen-v1.md)')
+    ap.add_argument('--short-source', required=True, help='the file of the short text')
+    ap.add_argument('--text', default=arms.DEFAULT_TEXT, help='the listed name of the short text (arms.TEXTS)')
     ap.add_argument('--client', required=True, help="the client's absolute path, for example .../claude/versions/2.1.355")
     ap.add_argument('--model', required=True, help='full model name')
     ap.add_argument('--effort', required=True, help='effort level')
@@ -157,7 +163,7 @@ def main(argv=None):
     ap.add_argument('--out', required=True, help='the manifest file to write; an existing one is not replaced')
     a = ap.parse_args(argv)
     client.invalid(not Path(a.out).exists(), f'{a.out} exists: a manifest is not replaced, a changed one starts a new run')
-    manifest = build(a.short_source, a.client, a.model, a.effort, hooks=not a.no_hooks, max_turns=a.max_turns)
+    manifest = build(a.short_source, a.client, a.model, a.effort, hooks=not a.no_hooks, max_turns=a.max_turns, text=a.text)
     digest = write(a.out, manifest)
     print(json.dumps(manifest, indent=1, sort_keys=True))
     print(f'pins_sha256 {digest}')

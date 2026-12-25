@@ -1,0 +1,8 @@
+# File scopes for the rules that leave the always-loaded text when `compile.shortText` is on. Each
+# then arrives with the files it is about, under `.claude/rules/`. The globs are added to any the
+# rule has; the rule file is not changed. Read by packages/domain/src/compile/short-text-scopes.ts.
+scopes:
+  code-style: ["**/*.ts", "**/*.tsx", "**/*.js"]
+  key-architecture: ["src/**", "packages/**"]
+  terminology-workspace-conversation: ["src/cockpit/**", "docs/**"]
+  operational-safety-dry-run-first: ["scripts/**"]
