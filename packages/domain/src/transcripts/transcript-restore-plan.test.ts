@@ -168,6 +168,20 @@ describe("planTranscriptRestore", () => {
     expect(() => plan([start], [start, start])).toThrow("identity");
     expect(() => plan([start], [answer("first")])).toThrow("conflict");
   });
+  test("rejects conflicting message, lineage and tool identities but keeps redacted text", () => {
+    const conflict = "identity conflict";
+    const other = { ...answer("different"), uuid: reply.uuid };
+    expect(() => plan([reply], [other])).toThrow(conflict);
+    expect(() => plan([reply], [line("answer", "assistant")])).toThrow(conflict);
+    expect(() => plan([reply], [{ ...reply, parentUuid: "parent" }])).toThrow(conflict);
+    const tool = (id: string) => ({
+      ...reply,
+      message: { id: reply.uuid, content: [{ type: "tool_use", id, name: "Read" }] },
+    });
+    expect(() => plan([tool("a")], [tool("b")])).toThrow(conflict);
+    const hidden = answer("answer", "[REDACTED]");
+    expect(plan([reply], [hidden]).candidate()).toEqual([hidden]);
+  });
   test("passes only actual changed inputs to the local counter and masks counter errors", () => {
     const input = { captured: capture(start, reply), readable: [start], launch: null };
     expect(() =>

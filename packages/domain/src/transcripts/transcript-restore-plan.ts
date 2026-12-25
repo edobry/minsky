@@ -42,6 +42,31 @@ function identity(line: RawTurnLine) {
   return line.uuid;
 }
 
+/** Compare structural identities without comparing possibly redacted payloads. */
+function lineIdentity(line: RawTurnLine) {
+  const { type, timestamp, sessionId, agentId, parentUuid, requestId, message } = line;
+  const payload = message as { id?: unknown; role?: unknown; content?: unknown } | undefined;
+  const tools: unknown[][] = [];
+  if (Array.isArray(payload?.content)) {
+    for (const block of payload.content) {
+      if (block?.type === "tool_use" || block?.type === "tool_result") {
+        tools.push([block.type, block.id, block.tool_use_id, block.name]);
+      }
+    }
+  }
+  return [
+    type,
+    timestamp,
+    sessionId,
+    agentId,
+    parentUuid,
+    requestId,
+    payload?.id,
+    payload?.role,
+    tools,
+  ];
+}
+
 /**
  * Only capture ordinals establish order. A gap might hide an earlier copy of
  * any UUID. Never guess from time, a parent pointer or a partial capture.
@@ -75,7 +100,7 @@ function restoreLines({ captured, readable }: RestoreInput) {
     seen.set(id, line);
     const current = stored.get(id);
     if (current) {
-      if (current.type !== line.type || current.timestamp !== line.timestamp)
+      if (!Bun.deepEquals(lineIdentity(current), lineIdentity(line)))
         throw new Error("Readable identity conflict");
       if (readable[index++] !== current) throw new Error("Inconsistent readable order");
       candidate.push(current);
