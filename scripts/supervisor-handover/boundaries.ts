@@ -26,6 +26,7 @@ const ORDINARY = new Set([
   "remote_android",
   "composer",
 ]);
+const TELEMETRY = new Set(["thread_settings_applied", "item_completed", "token_count"]);
 const OTHER_METADATA = new Set([
   "compacted",
   "world_state",
@@ -42,7 +43,7 @@ function object(value: unknown): Record<string, unknown> {
 
 function scan(lines: Iterable<string>, holder: string, completed: string[]) {
   let identified = false;
-  let current: { id: string; trigger: unknown; automation: boolean; queued: boolean } | undefined;
+  let current: { id: string; trigger: unknown; automation: boolean; queued?: boolean } | undefined;
   const turns: { id: string; scheduled: boolean | undefined }[] = [];
   const seen = new Set<string>();
   for (const line of lines) {
@@ -60,10 +61,16 @@ function scan(lines: Iterable<string>, holder: string, completed: string[]) {
         if (!current) return { uncertain: CONFLICT };
         current.automation = true;
       }
-      if (current && body.type === "message" && body.role === "user") {
+      // A later contact can join any turn. Only the first response item can
+      // corroborate a queued input, and automation evidence still disqualifies it.
+      if (current && current.trigger === "queue" && current.queued === undefined) {
         const metadata = body.internal_chat_message_metadata_passthrough;
         const kinds = metadata && object(metadata).content_item_kinds;
-        if (Array.isArray(kinds) && kinds.includes("user.text")) current.queued = true;
+        current.queued =
+          body.type === "message" &&
+          body.role === "user" &&
+          Array.isArray(kinds) &&
+          kinds.includes("user.text");
       }
       continue;
     }
@@ -84,8 +91,8 @@ function scan(lines: Iterable<string>, holder: string, completed: string[]) {
         id,
         trigger: attribution && object(attribution).turn_trigger,
         automation: false,
-        queued: false,
       };
+      continue;
     }
     if (body.type === "task_complete" || body.type === "turn_aborted") {
       if (!current || current.id !== body.turn_id) return { uncertain: CONFLICT };
@@ -99,7 +106,7 @@ function scan(lines: Iterable<string>, holder: string, completed: string[]) {
         turns.push({ id, scheduled });
       }
       current = undefined;
-    }
+    } else if (!TELEMETRY.has(body.type)) return { uncertain: "unsupported event" };
   }
   const recent = turns.reverse();
   if (completed.some((id, i) => recent[i]?.id !== id))
@@ -184,35 +191,50 @@ function* readLines(path: string): Generator<string> {
 }
 
 // A continuation proves the history spans multiple files, even if only one remains.
-export function rolloutIndex(paths: Iterable<string>) {
+type Candidate = { path: string; regular: boolean };
+export function rolloutIndex(paths: Iterable<string | Candidate>) {
   const index = new Map<string, string | null>();
-  for (const path of paths) {
+  for (const candidate of paths) {
+    const { path, regular } =
+      typeof candidate === "string" ? { path: candidate, regular: true } : candidate;
     const parsed = parseRolloutName(basename(path));
     if (!parsed) continue;
     const id = parsed.conversationId.toLowerCase();
-    index.set(id, parsed.continuationId || index.has(id) ? null : path);
+    index.set(id, !regular || parsed.continuationId || index.has(id) ? null : path);
   }
   return index;
 }
 
-function* listFiles(dir: string): Generator<string> {
-  if (!lstatSync(dir).isDirectory()) throw new Error(UNREADABLE);
-  for (const item of readdirSync(dir, { withFileTypes: true })) {
+interface RolloutFiles {
+  isDirectory(path: string): boolean;
+  entries(path: string): Iterable<{ name: string; isFile(): boolean; isDirectory(): boolean }>;
+  read: Read;
+}
+const localFiles: RolloutFiles = {
+  isDirectory: (path) => lstatSync(path).isDirectory(),
+  entries: (path) => readdirSync(path, { withFileTypes: true }),
+  read: readLines,
+};
+
+function* listFiles(dir: string, files: RolloutFiles): Generator<Candidate> {
+  if (!files.isDirectory(dir)) throw new Error(UNREADABLE);
+  for (const item of files.entries(dir)) {
     const path = join(dir, item.name);
-    if (item.isDirectory()) yield* listFiles(path);
-    if (item.isFile()) yield path;
+    if (item.isDirectory()) yield* listFiles(path, files);
+    // A matching link or other nonregular entry is evidence of incomplete history.
+    yield { path, regular: item.isFile() };
   }
 }
 
-export function rolloutReader(home: string): Read {
+export function rolloutReader(home: string, files = localFiles): Read {
   let index: ReturnType<typeof rolloutIndex> | undefined;
   return (holder) => {
     if (!index) {
-      if (!lstatSync(home).isDirectory()) throw new Error(UNREADABLE);
-      index = rolloutIndex(listFiles(join(home, "sessions")));
+      if (!files.isDirectory(home)) throw new Error(UNREADABLE);
+      index = rolloutIndex(listFiles(join(home, "sessions"), files));
     }
     const path = index.get(holder);
     if (!path) throw new Error(UNREADABLE);
-    return readLines(path);
+    return files.read(path);
   };
 }

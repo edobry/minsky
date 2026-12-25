@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { rolloutIndex } from "./boundaries";
+import { rolloutIndex, rolloutReader } from "./boundaries";
 import { checkContinuity, runContinuity } from "./continuity";
 
 const INVALID_SNAPSHOT = "Invalid snapshot";
@@ -230,6 +230,57 @@ function boundaries(rows: unknown[], threads: unknown[] = [entry], suffix = "") 
 }
 
 describe("completed turn boundaries", () => {
+  test("does not attribute queued work to a later user contact", async () => {
+    for (const initial of [
+      { type: "response_item", payload: { type: "message", role: "user" } },
+      { type: "response_item", payload: { type: "message", role: "developer" } },
+      { type: "response_item", payload: { type: "function_call" } },
+    ]) {
+      const rows = [start(FIRST, "queue"), initial, queued, end(FIRST)];
+      expect(await boundaries(rows, [{ holder: DESIGN, completed: [FIRST] }])).toEqual([
+        { ...design, uncertain: "unverified turn source" },
+      ]);
+    }
+  });
+
+  test("rejects an unsupported event after completion while allowing known telemetry", async () => {
+    const rows = [
+      start(FIRST),
+      event("thread_settings_applied", FIRST),
+      event("item_completed", FIRST),
+      end(FIRST),
+      event("token_count", FIRST),
+    ];
+    const threads = [{ holder: DESIGN, completed: [FIRST] }];
+    expect(await boundaries(rows, threads)).toEqual([
+      { ...design, ordinary: FIRST, automations: [] },
+    ]);
+    expect(await boundaries([...rows, event("future_lifecycle", SECOND)], threads)).toEqual([
+      { ...design, uncertain: expect.any(String) },
+    ]);
+  });
+
+  test("a nonregular continuation invalidates its original without following it or excluding other owners", () => {
+    const opened: string[] = [];
+    const prefix = "rollout-2030-01-01T00-00-00-";
+    const file = (name: string, regular = true) => ({
+      name: `${prefix + name}.jsonl`,
+      isFile: () => regular,
+      isDirectory: () => false,
+    });
+    const reader = rolloutReader("/fake", {
+      isDirectory: () => true,
+      entries: () => [file(DESIGN), file(`${DESIGN}_${FIRST}`, false), file(RULES)],
+      read: (path: string) => {
+        opened.push(path);
+        return records(META);
+      },
+    });
+    expect(() => reader(DESIGN)).toThrow("missing, unreadable or malformed rollout");
+    expect([...reader(RULES)]).toEqual(records(META));
+    expect(opened).toEqual([`/fake/sessions/${prefix}${RULES}.jsonl`]);
+  });
+
   test("rejects resumed or ambiguous rollouts even if the original is absent", () => {
     const prefix = `rollout-2030-01-01T00-00-00-${DESIGN}`;
     const original = `${prefix}.jsonl`;
