@@ -33,7 +33,7 @@ function docker(list: Reading, inspect: Reading, nowMs: number) {
   const details = /^(created|running|restarting|removing|paused|exited|dead) (\S+)$/.exec(
     inspect.raw.trim()
   );
-  const start = timestamp(details?.[2] ?? "");
+  const start = timestamp(details?.[2] ?? "")?.at ?? null;
   const listed = row?.[2] ?? null;
   const observed = details?.[1] ?? null;
   function state() {
@@ -108,19 +108,23 @@ function backup(reading: Reading, nowMs: number) {
   };
 }
 
-/** Only canonical UTC times leave the parser. Docker logs include nanoseconds. */
-function timestamp(line: string) {
-  const match = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.exec(line);
-  const ms = match && Date.parse(match[0]);
-  return ms !== null && Number.isFinite(ms) ? iso(ms) : null;
+/** Keep the fraction for ordering. The public timestamps are always UTC milliseconds. */
+type LogTime = { at: string; nanos: number };
+
+function timestamp(line: string): LogTime | null {
+  const match = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.(\d{1,9}))?(?:Z|[+-]\d\d:\d\d)$/.exec(line);
+  if (!match) return null;
+  const ms = Date.parse(match[0]);
+  if (!Number.isFinite(ms)) return null;
+  return { at: iso(ms), nanos: Number((match[1] ?? "").padEnd(9, "0")) };
 }
 
 /** Desktop may prefix a JSON record with a separate UTC timestamp. Prefer that clock. */
 function entry(line: string) {
   const prefix = /^\[([^\]]{1,40})\]\s*/.exec(line);
-  const time = prefix && timestamp(prefix[1]);
+  const stamp = prefix && timestamp(prefix[1]);
   const body = prefix ? line.slice(prefix[0].length) : line;
-  if (!body.startsWith("{")) return time ? { at: time, text: body, component: null } : null;
+  if (!body.startsWith("{")) return stamp ? { time: stamp, text: body, component: null } : null;
   let row: unknown;
   try {
     row = JSON.parse(body);
@@ -129,13 +133,13 @@ function entry(line: string) {
     return null;
   }
   if (!record(row) || typeof row.msg !== "string") return null;
-  const at = time ?? (typeof row.time === "string" ? timestamp(row.time) : null);
-  return at ? { at, text: row.msg, component: row.component } : null;
+  const time = stamp ?? (typeof row.time === "string" ? timestamp(row.time) : null);
+  return time ? { time, text: row.msg, component: row.component } : null;
 }
 
 function history(
   reading: Reading,
-  observe: (text: string, at: string, component: unknown) => void
+  observe: (text: string, time: LogTime, component: unknown) => void
 ) {
   let firstAt: string | null = null;
   let lastAt: string | null = null;
@@ -148,11 +152,12 @@ function history(
       rejected++;
       continue;
     }
-    const { at, text, component } = event;
+    const { time, text, component } = event;
+    const { at } = time;
     if (!firstAt || at < firstAt) firstAt = at;
     if (!lastAt || at > lastAt) lastAt = at;
     entries++;
-    observe(text, at, component);
+    observe(text, time, component);
   }
   function status() {
     if (reading.status !== "ok") return reading.status;
@@ -171,7 +176,7 @@ function vm(reading: Reading) {
   let healthStartTimeouts = 0;
   let lastContainerdDeadlineAt: string | null = null;
   let lastHealthStartTimeoutAt: string | null = null;
-  const coverage = history(reading, (line, at, component) => {
+  const coverage = history(reading, (line, { at }, component) => {
     if (/out of memory: killed process|oom-kill:/i.test(line)) oomKills++;
     if (/kernel panic/i.test(line)) panics++;
     if (/no space left on device|\bENOSPC\b/i.test(line)) diskFull++;
@@ -182,11 +187,11 @@ function vm(reading: Reading) {
       line.includes("context deadline exceeded")
     ) {
       containerdDeadlines++;
-      lastContainerdDeadlineAt = at;
+      if (!lastContainerdDeadlineAt || at > lastContainerdDeadlineAt) lastContainerdDeadlineAt = at;
     }
     if (component === "command" && line.includes("timed out starting health check for container")) {
       healthStartTimeouts++;
-      lastHealthStartTimeoutAt = at;
+      if (!lastHealthStartTimeoutAt || at > lastHealthStartTimeoutAt) lastHealthStartTimeoutAt = at;
     }
   });
   return {
@@ -202,13 +207,35 @@ function vm(reading: Reading) {
   };
 }
 
-function counts() {
+type RequestEvent = LogTime & { target: "name" | "id"; sent: boolean };
+
+function counts(events: RequestEvent[]) {
+  // A reply at the exact same instant cannot prove it followed the request. Count replies
+  // first on ties, so they can only settle earlier requests for this action and target.
+  events.sort((a, b) => {
+    if (a.at !== b.at) return a.at < b.at ? -1 : 1;
+    return a.nanos - b.nanos || Number(a.sent) - Number(b.sent);
+  });
+  const pending = { name: 0, id: 0 };
+  let sent = 0;
+  let lastSentAt: string | null = null;
+  let lastReplyAt: string | null = null;
+  for (const event of events) {
+    if (event.sent) {
+      sent++;
+      pending[event.target]++;
+      lastSentAt = event.at;
+    } else {
+      if (pending[event.target] > 0) pending[event.target]--;
+      lastReplyAt = event.at;
+    }
+  }
   return {
-    sent: 0,
-    replies: 0,
-    unmatched: 0,
-    lastSentAt: null as string | null,
-    lastReplyAt: null as string | null,
+    sent,
+    replies: events.length - sent,
+    unmatched: pending.name + pending.id,
+    lastSentAt,
+    lastReplyAt,
   };
 }
 
@@ -218,9 +245,9 @@ function requests(
   previous: { samples: Reading[]; directory: Reading },
   id: string | undefined
 ) {
-  const restarts = counts();
-  const inspections = counts();
-  function countRequest(line: string, at: string) {
+  const restarts: RequestEvent[] = [];
+  const inspections: RequestEvent[] = [];
+  function recordRequest(line: string, time: LogTime) {
     const match =
       /(>>|<<)\s+(GET|POST)\s+\/(?:v\d+\.\d+\/)?containers\/([^/ ]+)\/(restart|json)(?=[?\s]|$)/.exec(
         line
@@ -229,21 +256,17 @@ function requests(
     const [, direction, method, , action] = match;
     const restart = action === "restart";
     if (method !== (restart ? "POST" : "GET")) return;
-    const count = restart ? restarts : inspections;
-    if (direction === ">>") {
-      count.sent++;
-      count.unmatched++;
-      count.lastSentAt = at;
-    } else {
-      count.replies++;
-      count.unmatched = Math.max(0, count.unmatched - 1);
-      count.lastReplyAt = at;
-    }
+    const events = restart ? restarts : inspections;
+    events.push({
+      ...time,
+      target: match[3] === PRODUCTION ? "name" : "id",
+      sent: direction === ">>",
+    });
   }
 
-  // Count in file order. A readable older tail must not conceal a missing current one.
-  const older = previous.samples.map((sample) => history(sample, countRequest));
-  const current = history(recent, countRequest);
+  // Collect across rotations before matching. Check the current tail separately.
+  const older = previous.samples.map((sample) => history(sample, recordRequest));
+  const current = history(recent, recordRequest);
   const logs = [...older, current];
   const rotations = previous.directory.status;
   const entries = logs.reduce((n, log) => n + log.entries, 0);
@@ -259,8 +282,8 @@ function requests(
     rotations,
     files: [...previous.samples, recent].filter((s) => s.status === "ok").length,
     match: id ? "name-and-id" : "name-only",
-    restarts,
-    inspections,
+    restarts: counts(restarts),
+    inspections: counts(inspections),
   };
 }
 

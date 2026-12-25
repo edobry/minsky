@@ -12,6 +12,7 @@ const HOME = "/invented/home";
 const LOG = `${HOME}/Library/Containers/com.docker.docker/Data/log`;
 const STATUS = `${HOME}/.local/share/minsky/cluster/backup/state/status.json`;
 const MONITOR = "monitor.log";
+const POST_DEADLINE = "post event: context deadline exceeded";
 const PREVIOUS = `${MONITOR}.20261012-085900.001`;
 const REQUESTED = iso(NOW - MINUTE);
 const REPLIED = iso(NOW - 1000);
@@ -224,9 +225,9 @@ describe("one manual incident capture", () => {
     const line = (time: string, component: string, msg: string) =>
       JSON.stringify({ time, component, msg });
     const vm = [
-      line(REQUESTED, "containerd", "post event: context deadline exceeded"),
+      line(REQUESTED, "containerd", POST_DEADLINE),
       line(REPLIED, "command", `timed out starting health check for container ${ID}`),
-      line(REPLIED, "other", "post event: context deadline exceeded"),
+      line(REPLIED, "other", POST_DEADLINE),
       line(REPLIED, "containerd", "another operation: context deadline exceeded"),
     ].join("\n");
 
@@ -239,6 +240,19 @@ describe("one manual incident capture", () => {
       lastHealthStartTimeoutAt: REPLIED,
     });
     expect(JSON.stringify(report)).not.toContain(ID);
+  });
+
+  test("keeps the latest VM deadline when an older line arrives last", async () => {
+    const vm = [REPLIED, OLD]
+      .map((time) =>
+        JSON.stringify({
+          time,
+          component: "containerd",
+          msg: POST_DEADLINE,
+        })
+      )
+      .join("\n");
+    expect((await capture({ vm })).vm.init).toMatchObject({ lastContainerdDeadlineAt: REPLIED });
   });
 
   test("separates an unreachable daemon and an old backup sample", async () => {
@@ -274,6 +288,56 @@ describe("one manual incident capture", () => {
     });
 
     expect(report.requests.restarts).toMatchObject({ sent: 1, replies: 1, unmatched: 1 });
+  });
+
+  test("requires a reply for the exact target and operation without revealing either target", async () => {
+    const name = "local-minsky";
+    const monitor = [
+      REPLY.replace(ID, name),
+      `[${REPLIED}] << GET /v1.57/containers/${ID}/json`,
+    ].join("\n");
+
+    const { requests } = await capture({ monitor });
+
+    expect(requests.restarts).toMatchObject({ sent: 1, replies: 1, unmatched: 1 });
+    expect(requests.inspections).toMatchObject({ sent: 0, replies: 1, unmatched: 0 });
+    expect(JSON.stringify(requests)).not.toContain(ID);
+    expect(JSON.stringify(requests)).not.toContain(name);
+  });
+
+  test("keeps requests when earlier replies are written later", async () => {
+    const monitor = [SEND, REPLY.replace(REPLIED, OLD)].join("\n");
+    const { requests } = await capture({ monitor });
+
+    expect(requests.restarts).toMatchObject({ sent: 2, replies: 1, unmatched: 2 });
+  });
+
+  test("orders across rotations and takes the latest request and reply by timestamp", async () => {
+    const previous = [REPLY, SEND].join("\n");
+    const monitor = [SEND.replace(REQUESTED, OLD), REPLY.replace(REPLIED, REQUESTED)].join("\n");
+
+    const { requests } = await capture({ previous, monitor });
+
+    expect(requests.restarts).toEqual({
+      sent: 2,
+      replies: 2,
+      unmatched: 0,
+      lastSentAt: REQUESTED,
+      lastReplyAt: REPLIED,
+    });
+  });
+
+  test("uses submillisecond order and requires a strictly later reply", async () => {
+    const previous = SEND.replace(".000Z", ".000000002Z");
+    for (const [fraction, expected] of [
+      ["001", 1],
+      ["002", 1],
+      ["003", 0],
+    ] as const) {
+      const monitor = REPLY.replace(REPLIED, REQUESTED.replace(".000Z", `.000000${fraction}Z`));
+      const { requests } = await capture({ previous, monitor });
+      expect(requests.restarts.unmatched).toBe(expected);
+    }
   });
 
   test("rejects unrecognised values and never copies them to the result", async () => {

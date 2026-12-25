@@ -99,10 +99,14 @@ creates no background job and sends no notification. Its output contains fixed l
 UTC times, counts and the last reported backup position.
 
 - `requests` samples the last MiB of the current monitor log and each of at most two recent
-  rotations. It counts restart and inspection requests and replies in file order. This
-  capture's own inspection may appear in the sample. A request with no later matching
-  reply in the sample may already have finished. A reply can report failure. When
-  listing fails, only requests addressing the node by name can match.
+  rotations. It orders requests and replies by timestamp, including fractions smaller than
+  the displayed millisecond. A reply can match one strictly earlier request for the same
+  operation and exact target. A reply addressed by name cannot settle a request addressed
+  by container ID. When listing fails, only requests addressing the node by name can match.
+- Concurrent requests for the same operation and target cannot be individually identified
+  from these records. `unmatched` counts requests left after matching within the sample.
+  It cannot establish which requests are still running. A reply can report failure, and
+  this capture's own inspection may appear in the sample.
 - Check `requests.current` separately. A current file with no readable entries is
   `invalid`. Some unreadable lines, including a record split at the sample boundary,
   yield `partial`. Older evidence remains in the totals even if the current file is
