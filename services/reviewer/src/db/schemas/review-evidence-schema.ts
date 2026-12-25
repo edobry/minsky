@@ -1,5 +1,4 @@
 import { index, integer, jsonb, pgTable, text, timestamp } from "drizzle-orm/pg-core";
-import type { ReviewEvidence } from "../../review-evidence";
 
 // Left join only. An older worker (or an interrupted write) leaves no evidence,
 // which means unknown, never a skipped review or a configured default.
@@ -12,7 +11,7 @@ export const reviewEvidenceTable = pgTable(
     prNumber: integer("pr_number").notNull(),
     headSha: text("head_sha"),
     iterationIndex: integer("iteration_index"),
-    passes: jsonb("passes").$type<ReviewEvidence["passes"]>().notNull(),
+    passes: jsonb("passes").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => ({

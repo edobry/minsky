@@ -614,58 +614,6 @@ describe("runChunkedReview — output.text aggregation (mt#2739)", () => {
     };
   }
 
-  test("a reconstructed rename with no hunks is complete only without edits", async () => {
-    for (const additions of [0, 1]) {
-      const observed = new PassEvidence(0, "primary", null);
-      observed.plan("initial", "full", true, false);
-      const file = {
-        filename: "after.ts",
-        previousFilename: "before.ts",
-        status: "renamed",
-        additions,
-        deletions: 0,
-      };
-      await runChunkedReview({
-        ...inputWith(fakeReviewerReturningTexts(["review"]), [file]),
-        diff: reconstructDiff([file]).diff,
-        observed,
-      });
-      expect(observed.snapshot()).toMatchObject({
-        supplied: 1,
-        total: 1,
-        coverage: additions ? "partial" : "complete",
-        truncated: additions > 0,
-      });
-    }
-  });
-
-  test("a short patch remains partial after every chunk returns", async () => {
-    const patch = "@@ -1 +1,2 @@\n unchanged\n+one";
-    const diff = `diff --git a/file.ts b/file.ts\n--- a/file.ts\n+++ b/file.ts\n${patch}`;
-    for (const suppliedPatch of [patch, undefined]) {
-      const observed = new PassEvidence(0, "primary", null);
-      observed.plan("initial", "full", true, false);
-      const file = {
-        filename: "file.ts",
-        additions: 2,
-        deletions: 0,
-        status: "modified",
-        patch: suppliedPatch,
-      };
-      await runChunkedReview({
-        ...inputWith(fakeReviewerReturningTexts(["review"]), [file]),
-        diff,
-        observed,
-      });
-      expect(observed.snapshot()).toMatchObject({
-        supplied: 1,
-        total: 1,
-        coverage: "partial",
-        truncated: true,
-      });
-    }
-  });
-
   test("concatenates every non-empty chunk's output.text with a blank-line separator", async () => {
     const files = twoChunkFiles();
     // Sanity: this fixture really produces >1 chunk (else the assertion is vacuous).
@@ -940,50 +888,6 @@ describe("runChunkedReview — plan billing (mt#5904)", () => {
 // ends only when the test releases it, so no test depends on how long a part takes.
 // ---------------------------------------------------------------------------
 const PARTS_MODEL = "claude-opus-5-6";
-
-import { PassEvidence } from "./review-evidence";
-import { reconstructDiff } from "./diff-reconstruction";
-
-test("overlapping fallback and retries cannot fill an unreturned chunk", async () => {
-  const config = { provider: "anthropic", providerModel: "planned" } as ReviewerConfig;
-  const primary = new PassEvidence(0, "primary", null);
-  const fallback = new PassEvidence(1, "fallback", 0);
-  for (const pass of [primary, fallback]) {
-    pass.plan("initial", "full", true, false);
-    pass.chunks(3);
-    const send = pass.observe(async () => answerOf(0), 0);
-    await send(config, "system", "prompt");
-    await send(config, "system", "prompt");
-    const interrupted = pass.observe(async () => {
-      throw new Error("interrupted");
-    }, 1);
-    await expect(interrupted(config, "system", "prompt")).rejects.toThrow("interrupted");
-    expect(pass.snapshot()).toMatchObject({
-      coverage: "partial",
-      unit: "chunks",
-      supplied: 1,
-      total: 3,
-      calls: 3,
-      retries: 1,
-      model: PARTS_MODEL,
-      outcome: "interrupted",
-    });
-  }
-  expect(fallback.snapshot()).toMatchObject({ role: "fallback", parentIndex: 0 });
-});
-
-test("unknown scope and truncated input never report complete coverage", async () => {
-  for (const known of [true, false]) {
-    const pass = new PassEvidence(0, "primary", null);
-    pass.plan("initial", "full", known, known);
-    await pass.observe(async () => answerOf(0))({} as ReviewerConfig, "", "diff");
-    expect(pass.snapshot()).toMatchObject(
-      known
-        ? { coverage: "partial", truncated: true, total: 1 }
-        : { coverage: "unknown", total: null }
-    );
-  }
-});
 
 function filesForParts(parts: number): PrFileEntry[] {
   const files = Array.from({ length: FILES_PER_CHUNK * (parts - 1) + 1 }, (_, i) => ({

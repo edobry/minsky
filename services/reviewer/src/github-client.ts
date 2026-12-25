@@ -16,7 +16,7 @@ import type { ReviewerConfig } from "./config";
 // but as `import type` only — erased at compile time, so no runtime cycle
 // forms. Keeping the type defined here preserves one source of truth for the
 // shape `fetchListFiles` produces.
-import { isDiffTooLargeError, patchIncomplete, reconstructDiff } from "./diff-reconstruction";
+import { isDiffTooLargeError, reconstructDiff } from "./diff-reconstruction";
 import {
   CHINESE_WALL_MARKER,
   countBlockingFindings,
@@ -128,7 +128,6 @@ export interface PullRequestContext {
    * Used by chunked review to build per-chunk prompts from per-file patches.
    */
   fileEntries: PrFileEntry[];
-  reconstructedWithGaps?: boolean;
   /**
    * Authoritative changed-files count from the PR API (`pulls.get` →
    * `changed_files`). The classifier compares this against
@@ -323,16 +322,11 @@ export async function fetchPullRequestContext(
   // result too — and surfaced as an opaque "internal error" with retry advice
   // that could never succeed, because the cap is deterministic in the PR's size.
   let diff: string;
-  let reconstructedWithGaps = false;
   if (wholeDiff !== null) {
     diff = wholeDiff;
   } else {
     const reconstructed = reconstructDiff(fileEntries);
     diff = reconstructed.diff;
-    reconstructedWithGaps =
-      reconstructed.filesWithoutPatch.length > 0 ||
-      fileEntries.some((file) => file.patch && patchIncomplete(file.patch, file)) ||
-      fileEntries.length < prResponse.data.changed_files;
 
     if (reconstructed.filesWithPatch === 0) {
       // Both paths are unavailable: the diff was refused AND no per-file patch
@@ -399,7 +393,6 @@ export async function fetchPullRequestContext(
     filesChanged: fileEntries.map((f) => f.filename),
     fileEntries,
     changedFilesCount: pr.changed_files,
-    ...(reconstructedWithGaps ? { reconstructedWithGaps } : {}),
   };
 }
 

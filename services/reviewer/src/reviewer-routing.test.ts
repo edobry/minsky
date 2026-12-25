@@ -453,7 +453,6 @@ function harness(
       return SUBMITTED;
     },
     checkRunPublisher: async () => undefined,
-    evidenceRecorder: async () => {},
     timingRecorder: async () => {},
     metricsRecorder: async () => {},
     eventEmitter: async () => {},

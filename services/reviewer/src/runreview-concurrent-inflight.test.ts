@@ -125,7 +125,6 @@ function baseDeps(db: ReviewerDb, extra: RunReviewDeps = {}): RunReviewDeps {
     octokitFactory: async () => ({}) as Awaited<ReturnType<RunReviewDeps["octokitFactory"] & {}>>,
     prContextFetcher: async () => PR_CONTEXT,
     // mt#2088 writes a skip-path timing row here. Stubbed so the test needs no DB.
-    evidenceRecorder: async () => {},
     timingRecorder: async () => {},
     ...extra,
   };
