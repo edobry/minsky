@@ -301,11 +301,12 @@ describe.skipIf(!GATED)("chats stored late or with lines missing", () => {
     test("a concurrent append cannot change the capture seen after the readable row", async () => {
       const id = newChat();
       const first = user("first", 5);
-      const last = answer("last", 4);
+      const missing = answer("missing", 4);
+      const last = user("last", 6);
       await db
         .insert(agentTranscriptsTable)
         .values({ agentSessionId: id, harness, transcript: [first] });
-      await db.insert(transcriptLinesTable).values(lines(id, [first]));
+      await db.insert(transcriptLinesTable).values(lines(id, [first, missing]));
       const reading = Promise.withResolvers<void>();
       let seen = 0;
       let running: ReturnType<typeof preview> | undefined;
@@ -319,18 +320,35 @@ describe.skipIf(!GATED)("chats stored late or with lines missing", () => {
             if (++seen === snapshotStatements) reading.resolve();
           }
         );
-        await Promise.race([reading.promise, running]);
-        await writer.insert(transcriptLinesTable).values(lines(id, [first, last]).slice(1));
+        const reachedCapture = await Promise.race([
+          reading.promise.then(() => true),
+          running.then(() => false),
+        ]);
+        expect(reachedCapture).toBe(true);
+        await writer
+          .insert(transcriptLinesTable)
+          .values(lines(id, [first, missing, last]).slice(2));
         await writer
           .update(agentTranscriptsTable)
-          .set({ transcript: [first, last] })
+          .set({ transcript: [first, missing, last] })
           .where(eq(agentTranscriptsTable.agentSessionId, id));
       });
+      // The old readable transcript lacks one captured reply. Mixing in the append would report two.
       expect(await running).toEqual({
+        counts: {
+          ...totalRestoreCounts([]),
+          missingLines: 1,
+          affectedChats: 1,
+          textChanges: 1,
+          embeddings: 1,
+          tokens: "first\n\nmissing".length,
+        },
+        excluded: { unsupportedHarness: 0, missingData: 0, unsafe: 0 },
+      });
+      expect(await preview([id])).toEqual({
         counts: totalRestoreCounts([]),
         excluded: { unsupportedHarness: 0, missingData: 0, unsafe: 0 },
       });
-      expect(await running).toEqual(await preview([id]));
     });
 
     test("masks a failing local tokenizer instead of counting a data exclusion", async () => {
