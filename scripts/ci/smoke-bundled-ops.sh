@@ -12,6 +12,14 @@ done
 port=$((20000 + RANDOM % 12000))
 url="http://127.0.0.1:$port/health"
 cleanup() {
+  local status=$? phase=boot
+  if (( status != 0 )); then
+    # Logs may include a database URL. Report only fixed milestones and exit codes.
+    for event in ops_service.initializing ops_service.initialized ops_server.listening ops_service.started; do
+      if grep -Fq "$event" "$home/boot.log"; then phase=$event; fi
+    done
+    echo "Hosted Ops smoke failed: status=$status last_phase=$phase" >&2
+  fi
   if [[ -n ${pid:-} ]]; then
     kill -KILL "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
