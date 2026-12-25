@@ -1172,7 +1172,68 @@ jobs:
     timeout-minutes: 5
     env:
       SPLIT_SUITES: '{"test-unit-part": ["main"]}'
-    steps: *require-legs
+    steps:
+      - name: Require every CI leg to have succeeded
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "$NEEDS_JSON" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          LEGS=$(echo "$NEEDS_JSON" | jq 'length')
+          NOT_OK=$(echo "$NEEDS_JSON" | jq -r '[to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"] | join(", ")')
+          if [ "$LEGS" -lt 1 ]; then
+            echo "::error::no legs to check — refusing to pass vacuously (mt#5285)."
+            exit 1
+          fi
+
+          # One line per split suite: "ok" and its totals, or what is wrong.
+          SPLIT=$(echo "$NEEDS_JSON" | jq -r --argjson suites "$SPLIT_SUITES" '
+            . as $needs | $suites | to_entries[] | .key as $leg | .value[] as $suite
+            | [ $needs[$leg].outputs // {} | to_entries[]
+                | select((.key | startswith($suite + "-")) and .value != "")
+                | .value | fromjson ] as $parts
+            | ($parts | map(.part) | sort) as $reported
+            | ($parts[0].plan // [] | length) as $planned
+            | if $planned == 0 then "no part reported what it ran"
+              elif ($parts | map(.plan) | unique | length) != 1 then "the parts did not plan the same split"
+              elif $reported != [range(1; $planned + 1)] then "of \($planned) parts, only these reported: \($reported)"
+              elif any($parts[]; .ran != .plan[.part - 1]) then "a part ran other files than its own"
+              else "ok, \($parts | map(.tests) | add) tests in \($parts | map(.files) | add) files, \($planned) part(s)"
+              end
+            | "\($leg), \($suite) suite: \(.)"')
+          echo "$SPLIT"
+
+          if [ -n "$NOT_OK" ]; then
+            echo "::error::CI leg(s) did not succeed: $NOT_OK"
+            exit 1
+          fi
+          if WRONG=$(echo "$SPLIT" | grep -v ' suite: ok, '); then
+            echo "::error::A suite that runs in parts is not complete: $WRONG"
+            exit 1
+          fi
+          echo "All $LEGS legs succeeded."
+      - name: Scratch latency regression
+        if: github.event_name == 'workflow_dispatch'
+        run: sleep 120
+
+  measure:
+    if: github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.5.0"
+      - name: Compare yesterday with the CI baseline
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun scripts/ci-latency.ts --check
 
   # Infra typecheck leg (mt#3817). `infra/index.ts` is the Pulumi program and was
   # checked by nothing: infra ships a tsconfig but declares no `typecheck` script
