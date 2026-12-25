@@ -30,6 +30,7 @@ import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
 import { readBuildCommit } from "@minsky/shared/build-commit";
 import { log, reinitializeDefaultLoggerFromEnv } from "@minsky/shared/logger";
 import { resolve } from "node:path";
+import { isTableWritesReadingPath } from "./table-writes-tick";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import {
   createOpsLoopHost,
@@ -115,6 +116,9 @@ export function resolveOpsDaemonSettings(input: {
   const port = input.portFromCli ?? OPS_LOCAL_DAEMON_PORT;
   const defaultStatePath = resolve(input.defaultStatePath ?? defaultOpsLoopStatePath());
   const statePath = input.stateFile ? resolve(input.stateFile) : null;
+  if (statePath && isTableWritesReadingPath(statePath)) {
+    throw new Error(`--state-file ${statePath} is reserved for table-write readings`);
+  }
   if (port !== OPS_LOCAL_DAEMON_PORT && (statePath === null || statePath === defaultStatePath)) {
     throw new Error(
       `ops start --local-daemon: port ${port} is not the ops daemon's port ` +

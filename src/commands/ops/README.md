@@ -104,8 +104,14 @@ Once a day it compares how many rows Postgres inserted and updated per table wit
 of the day before. Without `--state-file` the reading is `ops-table-writes.json` in the state
 folder. The supervised `/state/ops/loops.json` keeps `/state/ops/ops-table-writes.json`.
 Other daemons append `.table-writes.json` to their own state file path and start with a fresh
-reading. Each reading names its database. A reading of another database is not compared. It names a table with more
-than 50,000 updates a day and more than ten updates per new row. Tables that are updated on
+reading. The daemon reserves the name `ops-table-writes.json` and the suffix `.table-writes.json`
+for readings. If a previous daemon kept its loop record under one of those names, move the
+record to a separate path while stopped before starting either daemon. The job refuses to
+replace an unrecognized file at a custom reading path.
+
+Each reading names its database. A reading of another database is not compared.
+The job names a table with more than 50,000 updates a day and more than ten updates per
+new row. Tables that are updated on
 purpose have their own limit and a reason in
 `packages/domain/src/storage/table-writes.ts`.
 

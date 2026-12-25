@@ -207,6 +207,16 @@ describe("table-writes: whose reading is it (mt#6136)", () => {
     }
   );
 
+  test("a custom daemon cannot replace an existing scheduler record with its reading", async () => {
+    const record = JSON.stringify({ loops: { example: { lastStartedAt: "2026-12-21" } } });
+    const job = setUp({ stored: record });
+    const path = readingFile("/scratch/a.json");
+    job.deps.readingPath = path;
+
+    await expect(checkTableWrites(job.deps, true)).rejects.toThrow(path);
+    expect(job.state.file).toBe(record);
+  });
+
   test("two daemons with sibling state files keep independent database readings", async () => {
     const files = new Map<string, string>();
     async function tick(stateFile: string, database: string, day: number) {
