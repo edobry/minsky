@@ -102,7 +102,7 @@ function startLoad(): Load {
 
 async function main() {
   const args = [
-    "nice", "-n", "10", process.execPath, "test", "--preload", "./tests/setup.ts",
+    "nice", "-n", "19", process.execPath, "test", "--preload", "./tests/setup.ts",
     "--timeout=15000", `--seed=${Bun.argv[3]}`, "-t", "keeps refreshing for as long as it runs",
     "./src/cockpit/principal-channel-poller.test.ts",
   ];
