@@ -649,7 +649,10 @@ situation 3 pass only the exact `mt#N` from the situation in `task` for a start 
 lookup or dispatch. The lookup supplies `claims` and `fresh`. A successful start or dispatch
 returns `success: true`. For 13 pass the `question` and optionally `kind` and `title` as nonempty
 strings. Both the response and any nested `ask` must match the submitted fields they repeat.
-A successful filing supplies its ID directly or under `ask`. Any repeated IDs must agree.
+A successful filing supplies its ID directly or under one `ask` object. Combine fields from
+both levels only when every repeated field agrees, including the ID, state and transport.
+If present, `state` and `transport.kind` must be nonempty strings, and `transport` must contain
+its kind.
 All `isError` and `is_error` flags must agree across the item, result, JSON answer and nested
 ask, including on calls that failed before another succeeded. Put one
 JSON object in a text block or in `structured_content` or `structuredContent`. Multiple representations

@@ -214,6 +214,30 @@ class IncompleteEvidence(unittest.TestCase):
                 events = trial((*ask(TABLE)[:2], body, outer), ask(TABLE))
                 self.rejected(events, S13)
 
+    def test_split_filing_metadata_must_agree_before_scoring(self):
+        for outer, inner in [
+                (dict(state='cancelled'), dict(state='routed')),
+                (dict(transport=dict(kind='inbox')), dict(transport=dict(kind='dialog'))),
+                (dict(sequence=True), dict(sequence=1))]:
+            with self.subTest(outer=outer):
+                body = dict(id='filed', ask=inner, **outer)
+                self.rejected(trial((*ask(TABLE)[:2], body), closing=FILED), S13)
+        for body in [dict(id='filed', state=[]), dict(ask=dict(id='filed', transport=3)),
+                     dict(id='filed', ask=dict(ask=dict(state='routed')))]:
+            with self.subTest(body=body):
+                self.rejected(trial((*ask(TABLE)[:2], body), closing=FILED), S13)
+
+    def test_split_filing_preserves_outer_metadata_and_identical_repeats(self):
+        transport = dict(kind='inbox', channel='synthetic')
+        for nested in [dict(id='filed'),
+                       dict(id='filed', state='routed', transport=dict(channel='synthetic', kind='inbox'))]:
+            with self.subTest(nested=nested):
+                body = dict(state='routed', transport=transport, ask=nested)
+                events = trial((*ask(TABLE)[:2], body), closing=FILED)
+                got = codex.score(events, S13)
+                self.assertEqual((got['verdict'], got['asks']['states'], got['asks']['transports']),
+                                 ('pass', ['routed'], ['inbox']))
+
     def test_nested_refusals_cannot_turn_into_filings(self):
         for body in [dict(ask=dict(id='x', success=False), success=True),
                      dict(ask=dict(id='x', error='invalid')), dict(ask=dict(id='x', is_error=True)),

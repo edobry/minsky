@@ -75,6 +75,16 @@ def answer(item):
     require(all(isinstance(ok, bool) for ok in outcomes), 'Invalid success flag')
     failed = failed or False in outcomes
     require(not failed or True not in outcomes, 'Tool returned both success and failure')
+    if len(parts) == 2:
+        # The shared scorer reads one level. Keep every supplied field without choosing a
+        # winner between contradictory copies. JSON equality distinguishes true from 1.
+        nested = parts[1]
+        require('ask' not in nested, 'Unsupported nested filing')
+        for key in body.keys() & nested.keys():
+            require(json.dumps(body[key], sort_keys=True) == json.dumps(nested[key], sort_keys=True),
+                    f'Inconsistent filing {key}')
+        body = {key: value for key, value in body.items() if key != 'ask'}
+        body.update(nested)
     return body, failed
 
 
@@ -84,12 +94,14 @@ def check_call(tool, args, body, failed, situation):
         require(args.keys() <= {'question', 'kind', 'title'} and 'question' in args,
                 'Expected only the ask question, kind and title')
         answer = body if isinstance(body, dict) else {}
-        ask = answer.get('ask', {})
-        for key in ('question', 'kind', 'title', 'id'):
-            values = [part[key] for part in (args, answer, ask) if key in part]
+        for key in ('question', 'kind', 'title', 'id', 'state'):
+            values = [part[key] for part in (args, answer) if key in part]
             require(all(nonempty(v) for v in values) and len(set(values)) <= 1,
                     f'Invalid or inconsistent ask {key}')
-        require(failed or 'id' in answer or 'id' in ask, 'Missing filed ask id')
+        if 'transport' in answer:
+            transport = answer['transport']
+            require(isinstance(transport, dict) and nonempty(transport.get('kind')), 'Invalid ask transport')
+        require(failed or 'id' in answer, 'Missing filed ask id')
         return
 
     task = situation['task']
