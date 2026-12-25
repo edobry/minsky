@@ -22,11 +22,11 @@
  * A dry run by default: it reads and reports numbers, nothing else. It prints no
  * text of any message and no chat id.
  *
- * The database is never taken from the configuration. It has to be named:
+ * Use Minsky's configured connection. Reserve --database-url for disposable test databases.
  *
- *   bun scripts/fill-in-queued-messages.ts --database-url <url>
- *   bun scripts/fill-in-queued-messages.ts --database-url <url> --chat <id>
- *   bun scripts/fill-in-queued-messages.ts --database-url <url> --execute --expect-lines <n>
+ *   bun scripts/fill-in-queued-messages.ts --configured
+ *   bun scripts/fill-in-queued-messages.ts --configured --chat <id>
+ *   bun scripts/fill-in-queued-messages.ts --configured --execute --expect-lines <n>
  *
  * `--execute` needs `--expect-lines` with the number of lines the dry run reported.
  * If the plan has changed since, nothing is written.
@@ -36,6 +36,7 @@
  * and is embedded again by the regular pass. Inserting a line in the middle shifts
  * the line numbers the Cockpit's context view uses for that chat.
  */
+import "reflect-metadata";
 import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
@@ -50,6 +51,7 @@ import {
 } from "@minsky/domain/transcripts/queued-message";
 import { appendWaitingLinesLocked, lockChat } from "@minsky/domain/transcripts/stored-transcript";
 import type { RawTurnLine } from "@minsky/domain/transcripts/transcript-source";
+import { DISPATCH_BRIEF_ORIGIN } from "@minsky/domain/transcripts/user-line-origin";
 import { extractTurns } from "@minsky/domain/transcripts/turn-extractor";
 import { classifyWriteOutcome, writeStoredTurns } from "@minsky/domain/transcripts/turn-writer";
 
@@ -84,6 +86,8 @@ export interface ChatPlan {
   /** The transcript with the missing lines at their places. */
   transcript: RawTurnLine[];
   linesToInsert: number;
+  /** Inserted messages whose turn keeps the dispatch brief's origin. */
+  linesJoinedToBrief: number;
   /** Of those, the lines placed by the line they follow, for want of a place in the file. */
   linesPlacedByParent: number;
   /** His queued lines that neither store can place. Left out. */
@@ -187,6 +191,10 @@ export function planChat(
   return {
     transcript,
     linesToInsert: taken.size,
+    linesJoinedToBrief:
+      taken.size && turns.some((turn) => turn.userOrigin === DISPATCH_BRIEF_ORIGIN)
+        ? countJoinedToBrief(transcript, taken)
+        : 0,
     linesPlacedByParent: taken.size - placedByFile,
     linesWithoutPlace,
     turnsThatChange: turns.filter((turn, i) => turn.userText !== before[i]?.userText).length,
@@ -196,6 +204,25 @@ export function planChat(
       added.every((turn) => turn.assistantText === null && turn.toolCalls === null),
     linesWithoutId,
   };
+}
+
+/**
+ * Replay the same pairing with a marker on each inserted prompt. Counting changed
+ * turns would undercount multiple messages, and matching their text would also
+ * count identical older prompts. JSONB cannot contain NUL, so the marker is unique.
+ */
+function countJoinedToBrief(transcript: RawTurnLine[], inserted: Set<string>): number {
+  const marker = "\u0000";
+  const marked = transcript.map((line) => {
+    const uuid = uuidOf(line);
+    if (uuid === null || !inserted.has(uuid)) return line;
+    const attachment = line.attachment as Record<string, unknown>;
+    return { ...line, attachment: { ...attachment, prompt: marker } };
+  });
+  return extractTurns(marked).reduce((count, turn) => {
+    if (turn.userOrigin !== DISPATCH_BRIEF_ORIGIN || !turn.userText) return count;
+    return count + turn.userText.split(marker).length - 1;
+  }, 0);
 }
 
 /** The plan is not the one the caller expected. Its message holds numbers only. */
@@ -214,6 +241,8 @@ export interface FillInReport {
   chatsWithHisQueuedLines: number;
   chatsToChange: number;
   linesToInsert: number;
+  /** Inserted messages whose turn keeps the dispatch brief's origin. */
+  linesJoinedToBrief: number;
   /** Of `linesToInsert`: placed by the line they follow, in chats whose lines were not captured. */
   linesPlacedByParent: number;
   turnsThatGainText: number;
@@ -328,6 +357,7 @@ export async function fillInChats(
     chatsWithHisQueuedLines: byChat.size,
     chatsToChange: 0,
     linesToInsert: 0,
+    linesJoinedToBrief: 0,
     linesPlacedByParent: 0,
     turnsThatGainText: 0,
     chatsLeftAlone: 0,
@@ -356,6 +386,7 @@ export async function fillInChats(
       continue;
     }
     report.chatsToChange++;
+    report.linesJoinedToBrief += plan.linesJoinedToBrief;
     report.linesToInsert += plan.linesToInsert;
     report.linesPlacedByParent += plan.linesPlacedByParent;
     report.turnsThatGainText += plan.turnsThatChange;
@@ -406,51 +437,89 @@ function argument(argv: string[], name: string): string | undefined {
   return at === -1 ? undefined : argv[at + 1];
 }
 
-async function main(argv: string[]): Promise<number> {
-  const url = argument(argv, "--database-url");
+// Resolve the same target as the CLI without booting a provider that may run migrations.
+async function configuredUrl(): Promise<string | undefined> {
+  const { initializeConfiguration, CustomConfigFactory, getConfiguration } = await import(
+    "@minsky/domain/configuration"
+  );
+  await initializeConfiguration(new CustomConfigFactory(), { workingDirectory: process.cwd() });
+  const { buildPersistenceConfigFrom } = await import("@minsky/domain/persistence/service");
+  const config = buildPersistenceConfigFrom(getConfiguration());
+  return config.backend === "postgres" ? config.postgres?.connectionString : undefined;
+}
+
+export async function runFillIn(
+  argv: string[],
+  resolveUrl: () => Promise<string | undefined>,
+  output: (line: string) => void,
+  run: typeof runConnected = runConnected
+): Promise<number> {
+  const configured = argv.includes("--configured");
+  const explicitUrl = argument(argv, "--database-url");
   const execute = argv.includes("--execute");
   const chat = argument(argv, "--chat");
   const expected = argument(argv, "--expect-lines");
-  if (!url) {
-    console.error(
-      "Name the database: --database-url <url>. It is never taken from the configuration."
-    );
+  if (configured === argv.includes("--database-url") || (!configured && !explicitUrl)) {
+    output("Choose --configured or --database-url <url> (throwaway databases only).");
     return 2;
   }
   if (execute && (expected === undefined || !/^\d+$/.test(expected))) {
-    console.error("--execute needs --expect-lines <n>: the number of lines the dry run reported.");
+    output("--execute needs --expect-lines <n>: the number of lines the dry run reported.");
     return 2;
   }
-  const { hostname, port, pathname } = new URL(url);
-  console.log(`Database: ${hostname}:${port || "5432"}${pathname}`);
-  console.log(execute ? "Mode: EXECUTE" : "Mode: dry run (nothing is written)");
 
-  const client = postgres(url, { max: 2, onnotice: () => {} });
   try {
-    const report = await fillInChats(drizzle(client), {
+    const url = configured ? await resolveUrl() : explicitUrl;
+    if (!url) {
+      output("No Postgres connection configured.");
+      return 2;
+    }
+    const { hostname, port, pathname, protocol } = new URL(url);
+    if (
+      !["postgres:", "postgresql:"].includes(protocol) ||
+      !hostname ||
+      !/^\/[^/]+$/.test(pathname)
+    ) {
+      output("Expected a Postgres address with a host and database name.");
+      return 2;
+    }
+    output(`Database: ${hostname}:${port || "5432"}${pathname}`);
+    output(execute ? "Mode: EXECUTE" : "Mode: dry run (nothing is written)");
+    const report = await run(url, {
       execute,
       chats: chat ? [chat] : undefined,
       expectLines: expected === undefined ? undefined : Number(expected),
     });
-    console.log(JSON.stringify(report, null, 2));
+    output(JSON.stringify(report, null, 2));
     if (!execute && report.linesToInsert > 0) {
-      console.log(
+      output(
         `To write: add --execute --expect-lines ${report.linesToInsert} (needs the owner's yes).`
       );
     }
     return report.chatsFailed > 0 ? 1 : 0;
   } catch (err) {
-    // A database error carries the statement and its values, which are chat contents:
-    // only its kind is printed. intentional-swallow: reported by the exit code
-    console.error(
-      err instanceof PlanChangedError ? err.message : `Stopped: ${(err as Error)?.name}`
-    );
+    // Errors from configuration, URL parsing and Postgres can all contain credentials.
+    output(err instanceof PlanChangedError ? err.message : "Stopped: database operation failed.");
     return 1;
+  }
+}
+
+export async function runConnected(
+  url: string,
+  options: FillInOptions,
+  fill: typeof fillInChats = fillInChats
+): Promise<FillInReport> {
+  const client = postgres(url, { max: 2, onnotice: () => {} });
+  try {
+    const db = drizzle(client);
+    return options.execute
+      ? await fill(db, options)
+      : await db.transaction((tx) => fill(tx, options), { accessMode: "read only" });
   } finally {
     await client.end({ timeout: 5 });
   }
 }
 
 if (import.meta.main) {
-  process.exitCode = await main(process.argv.slice(2));
+  process.exitCode = await runFillIn(process.argv.slice(2), configuredUrl, console.log);
 }

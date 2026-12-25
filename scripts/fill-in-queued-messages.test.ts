@@ -6,7 +6,38 @@ import { describe, expect, test } from "bun:test";
 
 import type { RawTurnLine } from "@minsky/domain/transcripts/transcript-source";
 
-import { planChat, type AttachedLine } from "./fill-in-queued-messages";
+import { withWorkerLaunch } from "@minsky/domain/transcripts/user-line-origin";
+import { runFillIn, planChat, type AttachedLine } from "./fill-in-queued-messages";
+
+const CONFIGURED = "--configured";
+describe("runFillIn", () => {
+  test("reports the destination alone even if opening the connection fails", async () => {
+    const output: string[] = [];
+    const address = "postgres://tester:synthetic@localhost:5433/sample?connect_timeout=bad";
+    const code = await runFillIn(
+      [CONFIGURED],
+      async () => address,
+      (line) => output.push(line),
+      async () => {
+        throw new Error(address);
+      }
+    );
+    expect(code).toBe(1);
+    expect(output[0]).toBe("Database: localhost:5433/sample");
+    expect(output.join(" ")).not.toMatch(/tester|synthetic|postgres:|connect_timeout/);
+  });
+
+  test("rejects ambiguous targets before resolving either", async () => {
+    const code = await runFillIn(
+      [CONFIGURED, "--database-url", "invalid"],
+      async () => {
+        throw new Error("unexpected lookup");
+      },
+      () => {}
+    );
+    expect(code).toBe(2);
+  });
+});
 
 const at = (second: number): string => `2026-01-01T10:00:${String(second).padStart(2, "0")}.000Z`;
 
@@ -53,6 +84,32 @@ const uuids = (lines: RawTurnLine[]) => lines.map((line) => line.uuid);
 const NOWHERE = { queued: [] as AttachedLine[], parents: new Map<string, string | null>() };
 
 describe("planChat", () => {
+  test("counts newly queued messages joined to the brief individually, excluding later turns", () => {
+    const brief = withWorkerLaunch(
+      [
+        { type: "user", uuid: "u0", message: { role: "user", content: "build" } },
+        queued("existing", "use blue"),
+        says("a0", "yes", 4),
+      ],
+      { parentAgentSessionId: "parent", parentToolUseId: "toolu_1" }
+    );
+    const plan = planChat(
+      brief,
+      new Map([
+        ["u0", 0],
+        ["existing", 1],
+        ["a0", 4],
+      ]),
+      [
+        { place: 2, line: queued("q1", "use blue") },
+        { place: 3, line: queued("q2", "use blue") },
+        { place: 5, line: queued("q3", "use blue") },
+      ]
+    );
+
+    expect(plan).toMatchObject({ linesToInsert: 3, linesJoinedToBrief: 2 });
+  });
+
   test("puts a captured line after the last stored line that stands before it in the file", () => {
     const plan = planChat(stored(), places, [
       { place: 3, line: queued("q1", "use blue") },
