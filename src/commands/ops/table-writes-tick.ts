@@ -4,7 +4,7 @@
  *
  * It reads one Postgres statistics view and keeps the last reading beside the daemon's state
  * file, with the name of the database it came from (mt#6136). In dry-run a finding is a warning in the log. Live, it also becomes a task,
- * unless one is open already. When nothing is wrong it says nothing.
+ * unless one is open already. Every completed check logs its outcome.
  *
  * Registered in `start-command.ts`, documented in `./README.md`.
  */
@@ -31,6 +31,7 @@ import { getMinskyStateDir } from "@minsky/shared/paths";
 export type StoredReading = TableWriteReading & { database?: string };
 
 export interface TableWritesDeps {
+  info(message: string, fields: Record<string, unknown>): void;
   read(): Promise<StoredReading>;
   /** The reading of the last run, as text. Null when there is none. */
   load(): string | null;
@@ -51,6 +52,11 @@ export async function checkTableWrites(
   deps: TableWritesDeps,
   execute: boolean
 ): Promise<TableWritesOutcome> {
+  const finish = (outcome: TableWritesOutcome, figures: Record<string, unknown> = {}) => {
+    const event = "table_writes.tick_finished";
+    deps.info(event, { event, outcome, execute, ...figures });
+    return outcome;
+  };
   const reading = await deps.read();
   if (Object.keys(reading.tables).length === 0) {
     throw new Error("table_writes: Postgres listed no tables, so there is nothing to compare");
@@ -61,7 +67,7 @@ export async function checkTableWrites(
   const before = stored === null ? null : parseReading(stored);
   if (!before) {
     keep();
-    return "first-reading";
+    return finish("first-reading");
   }
 
   // The counters of two databases have nothing to do with each other: start again.
@@ -70,16 +76,17 @@ export async function checkTableWrites(
     from !== undefined && from !== reading.database
       ? ({ status: "restarted" } as const)
       : compareReadings(before, reading);
-  if (comparison.status === "too-early") return "too-early";
+  if (comparison.status === "too-early") return finish("too-early", { hours: comparison.hours });
   if (comparison.status === "restarted") {
     keep();
-    return "restarted";
+    return finish("restarted");
   }
 
-  const { rewritten, hours } = comparison;
+  const { rewritten, hours, tables, highest } = comparison;
+  const figures = { hours, tables, highest };
   if (rewritten.length === 0) {
     keep();
-    return "nothing-found";
+    return finish("nothing-found", figures);
   }
   log.warn("table_writes.rewritten_tables", {
     event: "table_writes.rewritten_tables",
@@ -103,7 +110,7 @@ export async function checkTableWrites(
   }
   // Last, so that a task that could not be filed is tried again with the same figures.
   keep();
-  return outcome;
+  return finish(outcome, figures);
 }
 
 /** Beside `--state-file` when the daemon has one, else in the Minsky state folder. */
@@ -149,8 +156,9 @@ export async function tableWritesOpsTick(
     throw new Error(`table_writes: ${describePersistenceUnavailability(persistence)}`);
   }
   const path = readingFile(stateFile);
-  const outcome = await checkTableWrites(
+  await checkTableWrites(
     {
+      info: (message, fields) => log.info(message, fields),
       read: async () => ({
         ...(await readTableWrites(db, new Date())),
         database: await databaseName(db),
@@ -161,5 +169,4 @@ export async function tableWritesOpsTick(
     },
     execute
   );
-  log.info("table_writes.tick_finished", { event: "table_writes.tick_finished", outcome, execute });
 }
