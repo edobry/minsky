@@ -10,6 +10,7 @@ import {
   readFileSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -328,23 +329,98 @@ afterAll(async () => {
   }
 });
 
-function tryGit(cwd: string, args: string[], dateMs = NOW): ExecResult {
-  const result = Bun.spawnSync(["git", ...args], {
+interface CommandOutcome {
+  order: number;
+  command: string;
+  exitCode: number | null;
+  signal: string | null;
+  elapsedMs: number;
+  timeoutMs: number | null;
+  timedOut: boolean;
+  emptyStderr: boolean;
+}
+
+function spawnGit(
+  cmd: string[],
+  options: {
+    cwd: string;
+    env: ReturnType<typeof gitEnv>;
+    timeout?: number;
+    stdout: "pipe";
+    stderr: "pipe";
+  }
+) {
+  return Bun.spawnSync(cmd, options);
+}
+
+type CommandEvent =
+  | { phase: "started"; order: number; command: string; timeoutMs: number | null }
+  | { phase: "completed"; outcome: CommandOutcome };
+
+function reportCommand(event: CommandEvent) {
+  // The next synchronous spawn could stall before the event loop drains.
+  writeSync(2, `[recording] ${JSON.stringify(event)}\n`);
+}
+
+interface GitProbe {
+  spawn?: typeof spawnGit;
+  trace?: CommandOutcome[];
+  publish?: (event: CommandEvent) => void;
+}
+
+function tryGit(
+  cwd: string,
+  args: string[],
+  dateMs = NOW,
+  timeout?: number,
+  probe: GitProbe = {}
+): ExecResult {
+  const spawn = probe.spawn ?? spawnGit;
+  // CI may stop the test before spawn returns. Write the in-flight command
+  // before starting it, only for the shared recording and only up to the
+  // normal sequence plus the extra HEAD check on rollback.
+  const name = args.find((arg) => !arg.startsWith("-")) ?? "";
+  const command = KNOWN_COMMANDS.has(name) ? name : "other";
+  const order = (probe.trace?.length ?? 0) + 1;
+  const publish = order <= COMMANDS.length + 1 ? probe.publish : undefined;
+  publish?.({ phase: "started", order, command, timeoutMs: timeout ?? null });
+  const start = performance.now();
+  const result = spawn(["git", ...args], {
     cwd,
     env: gitEnv(dateMs),
+    timeout,
     stdout: "pipe",
     stderr: "pipe",
   });
+  const elapsedMs = Math.round(performance.now() - start);
+  // Only known command names can reach the failure report. Never include
+  // arguments, repository paths or either output stream.
+  const outcome: CommandOutcome = {
+    order,
+    command,
+    exitCode: result.exitCode,
+    signal: result.signalCode ?? null,
+    elapsedMs,
+    timeoutMs: timeout ?? null,
+    timedOut: result.exitedDueToTimeout ?? false,
+    emptyStderr: result.stderr.length === 0,
+  };
+  probe.trace?.push(outcome);
+  publish?.({ phase: "completed", outcome });
   return {
     exitCode: result.exitCode ?? 1,
     stdout: result.stdout.toString().trim(),
     stderr: result.stderr.toString().trim(),
+    // Match the hook's safeSpawnSync mapping. The trace distinguishes
+    // external signals from a timeout enforced by Bun.
+    timedOut: result.exitCode === null,
   };
 }
 
 function git(cwd: string, ...args: string[]): string {
-  const result = tryGit(cwd, args);
-  if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+  const trace: CommandOutcome[] = [];
+  const result = tryGit(cwd, args, NOW, undefined, { trace });
+  if (result.exitCode !== 0) throw new Error(`Fixture setup failed: ${JSON.stringify(trace)}`);
   return result.stdout;
 }
 
@@ -474,7 +550,7 @@ interface Issued {
   hidEdit: boolean;
 }
 
-interface RunOptions extends ClockOptions {
+interface RunOptions extends ClockOptions, GitProbe {
   /**
    * The run's first commands, if the checkout already is as they left it. The hook gets the answers
    * they had, so it goes on from there as in the run they are from. All later commands are real.
@@ -489,7 +565,7 @@ function run(checkout: Checkout, options: RunOptions = {}) {
   const earlier = [...(options.earlier ?? [])];
   /** Commands that left the edit out of the tree. */
   const hidBy: string[] = [];
-  const exec = (cmd: string[], opts?: { cwd?: string }): ExecResult => {
+  const exec: Parameters<typeof runHook>[0] = (cmd, opts) => {
     options.before?.(cmd);
     const issued = earlier.shift();
     if (issued) {
@@ -497,7 +573,7 @@ function run(checkout: Checkout, options: RunOptions = {}) {
       if (issued.hidEdit) hidBy.push(cmd.join(" "));
       return issued.result;
     }
-    const result = tryGit(opts?.cwd ?? checkout.work, cmd.slice(1));
+    const result = tryGit(opts?.cwd ?? checkout.work, cmd.slice(1), NOW, opts?.timeout, options);
     if (!checkout.editInTree()) hidBy.push(cmd.join(" "));
     return options.after?.(cmd, result) ?? result;
   };
@@ -524,6 +600,18 @@ const COMMANDS = [
   "update-ref",
   "hook",
 ];
+const KNOWN_COMMANDS = new Set([
+  ...COMMANDS,
+  "init",
+  "clone",
+  "add",
+  "commit",
+  "remote",
+  "status",
+  "diff",
+  "fetch",
+  "merge",
+]);
 const PULL = COMMANDS.indexOf("pull");
 const INDEX_LOCK = "index.lock";
 const HEAD_LOCK = "HEAD.lock";
@@ -578,16 +666,52 @@ const updatedWithEdit = (stashesBefore: string[], status = UNSTAGED) => ({
  * commands. A test about command number N starts from that copy, which is also what the hook leaves
  * behind if it is killed there. So no test has to run the earlier commands again.
  */
-function recordUpdate() {
+function recordUpdate(
+  spawn = spawnGit,
+  publish: GitProbe["publish"] = spawn === spawnGit && process.env.CI === "true"
+    ? reportCommand
+    : undefined
+) {
+  const trace: CommandOutcome[] = [];
   const checkout = checkoutWithEdit("overlapping");
   const untouched = snapshot(checkout);
   const states: string[] = [];
   const issued: Issued[] = [];
-  const result = run(checkout, {
-    before: () => states.push(copyOf(checkout.dir)),
-    after: (cmd, answer) =>
-      void issued.push({ cmd, result: answer, hidEdit: !checkout.editInTree() }),
-  });
+  function checkOutcomes() {
+    // The initial pull must refuse to overwrite the local edit. Keep it in
+    // the trace, but distinguish it from a failed pull or later rollback.
+    const first = trace.find(
+      (entry, index) =>
+        entry.exitCode !== 0 &&
+        !(
+          index === PULL &&
+          entry.command === "pull" &&
+          entry.exitCode !== null &&
+          issued[index]?.result.stderr.includes(
+            "Your local changes to the following files would be overwritten"
+          )
+        )
+    );
+    if (first) throw new RecordingFailure(first, trace);
+  }
+  const capture = () =>
+    run(checkout, {
+      spawn,
+      trace,
+      publish,
+      before: () => states.push(copyOf(checkout.dir)),
+      after: (cmd, answer) =>
+        void issued.push({ cmd, result: answer, hidEdit: !checkout.editInTree() }),
+    });
+  let result: ReturnType<typeof run>;
+  try {
+    result = capture();
+  } catch (error) {
+    // A later snapshot or rollback may itself throw. Keep the first failure.
+    checkOutcomes();
+    throw error;
+  }
+  checkOutcomes();
   // A failed command can leave a rollback in the recording. Fail the case that
   // encountered it before recordedUpdate caches those steps for unrelated cases.
   expect(result).toEqual(QUIET_SUCCESS);
@@ -596,8 +720,107 @@ function recordUpdate() {
   return { checkout, untouched, states, issued, result };
 }
 
-let recorded: ReturnType<typeof recordUpdate> | undefined;
-const recordedUpdate = () => (recorded ??= recordUpdate());
+class RecordingFailure extends Error {
+  constructor(
+    readonly first: CommandOutcome,
+    readonly trace: CommandOutcome[]
+  ) {
+    super(`Failed update recording: ${JSON.stringify({ first, trace })}`);
+  }
+}
+
+function cachedUpdate(capture: () => ReturnType<typeof recordUpdate> = recordUpdate) {
+  let recorded: ReturnType<typeof recordUpdate> | undefined;
+  return () => (recorded ??= capture());
+}
+const recordedUpdate = cachedUpdate();
+
+describe("recording an update under local edits", () => {
+  it("publishes the failed update before rollback and retains it if rollback throws", () => {
+    const completed: CommandOutcome[] = [];
+    let failed = false;
+    let beforeRollback: CommandOutcome | undefined;
+    const capture = () =>
+      recordUpdate(
+        (cmd, options) => {
+          if (cmd[1] === "update-ref") {
+            failed = true;
+            return Bun.spawnSync(["sh", "-c", "exit 23"], options);
+          }
+          if (failed && cmd[1] === "read-tree") {
+            beforeRollback = completed.find((entry) => entry.command === "update-ref");
+            throw new Error("interrupted rollback");
+          }
+          return Bun.spawnSync(cmd, options);
+        },
+        (event) => {
+          if (event.phase === "completed") completed.push(event.outcome);
+        }
+      );
+
+    let failure: unknown;
+    try {
+      capture();
+    } catch (error) {
+      failure = error;
+    }
+    expect(beforeRollback).toMatchObject({ order: FILE_MOVE + 2, exitCode: 23, emptyStderr: true });
+    expect(failure).toBeInstanceOf(RecordingFailure);
+    if (!(failure instanceof RecordingFailure)) throw failure;
+    expect(beforeRollback).toEqual(failure.first);
+    expect(failure.trace.at(-1)?.command).toBe("rev-parse");
+  });
+
+  it.each([
+    ["empty stderr", "exit 23", 23, null],
+    ["signal", "kill -TERM $$", null, "SIGTERM"],
+  ] as const)(
+    "keeps the first failure through rollback and caches only a fresh update (%s)",
+    (_label, script, exitCode, signal) => {
+      let attempts = 0;
+      const read = cachedUpdate(() => {
+        attempts++;
+        return recordUpdate((cmd, options) =>
+          attempts === 1 && cmd[1] === "update-ref"
+            ? Bun.spawnSync(["sh", "-c", script], options)
+            : Bun.spawnSync(cmd, options)
+        );
+      });
+
+      let failure: unknown;
+      try {
+        read();
+      } catch (error) {
+        failure = error;
+      }
+      expect(failure).toBeInstanceOf(RecordingFailure);
+      if (!(failure instanceof RecordingFailure)) throw failure;
+      expect(failure.first).toEqual({
+        order: FILE_MOVE + 2,
+        command: "update-ref",
+        exitCode,
+        signal,
+        elapsedMs: expect.any(Number),
+        timeoutMs: HOOK_LIMIT_MS,
+        timedOut: false,
+        emptyStderr: true,
+      });
+      expect(failure.trace.slice(FILE_MOVE + 2).map((entry) => entry.command)).toEqual([
+        "rev-parse",
+        "read-tree",
+        "reset",
+        "rev-parse",
+      ]);
+
+      const fresh = read();
+      expect(fresh.result).toEqual(QUIET_SUCCESS);
+      expect(progress(fresh.checkout)).toEqual(updatedWithEdit(fresh.untouched.stashes));
+      expect(fresh.issued.map(({ cmd }) => cmd[1])).toEqual(COMMANDS);
+      expect(read()).toBe(fresh);
+      expect(attempts).toBe(2);
+    }
+  );
+});
 
 /** The recorded update when it is about to issue command number `step`. */
 function updateAt(step: number) {
