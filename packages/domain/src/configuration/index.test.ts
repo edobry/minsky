@@ -9,7 +9,7 @@ import type { ConfigurationProvider, ConfigurationFactory, ConfigurationOverride
 import { CustomConfigFactory, createTestProvider } from "./index";
 import { CONFIG_TEST_PATTERNS } from "../../../../src/utils/test-utils/test-constants";
 import { log } from "@minsky/shared/logger";
-import { clock } from "@minsky/shared/test-support/fake-clock";
+import { clock, untilTrue } from "@minsky/shared/test-support/fake-clock";
 
 // Mock the configuration loader to prevent infinite loops
 const mockLoadConfiguration = mock(() =>
@@ -272,8 +272,12 @@ describe("Custom Configuration System", () => {
       // The test preload preserves MINSKY_TEST_* when isolating the child environment.
       const marker = "MINSKY_TEST_CONFIG_TIMER_PROBE";
       if (process.env[marker] !== import.meta.path) {
+        let checked = false;
         const probe = Bun.spawn([process.execPath, "test", import.meta.path, "-t", timerTest], {
           env: { ...process.env, [marker]: import.meta.path },
+          ipc(message) {
+            if (message === timerTest) checked = true;
+          },
           stdout: "ignore",
           stderr: "pipe",
         });
@@ -282,6 +286,7 @@ describe("Custom Configuration System", () => {
           new Response(probe.stderr).text(),
         ]);
         expect(status, report).toBe(0);
+        await untilTrue(() => checked);
         return;
       }
 
@@ -292,6 +297,7 @@ describe("Custom Configuration System", () => {
         const loaded = await createTestProvider({});
         expect(loaded.get("tasks.backend")).toBeDefined();
         expect(clock.getTimerCount()).toBe(0);
+        process.send?.(timerTest);
       } finally {
         clock.useRealTimers();
       }

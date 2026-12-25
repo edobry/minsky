@@ -68,13 +68,11 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  *
  * Keep the clock still during connects, handshakes and query delivery. For an intentional
  * silence, wait for the relay to drop the query or the stand-in to schedule its reply before
- * advancing. At the last permitted instant stop again, so delivering a local socket close
- * to the driver costs no fake time.
+ * advancing. Stop when the client initiates closure, so delivering a local socket close to
+ * the driver costs no fake time. A missing close still reaches the fake-time cap.
  */
 const STEP_MS = 10;
 const HEALTHY_ROUND_MS = 100;
-// The assertion is strictly less than givenUpBy, and outcome reports whole milliseconds.
-const lastAllowedMs = (bound: number): number => givenUpBy(bound) - 1;
 async function step(ms: number): Promise<void> {
   // A few turns of the event loop, for what the sockets have to deliver.
   for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setImmediate(resolve));
@@ -84,6 +82,17 @@ async function elapse(ms: number): Promise<void> {
   if (real) await sleep(ms);
   else for (let left = ms; left > 0; left -= STEP_MS) await step(Math.min(STEP_MS, left));
 }
+/** Stop on the exact millisecond of local destruction, before delivering close to the driver. */
+function advanceUntilClosed(client: net.Socket | undefined, budgetMs: number): number {
+  if (!client) throw new Error("No client socket for frozen link");
+  let elapsed = 0;
+  while (!client.destroyed && elapsed < budgetMs) {
+    clock.advanceTimersByTime(1);
+    elapsed += 1;
+  }
+  return elapsed;
+}
+
 /** The driver connects from a timer of 0 ms. Drain those timers without advancing time. */
 async function answer<T>(query: PromiseLike<T>): Promise<T> {
   let settled = false;
@@ -120,6 +129,7 @@ beforeAll(async () => {
 interface Stack {
   front: Front;
   relay: Relay;
+  clients: net.Socket[];
   sql: ReturnType<typeof postgres>;
 }
 const stacks: Stack[] = [];
@@ -148,6 +158,20 @@ async function start(
     mode === "tls"
       ? `postgresql://${USER}:any-pw@localhost:${relay.port}/${DATABASE}?sslmode=verify-full`
       : `postgresql://${USER}:any-pw@127.0.0.1:${relay.port}/${DATABASE}`;
+  // Wrap the factory before handing it to the provider. The inner socket's destroyed
+  // flag changes synchronously, independently of when the driver receives 'close'.
+  const clients: net.Socket[] = [];
+  const factory = new Proxy(postgres, {
+    apply(target, receiver, args: unknown[]) {
+      const options = args.at(-1) as { socket: (opts: unknown) => net.Socket };
+      const socket = (opts: unknown) => {
+        const client = options.socket(opts);
+        clients.push(client);
+        return client;
+      };
+      return Reflect.apply(target, receiver, [...args.slice(0, -1), { ...options, socket }]);
+    },
+  });
   const sql = buildPostgresClient(
     {
       connectionString: target,
@@ -155,11 +179,11 @@ async function start(
       connectTimeout: 5,
       idleTimeout: options.idleTimeout,
     },
-    postgres,
+    factory,
     // An empty env otherwise, so an ambient TLS directory can never apply.
     mode === "tls" && !options.sslmodeOnly ? material(clientIdentity) : { env: {} }
   );
-  const stack = { front, relay, sql };
+  const stack = { front, relay, sql, clients };
   stacks.push(stack);
   return stack;
 }
@@ -181,15 +205,21 @@ describe.each(["tls", "plain"] as const)("socket inactivity bound over %s", (mod
   test(
     "a frozen connection is given up and its query rejected within the bound",
     async () => {
-      const { sql, relay } = await start(mode, { max: 1, idleTimeout: 1 });
+      const { sql, relay, clients } = await start(mode, { max: 1, idleTimeout: 1 });
       const bound = boundMs(mode, 1);
       await answer(sql.unsafe("select 1"));
 
       relay.freeze();
-      const pending = outcome(sql.unsafe("select 2"), CAP_MS);
+      let settled = false;
+      const pending = outcome(sql.unsafe("select 2"), CAP_MS).finally(() => {
+        settled = true;
+      });
       if (!real) {
         await untilTrue(() => relay.links[0]?.dropped === true);
-        await elapse(lastAllowedMs(bound));
+        const closeMs = advanceUntilClosed(clients[0], CAP_MS);
+        expect(closeMs).toBeGreaterThanOrEqual(bound - 100);
+        expect(closeMs).toBeLessThan(givenUpBy(bound));
+        await untilTrue(() => settled);
       }
       const frozen = await pending;
 
@@ -204,7 +234,7 @@ describe.each(["tls", "plain"] as const)("socket inactivity bound over %s", (mod
   test(
     "a frozen connection is given up while the other connections of the pool keep working",
     async () => {
-      const { sql, relay } = await start(mode, { max: 3, idleTimeout: 1 });
+      const { sql, relay, clients } = await start(mode, { max: 3, idleTimeout: 1 });
       const bound = boundMs(mode, 1);
       const first = await answer(sql.reserve());
       await first.unsafe("select 1");
@@ -221,13 +251,17 @@ describe.each(["tls", "plain"] as const)("socket inactivity bound over %s", (mod
       });
       if (!real) await untilTrue(() => relay.links[1]?.dropped === true);
       let healthyRounds = 0;
-      let remaining = real ? Infinity : lastAllowedMs(bound);
-      while (!settled && remaining > 0) {
+      let closeMs = 0;
+      while (!settled && (real || (!clients[1]?.destroyed && closeMs < CAP_MS))) {
         await Promise.all([first.unsafe("select 3"), third.unsafe("select 3")]);
         healthyRounds += 1;
-        const interval = Math.min(HEALTHY_ROUND_MS, remaining);
-        await elapse(interval);
-        remaining -= interval;
+        if (real) await sleep(HEALTHY_ROUND_MS);
+        else closeMs += advanceUntilClosed(clients[1], HEALTHY_ROUND_MS);
+      }
+      if (!real) {
+        expect(clients[1]?.destroyed).toBe(true);
+        expect(closeMs).toBeLessThan(givenUpBy(bound));
+        await untilTrue(() => settled);
       }
       const result = await frozen;
 
