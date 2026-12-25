@@ -19,6 +19,8 @@ fail so older work cannot replace those files. Leave the record and lock in plac
 An interrupted newer publication also requires a fresh build. Older builds can
 restore a missing first publication, but cannot confirm a pending update just because
 the previous page is present. Other targets may still publish independently.
+A build already running older code can see the reserved timestamp and skip that
+target. Its success alone does not establish that the interrupted update finished.
 Start a fresh `bun run build` from the checkout root to publish both the bundle and
 Cockpit page, or `bun run cockpit:build` for a page-only build.
 

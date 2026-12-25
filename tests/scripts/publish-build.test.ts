@@ -192,7 +192,11 @@ test("a failed state rename leaves the previous record and page intact", () => {
   const failRename = (from: string, to: string) => {
     expect(to).toBe(join(root, STATE));
     // The previous completion survives alongside the new reservation.
-    expect(JSON.parse(read(from))).toEqual({ dist: 10, "$pending:dist": 20 });
+    expect(JSON.parse(read(from))).toEqual({
+      dist: 20,
+      "$pending:dist": 20,
+      "$completed:dist": 10,
+    });
     expect(JSON.parse(read(root, STATE))).toEqual({ dist: 10 });
     throw new Error("rename denied");
   };
@@ -303,7 +307,7 @@ test.each(["reservation", "bundle", "completion"])(
       throw new Error("stopped");
     };
     const rename = (from: string, to: string) => {
-      if (stage === "completion" && JSON.parse(read(from)).dist === 30) {
+      if (stage === "completion" && !("$pending:dist" in JSON.parse(read(from)))) {
         throw new Error("stopped");
       }
       renameSync(from, to);
@@ -321,3 +325,49 @@ test.each(["reservation", "bundle", "completion"])(
     expect(readAll(inUse).page).toBe("page-3.js");
   }
 );
+
+// Reproduce exactly the decision made by a build that loaded the publisher before
+// the checkout changed. It knows only the original per-target timestamp.
+function publishLegacy(startedAt: number, target: string, source: string): boolean {
+  const times = JSON.parse(read(root, STATE));
+  if ((times[target] ?? 0) > startedAt && existsSync(join(root, target))) return false;
+  publishFolder(source, join(root, target));
+  times[target] = startedAt;
+  write(root, STATE, JSON.stringify(times));
+  return true;
+}
+
+test("an old publisher cannot replace a newer pending update after copying", () => {
+  const parts = [{ source: built, target: DIST }];
+  writeBuild(1);
+  publishBuild(root, 10, parts);
+  writeBuild(3);
+  const stopAfterCopy = () => {
+    publishFolder(built, inUse);
+    throw new Error("after copy");
+  };
+  expect(() => publishBuild(root, 30, parts, { publish: stopAfterCopy })).toThrow("after copy");
+  writeBuild(2);
+  expect(publishLegacy(20, DIST, built)).toBe(false);
+  expect(readAll(inUse).page).toBe("page-3.js");
+  expect(() => publishBuild(root, 20, parts)).toThrow(RETRY_MESSAGE);
+});
+
+test("recovery protects both targets from old writers even at the recovery millisecond", () => {
+  const web = join(built, "cockpit-web");
+  const parts = [
+    { source: built, target: DIST },
+    { source: web, target: WEB },
+  ];
+  writeBuild(3);
+  publishBuild(root, 20, parts);
+  write(root, STATE, "{");
+  writeBuild(1);
+  expect(() => publishBuild(root, 10, parts, { now: () => 30 })).toThrow(RETRY_MESSAGE);
+  expect(publishLegacy(30, DIST, built)).toBe(false);
+  expect(publishLegacy(30, WEB, web)).toBe(false);
+  expect(readAll(inUse).page).toBe("page-3.js");
+  expect(read(root, WEB, "index.html")).toBe("page-3.js");
+  expect(publishBuild(root, 31, parts)).toEqual([]);
+  expect(readAll(inUse).page).toBe("page-1.js");
+});

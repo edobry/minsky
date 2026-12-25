@@ -143,8 +143,14 @@ interface PublicationDeps {
 const RECOVERED_AT = "$recoveredAt";
 export const PAGE_FOLDER = "src/cockpit/web/dist";
 const pendingKey = (target: string) => `$pending:${target}`;
+const completedKey = (target: string) => `$completed:${target}`;
 const TARGETS = ["dist", PAGE_FOLDER];
-const STATE_KEYS = new Set([...TARGETS, ...TARGETS.map(pendingKey), RECOVERED_AT]);
+const STATE_KEYS = new Set([
+  ...TARGETS,
+  ...TARGETS.map(pendingKey),
+  ...TARGETS.map(completedKey),
+  RECOVERED_AT,
+]);
 
 function readStartTimes(path: string, deps: PublicationDeps): Record<string, number> {
   let raw: string;
@@ -164,7 +170,9 @@ function readStartTimes(path: string, deps: PublicationDeps): Record<string, num
       Object.keys(times).every((key) => STATE_KEYS.has(key)) &&
       TARGETS.every((target) => {
         const pending = times[pendingKey(target)];
-        return pending === undefined || pending >= (times[target] ?? 0);
+        const completed = times[completedKey(target)];
+        if (pending === undefined) return completed === undefined;
+        return pending === times[target] && (completed === undefined || completed <= pending);
       }) &&
       Object.values(times).every(
         (time) => typeof time === "number" && Number.isSafeInteger(time) && time >= 0
@@ -175,7 +183,12 @@ function readStartTimes(path: string, deps: PublicationDeps): Record<string, num
     if (!(error instanceof SyntaxError)) throw error;
     // A truncated file needs the same recovery as a record with invalid timestamps.
   }
-  replaceBuildRecord(path, { [RECOVERED_AT]: (deps.now ?? Date.now)() }, deps.rename);
+  const recoveredAt = (deps.now ?? Date.now)();
+  const repaired: Record<string, number> = { [RECOVERED_AT]: recoveredAt };
+  // The previous publisher only skips strictly later timestamps. Include writers
+  // started in the same millisecond, even for targets outside this call.
+  for (const target of TARGETS) repaired[target] = recoveredAt + 1;
+  replaceBuildRecord(path, repaired, deps.rename);
   throw new Error(`Invalid build state at ${path}. Preserved existing files, start a new build.`);
 }
 
@@ -206,9 +219,9 @@ export function publishBuild(
       for (const { source, target } of parts) {
         const folder = join(root, target);
         const pending = pendingKey(target);
-        const reservation = startTimes[pending] ?? 0;
-        const completed = startTimes[target] ?? 0;
-        if (Math.max(reservation, completed) > startedAt) {
+        const prior = completedKey(target);
+        const fence = startTimes[target] ?? 0;
+        if (fence > startedAt) {
           // Entry points prove only that there is something to preserve. They can
           // be from a previous build, so only the completion record permits a skip.
           const entries =
@@ -216,7 +229,7 @@ export function publishBuild(
           const present = entries.every((entry) =>
             statSync(join(folder, entry), { throwIfNoEntry: false })?.isFile()
           );
-          if (reservation > startedAt && (present || target in startTimes)) {
+          if (pending in startTimes && (present || prior in startTimes)) {
             interrupted.push(target);
             continue;
           }
@@ -226,13 +239,17 @@ export function publishBuild(
           }
         }
 
-        // A first publication can stop before there is anything to serve. Keep its
-        // fence during restoration, even if the only available build started earlier.
-        startTimes[pending] = Math.max(reservation, completed, startedAt);
+        // A publisher loaded before the checkout changed checks only the bare target.
+        // Keep the prior completion separately while reserving that key. A first
+        // publication has no prior completion, even on retry.
+        if (!(pending in startTimes) && target in startTimes) startTimes[prior] = fence;
+        startTimes[target] = Math.max(fence, startedAt);
+        startTimes[pending] = startTimes[target];
         replaceBuildRecord(statePath, startTimes, deps.rename);
         (deps.publish ?? publishFolder)(source, folder);
         startTimes[target] = startedAt;
         delete startTimes[pending];
+        delete startTimes[prior];
         replaceBuildRecord(statePath, startTimes, deps.rename);
       }
       if (interrupted.length) {
