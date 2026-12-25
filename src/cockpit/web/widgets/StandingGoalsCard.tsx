@@ -60,7 +60,7 @@ function Notice({ children }: { children: React.ReactNode }) {
 }
 
 const GOAL_LINK =
-  "min-h-11 sm:min-h-7 items-center rounded-sm underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  "min-h-11 md:min-h-7 items-center rounded-sm underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 function GoalLine({ line }: { line: ListLine }) {
   const kind = KIND_LABEL[line.kind];
