@@ -105,32 +105,37 @@ export interface SlotHold {
 export function machineTypecheckPlaces(
   env: Record<string, string | undefined> = process.env
 ): MachinePlaces | undefined {
-  return machinePlaces("typecheck", TYPECHECK_PLACES, env);
+  const places = machinePlaces("typecheck", TYPECHECK_PLACES, env);
+  return places === "no-folder" ? undefined : places;
 }
+
+export type LintPlaces = MachinePlaces | "no-folder" | undefined;
 
 /** Two concurrent full lint runs used over three cores together. Keep their queue independent. */
 export function machineLintPlaces(
-  env: Record<string, string | undefined> = process.env
-): MachinePlaces | undefined {
-  return machinePlaces("lint", 1, env);
+  env: Record<string, string | undefined> = process.env,
+  home?: () => string
+): LintPlaces {
+  return machinePlaces("lint", 1, env, home);
 }
 
 function machinePlaces(
   kind: "typecheck" | "lint",
   defaultLimit: number,
-  env: Record<string, string | undefined>
-): MachinePlaces | undefined {
+  env: Record<string, string | undefined>,
+  resolveHome: () => string = () => userInfo().homedir
+): LintPlaces {
   if (env.CI === "true" || env.CI === "1") return undefined;
   try {
-    const home = userInfo().homedir;
-    if (!home) return undefined;
+    const home = resolveHome();
+    if (!home) return "no-folder";
     return {
       dir: join(home, ".local", "state", "minsky", "machine-slots", kind),
       defaultLimit,
     };
   } catch {
     // intentional-swallow: a user without an entry in the user database has no shared folder.
-    return undefined;
+    return "no-folder";
   }
 }
 
@@ -240,12 +245,15 @@ export interface LintPlaceReport {
 
 /** Hold a place only while ESLint runs. As with type checks, contention must never skip a check. */
 export async function runInLintPlace<T>(
-  places: MachinePlaces | undefined,
+  places: LintPlaces,
   lint: () => Promise<T>,
   clock: SlotClock = realClock,
   onWait?: () => void
 ): Promise<LintPlaceReport & { result: T }> {
   if (!places) return { result: await lint(), waitedForPlaceMs: 0 };
+  if (places === "no-folder") {
+    return { result: await lint(), waitedForPlaceMs: 0, ranWithoutPlace: places };
+  }
   const hold = await takeMachineSlot({
     ...places,
     clock,

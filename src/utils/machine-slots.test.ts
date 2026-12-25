@@ -235,6 +235,22 @@ describe("full-workspace lint", () => {
     });
   });
 
+  test("reports an unavailable home even when the lookup throws", async () => {
+    for (const home of [
+      () => "",
+      () => {
+        throw new Error("no such user");
+      },
+    ]) {
+      const places = machineLintPlaces({}, home);
+      expect(await runInLintPlace(places, async () => 1)).toEqual({
+        result: 1,
+        waitedForPlaceMs: 0,
+        ranWithoutPlace: "no-folder",
+      });
+    }
+  });
+
   test("waits for the holder, excludes a third job, and releases on return", async () => {
     const places = { dir: folder(), defaultLimit: 1 };
     const first = await take(places.dir, 1);

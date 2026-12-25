@@ -34,6 +34,7 @@ import {
   machineLintPlaces,
   runInLintPlace,
   type LintPlaceReport,
+  type LintPlaces,
   VALIDATE_PLACE_WAIT_MS,
   takeMachineSlot,
   type MachinePlaces,
@@ -504,7 +505,8 @@ export interface ValidateCommandDeps {
     projectPath?: string
   ) => Promise<TypecheckError[]>;
   /** Independent pools for lint and type checks. Undefined disables admission. */
-  lintPlaces: () => MachinePlaces | undefined;
+  lintPlaces: () => LintPlaces;
+  lintClock?: SlotClock;
   machinePlaces: () => MachinePlaces | undefined;
 }
 
@@ -563,8 +565,10 @@ export function registerValidateCommands(
           deps.realpath
         );
 
-        const { result, ...admission } = await runInLintPlace(deps.lintPlaces(), () =>
-          deps.runEslint(workspacePath)
+        const { result, ...admission } = await runInLintPlace(
+          deps.lintPlaces(),
+          () => deps.runEslint(workspacePath),
+          deps.lintClock
         );
         const { stdout: output, stderr, exitCode } = result;
 
