@@ -151,6 +151,7 @@ import {
   UNRESOLVED_OUTCOME_LABEL,
 } from "../../lib/session-film-config";
 import {
+  buildFilmSpawnLabels,
   deriveFilmSubjectAgentId,
   isSelfReferenceTarget,
   isUnknownRealmTarget,
@@ -242,9 +243,11 @@ function rowSummary(events: readonly SemanticEvent[], row: BatchRow): string {
 function EventTargetLabel({
   event,
   subjectAgentId,
+  spawnLabels,
 }: {
   event: SemanticEvent;
   subjectAgentId: string | null;
+  spawnLabels: ReadonlyMap<string, string>;
 }) {
   if (isSelfReferenceTarget(event.target, subjectAgentId)) {
     return (
@@ -271,7 +274,7 @@ function EventTargetLabel({
         isUnknownRealmTarget(event.target) && "italic text-muted-foreground/60"
       )}
     >
-      {targetDisplayLabel(event.target)}
+      {targetDisplayLabel(event.target, spawnLabels)}
     </span>
   );
 }
@@ -409,11 +412,13 @@ function EventDetailRow({
   event,
   index,
   subjectAgentId,
+  spawnLabels,
   content,
 }: {
   event: SemanticEvent;
   index: number;
   subjectAgentId: string | null;
+  spawnLabels: ReadonlyMap<string, string>;
   content: ContentFetchState;
 }) {
   const ActorIcon = actorIconFor(event.actor.kind);
@@ -423,7 +428,11 @@ function EventDetailRow({
         <ActorIcon className="size-3 shrink-0" aria-hidden="true" />
         <span className="shrink-0 font-semibold text-foreground">{verbLabelFor(event.verb)}</span>
         <span className="min-w-0 flex-1 truncate">
-          <EventTargetLabel event={event} subjectAgentId={subjectAgentId} />
+          <EventTargetLabel
+            event={event}
+            subjectAgentId={subjectAgentId}
+            spawnLabels={spawnLabels}
+          />
         </span>
         <span className="shrink-0">{outcomeLabel(event.outcome)}</span>
       </div>
@@ -437,11 +446,13 @@ function RowDetail({
   events,
   row,
   subjectAgentId,
+  spawnLabels,
   content,
 }: {
   events: readonly SemanticEvent[];
   row: BatchRow;
   subjectAgentId: string | null;
+  spawnLabels: ReadonlyMap<string, string>;
   content: ContentFetchState;
 }) {
   if (row.isParallelBatch) {
@@ -458,6 +469,7 @@ function RowDetail({
               event={event}
               index={idx}
               subjectAgentId={subjectAgentId}
+              spawnLabels={spawnLabels}
               content={content}
             />
           ) : null;
@@ -476,7 +488,11 @@ function RowDetail({
       <div className="flex items-center gap-1.5">
         <span className="shrink-0 font-semibold text-foreground">Target:</span>
         <span className="min-w-0 flex-1 truncate">
-          <EventTargetLabel event={event} subjectAgentId={subjectAgentId} />
+          <EventTargetLabel
+            event={event}
+            subjectAgentId={subjectAgentId}
+            spawnLabels={spawnLabels}
+          />
         </span>
       </div>
       <div>
@@ -550,6 +566,7 @@ export function SessionFilmRibbon({
   // returns the NAMESPACED target id (`agents:<agentSessionId>`), not the
   // bare conversation id — see `filmConversationId` below for that.
   const subjectAgentId = useMemo(() => deriveFilmSubjectAgentId(events), [events]);
+  const spawnLabels = useMemo(() => buildFilmSpawnLabels(events), [events]);
 
   // The film subject's BARE conversation id (mt#3262) — the content
   // endpoint's fetch key and the deep-link target. Derived directly from any
@@ -921,7 +938,11 @@ export function SessionFilmRibbon({
                   ) : null}
                   {event ? (
                     <span className="min-w-0 flex-1 truncate">
-                      <EventTargetLabel event={event} subjectAgentId={subjectAgentId} />
+                      <EventTargetLabel
+                        event={event}
+                        subjectAgentId={subjectAgentId}
+                        spawnLabels={spawnLabels}
+                      />
                       <span className="text-muted-foreground">{outcomeSuffix(event.outcome)}</span>
                     </span>
                   ) : (
@@ -934,6 +955,7 @@ export function SessionFilmRibbon({
                       events={events}
                       row={row}
                       subjectAgentId={subjectAgentId}
+                      spawnLabels={spawnLabels}
                       content={contentState}
                     />
                   </div>

@@ -19,3 +19,10 @@ export const DEFAULT_TIMEOUT_MS = 30000;
 // RFC-4122 textual UUID shape (any version), case-insensitive, anchored. No `g` flag, so
 // `.test()` carries no `lastIndex` state across calls.
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const AGENT_CONVERSATION_ID_RE = /^agent-a[0-9a-fA-F]{16}$/;
+
+/** The Cockpit conversation route accepts UUIDs and Claude subagent IDs. */
+export function looksLikeConversationId(id: string): boolean {
+  return UUID_RE.test(id) || AGENT_CONVERSATION_ID_RE.test(id);
+}
