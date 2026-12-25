@@ -4,7 +4,7 @@
  */
 export function readRulePointer(name: string): string {
   return (
-    `read the rule \`${name}\` if available (use the MCP tool \`rules_get\` to look it up in the ` +
-    `server's working directory or check \`.minsky/rules/${name}.mdc\` in your project)`
+    `read the rule \`${name}\` if available (use the listed MCP tool \`rules_get\` or \`rules.get\` ` +
+    `in the server's working directory or check \`.minsky/rules/${name}.mdc\` in your project)`
   );
 }

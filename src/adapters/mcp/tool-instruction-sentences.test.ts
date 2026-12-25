@@ -19,7 +19,13 @@ interface ListedTool {
   inputSchema: { properties?: Record<string, { description?: string }> };
 }
 
+async function rawTools(client: Client): Promise<Map<string, ListedTool>> {
+  const { tools } = await client.listTools();
+  return new Map((tools as ListedTool[]).map((tool) => [tool.name, tool]));
+}
+
 let listed: Map<string, ListedTool>;
+let dotted: Map<string, ListedTool>;
 let before: ReturnType<typeof sharedCommandRegistry.getAllCommands> = [];
 
 // The registration functions write to the process-wide registry, so it is
@@ -47,12 +53,18 @@ beforeAll(async () => {
   await server.connectTransport(serverTransport);
   const client = new Client({ name: "claude-code", version: "1.0.0" });
   await client.connect(clientTransport);
-  const { tools } = await client.listTools();
-  await client.close();
-  await server.close();
-  listed = new Map(
-    (tools as ListedTool[]).map((tool) => [toClaudeDesktopName(tool.name), tool] as const)
-  );
+  const previous = process.env.MINSKY_MCP_TOOL_NAMES;
+  try {
+    process.env.MINSKY_MCP_TOOL_NAMES = "underscore";
+    listed = await rawTools(client);
+    process.env.MINSKY_MCP_TOOL_NAMES = "dotted";
+    dotted = await rawTools(client);
+  } finally {
+    if (previous === undefined) delete process.env.MINSKY_MCP_TOOL_NAMES;
+    else process.env.MINSKY_MCP_TOOL_NAMES = previous;
+    await client.close();
+    await server.close();
+  }
 });
 
 afterAll(() => {
@@ -63,8 +75,8 @@ afterAll(() => {
 const toolOf = (command: string) => listed.get(toClaudeDesktopName(command));
 
 const readRule = (name: string) =>
-  `read the rule \`${name}\` if available (use the MCP tool \`rules_get\` to look it up in the ` +
-  `server's working directory or check \`.minsky/rules/${name}.mdc\` in your project)`;
+  `read the rule \`${name}\` if available (use the listed MCP tool \`rules_get\` or \`rules.get\` ` +
+  `in the server's working directory or check \`.minsky/rules/${name}.mdc\` in your project)`;
 // A fresh project lacks this rule. Both mcp.status and debug.systemInfo must qualify the advice.
 const DISCONNECT_RULE = readRule("mcp-disconnect-cadence");
 const DISPATCH_RULE = readRule("subagent-dispatch-cadence");
@@ -93,9 +105,15 @@ describe("the worker's instructions field, as the tool list carries it (mt#6236)
 });
 
 describe("tool descriptions, as the tool list carries them (mt#6236)", () => {
-  test("the lookup named in rule pointers is listed", () => {
-    expect(toolOf("rules.get")).toBeDefined();
-  });
+  test.each(["mcp.status", "tasks.dispatch-recover", "validate.lint", "debug.systemInfo"])(
+    "%s names the lookup that the client actually receives in both modes",
+    (command) => {
+      expect(listed.has("rules_get")).toBe(true);
+      expect(dotted.has("rules.get")).toBe(true);
+      expect(listed.get(toClaudeDesktopName(command))?.description).toContain("`rules_get`");
+      expect(dotted.get(command)?.description).toContain("`rules.get`");
+    }
+  );
 
   test.each([
     [
