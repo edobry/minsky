@@ -293,21 +293,23 @@ impl Deliveries {
         true
     }
 
-    fn filter(
-        &mut self,
-        inputs: &impl Inputs,
-        change: &mut SourceChange,
-        batch: Option<&Observed>,
-    ) {
+    fn native(&mut self, change: &mut SourceChange, versions: &Observed) {
+        // A failed native stat must not be replaced with a later observation.
         change.files.retain(|file| {
-            // Only revision-derived paths lack an entry. If the native read
-            // failed, deliver without caching instead of substituting a newer
-            // file version for an older notification.
-            let stamp = match batch.and_then(|versions| versions.get(file)) {
-                Some(observed) => *observed,
-                None => inputs.stamp(file).ok(),
-            };
-            stamp.is_none_or(|value| self.accept(file, value, batch.is_some()))
+            versions
+                .get(file)
+                .copied()
+                .flatten()
+                .is_none_or(|stamp| self.accept(file, stamp, true))
+        });
+    }
+
+    fn checkout(&mut self, inputs: &impl Inputs, change: &mut SourceChange) {
+        change.files.retain(|file| {
+            inputs
+                .stamp(file)
+                .ok()
+                .is_none_or(|stamp| self.accept(file, stamp, false))
         });
     }
 }
@@ -446,6 +448,9 @@ fn drive(
                 mut change,
                 versions,
             }) => {
+                // The queued stamp can predate a checkout update on the same
+                // path. Compare each observation before taking the path union.
+                seen.native(&mut change, &versions);
                 // A native batch can name only one of the files the next child
                 // will load. Sample the entire revision BEFORE requesting the
                 // restart. The next poll then compares against that revision,
@@ -454,7 +459,8 @@ fn drive(
                     let result = baseline.poll(inputs);
                     health.observe("Backend checkout comparison", &result);
                     if let Ok(committed) = result {
-                        if let Some(committed) = committed {
+                        if let Some(mut committed) = committed {
+                            seen.checkout(inputs, &mut committed);
                             change.changed_by = change.changed_by.max(committed.changed_by);
                             change.files.extend(committed.files);
                         }
@@ -466,7 +472,6 @@ fn drive(
                         }
                     }
                 }
-                seen.filter(inputs, &mut change, Some(&versions));
                 if !change.files.is_empty() {
                     if let Some(earlier) = pending.take() {
                         change.files.extend(earlier.files);
@@ -488,7 +493,7 @@ fn drive(
         let result = baseline.poll(inputs);
         health.observe("Backend checkout comparison", &result);
         if let Ok(Some(mut change)) = result {
-            seen.filter(inputs, &mut change, None);
+            seen.checkout(inputs, &mut change);
             if !change.files.is_empty() {
                 pending = Some(change);
             }
@@ -622,10 +627,98 @@ mod tests {
     const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+    const V1: Stamp = Some((1, 2, 3, 4));
+    const V2: Stamp = Some((1, 2, 3, 5));
+
+    // First cache one version. When the next native batch is handled,
+    // Git has advanced independently and the same path is in both inputs.
+    async fn overlapping_reports(
+        cached: Stamp,
+        native: Stamp,
+        checkout: Stamp,
+        mixed: bool,
+    ) -> Vec<Vec<String>> {
+        let now = Instant::now();
+        let batch = |stamp: Stamp, other: bool| {
+            let mut files = vec!["src/a.ts".to_owned()];
+            if other {
+                files.push("src/other.ts".to_owned());
+            }
+            NativeBatch::capture(
+                SourceChange {
+                    changed_by: now,
+                    files: files.into_iter().collect(),
+                    commit: None,
+                },
+                |_| Ok(stamp),
+            )
+        };
+        let mut fixture = Fixture {
+            clock: now + Duration::from_secs(3600),
+            head: A,
+            queued: [(A, batch(cached, false)), (B, batch(native, mixed))].into(),
+            changed_paths: b"src/a.ts\0",
+            version_b: checkout,
+            steps: [(B, None), (B, None)].into(),
+            diffs: Vec::new(),
+        };
+        let mut reports = Vec::new();
+        drive(
+            Baseline::Checkout(Revisions::new(Some(A.into()))),
+            &mut fixture,
+            |change| reports.push(change),
+        );
+        assert_eq!(fixture.diffs, [(A.to_owned(), B.to_owned())]);
+        starts_for_changes(reports).await
+    }
+
+    #[tokio::test]
+    async fn stale_native_duplicate_cannot_mask_a_silent_commit() {
+        assert_eq!(
+            overlapping_reports(V1, V1, V2, false).await,
+            [["src/a.ts"], ["src/a.ts"]]
+        );
+    }
+
+    #[tokio::test]
+    async fn differing_native_version_survives_a_duplicate_checkout_stamp() {
+        assert_eq!(
+            overlapping_reports(V1, V2, V1, false).await,
+            [["src/a.ts"], ["src/a.ts"]]
+        );
+    }
+
+    #[tokio::test]
+    async fn mixed_batch_keeps_the_new_checkout_version_and_unrelated_edit() {
+        assert_eq!(
+            overlapping_reports(V1, V1, V2, true).await,
+            [vec!["src/a.ts"], vec!["src/a.ts", "src/other.ts"]]
+        );
+    }
+
+    #[tokio::test]
+    async fn matching_versions_already_reported_do_not_restart() {
+        assert_eq!(overlapping_reports(V1, V1, V1, false).await, [["src/a.ts"]]);
+    }
+
+    #[tokio::test]
+    async fn queued_version_cannot_mask_deletion_or_recreation() {
+        assert_eq!(
+            overlapping_reports(V1, V1, None, false).await,
+            [["src/a.ts"], ["src/a.ts"]]
+        );
+        assert_eq!(
+            overlapping_reports(None, None, V2, false).await,
+            [["src/a.ts"], ["src/a.ts"]]
+        );
+    }
+
     struct Fixture {
         clock: Instant,
         head: &'static str,
-        queued: VecDeque<NativeBatch>,
+        queued: VecDeque<(&'static str, NativeBatch)>,
+        changed_paths: &'static [u8],
+        version_b: Stamp,
         steps: VecDeque<(&'static str, Option<Vec<&'static str>>)>,
         diffs: Vec<(String, String)>,
     }
@@ -635,7 +728,8 @@ mod tests {
             self.clock
         }
         fn wait(&mut self, deadline: Instant) -> Signal {
-            if let Some(change) = self.queued.pop_front() {
+            if let Some((head, change)) = self.queued.pop_front() {
+                self.head = head;
                 return Signal::Native(change);
             }
             let Some((head, files)) = self.steps.pop_front() else {
@@ -663,13 +757,13 @@ mod tests {
                 ["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", from, to, "--", "src", "packages"] =>
                 {
                     self.diffs.push((from.to_string(), to.to_string()));
-                    Ok(b"src/a.ts\0src/b.ts\0src/web/c.ts\0".to_vec())
+                    Ok(self.changed_paths.to_vec())
                 }
                 _ => panic!("unexpected git operation {args:?}"),
             }
         }
         fn stamp(&self, _file: &str) -> std::io::Result<Stamp> {
-            Ok(Some((1, 2, 3, if self.head == A { 4 } else { 5 })))
+            Ok(if self.head == A { V1 } else { self.version_b })
         }
         fn snapshot(&self) -> std::io::Result<Snapshot> {
             panic!("checkout must not be scanned")
@@ -684,6 +778,8 @@ mod tests {
             clock: Instant::now(),
             head: A,
             queued: VecDeque::new(),
+            changed_paths: b"src/a.ts\0src/b.ts\0src/web/c.ts\0",
+            version_b: V2,
             steps: steps.into(),
             diffs: Vec::new(),
         };
@@ -722,10 +818,12 @@ mod tests {
             head: A,
             // During worker processing both stats would return the second version.
             queued: [
-                NativeBatch::capture(first, |_| Ok(Some((1, 2, 3, 3)))),
-                NativeBatch::capture(second, |_| Ok(Some((1, 2, 3, 4)))),
+                (A, NativeBatch::capture(first, |_| Ok(Some((1, 2, 3, 3))))),
+                (A, NativeBatch::capture(second, |_| Ok(V1))),
             ]
             .into(),
+            changed_paths: b"",
+            version_b: V2,
             steps: VecDeque::new(),
             diffs: Vec::new(),
         };
