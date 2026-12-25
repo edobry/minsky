@@ -232,7 +232,6 @@ describe("outbound transform — probe-response interception (mt#2011)", () => {
     (proxy as unknown as { spawnCount: number; pendingProbe: unknown }).spawnCount = 2;
     (proxy as unknown as { pendingProbe: unknown }).pendingProbe = {
       id: probeId,
-      timeoutHandle: setTimeout(() => {}, 99_999),
       complete: (reason: "response" | "timeout") => {
         probeState.reason = reason;
         if (reason === "response") {
@@ -287,7 +286,6 @@ describe("outbound transform — probe-response interception (mt#2011)", () => {
     // arriving, or the child of a prior spawn responded after a respawn).
     (proxy as unknown as { pendingProbe: unknown }).pendingProbe = {
       id: `${PROXY_READY_PROBE_ID_PREFIX}1`,
-      timeoutHandle: setTimeout(() => {}, 99_999),
       complete: () => {
         throw new Error("complete must NOT be called when ids do not match");
       },
@@ -547,15 +545,11 @@ describe("inbound transform — conversation-identity injection (mt#3285)", () =
       childCommand: "bun",
       childArgs: ["--version"],
       conversationAgentId: agentId,
+      spawnForRestart: async () => {
+        childrenAskedFor += 1;
+      },
     });
-    // A real child would end at once, and the proxy would start another for as long as this
-    // process runs, through every test file that follows (mt#6397).
-    proxy.spawnChild = async () => {
-      childrenAskedFor += 1;
-    };
-    return (
-      proxy as unknown as { createInboundTransform: () => NodeJS.ReadWriteStream }
-    ).createInboundTransform();
+    return proxy.createInboundTransform();
   }
 
   function readTransformOutput(t: NodeJS.ReadableStream): Promise<string> {

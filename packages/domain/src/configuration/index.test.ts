@@ -265,10 +265,30 @@ describe("Custom Configuration System", () => {
   });
 
   describe("Performance", () => {
-    test("should load configuration without waiting for a timer", async () => {
+    const timerTest = "should load configuration without waiting for a timer";
+    test(timerTest, async () => {
+      // Bun's timer count is process-wide. Run just this case in a fresh process so another
+      // file's outstanding work cannot schedule anything on this clock during the load.
+      // The test preload preserves MINSKY_TEST_* when isolating the child environment.
+      const marker = "MINSKY_TEST_CONFIG_TIMER_PROBE";
+      if (process.env[marker] !== import.meta.path) {
+        const probe = Bun.spawn([process.execPath, "test", import.meta.path, "-t", timerTest], {
+          env: { ...process.env, [marker]: import.meta.path },
+          stdout: "ignore",
+          stderr: "pipe",
+        });
+        const [status, report] = await Promise.all([
+          probe.exited,
+          new Response(probe.stderr).text(),
+        ]);
+        expect(status, report).toBe(0);
+        return;
+      }
+
       // The clock stands still, so a load that pauses or retries after a delay never ends.
       clock.useFakeTimers();
       try {
+        expect(clock.getTimerCount()).toBe(0);
         const loaded = await createTestProvider({});
         expect(loaded.get("tasks.backend")).toBeDefined();
         expect(clock.getTimerCount()).toBe(0);

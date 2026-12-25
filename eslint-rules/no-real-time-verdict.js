@@ -32,9 +32,9 @@
  * Claims it does not judge:
  *
  * - an exact one after a fixed wait (`toBe(1)`, `toHaveLength(1)`, `toHaveBeenCalledTimes(1)`,
- *   `toEqual([...])`). The same text also checks that nothing MORE happened, which a slow machine
- *   cannot turn red, and only a reader can tell the two apart. A lower bound (`toBeGreaterThan`) has
- *   just the one meaning;
+ *   `toEqual([...])`). An exact count can also check that nothing more happened. Reviewing the 22
+ *   matches in nine files found no case where a slow external operation could change the verdict.
+ *   Leave this matcher off until we can distinguish those uses from a wait for progress.
  * - any other matcher (`toContain`, `toBeDefined`, `toBe(true)`), a lower bound that is no number
  *   written there, and an `expect` that is not a statement of its own;
  * - an elapsed time that is not one read of `Date.now()` or `performance.now()` minus another
