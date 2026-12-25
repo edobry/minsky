@@ -25,7 +25,8 @@
  * misclassifies a hand-authored file as stale. The actual (banner-gated)
  * removal behavior is implemented directly in `compile()` below and fires
  * only on a real (non-dry-run) write, exactly matching the legacy target's
- * write-time-only removal.
+ * write-time-only removal. One leftover `--check` does report: a banner-carrying file of a
+ * rule on the short text's scope list that is no longer expected (`listLeftoverFiles`).
  */
 
 import { join, basename } from "path";
@@ -47,6 +48,12 @@ import {
 import { createSkipRecorder } from "./skip-recorder";
 import { claudeMdIsOurs } from "../monolithic-ownership";
 import { readDeclaredCompileTargets } from "../declared-targets";
+import { readShortTextSetting } from "../short-text";
+import {
+  applyShortTextScopes,
+  findLeftoverScopedFiles,
+  loadShortTextScopes,
+} from "../short-text-scopes";
 
 /**
  * Banner emitted in the BODY of every generated `.claude/rules/*.md` file,
@@ -206,6 +213,27 @@ async function carriesAlwaysApply(
   return !(await claudeMdIsOurs(workspacePath, fs));
 }
 
+/**
+ * The rules with the short text's file scopes applied, when that text is on. Not when the
+ * always-apply rules are carried here: then no `CLAUDE.md` of ours holds the short text, so no rule
+ * has left what is loaded at start.
+ */
+async function scopedForShortText(
+  rules: Rule[],
+  unreadable: ReadonlyArray<{ name: string }>,
+  includeAlwaysApply: boolean,
+  workspacePath: string,
+  fs: MinskyCompileFsDeps
+): Promise<Rule[]> {
+  if (includeAlwaysApply || !(await readShortTextSetting(workspacePath, fs))) return rules;
+  const scopes = await loadShortTextScopes(workspacePath, fs);
+  return applyShortTextScopes(
+    rules,
+    scopes,
+    unreadable.map((source) => source.name)
+  );
+}
+
 /** Build the claude-rules target, injecting fs/dynamicImport/skip-log for tests. */
 function makeClaudeRulesTarget(
   dynamicImport?: DynamicImportFn,
@@ -226,13 +254,32 @@ function makeClaudeRulesTarget(
       fsDeps?: MinskyCompileFsDeps
     ): Promise<string[]> {
       const fs = fsDeps ?? (realFs as MinskyCompileFsDeps);
-      const rules = await loadAdaptedRules(workspacePath, fs, onSkip, dynamicImport);
+      const { record, sources } = createSkipRecorder(onSkip, "rule");
+      const rules = await loadAdaptedRules(workspacePath, fs, record, dynamicImport);
       const outputDir = options.outputPath || claudeRulesOutputDir(workspacePath);
       // Must match `compile()`'s decision exactly, or `--check` reports a file
       // as an orphan on one run and expected on the next.
       const includeAlwaysApply = await carriesAlwaysApply(workspacePath, fs);
-      const { files } = buildClaudeRulesContent(rules, outputDir, { includeAlwaysApply });
+      const scoped = await scopedForShortText(
+        rules,
+        sources,
+        includeAlwaysApply,
+        workspacePath,
+        fs
+      );
+      const { files } = buildClaudeRulesContent(scoped, outputDir, { includeAlwaysApply });
       return files.map((f) => f.path);
+    },
+
+    async listLeftoverFiles(
+      expected: readonly string[],
+      options: MinskyTargetOptions,
+      workspacePath: string,
+      fsDeps: MinskyCompileFsDeps
+    ): Promise<string[]> {
+      const dir = options.outputPath || claudeRulesOutputDir(workspacePath);
+      const output = { dir, banner: CLAUDE_RULES_BANNER };
+      return findLeftoverScopedFiles(expected, output, workspacePath, fsDeps);
     },
 
     async compile(
@@ -256,7 +303,14 @@ function makeClaudeRulesTarget(
       // being duplicated into `.claude/rules/`.
       const includeAlwaysApply = await carriesAlwaysApply(workspacePath, fs);
 
-      const { files, rulesIncluded, rulesSkipped } = buildClaudeRulesContent(rules, outputDir, {
+      const scoped = await scopedForShortText(
+        rules,
+        skippedSources,
+        includeAlwaysApply,
+        workspacePath,
+        fs
+      );
+      const { files, rulesIncluded, rulesSkipped } = buildClaudeRulesContent(scoped, outputDir, {
         includeAlwaysApply,
       });
 

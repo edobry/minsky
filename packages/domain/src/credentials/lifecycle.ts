@@ -114,6 +114,14 @@ export interface AddCredentialResult {
   stored?: { configFilePath: string };
   /** Present when stored. */
   test?: CredentialCheckResult;
+  /**
+   * The backup of the config file that holds the key this add replaced. Absent
+   * when there was no key, when it was the same one, and for a provider with its
+   * own storage.
+   */
+  previousKeyBackup?: string;
+  /** The other backups of the config file, which can hold the replaced key too. */
+  olderBackupFiles?: string[];
 }
 
 /**
@@ -143,6 +151,8 @@ export async function addCredential(
   }
 
   let storedPath: string;
+  let previousKeyBackup: string | undefined;
+  let olderBackupFiles: string[] = [];
   if (provider.store) {
     // Provider-owned persistence (mt#2419) — e.g. Telegram's token lives in
     // the Pulumi stack config, not the local config.yaml. The returned
@@ -157,6 +167,11 @@ export async function addCredential(
     }
     await ensureConfigMode600(writeResult.filePath);
     storedPath = writeResult.filePath;
+    const previous = writeResult.previousValue;
+    if (typeof previous === "string" && previous !== "" && previous !== token) {
+      previousKeyBackup = writeResult.backupPath;
+      olderBackupFiles = (await configBackupFiles()).filter((file) => file !== previousKeyBackup);
+    }
   }
 
   const test = await provider.test(token);
@@ -176,6 +191,8 @@ export async function addCredential(
     validate,
     stored: { configFilePath: storedPath },
     test,
+    ...(previousKeyBackup && { previousKeyBackup }),
+    ...(olderBackupFiles.length > 0 && { olderBackupFiles }),
   };
 }
 

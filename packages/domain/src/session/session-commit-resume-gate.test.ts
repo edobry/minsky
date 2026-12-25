@@ -326,10 +326,11 @@ describe("a commit the mass-deletion gate refused reaches the remote on no path"
           outcomes.push({ refused: error instanceof MassDeletionGuardError, moved: remoteMoved() });
         }
 
-        // An update that has nothing to merge pushes nothing either, and says so without an error:
-        // on the first call when main has not moved, on the second when the first has merged it.
-        const refusedCalls = name === "update" ? [mainMoves, false] : [true, true];
-        expect(outcomes).toEqual(refusedCalls.map((refused) => ({ refused, moved: false })));
+        // Updating the expectation (mt#6396): an update that has nothing to merge now pushes what
+        // the branch holds, so the gate judges it and refuses every call. Old value for `update`:
+        // [mainMoves, false] (silent success, nothing pushed); new value: [true, true].
+        const refused = { refused: true, moved: false };
+        expect(outcomes).toEqual([refused, refused]);
       });
     }
   }

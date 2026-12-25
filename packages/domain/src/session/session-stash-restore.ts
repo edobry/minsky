@@ -59,6 +59,11 @@ export interface SessionUpdateResult {
    * afterwards (mt#6301). A failed compile is a warning here, never a failed update.
    */
   compile?: import("../compile/run-checkout-compile").CheckoutCompileOutcome;
+  /**
+   * Present when the branch held commits its remote branch lacked and the update had nothing to
+   * merge, or did not push (mt#6396).
+   */
+  remoteState?: import("./session-update-unpushed").SessionRemoteState;
 }
 
 /**

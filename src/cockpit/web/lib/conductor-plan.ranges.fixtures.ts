@@ -27,6 +27,8 @@ function twoWeeks(fableEnds: When, weekEnds: When): Fixture {
     read: {
       ...base,
       assembledAt: now,
+      // With no course the plan states no pace either.
+      plan: "name" in base.plan ? { ...base.plan, pacePerHourNow: U("not-in-plan") } : base.plan,
       verdict: p.onPlan(71, 70),
       levels: [
         level("shared-week", 71, RENEWS, 4, weekEnds),
@@ -123,6 +125,8 @@ function fullByNoon(weekEnds: When, fableEnds: When = p.renewsFirst(RENEWS)): Fi
         ...stated,
         name: "Full by noon",
         why: "The shared week is used up by midday.",
+        // With no course the plan states no pace either.
+        pacePerHourNow: U("not-in-plan"),
         targets: [{ level: "shared-week", percent: 100, at: at(2, 12) }],
       },
       verdict: {

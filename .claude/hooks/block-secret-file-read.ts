@@ -84,6 +84,7 @@ import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import { stripSurroundingQuotes } from "./command-shape";
+import { attachedScriptFile, hasPlainQuoting, readScriptText } from "./sed-awk-script";
 
 /** Override env var: set to "1"/"true"/"yes" to allow reading a secret-bearing file. */
 export const OVERRIDE_ENV_VAR = "MINSKY_ALLOW_SECRET_FILE_READ";
@@ -402,10 +403,14 @@ export function splitSegments(command: string): string[] {
   return segments.map((s) => s.trim()).filter((s) => s.length > 0);
 }
 
+/** The words of a segment as they are written, quotes and all. */
+function rawWords(segment: string): string[] {
+  return segment.match(/(?:[^\s'"]+|'[^']*'|"[^"]*")+/g) ?? [];
+}
+
 /** Tokenize a segment on whitespace, stripping surrounding quotes from each token. */
 export function tokenize(segment: string): string[] {
-  const raw = segment.match(/(?:[^\s'"]+|'[^']*'|"[^"]*")+/g) ?? [];
-  return raw.map((t) => t.replace(/^['"]|['"]$/g, ""));
+  return rawWords(segment).map((t) => t.replace(/^['"]|['"]$/g, ""));
 }
 
 /** Does this token look like a path into a known-secret-bearing file? */
@@ -645,7 +650,7 @@ const READER_VALUE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
   cut: new Set(["-d", "-f", "-c", "-b"]),
   head: new Set(["-n", "-c"]),
   tail: new Set(["-n", "-c"]),
-  sed: new Set(["--expression", "--file"]),
+  sed: new Set(["--expression"]),
   sort: new Set(["-k", "-t", "-o", "-S", "-T"]),
   uniq: new Set(["-f", "-s", "-w"]),
 };
@@ -780,7 +785,10 @@ function fileOperands(program: string, tokens: string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const t = args[i] ?? "";
-    if (valueFlags?.has(t) || (program === "sed" && /^-[nrEsuz]*[ef]$/.test(t))) i++;
+    // A script FILE is opened by the program: `-f FILE`, `-fFILE`, `--file=FILE`.
+    const attached = attachedScriptFile(program, t);
+    if (valueFlags?.has(t) || (program === "sed" && /^-[nrEsuz]*e$/.test(t))) i++;
+    else if (attached !== undefined) out.push(attached);
     else if (t.startsWith("-")) {
       if (t.includes("=") && scriptFlag?.test(t) !== true) out.push(t.slice(t.indexOf("=") + 1));
     } else if (scriptPending) scriptPending = false;
@@ -941,6 +949,7 @@ export function findSecretReads(command: string, startDirectory = ""): SecretRea
   const hits: SecretReadHit[] = [];
   if (!command) return hits;
 
+  const plain = hasPlainQuoting(command);
   for (const segment of splitSegments(command)) {
     const words = tokenize(segment);
     const start = programIndex(words);
@@ -952,7 +961,17 @@ export function findSecretReads(command: string, startDirectory = ""): SecretRea
     if (!program) continue;
     if (SAFE_INSPECTORS.includes(program) || isSafeProtectedRead(program, tokens)) continue;
 
-    const secretToken = filePathCandidates(program, tokens).find((t) => isSecretPath(t));
+    const candidates = filePathCandidates(program, tokens);
+    // A script is excused only where the program is the segment's first word: a
+    // wrapper such as `xargs` adds words that are not in the command text.
+    const read =
+      plain && start === 0
+        ? readScriptText(program, candidates, rawWords(segment).slice(1))
+        : { args: candidates, scripts: new Set<number>() };
+    const secretToken = read.args.find((t, i) =>
+      // Script text is excused from the name resemblance, not from a named path.
+      read.scripts.has(i) ? EXPLICIT_SECRET_PATH_PATTERNS.some((re) => re.test(t)) : isSecretPath(t)
+    );
     if (!secretToken) continue;
 
     // `< secretfile` feeds content to stdin; treat as emitting regardless of

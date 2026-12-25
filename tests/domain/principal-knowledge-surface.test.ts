@@ -24,17 +24,8 @@
 // Deliberately brittle for the same reason the halt-citation manifest is: softening any
 // of them should require touching this file, which puts the change in front of a human.
 
-/* eslint-disable custom/no-real-fs-in-tests -- this test's PURPOSE is to verify the
-   generated artifacts on disk carry the same guidance as their source, so it must read
-   the real files. */
-
 import { describe, test, expect } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-
-const REPO_ROOT = join(import.meta.dir, "../..");
-
-const read = (relPath: string): string => readFileSync(join(REPO_ROOT, relPath), "utf8") as string;
+import { expectedOn, isShortText, missingFrom, read, SHORT_TEXTS } from "./always-loaded-text";
 
 /**
  * Whitespace-normalized read. The markers below are full clauses rather than short noun
@@ -62,31 +53,81 @@ const OVER_EXPLAIN_MARKER = "Over-explaining is a real cost, not a safe default"
 // The class-distinction: a future reader must not think the older rule already covers this.
 const PLAIN_LANGUAGE_MARKER = "user-preferences.mdc §Plain-language first";
 
+// The short text states less of this than the rule: the gloss default with the specialist domains
+// outside his work, that a missing question shows nothing, the seeded gaps, the terms never to
+// gloss, and where the rest is. NOT in the short text, so held only by the rule source and Cursor's
+// copy: the calibration target, the gaps' dates, and that §Plain-language first does not cover this
+// class. Each test is titled by what it checks on the surface's text.
+const SHORT_GLOSS =
+  "Gloss a term from outside his daily work (also kernel, compiler, GPU, model or vendor-tool internals) in a few words on first use";
+const SHORT_UNASKED =
+  "unless he has used it or had it explained; that he did not ask shows nothing";
+const SHORT_GAPS = "(known gaps: Mach-O, `strings(1)`, CSCW)";
+const SHORT_OVER_EXPLAIN =
+  "never gloss TypeScript, React, Postgres, Bun, git, MCP, Minsky's own terms or mainstream software engineering.";
+const SHORT_PROCESS_LABELS = "No internal labels (gate letters, criterion ids).";
+const SHORT_POINTER =
+  "| use a term from outside his daily work, or wonder whether he knows a word | `principal-context` |";
+
 describe("the knowledge-surface guidance is present on every surface (mt#4248)", () => {
   for (const surface of SURFACES) {
-    test(`${surface} states the calibration target and the asymmetry`, () => {
-      const content = readFlat(surface);
-      expect(content).toContain(EDGE_MARKER);
-      expect(content).toContain(ASYMMETRY_MARKER);
-      expect(content).toContain(OVER_EXPLAIN_MARKER);
-    });
+    const missing = (long: string[], short: string[]): string[] =>
+      missingFrom(read(surface), expectedOn(surface, long, short));
+    const title = (long: string, short: string): string =>
+      `${surface} ${isShortText(surface) ? short : long}`;
+
+    test(
+      title(
+        "states the calibration target and the asymmetry",
+        "says which terms never to gloss, and where the rest is"
+      ),
+      () => {
+        expect(
+          missing(
+            [EDGE_MARKER, ASYMMETRY_MARKER, OVER_EXPLAIN_MARKER],
+            [SHORT_OVER_EXPLAIN, SHORT_POINTER]
+          )
+        ).toEqual([]);
+      }
+    );
 
     test(`${surface} states the default-gloss rule for UNKNOWN terms`, () => {
-      expect(readFlat(surface)).toContain(GLOSS_MARKER);
+      expect(missing([GLOSS_MARKER], [SHORT_GLOSS, SHORT_UNASKED])).toEqual([]);
     });
 
-    test(`${surface} distinguishes this class from §Plain-language first`, () => {
-      const content = readFlat(surface);
-      expect(content).toContain(PLAIN_LANGUAGE_MARKER);
-      // Naming the rule is not enough — it must say the older rule does NOT cover this.
-      expect(content).toContain("It would not have caught `Mach-O`");
-    });
+    test(
+      title(
+        "distinguishes this class from §Plain-language first",
+        "says no internal labels, and to gloss outside terms"
+      ),
+      () => {
+        // Naming the rule is not enough — it must say the older rule does NOT cover this.
+        expect(
+          missing(
+            [PLAIN_LANGUAGE_MARKER, "It would not have caught `Mach-O`"],
+            [SHORT_PROCESS_LABELS, SHORT_GLOSS]
+          )
+        ).toEqual([]);
+      }
+    );
 
-    test(`${surface} carries the seeded confirmed gaps`, () => {
-      const content = readFlat(surface);
-      expect(content).toContain("Mach-O");
-      expect(content).toContain("strings(1)");
-      expect(content).toContain("2026-08-18");
+    test(title("carries the seeded confirmed gaps", "names the seeded gaps, undated"), () => {
+      expect(missing(["Mach-O", "strings(1)", "2026-08-18"], [SHORT_GAPS])).toEqual([]);
+    });
+  }
+
+  for (const [name, text] of SHORT_TEXTS) {
+    test(`${name} states the gloss rule, the gaps, the limit on it and where the rest is`, () => {
+      expect(
+        missingFrom(text, [
+          SHORT_GLOSS,
+          SHORT_UNASKED,
+          SHORT_GAPS,
+          SHORT_OVER_EXPLAIN,
+          SHORT_PROCESS_LABELS,
+          SHORT_POINTER,
+        ])
+      ).toEqual([]);
     });
   }
 });

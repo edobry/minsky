@@ -133,6 +133,57 @@ fall in the readings, so without them the recorded count is not repeated as if i
 When no account is signed in, or the plan history cannot be read, the whole read is
 `{ "kind": "unknown", "reason": "…" }`.
 
+### Values the page takes as they are
+
+The page works none of these out; each is in the read.
+
+- `plan.pacePerHourNow`: the plan's pace now, in points of the shared week per hour: what the plan
+  means to use over the stretch of its line that holds now. That is the rise of the line there,
+  and 0 from the line's last point on. A plan with a daily share and no line: that share over 24
+  hours. It is never negative. Two stretches are not read off the line alone:
+
+  - The stretch that holds the planned reset. The limits after that moment include what the reset
+    gives back, so the line rises by less than the plan uses, or falls. The pace is the plan's
+    daily share over 24 hours when it states one. Otherwise it is the rise with what the reset
+    gives back added, by the Fable level the plan names for that moment, as the plan's forecast
+    without the reset takes it. Unknown with `plan-names-no-fable-level-for-the-reset` or
+    `fable-share-unknown` when that is not known.
+  - A stretch that falls where no reset is planned: the daily share over 24 hours, else unknown
+    with `plan-line-falls`.
+
+  Also unknown with `plan-not-begun` before the plan's start (whether or not it has a line),
+  `plan-states-no-start-level` when the plan has begun and its line starts only at its first
+  stated point, `plan-ended`, or `not-in-plan` when the plan states neither a line nor a daily
+  share.
+
+- `verdict.code`, on a verdict of `unknown`: `reading-old` when the shared week's newest reading
+  is older than a pace is measured from (30 minutes; the reason is then `readings-too-old`),
+  `no-reading` when the shared week could not be read, `no-expected-level` when the plan gives no
+  level to compare with now. From a reading that old the read gives no verdict. A full 5-hour
+  window is still a pause then: a window that is read has not renewed, and a full one stays full
+  until it does. With no plan in force the verdict is `no-plan` whatever the age of the reading.
+- `needsPrincipal.askLink`: the web address of the ask, from the configured link origin
+  (`mcp.entityLinks`). Unknown with `no-ask`, with `needs-the-ask-uuid` when the plan names its ask
+  by a short id, which is only a label, or with `no-link-configured`. The page links this address.
+  When the read gives none and names the ask by its uuid, the page links the ask's page in its own
+  Cockpit by a path, with no host in it. It makes no address from a short id.
+- `reset.lostIfUsedNow`: what using the reset now gives up, as `fablePoints` and `sharedPoints`:
+  the part of each allowance it clears that is not yet used. A Fable reset clears Fable's week,
+  and its unused part counts in shared points by `sharedPointsPerFablePoint`. A whole-week reset
+  clears the shared week as well, so its `sharedPoints` are 100 less the shared week's level.
+  Unknown with `no-reset-left`, `reset-expired`, `record-withdrawn` or `levels-or-share-unknown`.
+- `levels[].emptyAtForecast`: which forecast a level's `emptyAt` belongs to. It is always
+  `without-reset`: a level runs out at its own measured pace with no reset used, and for the
+  shared week `emptyAt` equals `forecast.measured.withoutReset.empty`.
+
+A renewal time for a level whose state is `unknown` has no field of its own:
+`forecast.allowances[].renewsAt` holds each level's renewal time, or the level's own reason. A
+level's renewal time is known only from a reading of that level, so it is unknown exactly when the
+level is.
+
+Not in the read: an address for the Conductor chat. Nothing configured names that chat, and its id
+changes whenever the chat is replaced.
+
 ## How the pace is measured
 
 The pace is in points of the allowance per hour, from the stored readings only. It is never typed

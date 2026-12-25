@@ -11,6 +11,7 @@
  */
 import type express from "express";
 import { log } from "@minsky/shared/logger";
+import { removalNote, replacementNote } from "@minsky/domain/credentials/file-notes";
 
 /**
  * Minimal interface for the credential module surface used by the server's
@@ -31,7 +32,9 @@ export interface CredentialModuleOverride {
     token: string
   ) => Promise<import("@minsky/domain/credentials").AddCredentialResult>;
   listCredentials: () => Promise<import("@minsky/domain/credentials").CredentialListing[]>;
-  removeCredential: (provider: string) => Promise<{ removed: boolean }>;
+  removeCredential: (
+    provider: string
+  ) => Promise<import("@minsky/domain/credentials").RemoveCredentialResult>;
   listCredentialProviders: () => readonly {
     id: string;
     displayName: string;
@@ -181,7 +184,8 @@ export function mountCredentialRoutes(app: express.Express, opts: CredentialRout
    * POST /api/credentials/add
    *
    * Body: { provider: string; token: string }
-   * Returns: { provider, validate, stored?, test? } — never includes the token.
+   * Returns: { provider, validate, stored?, test?, previousKeyBackup?, olderBackupFiles?, note? }
+   * — never includes the token.
    *
    * Calls addCredential(provider, token). Returns 400 with code "validation_failed"
    * and the structured `validate` result when the provider rejects the token.
@@ -227,7 +231,8 @@ export function mountCredentialRoutes(app: express.Express, opts: CredentialRout
         );
         return;
       }
-      res.json(result);
+      const note = replacementNote(result);
+      res.json({ ...result, ...(note && { note }) });
     } catch (err) {
       logCredentialInternal("POST /api/credentials/add", err);
       credentialError(
@@ -264,7 +269,7 @@ export function mountCredentialRoutes(app: express.Express, opts: CredentialRout
   /**
    * DELETE /api/credentials/:provider
    *
-   * Returns: { removed: boolean }
+   * Returns: the removal result, with `note` when it left or unset something.
    * 400 with code "unknown_provider" on unknown provider; 200 on success.
    */
   app.delete("/api/credentials/:provider", async (req, res) => {
@@ -287,7 +292,8 @@ export function mountCredentialRoutes(app: express.Express, opts: CredentialRout
         return;
       }
       const result = await credMod.removeCredential(providerId);
-      res.json(result);
+      const note = removalNote(result);
+      res.json({ ...result, ...(note && { note }) });
     } catch (err) {
       logCredentialInternal("DELETE /api/credentials/:provider", err);
       credentialError(

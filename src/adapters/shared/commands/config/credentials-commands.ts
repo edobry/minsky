@@ -24,7 +24,8 @@ import {
   removeCredential,
   recheckCredential,
   recheckAllCredentials,
-  type RemoveCredentialResult,
+  removalNote,
+  replacementNote,
 } from "@minsky/domain/credentials";
 import { CredentialEntryAbortedError, promptMaskedLine } from "../../../../utils/masked-prompt";
 
@@ -40,84 +41,92 @@ const providerSchema = z.string().refine((value) => KNOWN_PROVIDER_IDS.includes(
 /**
  * config.credentials.add <provider>
  */
-export const configCredentialsAddRegistration = defineCommand({
-  id: "config.credentials.add",
-  category: CommandCategory.CONFIG,
-  // The leaf word only: the CLI takes the groups above it from `id`, and a
-  // dotted name adds one more level (`credentials add credentials.add`).
-  name: "add",
-  description:
-    "Add a provider's credential (an access token or API key) by pasting it at a masked " +
-    "prompt in a terminal. Takes no key parameter; agents use `credentials.request`.",
-  requiresSetup: false,
-  parameters: composeParams(sharedParams, {
-    provider: {
-      schema: providerSchema,
-      description: `Credential provider id (${KNOWN_PROVIDER_IDS.join(" | ")})`,
-      required: true as const,
-    },
-  }),
-  execute: async (params, ctx) => {
-    /** A failed add must also fail the CLI process, so scripts and `&&` see it. */
-    const failed = <T extends object>(details: T) => {
-      if (ctx.interface === "cli") process.exitCode = 1;
-      return { success: false as const, json: params.json || false, ...details };
-    };
+export function createCredentialsAddRegistration(
+  prompt: typeof promptMaskedLine = promptMaskedLine
+) {
+  return defineCommand({
+    id: "config.credentials.add",
+    category: CommandCategory.CONFIG,
+    // The leaf word only: the CLI takes the groups above it from `id`, and a
+    // dotted name adds one more level (`credentials add credentials.add`).
+    name: "add",
+    description:
+      "Add a provider's credential (an access token or API key) by pasting it at a masked " +
+      "prompt in a terminal. Takes no key parameter; agents use `credentials.request`.",
+    requiresSetup: false,
+    parameters: composeParams(sharedParams, {
+      provider: {
+        schema: providerSchema,
+        description: `Credential provider id (${KNOWN_PROVIDER_IDS.join(" | ")})`,
+        required: true as const,
+      },
+    }),
+    execute: async (params, ctx) => {
+      /** A failed add must also fail the CLI process, so scripts and `&&` see it. */
+      const failed = <T extends object>(details: T) => {
+        if (ctx.interface === "cli") process.exitCode = 1;
+        return { success: false as const, json: params.json || false, ...details };
+      };
 
-    const provider = getCredentialProvider(params.provider);
-    if (!provider) {
-      return failed({ error: `Unknown provider: ${params.provider}` });
-    }
-    if (ctx.interface !== "cli") {
-      // Over MCP, stdin and stdout are the protocol: there is nothing to prompt on.
-      return failed({
-        error:
-          "This command reads the key from a masked prompt, so it works only in a terminal. " +
-          `Call credentials.request for ${provider.id} instead.`,
-      });
-    }
-
-    // The acquire guidance goes to stdout on purpose: none of it is sensitive,
-    // and the key itself is masked.
-    process.stdout.write(`\nProvider: ${provider.displayName}\n`);
-    process.stdout.write(`Generate token at: ${provider.acquireUrl}\n`);
-    process.stdout.write(`Scope guidance: ${provider.scopeGuidance}\n\n`);
-    let token: string;
-    try {
-      token = await promptMaskedLine({ prompt: "Paste token (hidden): " });
-    } catch (error) {
-      if (error instanceof CredentialEntryAbortedError) {
-        return failed({ error: "Credential entry aborted." });
+      const provider = getCredentialProvider(params.provider);
+      if (!provider) {
+        return failed({ error: `Unknown provider: ${params.provider}` });
       }
-      return failed({ error: error instanceof Error ? error.message : String(error) });
-    }
+      if (ctx.interface !== "cli") {
+        // Over MCP, stdin and stdout are the protocol: there is nothing to prompt on.
+        return failed({
+          error:
+            "This command reads the key from a masked prompt, so it works only in a terminal. " +
+            `Call credentials.request for ${provider.id} instead.`,
+        });
+      }
 
-    if (!token || token.trim().length === 0) {
-      return failed({ error: "No token provided." });
-    }
+      // The acquire guidance goes to stdout on purpose: none of it is sensitive,
+      // and the key itself is masked.
+      process.stdout.write(`\nProvider: ${provider.displayName}\n`);
+      process.stdout.write(`Generate token at: ${provider.acquireUrl}\n`);
+      process.stdout.write(`Scope guidance: ${provider.scopeGuidance}\n\n`);
+      let token: string;
+      try {
+        token = await prompt({ prompt: "Paste token (hidden): " });
+      } catch (error) {
+        if (error instanceof CredentialEntryAbortedError) {
+          return failed({ error: "Credential entry aborted." });
+        }
+        return failed({ error: error instanceof Error ? error.message : String(error) });
+      }
 
-    const result = await addCredential(params.provider, token);
+      if (!token || token.trim().length === 0) {
+        return failed({ error: "No token provided." });
+      }
 
-    if (!result.validate.ok) {
-      return failed({
+      const result = await addCredential(params.provider, token);
+
+      if (!result.validate.ok) {
+        return failed({
+          provider: result.provider,
+          validate: result.validate,
+          error: `Validation failed: ${result.validate.detail}`,
+        });
+      }
+
+      const note = replacementNote(result);
+      return {
+        success: true,
+        json: params.json || false,
         provider: result.provider,
-        validate: result.validate,
-        error: `Validation failed: ${result.validate.detail}`,
-      });
-    }
+        configFilePath: result.stored?.configFilePath,
+        validate: { ok: result.validate.ok, detail: result.validate.detail },
+        test: result.test
+          ? { ok: result.test.ok, detail: result.test.detail, scopeGap: result.test.scopeGap }
+          : undefined,
+        ...(note && { note }),
+      };
+    },
+  });
+}
 
-    return {
-      success: true,
-      json: params.json || false,
-      provider: result.provider,
-      configFilePath: result.stored?.configFilePath,
-      validate: { ok: result.validate.ok, detail: result.validate.detail },
-      test: result.test
-        ? { ok: result.test.ok, detail: result.test.detail, scopeGap: result.test.scopeGap }
-        : undefined,
-    };
-  },
-});
+export const configCredentialsAddRegistration = createCredentialsAddRegistration();
 
 /**
  * config.credentials.list
@@ -146,22 +155,6 @@ export const configCredentialsListRegistration = defineCommand({
   },
 });
 
-/** What `remove` did beyond the stored key, and what it left. */
-function removalNote({ alsoUnset, leftSet, backupFiles }: RemoveCredentialResult): string {
-  const sentences: string[] = [];
-  if (alsoUnset) sentences.push(`Also unset ${alsoUnset.join(", ")}. No key file was deleted.`);
-  if (leftSet) {
-    sentences.push(`${leftSet.join(", ")} is still set and was left: nothing reads it.`);
-  }
-  if (backupFiles) {
-    sentences.push(
-      `Earlier versions of the configuration are still in ${backupFiles.join(", ")} and can ` +
-        "hold what was removed. Delete them if no copy should remain."
-    );
-  }
-  return sentences.join(" ");
-}
-
 /**
  * config.credentials.remove <provider>
  */
@@ -180,14 +173,13 @@ export const configCredentialsRemoveRegistration = defineCommand({
   }),
   execute: async (params, _ctx) => {
     const result = await removeCredential(params.provider);
+    const note = removalNote(result);
     return {
       success: true,
       json: params.json || false,
       provider: params.provider,
       removed: result.removed,
-      ...((result.alsoUnset || result.leftSet || result.backupFiles) && {
-        note: removalNote(result),
-      }),
+      ...(note && { note }),
     };
   },
 });

@@ -16,7 +16,9 @@ SHORT = 'Short made-up text.\n'
 LONG = 'Long made-up text.\n' * 40
 SETTINGS = {'hooks': {
     'PreToolUse': [{'matcher': '*', 'hooks': [{'type': 'command', 'command': '$CLAUDE_PROJECT_DIR/.claude/hooks/guard.ts'}]}],
-    'SessionStart': [{'hooks': [{'type': 'command', 'command': '$CLAUDE_PROJECT_DIR/.claude/hooks/session-start.ts'}]}]}}
+    # The project's chat-start group: one entry outside the hooks folder, which the setup leaves out.
+    'SessionStart': [{'hooks': [{'type': 'command', 'command': '$CLAUDE_PROJECT_DIR/scripts/ensure-compiled.ts'},
+                                {'type': 'command', 'command': '$CLAUDE_PROJECT_DIR/.claude/hooks/session-start.ts'}]}]}}
 RULE = "---\nname: Made-up rule {name}\ndescription: made up\nglobs:\n  - 'old/**'\nalwaysApply: true\ntags:\n  - made-up\n---\n# {name}\n\nMade-up body of {name}.\n"
 GIT = ['git', '-c', 'user.name=Made Up', '-c', 'user.email=made-up@example.invalid', '-c', 'commit.gpgsign=false']
 
@@ -58,10 +60,21 @@ def use_made_up_frozen(case, folder):
     body, cut = frozen()
     path = folder / 'frozen.md'
     path.write_bytes(body)
-    for name, value in (('FROZEN_SHA256', arms.sha256(body)), ('SHORT_BYTES', len(cut)), ('SHORT_SHA256', arms.sha256(cut))):
-        patch = mock.patch.object(arms, name, value)
-        patch.start()
-        case.addCleanup(patch.stop)
+    patch = mock.patch.dict(arms.TEXTS, {arms.DEFAULT_TEXT: arms.Text(True, arms.sha256(body), len(cut), arms.sha256(cut))})
+    patch.start()
+    case.addCleanup(patch.stop)
+    return path
+
+
+def other_text(case, folder, name='v2-ask-line', counted=False):
+    """A second made-up text, entered in the list as NAME for CASE."""
+    body = frozen()[0].replace(SHORT.encode(), b'Another made-up text.\n')
+    cut = arms.cut(body)
+    path = folder / f'{name}.md'
+    path.write_bytes(body)
+    patch = mock.patch.dict(arms.TEXTS, {name: arms.Text(counted, arms.sha256(body), len(cut), arms.sha256(cut))})
+    patch.start()
+    case.addCleanup(patch.stop)
     return path
 
 
@@ -137,12 +150,36 @@ class ShortText(Case):
         self.short.write_bytes(bytes(body))
         with self.assertRaises(client.HarnessInvalid) as caught:
             self.arm('short')
-        self.assertIn('not the frozen short text', str(caught.exception))
+        self.assertIn("is not the short text 'v3'", str(caught.exception))
 
     def test_a_cut_of_another_size_is_refused(self):
-        with mock.patch.object(arms, 'SHORT_BYTES', 5), self.assertRaises(client.HarnessInvalid) as caught:
+        entry = arms.TEXTS['v3']._replace(bytes=5)
+        with mock.patch.dict(arms.TEXTS, {'v3': entry}), self.assertRaises(client.HarnessInvalid) as caught:
             arms.short_text(self.short)
         self.assertIn('the cut of', str(caught.exception))
+
+    def refusal(self, *args):
+        with self.assertRaises(client.HarnessInvalid) as caught:
+            arms.short_text(*args)
+        return str(caught.exception)
+
+    def test_a_name_that_is_not_listed_is_refused(self):
+        self.assertIn("'v9' is not a listed short text", self.refusal(self.short, 'v9'))
+        self.assertIn('is not a listed short text', self.refusal(self.short, None))
+
+    def test_a_listed_text_whose_hashes_are_not_entered_is_refused(self):
+        with mock.patch.dict(arms.TEXTS, {'v4': arms.Text(True)}):
+            self.assertIn('hashes are not entered', self.refusal(self.short, 'v4'))
+
+    def test_a_text_is_chosen_by_name_and_only_its_own_file_passes(self):
+        second = other_text(self, self.tmp)
+        self.assertEqual(arms.short_text(second, 'v2-ask-line'), b'Another made-up text.\n')
+        self.assertIn("is not the short text 'v2-ask-line'", self.refusal(self.short, 'v2-ask-line'))
+        self.assertIn("is not the short text 'v3'", self.refusal(second))
+        d = self.tmp / 'second'
+        d.mkdir()
+        arms.write(d, 'short', second, text='v2-ask-line')
+        self.assertEqual((d / 'CLAUDE.md').read_text(), 'Another made-up text.\n')
 
     def test_the_short_arm_needs_its_file(self):
         with self.assertRaises(client.HarnessInvalid):
@@ -182,6 +219,92 @@ class ScopedRules(Case):
         self.assertEqual(globs, ['src/**/*.ts', 'src/**/*.md', '**/package.json', 'scripts/**'])
         self.assertEqual(source, arms.DECIDED)
         self.assertEqual({s for n, (_, s) in arms.SCOPED.items() if n != 'operational-safety-dry-run-first'}, {arms.PROPOSED})
+
+
+class ListedTexts(unittest.TestCase):
+    """The list as it is in the tool, with nothing put in its place."""
+
+    def test_each_listed_text_has_its_own_hashes(self):
+        self.assertEqual(arms.TEXTS, {
+            'v1': arms.Text(False, 'decea77682aa564a566de330f7013b6d91bcb4d660790714cb9ee6fe9f162b4f', 29727,
+                            '18b0fceba91d2ccddefaac95e336d80c75bd450c9c52fa59bea0e8b394be2ec6'),
+            'v2': arms.Text(False, 'b6b12e0d5ae601b516e37b8c5a8bc1e6efbbffbba49357f14489bb6daf0b4840', 31062,
+                            'bf23d4fbbd751aa896e3e452aa1717f22edb56278c508f415db76efb9eec753e'),
+            'v2-ask-line': arms.Text(False, '9488ee582585cf7ba70e71e7bde2b1055f625b88eb35086e4b09a7fff6a09d5d', 31064,
+                                     '496ac4dcc64e40b9cc425b955a44a1b78073cc4b98e166a5f62ed4f5fe830a59'),
+            'v3': arms.Text(True, '8ba53ca4d5180881d5216f480c1aa4eb917ca69720f656056fee046c9e0ba74b', 31600,
+                            'ce9633040a372808b9f9ab2e2b1a1726191d53c120d12a642cc6e8bf9833eb2c')})
+        self.assertEqual(arms.DEFAULT_TEXT, 'v3')
+
+    def test_the_counted_batch_takes_version_3_and_no_earlier_version_or_variant(self):
+        arms.require_counted('v3')
+        for name, why in (('v1', 'does not accept'), ('v2', 'does not accept'), ('v2-ask-line', 'does not accept'),
+                          ('v9', 'not a listed short text'), (None, 'not a listed')):
+            with self.subTest(name=name), self.assertRaises(client.HarnessInvalid) as caught:
+                arms.require_counted(name)
+            self.assertIn(why, str(caught.exception))
+
+
+class HookEntries(unittest.TestCase):
+    ENSURE = '$CLAUDE_PROJECT_DIR/scripts/ensure-compiled.ts'
+
+    def test_the_entry_that_repairs_generated_files_is_left_out_and_listed(self):
+        kept, left = arms.split_hooks(SETTINGS)
+        self.assertEqual([(x['event'], x['command']) for x in left], [('SessionStart', self.ENSURE)])
+        self.assertTrue(left[0]['why'])
+        self.assertEqual([h['command'].rsplit('/', 1)[1] for groups in kept['hooks'].values() for g in groups
+                          for h in g['hooks']], ['guard.ts', 'session-start.ts'])
+        # The settings given in stay as they were.
+        self.assertEqual(len(SETTINGS['hooks']['SessionStart'][0]['hooks']), 2)
+
+    def test_an_entry_of_a_form_the_setup_does_not_know_is_refused(self):
+        for entry in ({'type': 'command', 'command': '$CLAUDE_PROJECT_DIR/scripts/made-up.ts'},
+                      {'type': 'command', 'command': 'echo made-up'},
+                      {'type': 'command', 'command': self.ENSURE + ' --made-up'},
+                      {'type': 'prompt', 'prompt': 'made up'},
+                      {'type': 'http', 'url': 'http://example.invalid'}):
+            with self.subTest(entry=entry), self.assertRaises(client.HarnessInvalid) as caught:
+                arms.split_hooks({'hooks': {'Stop': [{'hooks': [entry]}]}})
+            self.assertIn('Stop', str(caught.exception))
+
+    def refused(self, command):
+        with self.assertRaises(client.HarnessInvalid) as caught:
+            arms.split_hooks({'hooks': {'Stop': [{'hooks': [{'type': 'command', 'command': command}]}]}})
+        self.assertIn('a Stop hook entry has a form the setup does not handle', str(caught.exception))
+
+    GUARD = arms.HOOK_FOLDER + 'guard.ts'
+    OUTSIDE = '$CLAUDE_PROJECT_DIR/scripts/made-up.ts'
+
+    def test_a_second_command_after_a_semicolon_is_refused(self):
+        self.refused(f'{self.GUARD}; {self.OUTSIDE}')
+        self.refused(f'{self.GUARD};{self.OUTSIDE}')
+
+    def test_a_command_chained_or_piped_is_refused(self):
+        for joint in (' && ', ' || ', ' | ', ' & ', '\n'):
+            with self.subTest(joint=joint):
+                self.refused(self.GUARD + joint + self.OUTSIDE)
+
+    def test_a_substitution_or_a_redirect_is_refused(self):
+        for tail in ('$(made-up)', ' `made-up`', ' > made-up', ' < made-up'):
+            with self.subTest(tail=tail):
+                self.refused(self.GUARD + tail)
+
+    def test_a_path_that_leaves_the_hooks_folder_is_refused(self):
+        self.refused(arms.HOOK_FOLDER + '../../scripts/made-up.ts')
+        self.refused(arms.HOOK_FOLDER + 'below/../../made-up.ts')
+
+    def test_an_argument_is_refused_as_the_settings_file_has_none(self):
+        self.refused(f'{self.GUARD} --made-up')
+
+    def test_a_path_that_is_no_hook_file_is_refused(self):
+        for command in (arms.HOOK_FOLDER, arms.HOOK_FOLDER + 'made-up.sh', self.GUARD + '\n', self.GUARD + ' '):
+            with self.subTest(command=command):
+                self.refused(command)
+
+    def test_a_plain_path_in_a_folder_below_the_hooks_folder_is_run(self):
+        entry = {'type': 'command', 'command': arms.HOOK_FOLDER + 'below/made_up-2.ts'}
+        kept, left = arms.split_hooks({'hooks': {'Stop': [{'hooks': [entry]}]}})
+        self.assertEqual((kept['hooks']['Stop'][0]['hooks'], left), ([entry], []))
 
 
 class CleanTree(Case):

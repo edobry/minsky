@@ -169,11 +169,8 @@ function subText(read: PaceRead, point: VerdictPoint | null, clock: Clock): stri
 
 /** An address of a page, in this cockpit or on the web; nothing else is made into a link. */
 const isAddress = (text: string) => /^(https?:\/\/|\/)/.test(text);
-/**
- * An ask as an address in this cockpit, unless the read already gave an address. The cockpit's
- * ask page finds an ask by its uuid and by its short id alike.
- */
-const askHref = (ask: string) => (isAddress(ask) ? ask : `/ask/${encodeURIComponent(ask)}`);
+/** An ask by its uuid, as a plan may name it. */
+const ASK_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function youLine(read: PaceRead): PlanView["you"] {
   const needs = read.needsPrincipal;
@@ -187,9 +184,14 @@ function youLine(read: PaceRead): PlanView["you"] {
     return { ...line("Nothing needs you.", more), need: false };
   }
   const words = NEEDS_WORDS[needs.item];
+  // The address the read gives (`askLink`). When it gives none and names the ask by its uuid,
+  // the ask's page in this cockpit: a path, so no host is written here. A short id (`ask#12`)
+  // is only a label and is made into no address.
+  const own = needs.ask.known && ASK_UUID.test(needs.ask.value) ? `/ask/${needs.ask.value}` : null;
+  const address = needs.askLink?.known ? needs.askLink.value : own;
   return {
     ...line(words.text),
-    link: needs.ask.known ? { href: askHref(needs.ask.value), label: words.link } : null,
+    link: address !== null && isAddress(address) ? { href: address, label: words.link } : null,
     need: true,
   };
 }

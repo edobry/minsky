@@ -907,15 +907,13 @@ export function computeDiffOverlap(
 /**
  * Distinguish the two states the old message conflated (mt#3484 criterion 5).
  *
- * When `origin/main` is ahead of `origin/<branch>`, there are two very
- * different situations and the remedies are opposites:
+ * When `origin/main` is ahead of `origin/<branch>`, there are two situations
+ * with different remedies:
  *
  *   (a) The LOCAL branch already contains main's tip — someone merged and
- *       never pushed. `session_update` will not help: a local branch that is
- *       `ahead` short-circuits to `skipped: "No update needed - session is
- *       current or ahead"` (conflict-detection.ts) and returns BEFORE its push
- *       step, so the remote never advances and the guard blocks forever. The
- *       remedy is a push.
+ *       never pushed. The remedy is a push: `git_push`, or `session_update`,
+ *       which finds nothing to merge and publishes what the remote branch
+ *       lacks (not when that branch is gone or main already holds the content).
  *   (b) The local branch does NOT contain main's tip — main genuinely advanced.
  *       The remedy is to merge it.
  *
@@ -961,12 +959,12 @@ export function localBranchContainsMain(
 // guarded tool call has nothing pending that a merge could clobber) and
 // merging `mainRef` into the current branch applies with NO conflicts,
 // perform the merge inline and let the original tool call proceed. The
-// merge commit is LOCAL ONLY — this hook never pushes. `session_commit`
-// pushes it (also on a clean tree, as a pending push), and
-// `session_pr_create` pushes the branch before it opens the pull request
-// (`ensureBranchPushedForPr`). `session_pr_edit` changes only the title and
-// body through the forge API and pushes nothing, so a merge made for that
-// call stays local until a later push.
+// merge commit is LOCAL ONLY — this hook never pushes (the reason is at "A
+// merge of main that is only local" below). `session_commit` pushes it (also
+// on a clean tree, as a pending push), and `session_pr_create` pushes the
+// branch before it opens the pull request (`ensureBranchPushedForPr`).
+// `session_pr_edit` changes only the title and body through the forge API and
+// pushes nothing, so a merge made for that call stays local until a later push.
 //
 // IMPORTANT — clean tree does NOT itself guarantee a conflict-free merge.
 // The conflicts this guard exists to catch are between two commit
@@ -1002,6 +1000,8 @@ export function localBranchContainsMain(
 
 /** Injectable git-mechanics for `attemptCleanTreeAutoMerge` — real impls shell out via `execWithPath`; tests inject fakes for a fully hermetic run. */
 export interface AutoMergeDeps {
+  /** The commit HEAD names, or `null` when it could not be read. */
+  headCommit: (repoDir: string, timeoutMs: number) => string | null;
   /** True iff there are no staged or unstaged changes (`git status --porcelain` is empty). */
   isWorkingTreeClean: (repoDir: string, timeoutMs: number) => boolean;
   /** Attempt `git merge --no-edit <mainRef>` against current HEAD. */
@@ -1013,6 +1013,12 @@ export interface AutoMergeDeps {
 }
 
 const DEFAULT_AUTO_MERGE_DEPS: AutoMergeDeps = {
+  headCommit: (repoDir, timeoutMs) => {
+    const result = execWithPath(["git", "-C", repoDir, "rev-parse", "HEAD"], {
+      timeout: timeoutMs,
+    });
+    return result.exitCode === 0 ? result.stdout.trim() : null;
+  },
   isWorkingTreeClean: (repoDir, timeoutMs) => {
     const result = execWithPath(["git", "-C", repoDir, "status", "--porcelain"], {
       timeout: timeoutMs,
@@ -1057,7 +1063,9 @@ export function shouldAttemptAutoMerge(result: BranchFreshnessResult): boolean {
 
 export type AutoMergeOutcome =
   | { attempted: false; reason: string }
-  | { attempted: true; merged: true; mergedCommitCount: number }
+  // `headMoved` is false when the merge added nothing that could be seen. `mergedCommitCount` is 0
+  // when the commits could not be counted.
+  | { attempted: true; merged: true; headMoved: boolean; mergedCommitCount: number }
   | { attempted: true; merged: false; conflictedFiles: string[] };
 
 /**
@@ -1108,9 +1116,13 @@ export function attemptCleanTreeAutoMerge(
   // more than half the hook's total budget, inconsistent with the
   // `GIT_TIMEOUT_MS * 2` reservation the budget-guard above already made
   // for exactly this call plus the isWorkingTreeClean probe.
+  // Exit 0 also covers "Already up to date", so a new merge is one that moved HEAD (mt#6396).
+  const before = deps.headCommit(repoDir, GIT_TIMEOUT_MS);
   const mergeResult = deps.runMerge(repoDir, mainRef, GIT_TIMEOUT_MS);
   if (mergeResult.exitCode === 0) {
-    return { attempted: true, merged: true, mergedCommitCount: aheadCount };
+    const after = deps.headCommit(repoDir, GIT_TIMEOUT_MS);
+    const headMoved = before !== null && after !== null && before !== after;
+    return { attempted: true, merged: true, headMoved, mergedCommitCount: aheadCount };
   }
 
   // Merge failed — conflicts (the expected failure mode on a clean tree) or
@@ -1120,6 +1132,67 @@ export function attemptCleanTreeAutoMerge(
   const conflictedFiles = deps.listConflictedFiles(repoDir, GIT_TIMEOUT_MS);
   deps.abortMerge(repoDir, GIT_TIMEOUT_MS);
   return { attempted: true, merged: false, conflictedFiles };
+}
+
+// ---------------------------------------------------------------------------
+// A merge of main that is only local (mt#6396)
+// ---------------------------------------------------------------------------
+//
+// The hook does not push. It runs inside the check of a tool call, with seconds where a push with
+// its pre-push tests takes minutes, and a push from here would go around the mass-deletion gate:
+// `session_commit` and `session_update` run that gate before their own pushes, and the hook does
+// not. So every message about such a merge says that the remote is unchanged and which call
+// publishes it.
+
+/**
+ * What publishes the local branch, for the call that the hook is checking. `fetched` is false when
+ * the hook's `git fetch --prune` failed: then `origin/<branch>` may be gone from the remote, as
+ * after a merged pull request, and a push would bring it back.
+ */
+function publishingCall(
+  toolName: string,
+  sessionId: unknown,
+  branch: string,
+  fetched: boolean
+): string {
+  if (toolName === "mcp__minsky__session_commit") {
+    return (
+      "This session_commit's push publishes it. If the commit is refused or the result lacks " +
+      "`pushed: true`, treat it as unpushed."
+    );
+  }
+  if (toolName === "mcp__minsky__session_pr_create") {
+    return "session_pr_create's push publishes it. If the create fails, it may still be unpushed.";
+  }
+  const session =
+    typeof sessionId === "string" && WORKSPACE_NAME_PATTERN.test(sessionId)
+      ? `with session "${sessionId}"`
+      : "for this workspace";
+  if (!fetched) {
+    return (
+      `This call pushes nothing, and the fetch failed, so origin/${branch} may be gone: check for ` +
+      `a merged or closed pull request before mcp__minsky__git_push ${session}.`
+    );
+  }
+  return `This call pushes nothing: call mcp__minsky__git_push ${session} to publish it.`;
+}
+
+/** The note for the merge this call made, or for one that an earlier call left unpushed. */
+export function formatLocalMergeNote(
+  merged: { commits: number } | "earlier",
+  mainRef: string,
+  branch: string,
+  toolName: string,
+  sessionId: unknown,
+  fetched = true
+): string {
+  const happened =
+    merged === "earlier"
+      ? `local merge of ${mainRef} not yet pushed: the local branch ${branch} has it, and origin/${branch} is unchanged.`
+      : `auto-merged ${merged.commits > 0 ? `${merged.commits} commit(s) from ` : ""}${mainRef} into the local branch ${branch} (clean tree, no conflicts). ` +
+        `The merge is NOT pushed: origin/${branch} is unchanged.`;
+  const publishing = publishingCall(toolName, sessionId, branch, fetched);
+  return `[check-branch-fresh] ${happened} ${publishing}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1147,7 +1220,8 @@ export function formatBlockMessage(
   aheadCount: number,
   subjects: string[],
   overlap?: DiffOverlapResult,
-  localHasMain?: boolean | null
+  localHasMain?: boolean | null,
+  fetched = true
 ): string {
   // Derive the branch name from the ref so guidance reflects the actual default
   // branch (e.g. "origin/master" → "master") rather than hardcoding "main".
@@ -1206,20 +1280,19 @@ export function formatBlockMessage(
   );
   lines.push("");
 
-  // mt#3484 criterion 5: name the state, because the two states have OPPOSITE
-  // remedies and nothing else the agent can call distinguishes them.
+  // mt#3484 criterion 5: name the state, because the remedies differ (publish, or merge main) and
+  // nothing else the agent can call distinguishes the two.
   lines.push("Recommended actions:");
   if (localHasMain === true) {
     lines.push(
       `  1. PUSH. Your LOCAL branch already contains ${mainBranch} — only origin/${branch} is behind.`
     );
     lines.push(
-      `     session_update will NOT help here: a local branch that is already ahead short-circuits`
+      fetched
+        ? "     Run git_push."
+        : `     The fetch failed, so origin/${branch} may be gone: check for a merged or closed ` +
+            "pull request, then git_push."
     );
-    lines.push(
-      `     ("No update needed - session is current or ahead") and returns before its push step, so`
-    );
-    lines.push(`     the remote never advances and this guard keeps firing. Run git_push instead.`);
   } else {
     lines.push(`  1. RUN session_update to merge current ${mainBranch} into this branch.`);
   }
@@ -1505,18 +1578,37 @@ if (import.meta.main) {
   //     WRITES to the branch. Attempting a mutation on a branch we have not
   //     established anything about is exactly the "narrowed scope" this task
   //     claims to have; running it here would make that claim false.
+  // Whether an earlier merge already put main into the local branch while the remote lacks it
+  // (mt#6396). Merging again would be a no-op that reads as a new merge. `null`: not known.
+  const localHasMain =
+    result.mainRef && result.aheadCount > 0 && budgetAllows(hookStart, GIT_TIMEOUT_MS)
+      ? localBranchContainsMain(repoDir, result.mainRef, GIT_TIMEOUT_MS)
+      : null;
+  const mergedEarlier =
+    localHasMain === true &&
+    callNamesWorkspace &&
+    shouldAttemptAutoMerge(result) &&
+    budgetAllows(hookStart, GIT_TIMEOUT_MS) &&
+    DEFAULT_AUTO_MERGE_DEPS.isWorkingTreeClean(repoDir, GIT_TIMEOUT_MS);
+
   let autoMergeOutcome: AutoMergeOutcome | undefined;
-  if (callNamesWorkspace && shouldAttemptAutoMerge(result)) {
+  if (callNamesWorkspace && shouldAttemptAutoMerge(result) && !mergedEarlier) {
+    // The commits this merge brings: fewer than the remote lacks, after an earlier local merge.
+    // 0 when they cannot be counted: the note then names no number.
+    const toMerge =
+      result.mainRef && budgetAllows(hookStart, GIT_TIMEOUT_MS * 3)
+        ? listCommitsAhead(repoDir, "HEAD", result.mainRef).count
+        : 0;
     autoMergeOutcome = attemptCleanTreeAutoMerge(
       repoDir,
       result.branchRef,
       result.mainRef,
-      result.aheadCount,
+      toMerge,
       hookStart
     );
   }
   const autoMerged = autoMergeOutcome?.attempted === true && autoMergeOutcome.merged === true;
-  const effectivelyBlocked = result.blocked && !autoMerged;
+  const effectivelyBlocked = result.blocked && !autoMerged && !mergedEarlier;
 
   if (!effectivelyBlocked) {
     // mt#1522: write the freshness CAS marker before emitting allow.
@@ -1575,9 +1667,24 @@ if (import.meta.main) {
     if (!isSilent) {
       lines.push(`[check-branch-fresh] ${result.reason}`);
     }
-    if (autoMerged && autoMergeOutcome?.attempted && autoMergeOutcome.merged) {
+    // A merge that moved nothing leaves the state of an earlier one: the local branch holds main
+    // and the remote does not.
+    const merged =
+      autoMergeOutcome?.attempted === true && autoMergeOutcome.merged && autoMergeOutcome.headMoved
+        ? { commits: autoMergeOutcome.mergedCommitCount }
+        : autoMerged || (localHasMain === true && callNamesWorkspace)
+          ? "earlier"
+          : null;
+    if (merged && result.mainRef) {
       lines.push(
-        `[check-branch-fresh] auto-merged ${autoMergeOutcome.mergedCommitCount} commit(s) from ${result.mainRef} into ${result.branchRef ?? "the current branch"} (clean tree, no conflicts) — proceeding without a manual session_update round-trip.`
+        formatLocalMergeNote(
+          merged,
+          result.mainRef,
+          denialBranchName(result),
+          input.tool_name,
+          input.tool_input?.["sessionId"],
+          fetchResult.ok
+        )
       );
     }
     for (const w of warnings) {
@@ -1605,21 +1712,17 @@ if (import.meta.main) {
   // under flaky probes, AND re-detection would run outside the budget guard.
   const mainRef = result.mainRef ?? "origin/main";
 
-  // mt#3484 criterion 5: probe which of the two behind-states this is, so the
-  // message can name the right remedy. Budget-guarded and failure-tolerant —
-  // `null` (probe failed or budget gone) renders the generic session_update
-  // guidance rather than asserting the wrong one.
-  const localHasMain = budgetAllows(hookStart, GIT_TIMEOUT_MS)
-    ? localBranchContainsMain(repoDir, mainRef, GIT_TIMEOUT_MS)
-    : null;
-
+  // mt#3484 criterion 5: `localHasMain` names which of the two behind-states this is, so the
+  // message can name the right remedy. `null` (probe failed or budget gone) renders the generic
+  // session_update guidance rather than asserting the wrong one.
   const message = formatBlockMessage(
     denialBranchName(result),
     mainRef,
     result.aheadCount,
     result.aheadSubjects,
     result.overlap,
-    localHasMain
+    localHasMain,
+    fetchResult.ok
   );
 
   // When fetch failed, the comparison ran against possibly-stale refs.
