@@ -53,20 +53,37 @@ function limitsIn(line: string, path: string): Limit[] {
   if (SLASH_COMMENT.test(line)) return [];
   if (HASH_COMMENT_FILE.test(path) && HASH_COMMENT.test(line)) return [];
   const cleanLine = stripTrailingComment(line, path);
-  return [...cleanLine.matchAll(ASSIGNMENT)].map((match) => {
+  const spans = [...cleanLine.matchAll(ASSIGNMENT)].map((match) => {
     const [full = "", flagName = "", flagValue = "", name = "", value = ""] = match;
     const rawValue = flagValue || value;
     const matchIndex = match.index ?? 0;
     const valueOffset = full.lastIndexOf(rawValue);
     const valueStart = matchIndex + (valueOffset >= 0 ? valueOffset : 0);
-    const valueEnd = valueStart + rawValue.length;
-    const site = `${cleanLine.slice(0, valueStart)}<VAL>${cleanLine.slice(valueEnd)}`
-      .trim()
-      .replace(/\s+/g, " ");
     return {
       name: (flagName || name).replace(/^-+/, ""),
       value: rawValue,
-      site,
+      valueStart,
+      valueEnd: valueStart + rawValue.length,
+    };
+  });
+
+  // Mask every recognized limit value on the line (distinguishing the current match with `<THIS>`
+  // and siblings with `<VAL>`) so raising two limits on one line still matches both sites.
+  return spans.map((span, idx) => {
+    let masked = "";
+    let cursor = 0;
+    for (let i = 0; i < spans.length; i++) {
+      const other = spans[i];
+      if (!other) continue;
+      masked += cleanLine.slice(cursor, other.valueStart);
+      masked += i === idx ? "<THIS>" : "<VAL>";
+      cursor = other.valueEnd;
+    }
+    masked += cleanLine.slice(cursor);
+    return {
+      name: span.name,
+      value: span.value,
+      site: masked.trim().replace(/\s+/g, " "),
     };
   });
 }
@@ -239,11 +256,16 @@ export function findRaisedLimits(diff: string): RaisedLimit[] {
 }
 
 const REASON_LINE = /^Limit raised:[ \t]*(.*)$/im;
-/** Names no cause. With these a follow-up task has to look for one. */
-const NO_CAUSE =
-  /\b(?:busy|slow\w*|load(?:ed)?|overload\w*|contention|schedul\w+|flak\w+|unknown|unclear|unconfirmed|unexplained)\b|\b(?:tim(?:e[ds]?|ing)\s+out|took\s+(?:too\s+)?long(?:er)?|tak(?:e[sn]?|ing)\s+(?:too\s+)?long(?:er)?|(?:needs?|more|out\s+of)\s+time|not\s+enough|too\s+(?:short|low|tight))\b/i;
+/** Disallowed excuses that name no real cause; require a follow-up task unless a concrete cause follows `because`/`since`. */
+const NON_CAUSE_EXCUSE =
+  /\b(?:busy|slow\w*|load(?:ed)?|overload\w*|contention|schedul\w+|flak\w+|unknown|unclear|unconfirmed|unexplained)\b/i;
+/** Symptom restatements that only say the old budget ran out without explaining why. */
+const SYMPTOM_ONLY =
+  /\b(?:tim(?:e[ds]?|ing)\s+out|took\s+(?:too\s+)?long(?:er)?|tak(?:e[sn]?|ing)\s+(?:too\s+)?long(?:er)?|(?:needs?|more|out\s+of)\s+time|not\s+enough|too\s+(?:short|low|tight)|(?:exceed(?:ed|s|ing)?|hit(?:ting|s)?|blew|overran)\s+(?:the\s+|its\s+|old\s+)?(?:budget|limit|timeout|deadline))\b/i;
 const TASK_ID = /\bmt#\d+/gi;
-const CLAUSE_SPLIT = /(?:[;,.]|\s+[-—–]\s+|\b(?:so|because|since|and|but|which|therefore|thus)\b)/i;
+const CAUSE_FOLLOWS = /\b(?:because|since)\b/i;
+const CONSEQUENCE_FOLLOWS = /(?:[,;]\s*|\s+)\b(?:so|therefore|thus)\b/i;
+const CLAUSE_SPLIT = /(?:[;,.]|\s+[-—–]\s+)/;
 const STOP_WORDS = new Set([
   "a",
   "an",
@@ -270,10 +292,26 @@ const STOP_WORDS = new Set([
   "were",
 ]);
 
+/**
+ * Isolate the stated cause while preserving causal direction:
+ * - `<effect> because/since <cause>` -> evaluate `<cause>`
+ * - `<cause>, so/therefore/thus <consequence>` -> evaluate `<cause>`
+ */
+function extractCauseText(reason: string): string {
+  let cause = reason;
+  const becauseMatch = CAUSE_FOLLOWS.exec(cause);
+  if (becauseMatch) cause = cause.slice(becauseMatch.index + becauseMatch[0].length);
+  const soMatch = CONSEQUENCE_FOLLOWS.exec(cause);
+  if (soMatch) cause = cause.slice(0, soMatch.index);
+  return cause.trim();
+}
+
 function hasConcreteCauseClause(reason: string, ownTaskIds: ReadonlySet<string>): boolean {
-  for (const rawClause of reason.split(CLAUSE_SPLIT)) {
+  const causeText = extractCauseText(reason);
+  if (!causeText || NON_CAUSE_EXCUSE.test(causeText)) return false;
+  for (const rawClause of causeText.split(CLAUSE_SPLIT)) {
     const clause = rawClause.trim();
-    if (!clause || NO_CAUSE.test(clause)) continue;
+    if (!clause || SYMPTOM_ONLY.test(clause)) continue;
     const withoutOwnTasks = clause.replace(TASK_ID, (id) => (ownTaskIds.has(id) ? "" : id));
     const words = (withoutOwnTasks.toLowerCase().match(/\b[a-z]{2,}\b/g) ?? []).filter(
       (word) => !STOP_WORDS.has(word)

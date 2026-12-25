@@ -97,6 +97,18 @@ describe("findRaisedLimits", () => {
     ]);
   });
 
+  test("finds both raised limits when two generic limits increase on the same line", () => {
+    const diff = diffOf(
+      "src/a.ts",
+      ["run({ timeout: 5000, deadline: 10000 })"],
+      ["run({ timeout: 6000, deadline: 12000 })"]
+    );
+    expect(findRaisedLimits(diff)).toEqual([
+      { path: "src/a.ts", name: "timeout", from: 5_000, to: 6_000 },
+      { path: "src/a.ts", name: "deadline", from: 10_000, to: 12_000 },
+    ]);
+  });
+
   test("finds a raised specific constant even when its declaration shape changes", () => {
     const diff = diffOf(
       "src/a.ts",
@@ -226,6 +238,15 @@ describe("evaluateRaisedLimits", () => {
     ["only that the old limit was not enough", "15 s was not enough"],
     ["only that the old limit was too short", "15 s was too short"],
     ["two chained non-cause restatements", "it was slow, so 15 s was not enough"],
+    [
+      "a busy-machine excuse paired with a budget-exceeded consequence",
+      "the machine was busy, so the operation exceeded its budget",
+    ],
+    [
+      "a budget-exceeded symptom caused by a busy machine",
+      "the operation exceeded its budget because the machine was busy",
+    ],
+    ["only that the operation exceeded its budget", "the operation exceeded its budget"],
     ["an unknown cause", "the exact cause stays unconfirmed"],
     ["the task of the commit itself as follow-up", "slow scheduling, see mt#5732"],
     ["nothing", ""],
