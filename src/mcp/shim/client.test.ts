@@ -892,6 +892,121 @@ describe("DaemonClient.send — messages as they arrive (mt#5880)", () => {
     }
   });
 
+  test.each([
+    [4, 600],
+    [3, 1800],
+    [1, 2_147_484],
+  ])(
+    "keeps %i sequential %i-second waits alive and consumes private progress",
+    async (count, seconds) => {
+      clock.useFakeTimers();
+      let token: unknown;
+      let sent = 0;
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            if (sent > 0) clock.advanceTimersByTime(seconds * 1000);
+            if (sent === count) {
+              controller.enqueue(encoder.encode(event(REPLY)));
+              controller.close();
+              return;
+            }
+            sent++;
+            const params = { progressToken: token, progress: sent };
+            controller.enqueue(encoder.encode(event({ method: PROGRESS_METHOD, params })));
+          },
+        },
+        { highWaterMark: 0 }
+      );
+      const { calls, fetchImpl } = makeFakeFetch([
+        () => {
+          const wire = JSON.parse(String(calls[0]?.init.body));
+          token = wire.params._meta?.progressToken;
+          return new Response(stream, { headers: { "content-type": CONTENT_TYPE_SSE } });
+        },
+      ]);
+      const args =
+        seconds === 600
+          ? {}
+          : { deployTimeoutSeconds: seconds, services: ["a", "b", "c"].slice(0, count) };
+      const request = {
+        ...CALL,
+        params: { name: "session_pr_drive", arguments: { postMerge: true, ...args } },
+      };
+      const client = clientFor(1, { fetchImpl });
+
+      const replies = await sendAll(client, request);
+      expect(token).toEqual(expect.any(String));
+      expect(replies).toEqual([REPLY]);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.init.signal?.aborted).toBe(false);
+      expect(request.params).not.toHaveProperty("_meta");
+    }
+  );
+
+  const drive = { name: "session.pr.drive", arguments: { postMerge: true } };
+
+  test("empty, invalid and non-deployment calls retain their original frames and limits", async () => {
+    clock.useFakeTimers();
+    const requests = [
+      { ...drive, arguments: { postMerge: true, services: [] } },
+      { ...drive, arguments: { postMerge: true, deployTimeoutSeconds: -1 } },
+      { ...drive, arguments: { postMerge: false, deployTimeoutSeconds: 3000 } },
+      { ...drive, name: "session.commit" },
+    ];
+    const { calls, fetchImpl } = makeFakeFetch(requests.map(() => () => jsonResponse(REPLY)));
+    const client = clientFor(1, { fetchImpl });
+    for (const params of requests) await sendAll(client, { ...CALL, params });
+    expect(calls.map(({ init }) => JSON.parse(String(init.body)).params)).toEqual(requests);
+  });
+
+  test("a reconnect gets a fresh private token, and the timers are cleared", async () => {
+    clock.useFakeTimers();
+    const initialized = () => jsonResponse(REPLY, { sessionId: "id" });
+    const { calls, fetchImpl } = makeFakeFetch([
+      initialized,
+      sessionNotFoundResponse,
+      initialized,
+      () => jsonResponse(REPLY),
+    ]);
+    const client = clientFor(1, { fetchImpl });
+    client.observeInbound(INIT_REQUEST);
+    await sendAll(client, INIT_REQUEST);
+
+    expect(await sendAll(client, { ...CALL, params: drive })).toEqual([REPLY]);
+    clock.advanceTimersByTime(REQUEST_TIMEOUT_MS);
+    const tokens = calls.map(
+      ({ init }) => JSON.parse(String(init.body)).params._meta?.progressToken
+    );
+    expect(tokens).toEqual([undefined, expect.any(String), undefined, expect.any(String)]);
+    expect(tokens[1]).not.toBe(tokens[3]);
+    expect(calls.every(({ init }) => init.signal?.aborted === false)).toBe(true);
+  });
+
+  test("a caller token survives cancellation and mismatched progress cannot delay a stall", async () => {
+    clock.useFakeTimers();
+    const limit = 123;
+    const matching = { method: PROGRESS_METHOD, params: { progressToken: 0, progress: 1 } };
+    const other = { method: PROGRESS_METHOD, params: { progressToken: 1, progress: 2 } };
+    const respond = () => sseResponse([matching, other, REPLY].map((item) => JSON.stringify(item)));
+    const { calls, fetchImpl } = makeFakeFetch([respond, respond]);
+    const client = clientFor(1, { fetchImpl, requestTimeoutMs: limit });
+    const params = { ...drive, _meta: { progressToken: 0 } };
+    const canceled = client.send({ ...CALL, params });
+    expect((await canceled.next()).value).toEqual(matching);
+    await canceled.return(undefined);
+    const stalled = client.send({ ...CALL, params });
+    expect((await stalled.next()).value).toEqual(matching);
+    clock.advanceTimersByTime(limit - 1);
+    expect((await stalled.next()).value).toEqual(other);
+    clock.advanceTimersByTime(1);
+
+    expect(calls.map(({ init }) => init.signal?.aborted)).toEqual([false, true]);
+    expect(calls.map(({ init }) => JSON.parse(String(init.body)).params)).toEqual([params, params]);
+    await stalled.return(undefined);
+  });
+
   test("keepalive comments do not extend the limit, and the call is not repeated", async () => {
     clock.useFakeTimers();
     const limitMs = 200;

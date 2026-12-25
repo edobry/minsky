@@ -293,26 +293,35 @@ Working out what it loads takes a fraction of a second after that call. From the
   an error that says nothing was done.
 - **Calls that only wait for a status** return early, with the last known state and a `notFinished`
   text that asks to make the same call again: `session_pr_checks` with `wait`,
-  `session_pr_wait-for-review`, `session_pr_drive` (state `NOT_FINISHED`) and
+  `session_pr_wait-for-review`, `session_pr_drive` in review mode (state `NOT_FINISHED`) and
   `asks_wait-for-response`. New ones take one look and return. Without this, waits of many clients
   overlap and the daemon is never free. A blocking `asks_create`, or a wait with a `waiterId`, returns
   `pending`: `notFinished` says why, `next` says what to do, and the receipt stays valid.
 - **The daemon exits** at the first moment no call is running, and the tray starts it again on the
-  new code. With one call after another there may be no such moment, so it exits after 31 minutes at
-  the latest. That is the longest wait a tool accepts, plus a minute. If a call that was running at
-  the start asked for more, for example by waiting for a review and then for the checks, the limit
-  is higher, up to 61 minutes.
+  new code. On a busy server, the calls already running when it notices the change set the
+  restart deadline. Ordinary calls get 31 minutes from their start, or up to 61 minutes for
+  longer combined waits such as review and checks. Later calls cannot move the deadline.
+- **Post-merge deployment watches** already running can take longer. Each service starts a new
+  window when its turn arrives, including services detected from the merged files. The daemon
+  allows the larger of 1,800 seconds and the requested per-service timeout (default 600 seconds),
+  plus 60 seconds. Three consecutive 1,800-second waits can therefore take 90 minutes.
+  The shim allows the same window plus 120 seconds instead of 60. It receives the service
+  starts even when the caller does not request progress. A stalled service cannot renew its
+  own window. The timeout accepts positive safe integer seconds. Both layers cap the converted
+  duration at half the largest safe integer in milliseconds. Railway splits poll sleeps above
+  2,147,483,647 milliseconds and caps them at the remaining deployment budget.
+  A host such as Codex may still end a request earlier under its own transport timeout.
 - **A call still running at that limit** gets an error that says it may have taken effect. Check the
   state before repeating it.
 
-While it waits, `/health` reports how long it has waited and the longest it will:
+While it waits, `/health` reports how long it has waited and the current deadline, which can advance at a service boundary.
 
 ```bash
 curl -s 127.0.0.1:48765/health | jq '.restartWait'
 # { "waitsFor": "running-work", "waitedSeconds": 312, "maxWaitSeconds": 1859.9 }
 ```
 
-Not handled: on a busy machine, new code can take those 31 minutes to go live. A module the old
+Not handled: on a busy machine, new code can take the entire restart window to go live. A module the old
 process loads for the first time during the wait comes from the new checkout, so such a call can fail
 with an error about a missing function.
 

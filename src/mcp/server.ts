@@ -13,7 +13,7 @@ import {
 } from "@minsky/domain/errors/index";
 import type { StalenessDetector } from "./staleness-detector";
 import { watchHead, type CompileOnHeadMove } from "./compile-on-head-move";
-import { callLimitMs } from "./call-limits";
+import { callLimitMs, trackCall } from "./call-limits";
 import { ClaimWrites } from "./claim-writes";
 import type { RunningCall } from "./restart-wait";
 // mt#4938 PR #3615 R2 (CI): a VALUE import here (`createProdStateTouchRefresherForProvider`)
@@ -973,7 +973,8 @@ export class MinskyMCPServer {
         `This call is refused because its effect is irreversible, bulk, or schema-migrating ` +
         `and this build predates the workspace. Nothing was done. Retry later: the server ` +
         `restarts on the current build once its running calls are done, at the latest about ` +
-        `${Math.ceil(callLimitMs(undefined, undefined) / 60_000)} minutes after it noticed. The ` +
+        `${Math.ceil(callLimitMs(undefined, undefined) / 60_000)} minutes after it noticed ` +
+        `unless longer declared waits or sequential deployments are running. The ` +
         `\`minsky\` CLI runs the current code now. Only if nothing supervises this server does ` +
         `it need a manual /mcp reconnect.`
     );
@@ -1587,14 +1588,8 @@ export class MinskyMCPServer {
       }
 
       const trackingId = this.nextRequestId++;
-      this.inFlightRequests.set(trackingId, {
-        toolName: request.params.name,
-        startedAtMs: Date.now(),
-        limitMs: callLimitMs(
-          this.tools.get(request.params.name)?.inputSchema,
-          request.params.arguments
-        ),
-      });
+      const call = trackCall(request.params, this.tools.get(request.params.name)?.inputSchema);
+      this.inFlightRequests.set(trackingId, call.tracked);
       const endActivity = this.activity.begin(request.params.name);
 
       // Resolve agentId once per tool call — used for last-touched-by semantics
@@ -1685,7 +1680,7 @@ export class MinskyMCPServer {
           // transport when the caller opted in via _meta.progressToken.
           const progressToken = (request.params as { _meta?: { progressToken?: string | number } })
             ._meta?.progressToken;
-          const progress = buildProgressReporter(progressToken, ctx.mcpReq.notify);
+          const progress = call.progress(buildProgressReporter(progressToken, ctx.mcpReq.notify));
 
           // Inject the resolved caller agentId as `callerActorId` for the tools that
           // need caller identity (mt#3121, extended mt#4408). Two consumers, two reasons:

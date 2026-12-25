@@ -153,7 +153,7 @@ export function createSessionPrDriveCommand(getDeps: LazySessionDeps): CommandDe
               deployIntervalSeconds: params.deployIntervalSeconds as number | undefined,
               mergedAt: params.mergedAt as string | undefined,
             },
-            { sessionDB: deps.sessionProvider }
+            { sessionDB: deps.sessionProvider, onProgress: ctx?.onProgress }
           );
 
           if (params.json) {
