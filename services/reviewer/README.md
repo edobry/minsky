@@ -1123,6 +1123,13 @@ A change with more than 20 files, more than 2000 lines of diff, more than 300,00
 or one file with more than 150,000 of them, is split into parts of up to 20 files. Each part is one model call that sees only its own files.
 The results are combined into one review, in the order of the parts.
 
+If the final review exceeds GitHub’s limit of 65,536 characters, the reviewer posts a shorter
+version and says so. It keeps the verdict, reviewer and commit markers, blocking locations and
+summaries, and summaries of comments it could not attach to a line. It omits detailed explanations
+and may shorten the evidence in the review metadata. There is no guaranteed public copy of the
+full text. If the required findings and metadata still exceed the limit, the reviewer reports a
+submission error before posting so that no blocker silently disappears.
+
 - `REVIEWER_CHUNK_CONCURRENCY=3` — how many parts of one review run at the same time. A split review
   then takes about as long as its slowest part, as long as it has no more parts than this. `1` reviews
   the parts one after another. A value that is not a whole number above 0 is ignored: the default is

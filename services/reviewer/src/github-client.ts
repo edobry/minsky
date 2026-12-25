@@ -17,7 +17,20 @@ import type { ReviewerConfig } from "./config";
 // forms. Keeping the type defined here preserves one source of truth for the
 // shape `fetchListFiles` produces.
 import { isDiffTooLargeError, reconstructDiff } from "./diff-reconstruction";
-import { isBotReviewerEntry, type PriorReview } from "./prior-review-summary";
+import {
+  CHINESE_WALL_MARKER,
+  countBlockingFindings,
+  isBotReviewerEntry,
+  type PriorReview,
+} from "./prior-review-summary";
+import type { SubmitFindingArgs } from "./output-tools";
+import { formatUnanchoredFindings } from "./anchor-validation";
+import {
+  parseProvenance,
+  PROVENANCE_MARKER_START,
+  PROVENANCE_MARKER_END,
+  serializeProvenance,
+} from "./review-provenance";
 import { withTimeout } from "./with-timeout";
 import { log } from "./logger";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -27,6 +40,7 @@ import {
   reviewedHeadFromBody,
 } from "@minsky/domain/repository/review-verdict";
 import { getErrorStatus } from "@minsky/shared/error-status";
+import { safeTruncate } from "@minsky/shared/safe-truncate";
 
 /**
  * Default GitHub-API timeout used when these helpers are called without an
@@ -414,6 +428,222 @@ export interface ReviewInlineComment {
   inReplyTo?: number;
 }
 
+// GitHub rejects the whole review above this limit. Counting UTF-16 code units
+// is conservative for astral characters. Never leave a dangling high surrogate.
+const REVIEW_BODY_LIMIT = 65_536;
+
+function shortenReviewText(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  return `${safeTruncate(text, limit - 1, "head")}…`;
+}
+
+// The prose prompt has no summary field. Keep the first paragraph of each
+// finding, stopping before a different Markdown block or an explicit verdict.
+function proseBlockers(lines: string[]) {
+  const blockers: { header: string; continuation: string[] }[] = [];
+  let current: string[] | undefined;
+  let fence: string | undefined;
+  let listIndent = 0;
+  for (const line of lines) {
+    // A list-contained example ends at the next sibling even if unclosed.
+    const text = line.trim();
+    const indent = line.length - line.trimStart().length;
+    if (text && indent < listIndent) {
+      fence = undefined;
+      listIndent = 0;
+    }
+    const delimiter = /^(`{3,}|~{3,})/.exec(text)?.[1];
+    if (fence !== undefined) {
+      if (delimiter?.startsWith(fence) && text === delimiter) fence = undefined;
+      continue;
+    }
+    if (delimiter) {
+      current = undefined;
+      fence = delimiter;
+      continue;
+    }
+    const bullet = /^(?:[-+*•]|\d+[.)])\s+/.exec(text)?.[0];
+    if (bullet) listIndent = indent + bullet.length;
+    if (countBlockingFindings(line)) {
+      current = [];
+      blockers.push({ header: line, continuation: current });
+    } else if (
+      !text ||
+      bullet ||
+      /^(?:#|>|<!--|\||---|\*\*\*|___)/.test(text) ||
+      /^(?:\*\*)?\[(?:NON-BLOCKING|PRE-EXISTING)\]/i.test(text) ||
+      /^(?:APPROVE|COMMENT|REQUEST_CHANGES)$/.test(text)
+    ) {
+      current = undefined;
+    } else {
+      current?.push(text);
+    }
+  }
+  return blockers;
+}
+
+// Share the remaining UTF-16 units equally. Satisfy short paragraphs first
+// and split what they leave among longer ones, independent of finding order.
+function continuationLimit(prose: ReturnType<typeof proseBlockers>, available: number): number {
+  const sizes = prose
+    .map(({ continuation }) => continuation.reduce((sum, line) => sum + 1 + line.length, 0))
+    .sort((a, b) => a - b);
+  for (const [i, size] of sizes.entries()) {
+    const share = Math.floor(available / (sizes.length - i));
+    if (size > share) return share;
+    available -= size;
+  }
+  return sizes.at(-1) ?? 0;
+}
+
+/** The original blocker fields before the composer mixes summaries and Markdown rationale. */
+export type BlockingSummary = Pick<
+  SubmitFindingArgs,
+  "file" | "line" | "lineEnd" | "side" | "summary"
+>;
+
+function compactBlocker({ file, line, lineEnd, side, summary }: BlockingSummary): string {
+  const range = lineEnd === undefined ? line : `${line}-${lineEnd}`;
+  const location = `${file}:${range}${side === "LEFT" ? " (LEFT)" : ""}`;
+  const text = summary
+    .split(/[\r\n]+/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join(" ");
+  return `- [BLOCKING] ${location} — ${text}`;
+}
+
+function fitReviewBody(
+  body: string,
+  event: string,
+  degraded: ReviewInlineComment[],
+  blockingSummaries?: readonly BlockingSummary[],
+  demoted?: ReviewInlineComment[]
+): string {
+  function formatDegraded(comment: ReviewInlineComment, summaryOnly: boolean): string {
+    const where =
+      typeof comment.path === "string" && comment.path.length > 0
+        ? `\`${comment.path}\``
+        : "_unknown file_";
+    const text = summaryOnly ? comment.body.trimStart().split(/\r?\n/, 1)[0] : comment.body;
+    return `- ${where}: ${text}`;
+  }
+
+  const fullBody = body + (demoted ? formatUnanchoredFindings(demoted) : "");
+  const complete =
+    degraded.length === 0
+      ? fullBody
+      : [
+          fullBody,
+          "",
+          "---",
+          "",
+          "**Findings that could not be anchored to a line** — reported here so they are not lost:",
+          "",
+          ...degraded.map((comment) => formatDegraded(comment, false)),
+        ].join("\n");
+  if (complete.length <= REVIEW_BODY_LIMIT) return complete;
+
+  // Rebuild from complete summary lines only. An arbitrary prefix of the rationale
+  // can leave a Markdown fence open and hide every later finding and the notice.
+  const source = body.split("\n");
+  const lines: string[] = [];
+  const preserveNext = (prefix: string) => {
+    const line = source[lines.length];
+    if (line?.startsWith(prefix)) lines.push(line);
+  };
+  preserveNext("<!-- minsky-reviewed-head:");
+  preserveNext("<!-- minsky-reviewer:second-review ");
+  preserveNext("> **Second review.**");
+  if (source[lines.length] === "") lines.push("");
+  preserveNext(`**${CHINESE_WALL_MARKER}`);
+  // annotateReviewBody writes reviewer, tier, routing disclosure and any
+  // self-review warning before this separator. Preserve that header verbatim.
+  if (
+    source[lines.length]?.startsWith("Reviewer: ") &&
+    source[lines.length + 1]?.startsWith("Tier: ")
+  ) {
+    const separator = source.indexOf("---", lines.length + 2);
+    if (separator >= 0) lines.push(...source.slice(lines.length, separator + 1));
+  }
+  lines.push(
+    "",
+    `**${event}** — Review shortened to fit GitHub. Omitted details are not published in full. There is no guaranteed full public copy.`,
+    ""
+  );
+
+  // Only legacy prose needs Markdown recognition. Even an empty structured
+  // list is authoritative: examples in the rationale never become findings.
+  const prose = blockingSummaries === undefined ? proseBlockers(source) : [];
+  const blockers = blockingSummaries?.map(compactBlocker) ?? prose.map(({ header }) => header);
+  if (blockers.length) lines.push("## Findings", "");
+  const firstBlocker = lines.length;
+  for (const blocker of blockers) lines.push(blocker);
+  const heading = "## Unanchored findings";
+  const start = source.lastIndexOf(heading);
+  const unanchored =
+    demoted?.map((comment) => {
+      const summary = comment.body.trimStart().split(/\r?\n/, 1)[0];
+      return `- \`${comment.path}:${comment.line}\` — ${summary}`;
+    }) ?? (start < 0 ? [] : source.slice(start + 1).filter((line) => /^- `.+:\d+` — /.test(line)));
+  // Keep object boundaries. A Markdown list inside a comment is still detail.
+  for (const comment of degraded) unanchored.push(formatDegraded(comment, true));
+  if (unanchored.length) lines.push("", heading, "", ...unanchored);
+
+  const provenance = source.find(
+    (line) => line.startsWith(PROVENANCE_MARKER_START) && line.endsWith(PROVENANCE_MARKER_END)
+  );
+  const provenanceIndex = lines.length;
+  if (provenance) lines.push(provenance);
+  // Only shrink the provenance when it crowds out required content. Keep all
+  // gate decisions and counts, and reserialize so no cut corrupts the JSON.
+  const remaining = () => REVIEW_BODY_LIMIT - lines.join("\n").length;
+  if (remaining() < 0 && provenance) {
+    const data = parseProvenance(provenance);
+    if (data) {
+      for (let cap = REVIEW_BODY_LIMIT / 2; cap >= 2 && remaining() < 0; cap /= 2) {
+        const clip = (value: string) => shortenReviewText(value, cap);
+        lines[provenanceIndex] = serializeProvenance({
+          ...data,
+          conclusion: data.conclusion && {
+            ...data.conclusion,
+            summary: clip(data.conclusion.summary),
+          },
+          specVerification: data.specVerification.map((entry) => ({
+            ...entry,
+            evidence: clip(entry.evidence),
+          })),
+          docImpact: data.docImpact && {
+            ...data.docImpact,
+            evidence: clip(data.docImpact.evidence),
+          },
+          adoptionSweep:
+            data.adoptionSweep?.map((entry) => ({
+              ...entry,
+              notes: entry.notes && clip(entry.notes),
+            })) ?? null,
+        });
+      }
+    }
+  }
+  if (remaining() < 0) {
+    throw new Error(
+      "Review cannot fit GitHub's body limit without losing required findings or metadata"
+    );
+  }
+  // Keep complete prefix lines only, counting the space before each one.
+  const limit = continuationLimit(prose, remaining());
+  for (const [index, { continuation }] of prose.entries()) {
+    let spare = limit;
+    for (const next of continuation) {
+      if (next.length + 1 > spare) break;
+      lines[firstBlocker + index] = `${lines[firstBlocker + index]} ${next}`;
+      spare -= next.length + 1;
+    }
+  }
+  return lines.join("\n");
+}
+
 export async function submitReview(
   octokit: Octokit,
   owner: string,
@@ -426,7 +656,9 @@ export async function submitReview(
   timeoutMs: number = DEFAULT_GITHUB_TIMEOUT_MS,
   // mt#1345: optional inline comments with optional in_reply_to wiring.
   inlineComments?: ReviewInlineComment[],
-  reviewedHead?: string
+  reviewedHead?: string,
+  blockingSummaries?: readonly BlockingSummary[],
+  demoted?: ReviewInlineComment[]
 ): Promise<SubmittedReview> {
   // mt#3852: split replies out of the review payload BEFORE building it.
   //
@@ -491,26 +723,8 @@ export async function submitReview(
     anchorable.push(c);
   }
 
-  // PR #2722 R2: fold degraded findings into the review body so an unusable
-  // anchor costs the finding its LOCATION, not its existence. Appended after
-  // the caller's body — including the provenance HTML comment, which readers
-  // locate by marker rather than by position, so trailing content is safe.
-  const finalBody =
-    degraded.length === 0
-      ? body
-      : [
-          body,
-          "",
-          "---",
-          "",
-          "**Findings that could not be anchored to a line** — reported here so they are not lost:",
-          "",
-          ...degraded.map((c) => {
-            const where =
-              typeof c.path === "string" && c.path.length > 0 ? `\`${c.path}\`` : "_unknown file_";
-            return `- ${where}: ${c.body}`;
-          }),
-        ].join("\n");
+  // Fold degraded findings in before checking the final size.
+  const finalBody = fitReviewBody(body, event, degraded, blockingSummaries, demoted);
 
   // mt#1086 PR #969 R2 BLOCKING #1: propagate AbortSignal via request: { signal }.
   const response = await withTimeout("github.pulls.createReview", timeoutMs, (signal) => {

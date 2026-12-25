@@ -12,6 +12,7 @@ import {
   buildSubmitFailureLog,
   serializeSubmitError,
   applyRecoveryAndCompose,
+  projectBlockingSummaries,
   persistConvergenceMetric,
   type CallReviewerFn,
   type ReviewResult,
@@ -1668,6 +1669,9 @@ describe("applyRecoveryAndCompose (mt#1496)", () => {
     expect(result.downgrades).toHaveLength(1);
     expect(result.originalBlockingCount).toBe(2);
     expect(result.postRecoveryBlockingCount).toBe(1);
+    expect(projectBlockingSummaries(result.toolCalls)).toEqual([
+      { file: "src/bar.ts", line: 5, summary: "BLOCKING on src/bar.ts" },
+    ]);
     expect(result.reconcileApplied).toBe(false);
     expect(result.composed.event).toBe("REQUEST_CHANGES");
   });
