@@ -226,6 +226,8 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
 
   describe("supplied Codex rollout parts", () => {
     const header = (id: string) => ({ type: "session_meta", payload: { id, source: "vscode" } });
+    const FUNCTION_RESULT = "function_call_output";
+    const FUNCTION_CALL = "function_call";
     const item = (payload: unknown, time = 1) => ({
       type: "response_item",
       timestamp: at(time),
@@ -251,7 +253,7 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
         header(id),
         prompt(repeated),
         prompt(repeated),
-        item({ type: "function_call_output", name: "send_message_to_thread", output: peer }),
+        item({ type: FUNCTION_RESULT, name: "send_message_to_thread", output: peer }),
       ],
     });
     const continuation = (id: ConversationId) => ({
@@ -262,7 +264,7 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
         prompt("queued mt#60"),
         item(
           {
-            type: "function_call",
+            type: FUNCTION_CALL,
             name: "request_user_input_async",
             arguments: JSON.stringify({ questions: [{ title: "Which color?" }] }),
           },
@@ -343,6 +345,125 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       expect(await exact(peer, "peer")).toHaveLength(1);
     });
 
+    test("supplied Codex tools retain their own IDs, outcomes and scrubbed payloads on replay", async () => {
+      const id = newChat();
+      const a = "lookup-1";
+      const b = "edit-2";
+      const file = "cobaltsample";
+      const output = "ochresample";
+      const question = "find lilac";
+      const token = `ghp_${"a".repeat(36)}`;
+      const call = item({
+        type: FUNCTION_CALL,
+        id: "record-a",
+        name: "mcp__example__lookup",
+        call_id: a,
+        arguments: JSON.stringify({
+          file,
+          password: "syntheticunsafe",
+          body: JSON.stringify({ password: "nestedunsafe" }),
+          token,
+        }),
+      });
+      const edit = item({
+        type: "custom_tool_call",
+        id: "record-b",
+        name: "patch",
+        call_id: b,
+        input: "  raw patch\n",
+      });
+      const earlier = { records: [header(id), prompt(question), call, edit] };
+      const later = {
+        records: [
+          header(id),
+          item(
+            { type: "custom_tool_call_output", call_id: b, output: "edited", status: "success" },
+            2
+          ),
+          item(
+            {
+              type: FUNCTION_RESULT,
+              call_id: a,
+              output: `${output} ${token}`,
+              is_error: true,
+            },
+            2
+          ),
+          reply,
+          item({ type: FUNCTION_RESULT, name: "send_message_to_thread", output: peer }, 4),
+        ],
+      };
+      await ingestCodexConversation(db, [earlier]);
+      expect((await ingestCodexConversation(db, [earlier, later])).appended).toBe(4);
+      const saved = await versions(id);
+      expect((await ingestCodexConversation(db, [earlier, later])).appended).toBe(0);
+      expect(await versions(id)).toEqual(saved);
+      const lines = await transcriptOf(id);
+      const captured =
+        await client`SELECT line FROM transcript_lines WHERE agent_session_id=${id} ORDER BY line_ordinal`;
+      expect(captured.map((row) => row.line)).toEqual(lines);
+      expect(lines[3]?.message).toMatchObject({
+        content: [{ type: "tool_result", tool_use_id: b, is_error: false, content: "edited" }],
+      });
+      expect(lines[4]?.message).toMatchObject({
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: a,
+            is_error: true,
+            content: expect.stringContaining(output),
+          },
+        ],
+      });
+      const turns = await turnsOf(id);
+      expect(turns[0]?.toolCalls).toMatchObject([
+        { id: a, input: { file } },
+        { id: b, input: "  raw patch\n" },
+      ]);
+      expect(turns.filter((turn) => turn.userText !== null).map((turn) => turn.userOrigin)).toEqual(
+        ["human", "peer"]
+      );
+      expect(turns).toMatchObject([
+        { turnIndex: 0, userText: question, assistantText: "finished" },
+        { turnIndex: 1, userText: peer, assistantText: null },
+      ]);
+      const byName =
+        await client`SELECT p.turn_index,p.ordinal,p.tool_name,p.server,t.tool_calls->p.ordinal->>'id' AS original
+        FROM agent_tool_call_projection p JOIN agent_transcript_turns t
+        USING(agent_session_id,turn_index)
+        WHERE p.agent_session_id=${id} AND p.tool_name IN ('lookup','patch')
+        ORDER BY p.turn_index,p.ordinal`;
+      expect([...byName]).toEqual([
+        { turn_index: 0, ordinal: 0, tool_name: "lookup", server: "example", original: a },
+        { turn_index: 0, ordinal: 1, tool_name: "patch", server: null, original: b },
+      ]);
+      const byId = await client`SELECT line->'message'->'content'->0->>'outcome' AS outcome
+        FROM transcript_lines WHERE agent_session_id=${id}
+        AND line->'message'->'content'->0->>'tool_use_id'=${a}`;
+      expect([...byId]).toEqual([{ outcome: "error" }]);
+      for (const copy of [lines, turns]) {
+        expect(JSON.stringify(copy).includes("nestedunsafe")).toBe(false);
+        expect(JSON.stringify(copy).includes(token)).toBe(false);
+        expect(JSON.stringify(copy).includes("syntheticunsafe")).toBe(false);
+      }
+      const search = new TranscriptFtsService(db);
+      const exact = (query: string) => search.searchText(query, { mode: "exact", sessionId: id });
+      expect(await exact(question)).toHaveLength(1);
+      expect(await exact(peer)).toHaveLength(1);
+      expect(await exact(file)).toHaveLength(0);
+      expect(await exact(output)).toHaveLength(0);
+      const duplicate = {
+        records: [
+          header(id),
+          item({ type: FUNCTION_RESULT, call_id: a, output: "another", success: true }, 3),
+        ],
+      };
+      await expect(ingestCodexConversation(db, [earlier, later, duplicate])).rejects.toThrow(
+        "prefix"
+      );
+      expect(await versions(id)).toEqual(saved);
+    });
+
     test("omits hidden records and scrubs before writing any representation", async () => {
       const id = newChat();
       const token = `ghp_${"a".repeat(36)}`;
@@ -356,7 +477,7 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
             { type: "unsupported", payload: hidden, timestamp: at(1) },
             { ...prompt(hidden), timestamp: undefined },
             { ...prompt(hidden), timestamp: "unparseable" },
-            item({ type: "function_call", name: "shell", arguments: hidden }),
+            item({ type: FUNCTION_CALL, name: "shell", arguments: hidden }),
             item({ type: "message", role: "developer", content: hidden }),
             reply,
           ],
