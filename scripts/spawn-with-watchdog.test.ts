@@ -76,6 +76,46 @@ const ignoringChild = hangingRun(IGNORES_SIGTERM_CHILD, 1);
 const obeyingGrandchild = hangingRun(spawnsGrandchild(SPIN), 2);
 const obeyingChild = hangingRun(OBEYS_SIGTERM_CHILD, 1);
 
+describe("spawnWithWatchdog — piped runner output", () => {
+  test("the clock runner preserves both streams on a failed probe and exits with code 2", async () => {
+    // Only replace the probe child. Its parent follows the real capture, diagnostic and exit path.
+    // Leave an active handle in that parent so a switch to natural exit cannot hang CI unnoticed.
+    const bytes = 5_000_012;
+    const preload = `
+      if (!process.argv.includes("--days=0")) {
+        if (!process.argv.includes("--probe")) process.exit(3);
+        await Bun.write(Bun.stdout, "~".repeat(${bytes}));
+        await Bun.write(Bun.stderr, "^".repeat(${bytes}));
+        process.exit(1);
+      }
+      process.argv[process.argv.indexOf("--days=0")] = "--days=1";
+      setInterval(() => {}, 1000);
+    `;
+    // An ignored preload leaves an invalid shift. Run outside the discovery root as a backstop.
+    const runner = Bun.spawn(["bun", "run-tests-clock-shifted.ts", "--days=0"], {
+      cwd: import.meta.dir,
+      env: {
+        ...process.env,
+        BUN_OPTIONS: `--preload=data:text/javascript;base64,${btoa(preload)}`,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 10_000,
+      killSignal: "SIGKILL",
+    });
+    const [exitCode, stdout, stderr] = await Promise.all([
+      runner.exited,
+      new Response(runner.stdout).text(),
+      new Response(runner.stderr).text(),
+    ]);
+
+    expect(exitCode).toBe(2);
+    // Count just the payload. The failure diagnostic includes a second copy of stderr.
+    expect(stdout.match(/~+/g)?.map((chunk) => chunk.length)).toEqual([bytes]);
+    expect(stderr.match(/\^+/g)?.map((chunk) => chunk.length)).toEqual([bytes, bytes]);
+  });
+});
+
 describe("spawnWithWatchdog — normal completion", () => {
   const captured = quickRun();
   test("a fast child completes untouched, with its stdout captured", async () => {
