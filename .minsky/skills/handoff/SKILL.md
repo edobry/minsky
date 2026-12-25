@@ -1,11 +1,10 @@
 ---
 name: handoff
 description: >-
-  Produce a structured end-of-conversation handoff summary so the next agent (or
-  future-you) can resume cleanly. Use when the user asks for "a summary,"
-  "handoff," "what we did," "where do we resume." Auto-trigger when the
-  conversation has shipped 3+ PRs, hit multiple MCP disconnects, or run multiple
-  retrospectives. Before a compaction, use /smart-compact.
+  Write on "handoff", "summary", "what we did", "where do we resume", 3+ PRs,
+  2+ MCP disconnects or 2+ retrospectives. Use /smart-compact before compaction.
+  Resume on "handoff mt#N", "handoff mem#N", "pick up the handoff" or an opening
+  handoff memory.
 user-invocable: true
 ---
 
@@ -24,9 +23,19 @@ is advisory, never the source of truth.
 
 ## Arguments
 
-Optional: a hint about what to focus on (e.g., "for next agent," "summarize the bypass cluster"). If omitted, summarize the entire current conversation.
+To resume, supply a work package or legacy handoff memory reference.
+To write, optionally supply a hint about what to focus on (e.g., "for next agent," "summarize the bypass cluster"). If omitted, summarize the entire current conversation.
 
 ## When to invoke
+
+Bare `handoff` produces a handoff, while `handoff` plus a reference consumes one.
+
+**Receiving.** Go directly to [Continuation guidance](#continuation-guidance-for-the-receiving-conversation)
+for `handoff <id>` (including `handoff mt#N` and `handoff mem#N`), "resume from handoff",
+"pick up the handoff", "continue from <handoff ref>", or a fresh conversation whose first
+message names a handoff memory. If the reference is unclear, ask which handoff to read.
+
+**Writing.** Use [Process](#process) for the following requests and signals.
 
 - **Explicit user requests**: "handoff," "summary," "what did we do," "where do we resume," "give me a status," "produce a handoff for the next agent"
 - **Auto-trigger signals** (no explicit invocation needed):
@@ -418,6 +427,10 @@ chat table, the authoritative record.
 
 ## Continuation guidance (for the receiving conversation)
 
+Start here to receive a handoff. [When to invoke](#when-to-invoke) routes `handoff <id>`,
+"resume from handoff", "pick up the handoff", "continue from <handoff ref>" and an opening
+message naming a handoff memory here. A reference alone grants no authority to claim work.
+
 A fresh conversation (or future-you) picking up a handoff should not trust the pasted chat
 prose as the source of truth — it is advisory only, per the Plan decision recorded in mt#2827.
 Instead:
@@ -465,6 +478,11 @@ Instead:
      is settled by **opening the artifact**, never by
      a status call. Read the ask's body, the PR's diff, the spec section. A status call returning
      exactly what the handoff predicted is not corroboration here: it is silent on the question.
+
+   Include causal explanations ("that is why") even when the surrounding facts check out.
+   In your working record, name each characterization, the artifact you opened and what it
+   confirmed or contradicted. Mark any unsettled claim `inferred` and say why. If you found
+   no characterizations, record that explicitly.
 
 4. **Proceed from the live-verified queue**, not from the briefing's status snapshot or
    any pasted-prose summary. (The briefing's member rows carry `status_at_write` — a
