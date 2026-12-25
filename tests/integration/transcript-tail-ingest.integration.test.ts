@@ -331,18 +331,21 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
         await client`CHECKPOINT`;
 
         const before = await position();
-        if (exchanges === 2_000) {
-          // Unrelated WAL in the same interval must not count against the append.
-          const [noise] = await client`
-            SELECT pg_logical_emit_message(true, 'noise', repeat('x', ${2 * allowance}::int))
-              - ${before}::pg_lsn AS bytes`;
-          expect(Number(noise?.["bytes"])).toBeGreaterThan(allowance);
-        }
         Object.assign(traffic, { statements: 0, received: 0 });
         files.linesRead = 0;
         expect(await ingest(id, [answer("one more", 10_000, call("Read"))], tails)).toBe(1);
         expect(files.linesRead).toBe(1);
         const { statements, received } = traffic;
+        if (exchanges === 2_000) {
+          // Maintenance can write the same GIN index as an append. Include a message
+          // in its transaction so the control exceeds the limit even on a clean index.
+          const noiseStart = await position();
+          const [noise] = await client`
+            SELECT pg_logical_emit_message(true, 'noise', repeat('x', ${2 * allowance}::int))
+              - ${noiseStart}::pg_lsn AS bytes,
+              gin_clean_pending_list('idx_agent_transcript_turns_fts')`;
+          expect(Number(noise?.["bytes"])).toBeGreaterThan(allowance);
+        }
         const written = await writtenSince(before);
         expect(written).toBeGreaterThan(0);
         costs.push({ statements, received, written });
@@ -357,8 +360,9 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
 
       async function writtenSince(before: string): Promise<number> {
         // The insert position is cluster-wide. Find transactions writing this fixture's
-        // application tables, then count their entire records (including page images,
-        // TOAST and commits) once, even when a record references several blocks.
+        // heap tables. Index maintenance alone can have an XID of its own. Count all
+        // records of the selected transactions, including indexes, TOAST and commits,
+        // once even when a record references several blocks.
         const after = await position();
         const [wal] = await client`
           WITH writes AS (
@@ -368,7 +372,7 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
               AND reldatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
               AND relfilenode IN (
                 SELECT pg_relation_filenode(oid) FROM pg_class
-                WHERE relnamespace = 'public'::regnamespace
+                WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'
               )
           )
           SELECT sum(end_lsn - start_lsn) AS bytes
