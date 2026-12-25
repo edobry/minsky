@@ -296,7 +296,7 @@ function tonight(): Fixture {
     recentPlans: plansAfterSwitch,
     verdict: onPlan(61, 60),
     levels: [
-      level("shared-week", 61, RENEWS, now, now, paces, WEEK_ENDS),
+      level("shared-week", 61, RENEWS, now, now, paces, WITHOUT_RESET.empty),
       level("fable-week", 92, RENEWS, now, now, fablePaces, fableEmpty),
       level(
         "five-hour",
@@ -347,7 +347,7 @@ function resetNow(): Fixture {
     plan: { ...fableFirst, pacePerHourNow: K(86 / 12) },
     verdict: onPlan(64, 64),
     levels: [
-      level("shared-week", 64, RENEWS, now, now, same(4), WEEK_ENDS),
+      level("shared-week", 64, RENEWS, now, now, same(4), WITHOUT_RESET.empty),
       level("fable-week", 100, RENEWS, now, now, same(12), { state: "reached" }),
       level("five-hour", 58, WINDOW_RENEWS, now, now, same(9), renewsFirst(WINDOW_RENEWS)),
     ],

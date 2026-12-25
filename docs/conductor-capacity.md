@@ -28,18 +28,23 @@ arguments.
   (`300` is the session window, `10080` the weekly one). `null` says the demand is unknown; an
   allowance left out counts as missing demand.
 
-The command takes no account, path, credential or time argument. It identifies the account from
-the local client itself: for Codex, the session in `CODEX_THREAD_ID` or `CODEX_SESSION_ID` (if
-both are set and differ, the answer is `identity-conflict`); for
-Claude Code, the version reported by `claude --version` and the signed-in account in its local
-config.
+The command takes no account, path, credential or time argument. For Claude Code it uses
+the version reported by `claude --version` and the signed-in account in its local config.
+
+For Codex, both assessment and recommendation ask the local `codex app-server` for the
+signed-in account's current limits. This can contact the provider. It starts no conversation
+or model turn. A local caller outside Codex can read the same windows. When `CODEX_THREAD_ID`
+or `CODEX_SESSION_ID` is set, the conversation must belong to that account. Conflicting IDs
+stop the read. The live reply stays in memory. When the client cannot provide valid evidence,
+the result is unknown. Assessment reports the available reset count in `availableResetCredits`
+(`null` when unknown). No reset is used.
 
 Codex records a resumed conversation in a new file named
 `rollout-<timestamp>-<conversation>_<continuation>.jsonl`, next to the original
 `rollout-<timestamp>-<conversation>.jsonl`. The first UUID is the conversation and is confirmed
-against the file's `session_meta`; the second is never used as an identity. Both the live read and
+against the file's `session_meta`; the second is never used as an identity. Both the conversation identity check and
 the sampler use the newest segment of the conversation, and neither falls back to an older one when
-the newest is a symlink or ambiguous (same timestamp). The live read also refuses a malformed
+the newest is a symlink or ambiguous (same timestamp). The identity check also refuses a malformed
 newest segment or one whose metadata names another account (the collector's checks). The sampler
 scans the dated directories once, newest day first, and uses a conversation's newest segment from
 the newest day it appears in. A conversation whose newest segment is tied, a symlink or outside the
@@ -292,15 +297,16 @@ MCP: `capacity_assess` with `resetEvidence` and `resetDemand`, stdio only. The `
 - `forReset` — the provider-reported reset time, only for an exhausted allowance whose reset is
   still ahead.
 - `forRefresh` — `scheduled-check` when the opt-in Claude refresh could run a check,
-  `passive-only` for Codex (a newer reading appears only when the client next records usage),
-  `none` when no check can be scheduled.
+  `passive-only` for log-based readings and `none` when no check is scheduled. The on-demand
+  Codex read returns `none`. Ask again to fetch another live reading.
 
 `freshness.nextCheck` explains Claude's next eligible check from the refresh ledger
 (`claude-refresh.json`), read-only, once per assessment:
 
 | `kind`        | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `passive`     | Codex: no check exists.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `on-demand`   | Codex asks the signed-in client for limits each time you run the command.                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `passive`     | Log-based evidence refreshes only when the client records usage.                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `eligible`    | The idle heartbeat is eligible now. Reporting it runs nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `waiting`     | `earliestIfActiveAt`: no check before this, even with client activity. `heartbeatAt`: eligible without activity. `gate` is `wait`, or `cap` when the daily limit of 150 binds.                                                                                                                                                                                                                                                                                                                                                             |
 | `unavailable` | `not-enrolled`, `disabled`, `halted` (with the ledger's own `halt` code), `account-mismatch` (the ledger belongs to another account, for example after an account switch), `state-unreadable` (the ledger is present but unsafe to read or fails the refresh job's own strict validation), `unverified-cache` (only saved readings answered, the live fetch time was missing, or the assessment did not read the refresh worker's config file, so the worker's own input was not verified) or `clock`. A missing ledger is `not-enrolled`. |
@@ -367,7 +373,7 @@ at 1h.
   a live, verified collection; saved fallback readings report `unverified-cache`. Cadence uses the
   live frame's own fetch time (the worker's input), never retained or model-filtered rows, and only
   when the config path read is the worker's (`CLAUDE_CONFIG_DIR` can differ); no extra read is made.
-- Each on-demand collection performs one bounded read and caches readings privately under
+- On-demand Codex readings stay in memory. Claude caches readings privately under
   `~/.local/state/minsky/conductor`. It starts no background jobs. On macOS, the optional
   [background sampler](conductor-history.md#automatic-local-sampling-on-macos) and
   [hourly calibration replay](conductor-calibration.md#run-privately-on-macos) run separately
@@ -531,7 +537,8 @@ schedule.
   the renewal failed. Denied access, a signed-out account or a missing usage
   record removes the automatic reading; nothing private is retained. A reading
   imported by hand always takes priority over the automatic one.
-- **Codex** updates when activity on the host produces a new local sample.
+- **Codex on the Cockpit page** updates when activity on the host produces a new local sample.
+  The separate assessment and recommendation commands read live limits on demand.
   Idle time alone never makes an automatic Codex reading overdue. The private
   route checks the host's owner-only, file-backed ChatGPT sign-in before and
   after looking up that account in local Postgres. Only windows recorded
@@ -565,13 +572,15 @@ heading "Work out another plan" ("Work out a plan" when no plan is set).
   forecast, the reset, who works, what needs you, the plans so far, the
   readings and the events). A part with a value this version of the page has
   never seen reads "unknown: this page does not know this part of the read" in
-  its own row or line, and the other parts show as they came. When that part
-  is the verdict, the verdict is "Can't tell". Only an answer that is not a
+  its own row or line. When the plan is unread, Working also says that the
+  plan is unknown. When the verdict is unread, it says "Can't tell". Only an answer that is not a
   pace read at all, or one in which no part is known, is "Can't tell" as a
   whole.
 - **Unknown values** are shown as "unknown" with the read's reason, never as
   0 or as a calm line. Just after a reset, for example, the pace and every
-  forecast time are unknown until enough new readings exist.
+  forecast time are unknown until enough new readings exist. When the read
+  gives a reason why it cannot say the plan’s pace, the Pace row explains it.
+  An unknown level gives its reason.
 - **An old reading.** The view says when usage was last read and gives every
   value with that time. The read decides when a reading is too old; the page
   compares no ages itself.
@@ -580,7 +589,19 @@ heading "Work out another plan" ("Work out a plan" when no plan is set).
   which week level runs out first only when its range ends before the other's
   begins. When the plan aims to have the level the verdict names used up by a
   time, and that level's whole range lies before or after it, the verdict says
-  how much earlier or later, also when the two weeks' ranges overlap.
+  how much earlier or later, also when the two weeks' ranges overlap. When
+  the target lies inside a closed range, the verdict says when the plan sets
+  it. With a reset left, a week level's forecast and a verdict that quotes
+  that forecast say "if no reset is used" where that is what the read assumes.
+  When overlapping run-out ranges come from different reset scenarios, the
+  verdict gives the times separately.
+- **Reset loss.** While a reset is left, the Reset row says what using it now
+  would give up. A whole-week reset names the unused part of each week. A
+  Fable reset gives one loss and its equivalent in shared-week points. The
+  row leaves out zero amounts and explains gaps in what it can report.
+- **Open questions.** The You row links the named question when it has an
+  address or UUID. With a short ID it shows the ID and links to Open questions.
+  With no question named it says so and links to the same list.
 
 ## Promotions and reset grants
 
