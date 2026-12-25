@@ -546,9 +546,9 @@ const EXPLICIT_TOOL_REGISTRY: Record<string, ToolMapping> = {
   ExitPlanMode: { verb: "write", realm: "agents" },
 };
 
-/** Bare tool names with an explicit film mapping. A fresh list keeps the registry private. */
-export function listExplicitFilmToolNames(): string[] {
-  return Object.keys(EXPLICIT_TOOL_REGISTRY);
+/** Names and declared verbs for explicit film mappings, before lookup or fallback. */
+export function listExplicitFilmToolVerbs(): { name: string; verb: EventVerb }[] {
+  return Object.entries(EXPLICIT_TOOL_REGISTRY).map(([name, { verb }]) => ({ name, verb }));
 }
 
 /** Realm inference from MCP server name / bare-name prefix (generic fallback tier). */

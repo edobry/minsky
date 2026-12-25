@@ -18,7 +18,7 @@ import {
 import {
   adaptTranscriptToEvents,
   computeAdapterCoverage,
-  listExplicitFilmToolNames,
+  listExplicitFilmToolVerbs,
   type AdapterContext,
 } from "./event-adapter";
 import type { EventVerb } from "./event-schema";
@@ -78,31 +78,36 @@ describe("film verbs and state effects", () => {
   ] as const satisfies readonly (readonly [string, EventVerb, boolean, string])[];
 
   test("every explicit film entry agrees with ToolEffect or has a documented exception", () => {
-    const disagreements = listExplicitFilmToolNames()
-      .sort((a, b) => a.localeCompare(b))
-      .flatMap((name) => {
-        const event = adaptToolCall(name);
+    const disagreements = listExplicitFilmToolVerbs()
+      .flatMap(({ name, verb }) => {
         const effect = classifyTool(name);
-        if (event?.unmapped === false && effectForVerb[event.verb] === effect) return [];
-        return [
-          {
-            name,
-            verb: event?.verb,
-            effect,
-            unmapped: event?.unmapped,
-            hasReason: ambiguityReason(name) !== undefined,
-          },
-        ];
-      });
+        if (effectForVerb[verb] === effect) return [];
+        return [{ name, verb, effect, hasReason: ambiguityReason(name) !== undefined }];
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
 
     const exceptions = expectedUnclassified
       .map(([name, verb, hasReason, reason]) => {
         expect(reason.trim()).not.toBe("");
-        return { name, verb, effect: "unclassified" as const, unmapped: false, hasReason };
+        return { name, verb, effect: "unclassified" as const, hasReason };
       })
       .sort((a, b) => a.name.localeCompare(b.name));
 
     expect(disagreements).toEqual(exceptions);
+  });
+
+  test("the adapter emits the declared film verb for every explicit entry", () => {
+    const declared = listExplicitFilmToolVerbs().map((mapping) => ({
+      ...mapping,
+      unmapped: false,
+    }));
+
+    const emitted = declared.map(({ name }) => {
+      const event = adaptToolCall(name);
+      return { name, verb: event?.verb, unmapped: event?.unmapped };
+    });
+
+    expect(emitted).toEqual(declared);
   });
 
   test("Bash executes in the film and has an argument-dependent state effect", () => {
@@ -122,7 +127,7 @@ describe("film verbs and state effects", () => {
   ] as const)(
     "a film fallback for unknown %s leaves the state effect unknown",
     (name, verb, unmapped) => {
-      expect(listExplicitFilmToolNames()).not.toContain(name);
+      expect(listExplicitFilmToolVerbs().map((entry) => entry.name)).not.toContain(name);
       expect(adaptToolCall(name)).toMatchObject({ verb, unmapped });
       expect(classifyTool(name)).toBe("unclassified");
       expect(ambiguityReason(name)).toBeUndefined();
