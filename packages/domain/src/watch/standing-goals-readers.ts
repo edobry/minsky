@@ -390,6 +390,17 @@ export function assembleGoals(
         .filter((ask) => ask.task === entry.id)
         .map((ask) => ({ id: ask.id, taskId: entry.id, createdMs: ask.createdMs ?? null }))
     );
+    const closures = all.map((entry) => ({ id: entry.id, at: closedMs(entry) }));
+    const lastStepClosedMs = latestOf(
+      closures.map(({ at }) => at),
+      nowMs
+    );
+    const lastClosed = new Set(
+      closures.filter(({ at }) => at !== null && at === lastStepClosedMs).map(({ id }) => id)
+    );
+    const unlocked = new Set(
+      rows.dependencies.filter(({ on }) => lastClosed.has(on)).map(({ step }) => step)
+    );
     const reading: GoalReading = {
       id: task.id,
       title: task.title,
@@ -397,13 +408,16 @@ export function assembleGoals(
       chat: mark.chat,
       conversationId: mark.conversationId,
       createdMs: task.createdMs,
-      steps: steps.map(stepOf),
+      steps: steps.map((entry) => ({
+        ...stepOf(entry),
+        unlockedByLastClosure: unlocked.has(entry.task.id),
+      })),
       workerRunning: own.some((entry) => entry.workerRunning),
       lastWorkMs: latestOf(
         own.map((entry) => entry.lastWorkMs),
         nowMs
       ),
-      lastStepClosedMs: latestOf(all.map(closedMs), nowMs),
+      lastStepClosedMs,
       chatRunning: mark.conversationId !== null,
       busyStretches: mark.conversationId === null ? null : busyStretches(mark.conversationId),
       explained: new Map(),
