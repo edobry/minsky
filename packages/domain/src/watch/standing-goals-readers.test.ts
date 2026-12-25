@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { decideGoal } from "./standing-goals";
+import { decideGoal, decideGoals } from "./standing-goals";
+import { messageText, planSpeak } from "./standing-goals-speak";
 import {
   assembleGoals,
   readGoals,
@@ -54,6 +55,124 @@ function only(found: GoalRows, nowMs = NOW) {
   if (!goal) throw new Error("expected one goal");
   return goal;
 }
+
+describe("steps named for a stalled goal", () => {
+  const last = NOW - 8 * HOUR;
+  const closed = (id: string, updatedMs = last) => task(id, { status: "DONE", updatedMs });
+
+  function named(children: TaskRow[], dependencies: GoalRows["dependencies"]) {
+    const goal = only(
+      rows({
+        tasks: [task(GOAL), ...children],
+        children: children.map(({ id }) => ({ goal: GOAL, step: id })),
+        dependencies,
+        asks: [{ task: "asked", id: "ask-1" }],
+      })
+    );
+    const verdict = decideGoal(goal, NOW);
+    if (verdict.state !== "standing-still") throw new Error("expected eligible steps");
+    const look = decideGoals({ ok: true, value: [goal] }, NOW);
+    const { lines } = planSpeak(look, new Map(), NOW, { state: "on" });
+    return {
+      text: messageText(goal, verdict, NOW),
+      ids: lines.find((line) => line.kind === "chat-idle")?.steps?.map(({ id }) => id),
+    };
+  }
+
+  test("the last closure unlocks an old step ahead of recent filings in either input order", () => {
+    const children = [
+      task("older"),
+      task(STEP),
+      task("recent", { createdMs: last }),
+      task("new", { createdMs: last + HOUR }),
+      task("asked", { createdMs: NOW }),
+      task("waiting", { createdMs: NOW }),
+      closed("before", last - HOUR),
+      closed("last"),
+      closed("future", NOW + HOUR),
+    ];
+    const dependencies = [
+      { step: STEP, on: "last" },
+      { step: "older", on: "before" },
+      { step: "waiting", on: "future" },
+    ];
+    for (const order of [children, [...children].reverse()]) {
+      const { text, ids } = named(order, dependencies);
+      expect(ids).toEqual([STEP, "new", "recent"]);
+      // Both "older" and the predecessor that closes tomorrow are still eligible.
+      expect(text).toContain(
+        `${STEP} "Task ${STEP}"; new "Task new"; recent "Task recent" (2 more)`
+      );
+    }
+  });
+
+  for (const parent of [{ ...closed("group", last - HOUR), kind: "umbrella" }, task("leaf")]) {
+    test(`a closure beneath ${parent.id} changes ranking alone, even with a cycle`, () => {
+      const goal = only(
+        rows({
+          tasks: [
+            task(GOAL),
+            parent,
+            closed("before"),
+            closed("nested", last + HOUR),
+            task("other", { createdMs: last }),
+            task(STEP),
+          ],
+          children: [
+            ...[parent.id, "before", "other", STEP].map((step) => ({ goal: GOAL, step })),
+            { goal: parent.id, step: "nested" },
+            { goal: "nested", step: parent.id },
+          ],
+          dependencies: [
+            { step: STEP, on: "nested" },
+            { step: "other", on: "before" },
+          ],
+        })
+      );
+      const verdict = decideGoal(goal, NOW);
+      if (verdict.state !== "standing-still") throw new Error("expected a stalled goal");
+      expect(verdict.sinceMs).toBe(last);
+      expect(verdict.steps).toEqual(
+        parent.status === "DONE" ? ["other", STEP] : [parent.id, "other", STEP]
+      );
+      expect(messageText(goal, verdict, NOW)).toContain(`Could start: ${STEP} "Task ${STEP}"`);
+    });
+  }
+
+  test("a reopened predecessor keeps its dependent out of the message", () => {
+    const predecessor = "reopened";
+    const goal = only(
+      rows({
+        tasks: [task(GOAL), task(STEP), task(predecessor)],
+        children: [STEP, predecessor].map((step) => ({ goal: GOAL, step })),
+        dependencies: [{ step: STEP, on: predecessor }],
+        events: [
+          { task: predecessor, kind: "pr.merged", status: null, earliestMs: last, latestMs: last },
+        ],
+      })
+    );
+    const verdict = decideGoal(goal, NOW);
+    expect(goal.lastStepClosedMs).toBeNull();
+    expect(verdict).toMatchObject({ state: "standing-still", steps: [predecessor] });
+  });
+
+  test("both closures at the latest time count, with the newer unlocked step first", () => {
+    const { ids } = named(
+      [
+        task("new", { createdMs: NOW }),
+        task(STEP),
+        task("later", { createdMs: last }),
+        closed("first"),
+        closed("second"),
+      ],
+      [
+        { step: STEP, on: "first" },
+        { step: "later", on: "second" },
+      ]
+    );
+    expect(ids).toEqual(["later", STEP, "new"]);
+  });
+});
 
 describe("movement", () => {
   test("a running worker whose task is the step", () => {

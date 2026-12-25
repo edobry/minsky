@@ -82,7 +82,12 @@ A test run of that watch with `--only` does not look at the main goals and so te
 unless `--only main-goals` names this look as well.
 
 **The chat is told once per standstill.** The message names up to three steps that could
-start and says when the goal goes on the list. It asks only for answers the list can then show:
+start and says when the goal goes on the list. The message and the list put steps that
+depend directly on the last task closed under the goal first. If several tasks closed at
+that time, all of them count. Within that group and then among the remaining steps, the
+newest filings come first. A missing filing date sorts last in its group. Task ID breaks ties.
+
+The message asks only for answers the list can then show:
 
 - start a step, or link a task the chat already works under below the goal;
 - file what the goal waits for as an ask on the task that waits;
