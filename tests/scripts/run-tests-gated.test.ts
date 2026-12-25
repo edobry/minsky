@@ -127,12 +127,13 @@ describe("planRun — every uncertainty resolves to the full suite (PR #2729 R1)
 describe("additional tests across workspace imports", () => {
   const root = "/repo";
   const changed = "packages/domain/src/value.ts";
+  const manifest = "packages/domain/package.json";
   const direct = "src/direct.test.ts";
   const indirect = "src/indirect.test.ts";
   const other = "src/other.test.ts";
   const sources: Record<string, string> = {
     "package.json": '{"workspaces":["packages/*"]}',
-    "packages/domain/package.json": '{"name":"@minsky/domain","exports":{"./*":"./src/*.ts"}}',
+    [manifest]: '{"name":"@minsky/domain","exports":{"./*":"./src/*.ts"}}',
     [changed]: "export const value = 1;",
     "packages/domain/src/facade.ts": 'export { value } from "./value";',
     "src/reader.ts":
@@ -159,7 +160,7 @@ describe("additional tests across workspace imports", () => {
     const fs = filesystem(
       {
         ...sources,
-        "packages/domain/package.json": JSON.stringify({
+        [manifest]: JSON.stringify({
           name: "@minsky/domain",
           exports: { "./facade": `./src/facade.${extension}` },
         }),
@@ -196,6 +197,29 @@ describe("additional tests across workspace imports", () => {
 
   test("includes direct and transitive consumers and leaves unrelated tests out", () => {
     expect(select(changed)).toEqual([direct, indirect]);
+  });
+
+  test("a missing package manifest forces the full suite even if the existence probe is false", () => {
+    const fs = filesystem(sources, manifest);
+    const { plan } = selectGateTests(
+      { base: "HEAD", reason: "scoped" },
+      [changed],
+      [direct, indirect, other],
+      { root, fs }
+    );
+    expect(plan.base).toBeNull();
+  });
+
+  test("deployment-only folders under a workspace glob do not force a full run", () => {
+    const fs = filesystem({ ...sources, "packages/ops/deploy.config.ts": "export default {};" });
+    const { plan, folderTests } = selectGateTests(
+      { base: "HEAD", reason: "scoped" },
+      [changed],
+      [direct, indirect, other],
+      { root, fs }
+    );
+    expect(plan.base).toBe("HEAD");
+    expect(folderTests).toEqual([direct, indirect]);
   });
 
   test("retains consumers of a removed source behind a relative re-export", () => {

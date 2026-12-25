@@ -462,7 +462,13 @@ export function loadPackageExportsMaps(
   const map = new Map<string, PackageExportsInfo>();
   for (const dir of discoverWorkspacePackageDirs(repoRoot, fs, strict)) {
     const pkgJsonPath = join(repoRoot, dir, "package.json");
-    if (!fs.existsSync(pkgJsonPath)) continue;
+    if (strict) {
+      // The services glob also matches deployment descriptors with no package.
+      // Read every other manifest directly. An existence probe cannot distinguish
+      // an inaccessible file from an absent one.
+      const entries = fs.readdirSync(join(repoRoot, dir));
+      if (entries.length === 1 && entries[0] === "deploy.config.ts") continue;
+    } else if (!fs.existsSync(pkgJsonPath)) continue;
     try {
       const pkg = JSON.parse(readTextFile(fs, pkgJsonPath)) as {
         name?: string;
