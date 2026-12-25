@@ -5,6 +5,7 @@ import { scanClaudePromotionNotice } from "@minsky/domain/capacity/local-sources
 import { accountBindingFor, type PromotionEvent } from "@minsky/domain/capacity/promotions";
 import {
   assessProviderCapacity,
+  ClaudeVersionProbeError,
   type ProviderAssessment,
 } from "@minsky/domain/capacity/provider-assessment";
 import type { RefreshPolicyState } from "@minsky/domain/capacity/refresh-eligibility";
@@ -18,11 +19,16 @@ import {
   type ConductorAccessRequest,
   type PromotionNoticeDeps,
 } from "./conductor-claude-reading";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
+import { createVersionRunner, readClaudeVersion } from "../adapters/shared/commands/capacity";
+import { createCachedVersionReader } from "./conductor-claude-version";
 import {
   markTailscaleIdentityListenerRequest,
   type TailscaleIdentityApprovalPolicy,
 } from "./tailscale-identity-approval";
 
+const COLLECTOR_FAILED = "collector-failed";
+const VERSION_INTERRUPTED = "version-interrupted";
 const JSON_TYPE = "application/json";
 const LOGIN_HEADER = "tailscale-user-login";
 const MAIN_PORT = 3737;
@@ -298,10 +304,10 @@ describe("projectClaudeReading", () => {
     ["identity-conflict", "not-signed-in"],
     ["unknown-account", "not-signed-in"],
     ["no-reading", "no-reading"],
-    ["collector-failed", "unavailable"],
+    [COLLECTOR_FAILED, "unavailable"],
     ["timeout", "unavailable"],
     ["version-timeout", "unavailable"],
-    ["version-interrupted", "unavailable"],
+    [VERSION_INTERRUPTED, "unavailable"],
   ] as const)("maps unknown reason %s to %s without echoing text", (reason, expected) => {
     const result = projectClaudeReading({
       kind: "unknown",
@@ -441,17 +447,20 @@ describe("handler", () => {
     expect(out.body).toEqual({ status: "unavailable", reason: "not-signed-in" });
   });
 
-  test("a thrown error never leaks its message", async () => {
+  test("a thrown error never leaks its message or name", async () => {
+    const events: unknown[] = [];
     const handler = createConductorClaudeReadingHandler({
+      onFailure: (event) => events.push(event),
       mainPort: MAIN_PORT,
       identityPolicy: policy,
       assess: async () => {
-        throw new Error("token sk-secret at /Users/x");
+        throw Object.assign(new Error("token sk-secret at /Users/x"), { name: "private" });
       },
     });
     const { res, out } = fakeRes();
     await handler(localReq() as never, res);
     expect(out.status).toBe(500);
+    expect(events).toEqual([{ stage: "unexpected" }]);
     expect(JSON.stringify(out.body)).not.toContain("sk-secret");
     expect(out.body).toEqual({ status: "unavailable", reason: "unavailable" });
   });
@@ -549,6 +558,179 @@ async function checksFor(
   const result = projectClaudeReading(await assessWith(state, signedIn)());
   return result.status === "ok" ? result.automaticChecks : `unavailable:${result.reason}`;
 }
+
+describe("private Claude availability", () => {
+  const version = "2.1.353";
+  const timeout = "version-timeout";
+  const unavailable = { status: "unavailable", reason: "unavailable" };
+
+  function fixture(readVersion: () => Promise<string | null>) {
+    const claudeVersion = createCachedVersionReader({
+      locate: () => "/bin/claude",
+      identify: () => "one-stamp",
+      readVersion,
+    });
+    const failures: unknown[] = [];
+    let collections = 0;
+    const handler = createConductorClaudeReadingHandler({
+      ...ctx,
+      onFailure: (event) => failures.push(event),
+      assess: () =>
+        assessProviderCapacity(
+          { provider: "anthropic", model: "fable" },
+          {
+            caller: { kind: "local", env: {} },
+            claudeVersion,
+            collect: (request) => {
+              collections++;
+              return collect(OWNER)(request);
+            },
+            refreshPolicy: async () => ledger({ halted: "incomplete" }),
+            now: () => NOW,
+          }
+        ),
+    });
+    const request = async (req: ConductorAccessRequest) => {
+      const { res, out } = fakeRes();
+      await handler(req, res);
+      return out;
+    };
+    return { request, failures, collections: () => collections };
+  }
+
+  /** Model a single busy startup resource. Every process does the same work.
+   * Only the production runner can decide that a process has timed out. */
+  async function concurrentReads(serviceMs: number, share: boolean) {
+    clock.useFakeTimers();
+    try {
+      let free = Promise.resolve();
+      let probes = 0;
+      let killed = 0;
+      const run = createVersionRunner(() => {
+        probes++;
+        const exit = Promise.withResolvers<number>();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let cancelled = false;
+        const stdout = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const start = free;
+            free = exit.promise.then(() => undefined);
+            void start.then(() => {
+              if (cancelled) return;
+              timer = setTimeout(() => {
+                controller.enqueue(new TextEncoder().encode(version));
+                controller.close();
+                exit.resolve(0);
+              }, serviceMs);
+            });
+          },
+        });
+        return {
+          stdout,
+          exited: exit.promise,
+          kill() {
+            cancelled = true;
+            killed++;
+            if (timer !== undefined) clearTimeout(timer);
+            exit.resolve(1);
+          },
+        };
+      });
+      const read = () => readClaudeVersion(run);
+      const local = fixture(read);
+      const remote = share ? local : fixture(read);
+      const reads = Promise.all([local.request(localReq()), remote.request(remoteReq())]);
+      // Advance through both possible completions and the real two-second deadline.
+      await pass(2_500, { stepMs: 100 });
+      return {
+        statuses: (await reads).map((r) => r.status),
+        failures: share ? local.failures : [...local.failures, ...remote.failures],
+        collections: local.collections() + (share ? 0 : remote.collections()),
+        probes,
+        killed,
+      };
+    } finally {
+      clock.useRealTimers();
+    }
+  }
+
+  test("two independent cold probes can finish when both fit the deadline", async () => {
+    expect(await concurrentReads(800, false)).toEqual({
+      statuses: [200, 200],
+      failures: [],
+      collections: 2,
+      probes: 2,
+      killed: 0,
+    });
+  });
+
+  test("two serialized 1.2s startups exceed the probe deadline while either alone fits", async () => {
+    expect(await concurrentReads(1_200, false)).toEqual({
+      statuses: [200, 503],
+      failures: [{ stage: timeout }],
+      collections: 1,
+      probes: 2,
+      killed: 1,
+    });
+  });
+
+  test("simultaneous owners share a cold probe and each verifies the account", async () => {
+    expect(await concurrentReads(1_200, true)).toEqual({
+      statuses: [200, 200],
+      failures: [],
+      collections: 2,
+      probes: 1,
+      killed: 0,
+    });
+  });
+
+  test("a shared timeout reports the stage privately and the next owner read recovers", async () => {
+    let probes = 0;
+    const { request, failures, collections } = fixture(async () => {
+      if (++probes === 1) throw new ClaudeVersionProbeError(timeout);
+      return version;
+    });
+
+    const reads = await Promise.all([request(remoteReq()), request(localReq())]);
+
+    for (const read of reads) {
+      expect(read.status).toBe(503);
+      expect(read.body).toEqual(unavailable);
+    }
+    expect(collections()).toBe(0);
+    expect(await request(remoteReq())).toMatchObject({
+      status: 200,
+      body: { status: "ok", automaticChecks: "stopped" },
+    });
+    expect(collections()).toBe(1);
+    expect(probes).toBe(2);
+    expect(failures).toEqual([{ stage: timeout }, { stage: timeout }]);
+  });
+
+  test.each([
+    [VERSION_INTERRUPTED, VERSION_INTERRUPTED],
+    ["unsupported-version", "unsupported-version"],
+    ["store-unavailable", "store-unavailable"],
+    ["timeout", "collection-timeout"],
+    ["malformed", "local-source"],
+    [COLLECTOR_FAILED, COLLECTOR_FAILED],
+    ["private unknown reason", "assessment"],
+  ])("records only a closed failure stage for %s", async (reason, stage) => {
+    const events: unknown[] = [];
+    const handler = createConductorClaudeReadingHandler({
+      ...ctx,
+      assess: async () => assessment({ kind: "unknown", reason, explanation: "private text" }),
+      onFailure: (event) => events.push(event),
+    });
+    const { res, out } = fakeRes();
+
+    await handler(localReq(), res);
+
+    expect(out.status).toBe(503);
+    expect(out.body).toEqual(unavailable);
+    expect(events).toEqual([{ stage }]);
+  });
+});
 
 describe("automaticChecks on the Cockpit Claude reading", () => {
   test("halted with an earlier refreshed outcome reads stopped", async () => {

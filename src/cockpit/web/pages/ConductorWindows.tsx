@@ -1,11 +1,9 @@
 import { useState } from "react";
 import {
   basis,
-  exampleWindows,
   fableNote,
   isAged,
   readingIssue,
-  scenarioStart,
   untilReturn,
   type Snapshot,
 } from "../lib/conductor";
@@ -31,7 +29,6 @@ const rate = (value: number, aged: boolean) =>
       " pts/h";
 
 function Windows({ snapshot, hours, time }: { snapshot: Snapshot; hours: number; time: number }) {
-  const demo = snapshot === exampleWindows;
   const { source, rows } = snapshot;
   const dated = basis(rows, time);
   return (
@@ -43,7 +40,6 @@ function Windows({ snapshot, hours, time }: { snapshot: Snapshot; hours: number;
             {dated ?? "Assessed " + date(snapshot.assessedAt ?? time)}
           </span>
         )}
-        {demo && <span>Illustrative timing</span>}
       </div>
       {rows.map((row) => {
         const issue = readingIssue(row, time);
@@ -59,7 +55,7 @@ function Windows({ snapshot, hours, time }: { snapshot: Snapshot; hours: number;
           >
             <div className="font-medium">
               {row.label}
-              {!demo && (
+              {
                 <div
                   className={secondary}
                   title={row.observedAt ? date(row.observedAt) : undefined}
@@ -68,7 +64,7 @@ function Windows({ snapshot, hours, time }: { snapshot: Snapshot; hours: number;
                     ? "Time unknown"
                     : "Measured " + formatDurationShort(age) + " ago"}
                 </div>
-              )}
+              }
             </div>
             <div className="text-right sm:text-left">
               <span className="font-mono">
@@ -89,7 +85,7 @@ function Windows({ snapshot, hours, time }: { snapshot: Snapshot; hours: number;
                       ? "Last schedule"
                       : "In " + formatDurationShort(remaining)}
               </span>
-              {!demo && reset != null && <div className={secondary}>{date(reset)}</div>}
+              {reset != null && <div className={secondary}>{date(reset)}</div>}
             </div>
             <div className="text-right text-xs">
               {due === null ? "Unverified" : due ? "In period" : "Later"}
@@ -161,9 +157,8 @@ function renewalSummary(rows: Renewal[], hours: number, time: number) {
 
 export function ConductorWindows({ snapshots, nowMs }: { snapshots: Snapshot[]; nowMs: number }) {
   const [hours, setHours] = useState<number>(2);
-  const demo = !snapshots.length;
-  const time = demo ? scenarioStart : nowMs;
-  const visible = demo ? [exampleWindows] : snapshots;
+  const time = nowMs;
+  const visible = snapshots;
   const results = visible.flatMap((snapshot) =>
     snapshot.rows.map((row) => ({
       name: row.label.startsWith(snapshot.source) ? row.label : snapshot.source + " · " + row.label,
