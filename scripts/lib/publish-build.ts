@@ -172,7 +172,7 @@ function readStartTimes(path: string, deps: PublicationDeps): Record<string, num
         const pending = times[pendingKey(target)];
         const completed = times[completedKey(target)];
         if (pending === undefined) return completed === undefined;
-        return pending === times[target] && (completed === undefined || completed <= pending);
+        return target in times && (completed === undefined || completed <= pending);
       }) &&
       Object.values(times).every(
         (time) => typeof time === "number" && Number.isSafeInteger(time) && time >= 0
@@ -190,6 +190,46 @@ function readStartTimes(path: string, deps: PublicationDeps): Record<string, num
   for (const target of TARGETS) repaired[target] = recoveredAt + 1;
   replaceBuildRecord(path, repaired, deps.rename);
   throw new Error(`Invalid build state at ${path}. Preserved existing files, start a new build.`);
+}
+
+function hasEntryPoints(target: string, folder: string): boolean {
+  const entries = target === PAGE_FOLDER ? ["index.html"] : ["minsky.js", "cockpit-web/index.html"];
+  return entries.every((entry) =>
+    statSync(join(folder, entry), { throwIfNoEntry: false })?.isFile()
+  );
+}
+
+/**
+ * Legacy writers update only the bare key, after copying. An older one may restore
+ * a missing directory. Keep the pending fence in that case. A strictly newer stamp
+ * supersedes the reservation only when the target also has its entry points.
+ * Equal stamps are ambiguous and must stay pending.
+ */
+function reconcileLegacy(
+  root: string,
+  path: string,
+  times: Record<string, number>,
+  deps: PublicationDeps
+): void {
+  let changed = false;
+  for (const target of TARGETS) {
+    const pending = pendingKey(target);
+    const reserved = times[pending];
+    const stamp = times[target];
+    if (reserved === undefined || stamp === undefined || stamp === reserved) continue;
+    const prior = completedKey(target);
+    const present = hasEntryPoints(target, join(root, target));
+    if (stamp > reserved && present) {
+      delete times[pending];
+      delete times[prior];
+    } else {
+      if (present) times[prior] = stamp;
+      times[target] = Math.max(stamp, reserved);
+      times[pending] = times[target];
+    }
+    changed = true;
+  }
+  if (changed) replaceBuildRecord(path, times, deps.rename);
 }
 
 /**
@@ -211,6 +251,7 @@ export function publishBuild(
     statePath,
     () => {
       const startTimes = readStartTimes(statePath, deps);
+      reconcileLegacy(root, statePath, startTimes, deps);
       // Both callers treat a skip as success. Recovery needs a fresh build instead.
       if ((startTimes[RECOVERED_AT] ?? -1) >= startedAt) {
         throw new Error("Build predates publication state recovery, start a new build.");
@@ -224,11 +265,7 @@ export function publishBuild(
         if (fence > startedAt) {
           // Entry points prove only that there is something to preserve. They can
           // be from a previous build, so only the completion record permits a skip.
-          const entries =
-            target === PAGE_FOLDER ? ["index.html"] : ["minsky.js", "cockpit-web/index.html"];
-          const present = entries.every((entry) =>
-            statSync(join(folder, entry), { throwIfNoEntry: false })?.isFile()
-          );
+          const present = hasEntryPoints(target, folder);
           if (pending in startTimes && (present || prior in startTimes)) {
             interrupted.push(target);
             continue;

@@ -224,7 +224,16 @@ test("an interrupted folder update fences only its own target", () => {
   expect(readAll(join(root, WEB)).migrations).toBe(1);
 });
 
-test.each(["{", "null", "[]", '{"dist":"bad"}', '{"dist":-1}', '{"dits":20}'])(
+test.each([
+  "{",
+  "null",
+  "[]",
+  '{"dist":"bad"}',
+  '{"dist":-1}',
+  '{"dits":20}',
+  '{"$pending:dist":30}',
+  '{"dist":20,"$pending:dist":30,"$completed:dist":40}',
+])(
   "a damaged record (%s) prevents every in-flight build from replacing usable files",
   (damaged) => {
     const parts = [{ source: built, target: DIST }];
@@ -370,4 +379,79 @@ test("recovery protects both targets from old writers even at the recovery milli
   expect(read(root, WEB, "index.html")).toBe("page-3.js");
   expect(publishBuild(root, 31, parts)).toEqual([]);
   expect(readAll(inUse).page).toBe("page-1.js");
+});
+
+test.each([20, 30, 40])(
+  "a legacy restore at %i preserves independent precedence after a first reservation at 30",
+  (legacyStart) => {
+    const dist = [{ source: built, target: DIST }];
+    const web = [{ source: join(built, "cockpit-web"), target: WEB }];
+    writeBuild(5);
+    publishBuild(root, 50, web);
+    const stop = () => {
+      throw new Error("before restore");
+    };
+    expect(() => publishBuild(root, 30, dist, { publish: stop })).toThrow("before restore");
+    writeBuild(2);
+    expect(publishLegacy(legacyStart, DIST, built)).toBe(true);
+    writeBuild(4);
+
+    if (legacyStart > 30) {
+      // Only a strictly later legacy timestamp proves the reservation was superseded.
+      expect(publishBuild(root, 35, dist)).toEqual([DIST]);
+    } else {
+      expect(() => publishBuild(root, 25, dist)).toThrow(RETRY_MESSAGE);
+      expect(publishLegacy(25, DIST, built)).toBe(false);
+    }
+    expect(readAll(inUse).page).toBe("page-2.js");
+    expect(publishBuild(root, 45, [...dist, ...web])).toEqual([WEB]);
+    expect(readAll(inUse).page).toBe("page-4.js");
+    expect(read(root, WEB, "index.html")).toBe("page-5.js");
+  }
+);
+
+test("a fresh build can follow a legacy restore directly without a recovery pass", () => {
+  const parts = [{ source: built, target: DIST }];
+  writeBuild(2);
+  const stop = () => {
+    throw new Error("before restore");
+  };
+  expect(() => publishBuild(root, 30, parts, { publish: stop })).toThrow("before restore");
+  expect(publishLegacy(20, DIST, built)).toBe(true);
+  writeBuild(4);
+  expect(publishBuild(root, 40, parts)).toEqual([]);
+  expect(readAll(inUse).page).toBe("page-4.js");
+});
+
+test("a higher legacy timestamp without the bundled page cannot establish completion", () => {
+  writeBuild(1);
+  const parts = [{ source: built, target: DIST }];
+  publishBuild(root, 10, parts);
+  rmSync(join(inUse, PAGE));
+  write(root, STATE, JSON.stringify({ dist: 40, "$pending:dist": 30, "$completed:dist": 10 }));
+
+  expect(() => publishBuild(root, 35, parts)).toThrow(RETRY_MESSAGE);
+  expect(publishBuild(root, 45, parts)).toEqual([]);
+  expect(readAll(inUse).migrations).toBe(1);
+});
+
+test("a newer legacy web update supersedes only the corresponding pending update", () => {
+  const page = join(built, "cockpit-web");
+  const dist = [{ source: built, target: DIST }];
+  const web = [{ source: page, target: WEB }];
+  writeBuild(1);
+  publishBuild(root, 10, [...dist, ...web]);
+  const stop = () => {
+    throw new Error("pending update");
+  };
+  for (const parts of [dist, web]) {
+    expect(() => publishBuild(root, 30, parts, { publish: stop })).toThrow("pending update");
+  }
+  writeBuild(4);
+  expect(publishLegacy(40, WEB, page)).toBe(true);
+  writeBuild(2);
+  expect(publishBuild(root, 20, web)).toEqual([WEB]);
+  expect(() => publishBuild(root, 20, dist)).toThrow(RETRY_MESSAGE);
+  expect(readAll(inUse).page).toBe("page-1.js");
+  expect(read(root, WEB, "index.html")).toBe("page-4.js");
 });
