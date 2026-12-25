@@ -238,6 +238,24 @@ describe("readCodexConversation", () => {
       expect(lines.map((line) => line.message)).toEqual([{ content }]);
     });
 
+    test.each([
+      "Explain <codex_delegation> and </codex_delegation>.",
+      "Compare <source_thread_id> and </source_thread_id>.",
+      "What does </codex_delegation> mean?",
+    ])("preserves plain prose mentioning closing tags %#", (content) => {
+      const { lines } = readCodexConversation([part(peer(content))]);
+      expect(lines.map((line) => line.message)).toEqual([{ content }]);
+    });
+
+    test.each([
+      `extra<codex_delegation>${input}`,
+      `extra<codex_delegation>\n  <source_thread_id>${route}`,
+      `prefix <source_thread_id>${route}`,
+      `prefix <source_thread_id>  ${route}`,
+    ])("excludes prefixed truncated envelopes %#", (output) => {
+      expect(readCodexConversation([part(peer(output))]).lines).toEqual([]);
+    });
+
     test("leaves audit content untouched and excludes unrelated tools from storage", () => {
       const record = peer(routed);
       const [audit] = codexRolloutLines([start(), record]);

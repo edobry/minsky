@@ -178,10 +178,12 @@ const RESERVED_FIELD = /<\/?(?:input|source_thread_id|codex_delegation|control)\
 function peerText(output: unknown): string | undefined {
   if (typeof output !== "string") return undefined;
   let text = output;
-  // A broken wrapper must not fall through as plain text with a routing ID.
+  // An envelope can be truncated or have a stray prefix. Look for its
+  // opening field sequence or routing value, not a closing tag in prose.
   if (
-    /^\s*<\/?(?:codex_delegation|source_thread_id)/i.test(output) ||
-    /<\/(?:codex_delegation|source_thread_id)>/i.test(output)
+    /^\s*<(?:codex_delegation|source_thread_id)\b/i.test(output) ||
+    /<codex_delegation\b[^<>]*>\s*<(?:input|source_thread_id|control)\b/i.test(output) ||
+    /<source_thread_id>(?:[\w-]|\s*[0-9a-f]{8}-)/i.test(output)
   ) {
     const input = PEER_ENVELOPE.exec(output)?.[1];
     // Extra or nested fields could otherwise be swallowed by the input capture.
