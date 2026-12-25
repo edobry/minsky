@@ -211,6 +211,39 @@ describe("tool output repeats", () => {
     expect(JSON.stringify(report)).not.toContain(COMMAND.command);
   });
 
+  test("a later saved result counts for subsequent reruns while distance stays anchored to the first call", () => {
+    // mt#5146: only the second of three identical commands produced a saved result.
+    const measured = scan(
+      use("a", BASH, COMMAND),
+      result("a", "first"),
+      COMPACT,
+      use("b", BASH, COMMAND),
+      result("b", "<persisted-output>Saved to /work/tool-results/second.json\n</persisted-output>"),
+      use("c", BASH, COMMAND),
+      result("c", "again")
+    );
+
+    expect(measured.repeats.map((r) => r.persisted)).toEqual([false, true]);
+    expect(measured.repeats[1]).toMatchObject({
+      requestsSinceOriginal: 2,
+      originalBytes: 5,
+      crossedCompaction: true,
+    });
+    expect(summarize([measured]).byClass.persisted).toEqual({ calls: 1, bytes: 5, share: 1 / 3 });
+  });
+
+  test("a parallel rerun cannot see a save notice that has not arrived yet", () => {
+    const measured = scan(
+      use("a", READ, FILE, "batch"),
+      use("b", READ, FILE, "batch"),
+      result("a", "<persisted-output>Saved to /work/tool-results/first.json\n</persisted-output>"),
+      result("b", "other"),
+      use("c", READ, FILE)
+    );
+
+    expect(measured.repeats.map((r) => r.persisted)).toEqual([false, true]);
+  });
+
   test("recognizes a split harness notice without treating paths in preview text as its target", () => {
     const marker = "<persisted-output>\nOutput too large. Full output saved to: ";
     const measured = scan(

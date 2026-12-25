@@ -33,7 +33,7 @@ interface Call {
   memory: boolean;
   merge: boolean;
   bytes: number | null;
-  persisted: boolean;
+  sawSavedResult: boolean;
 }
 interface Repeat {
   kind: Kind;
@@ -117,6 +117,9 @@ function confirmsMerge(text: string): boolean {
 
 export function measureConversation(raw: TranscriptSource) {
   const calls = new Map<string, Call>();
+  // Save notices are evidence only after arrival. Snapshot membership at each use
+  // so a later result cannot retroactively classify another call in its batch.
+  const saved = new Set<string>();
   let merged = false;
   let reads = 0;
   let resultBytes = 0;
@@ -128,14 +131,15 @@ export function measureConversation(raw: TranscriptSource) {
       const tool = name.replace(/^mcp__minsky__/, "");
       if (tool === READ && compactions > 0) reads++;
       const match = target(tool, input);
+      const keyed = match && { ...match, key: `${tool}\0${match.key}` };
       calls.set(id, {
         request,
         compactions,
-        target: match && { ...match, key: `${tool}\0${match.key}` },
+        target: keyed,
         memory: tool === MEMORY,
         merge: BOUNDARY_TOOLS[name] === "merge",
         bytes: null,
-        persisted: false,
+        sawSavedResult: keyed !== undefined && saved.has(keyed.key),
       });
     },
     result(id, bytes, content, isError) {
@@ -147,7 +151,7 @@ export function measureConversation(raw: TranscriptSource) {
       }
       call.bytes = (call.bytes ?? 0) + bytes;
       if (call.memory) memorySearchBytes += bytes;
-      if (call.target) call.persisted ||= isPreview(content);
+      if (call.target && isPreview(content)) saved.add(call.target.key);
       if (call.merge && !isError && textParts(content).some(confirmsMerge)) merged = true;
     },
   });
@@ -183,7 +187,7 @@ export function measureConversation(raw: TranscriptSource) {
       originalBytes: original.bytes,
       resultBytes: call.bytes,
       crossedCompaction: original.compactions < call.compactions,
-      persisted: original.persisted,
+      persisted: call.sawSavedResult,
       contained,
     });
   }

@@ -185,20 +185,23 @@ bun --smol scripts/measure-tool-output-redundancy.ts --project ~/.claude/project
 The script streams the top-level JSONL files. It excludes worker transcripts under
 `subagents/` and prints aggregate counts only. This is a later snapshot than the tables above.
 
-| Repeat class                                   | Calls | Share of all calls | Result bytes |
-| ---------------------------------------------- | ----: | -----------------: | -----------: |
-| Same `Read` path                               |   666 |            0.2576% |   16,708,275 |
-| Same search and arguments                      |     0 |                 0% |            0 |
-| Same shell tool and command                    | 2,004 |            0.7752% |    1,027,084 |
-| Same Minsky read tool and arguments            |   434 |            0.1679% |    4,979,768 |
-| **Total**                                      | 3,104 |            1.2007% |   22,715,127 |
-| Subset with a previously covered `Read` range  |   167 |            0.0646% |   14,381,724 |
-| Subset whose original result was saved as JSON |     1 |            0.0004% |        2,261 |
+| Repeat class                                     | Calls | Share of all calls | Result bytes |
+| ------------------------------------------------ | ----: | -----------------: | -----------: |
+| Same `Read` path                                 |   666 |            0.2576% |   16,708,275 |
+| Same search and arguments                        |     0 |                 0% |            0 |
+| Same shell tool and command                      | 2,004 |            0.7752% |    1,027,084 |
+| Same Minsky read tool and arguments              |   434 |            0.1679% |    4,979,768 |
+| **Total**                                        | 3,104 |            1.2007% |   22,715,127 |
+| Subset with a previously covered `Read` range    |   167 |            0.0646% |   14,381,724 |
+| Subset after a matching result was saved as JSON |     1 |            0.0004% |        2,261 |
 
 The two subsets overlap the primary classes. A range counts if one previous request for that
 path covered its entire requested line interval, including an equal interval. An omitted limit
 leaves the requested interval open. The harness can truncate what it actually returns.
-For a result saved under `tool-results/`, the count uses the harness's JSON preview notice.
+The saved-result subset counts a repeat if the harness had already returned a JSON preview
+notice under `tool-results/` for any matching call. A second call can produce the first such
+notice. It then counts toward later reruns, while a parallel call issued before the notice
+arrived remains outside the subset.
 A size limit can prevent a subsequent `Read` of that file even with a requested range, so a
 rerun can reflect a failed retrieval. This count cannot identify the reason for a rerun.
 
