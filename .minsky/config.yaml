@@ -24,6 +24,7 @@ repository:
 compile:
   targets:
     - claude-skills
+    - codex-skills
     - cursor-rules-ts
     - claude.md
     - agents.md
