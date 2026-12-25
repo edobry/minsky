@@ -10,6 +10,7 @@ import {
   readFileSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -352,10 +353,19 @@ function spawnGit(
   return Bun.spawnSync(cmd, options);
 }
 
+type CommandEvent =
+  | { phase: "started"; order: number; command: string; timeoutMs: number | null }
+  | { phase: "completed"; outcome: CommandOutcome };
+
+function reportCommand(event: CommandEvent) {
+  // The next synchronous spawn could stall before the event loop drains.
+  writeSync(2, `[recording] ${JSON.stringify(event)}\n`);
+}
+
 interface GitProbe {
   spawn?: typeof spawnGit;
   trace?: CommandOutcome[];
-  showProgress?: boolean;
+  publish?: (event: CommandEvent) => void;
 }
 
 function tryGit(
@@ -372,8 +382,8 @@ function tryGit(
   const name = args.find((arg) => !arg.startsWith("-")) ?? "";
   const command = KNOWN_COMMANDS.has(name) ? name : "other";
   const order = (probe.trace?.length ?? 0) + 1;
-  const show = probe.showProgress && order <= COMMANDS.length + 1;
-  if (show) process.stderr.write(`[recording] ${order} ${command} deadline=${timeout}ms `);
+  const publish = order <= COMMANDS.length + 1 ? probe.publish : undefined;
+  publish?.({ phase: "started", order, command, timeoutMs: timeout ?? null });
   const start = performance.now();
   const result = spawn(["git", ...args], {
     cwd,
@@ -385,8 +395,7 @@ function tryGit(
   const elapsedMs = Math.round(performance.now() - start);
   // Only known command names can reach the failure report. Never include
   // arguments, repository paths or either output stream.
-  if (show) process.stderr.write(`elapsed=${elapsedMs}ms\n`);
-  probe.trace?.push({
+  const outcome: CommandOutcome = {
     order,
     command,
     exitCode: result.exitCode,
@@ -395,7 +404,9 @@ function tryGit(
     timeoutMs: timeout ?? null,
     timedOut: result.exitedDueToTimeout ?? false,
     emptyStderr: result.stderr.length === 0,
-  });
+  };
+  probe.trace?.push(outcome);
+  publish?.({ phase: "completed", outcome });
   return {
     exitCode: result.exitCode ?? 1,
     stdout: result.stdout.toString().trim(),
@@ -655,35 +666,52 @@ const updatedWithEdit = (stashesBefore: string[], status = UNSTAGED) => ({
  * commands. A test about command number N starts from that copy, which is also what the hook leaves
  * behind if it is killed there. So no test has to run the earlier commands again.
  */
-function recordUpdate(spawn = spawnGit) {
+function recordUpdate(
+  spawn = spawnGit,
+  publish: GitProbe["publish"] = spawn === spawnGit && process.env.CI === "true"
+    ? reportCommand
+    : undefined
+) {
   const trace: CommandOutcome[] = [];
   const checkout = checkoutWithEdit("overlapping");
   const untouched = snapshot(checkout);
   const states: string[] = [];
   const issued: Issued[] = [];
-  const result = run(checkout, {
-    spawn,
-    trace,
-    showProgress: spawn === spawnGit && process.env.CI === "true",
-    before: () => states.push(copyOf(checkout.dir)),
-    after: (cmd, answer) =>
-      void issued.push({ cmd, result: answer, hidEdit: !checkout.editInTree() }),
-  });
-  // The initial pull must refuse to overwrite the local edit. Keep it in
-  // the trace, but distinguish it from a failed pull or later rollback.
-  const first = trace.find(
-    (entry, index) =>
-      entry.exitCode !== 0 &&
-      !(
-        index === PULL &&
-        entry.command === "pull" &&
-        entry.exitCode !== null &&
-        issued[index]?.result.stderr.includes(
-          "Your local changes to the following files would be overwritten"
+  function checkOutcomes() {
+    // The initial pull must refuse to overwrite the local edit. Keep it in
+    // the trace, but distinguish it from a failed pull or later rollback.
+    const first = trace.find(
+      (entry, index) =>
+        entry.exitCode !== 0 &&
+        !(
+          index === PULL &&
+          entry.command === "pull" &&
+          entry.exitCode !== null &&
+          issued[index]?.result.stderr.includes(
+            "Your local changes to the following files would be overwritten"
+          )
         )
-      )
-  );
-  if (first) throw new RecordingFailure(first, trace);
+    );
+    if (first) throw new RecordingFailure(first, trace);
+  }
+  const capture = () =>
+    run(checkout, {
+      spawn,
+      trace,
+      publish,
+      before: () => states.push(copyOf(checkout.dir)),
+      after: (cmd, answer) =>
+        void issued.push({ cmd, result: answer, hidEdit: !checkout.editInTree() }),
+    });
+  let result: ReturnType<typeof run>;
+  try {
+    result = capture();
+  } catch (error) {
+    // A later snapshot or rollback may itself throw. Keep the first failure.
+    checkOutcomes();
+    throw error;
+  }
+  checkOutcomes();
   // A failed command can leave a rollback in the recording. Fail the case that
   // encountered it before recordedUpdate caches those steps for unrelated cases.
   expect(result).toEqual(QUIET_SUCCESS);
@@ -708,6 +736,41 @@ function cachedUpdate(capture: () => ReturnType<typeof recordUpdate> = recordUpd
 const recordedUpdate = cachedUpdate();
 
 describe("recording an update under local edits", () => {
+  it("publishes the failed update before rollback and retains it if rollback throws", () => {
+    const completed: CommandOutcome[] = [];
+    let failed = false;
+    let beforeRollback: CommandOutcome | undefined;
+    const capture = () =>
+      recordUpdate(
+        (cmd, options) => {
+          if (cmd[1] === "update-ref") {
+            failed = true;
+            return Bun.spawnSync(["sh", "-c", "exit 23"], options);
+          }
+          if (failed && cmd[1] === "read-tree") {
+            beforeRollback = completed.find((entry) => entry.command === "update-ref");
+            throw new Error("interrupted rollback");
+          }
+          return Bun.spawnSync(cmd, options);
+        },
+        (event) => {
+          if (event.phase === "completed") completed.push(event.outcome);
+        }
+      );
+
+    let failure: unknown;
+    try {
+      capture();
+    } catch (error) {
+      failure = error;
+    }
+    expect(beforeRollback).toMatchObject({ order: FILE_MOVE + 2, exitCode: 23, emptyStderr: true });
+    expect(failure).toBeInstanceOf(RecordingFailure);
+    if (!(failure instanceof RecordingFailure)) throw failure;
+    expect(beforeRollback).toEqual(failure.first);
+    expect(failure.trace.at(-1)?.command).toBe("rev-parse");
+  });
+
   it.each([
     ["empty stderr", "exit 23", 23, null],
     ["signal", "kill -TERM $$", null, "SIGTERM"],
