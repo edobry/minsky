@@ -184,7 +184,11 @@ const UNKNOWN_HARNESS = "unknown";
  * acquiring the lock so the query sees the preceding writer's commit. */
 async function lockFileChat(tx: PostgresJsDatabase, id: ConversationId) {
   await lockChat(tx, id);
-  const [owner] = await tx
+  await checkFileOwner(tx, id);
+}
+
+async function checkFileOwner(db: PostgresJsDatabase, id: ConversationId) {
+  const [owner] = await db
     .select({ harness: agentTranscriptsTable.harness })
     .from(agentTranscriptsTable)
     .where(eq(agentTranscriptsTable.agentSessionId, id))
@@ -456,6 +460,7 @@ export class AgentTranscriptIngestService {
     // ── 1. Read the current high-water-mark (and quarantine state) ───────────
     let highWaterMark: Date | null = null;
     let capturedOrdinalHighWater: number;
+    let hadOwner: boolean;
     // The lines are stored, but their turns may not be. See `UNFINISHED`.
     let isUnfinished = false;
     // An error stands on the row. `isUnfinished` is false all the same once this process has
@@ -473,6 +478,7 @@ export class AgentTranscriptIngestService {
         .where(eq(agentTranscriptsTable.agentSessionId, agentSessionId))
         .limit(1);
 
+      hadOwner = rows.length > 0;
       if (rows[0]?.harness === CODEX_HARNESS || harness === CODEX_HARNESS) {
         return { ingested: 0, error: new ConversationHarnessConflict() };
       }
@@ -685,6 +691,9 @@ export class AgentTranscriptIngestService {
           latestTs = tsDate;
         }
       }
+      // An empty file reaches neither locked writer. Only an initially unowned
+      // id can have been claimed by Codex while the source was being read.
+      if (!hadOwner && newCaptureRows.length === 0) await checkFileOwner(this.db, agentSessionId);
     } catch (err) {
       // Nothing is kept of the chat now, so this reads the whole file.
       if (err instanceof FilePositionLostError) {

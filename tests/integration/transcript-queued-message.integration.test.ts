@@ -394,24 +394,27 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       expect(await versions(id)).toEqual(prior);
     });
 
-    test("rechecks ownership when a Codex writer lands during the Claude read", async () => {
-      const id = newChat();
-      let prior: Awaited<ReturnType<typeof versions>> | undefined;
-      class RacingFiles extends ChatFiles {
-        override async *readSessionRaw() {
-          await ingestCodexConversation(db, [first(id)]);
-          prior = await versions(id);
-          this.lines.set(id, [typed("racing writer", 5)]);
-          return yield* super.readSessionRaw(id);
+    test.each([false, true])(
+      "rechecks ownership when a Codex writer lands during the Claude read (empty=%s)",
+      async (empty) => {
+        const id = newChat();
+        let prior: Awaited<ReturnType<typeof versions>> | undefined;
+        class RacingFiles extends ChatFiles {
+          override async *readSessionRaw() {
+            await ingestCodexConversation(db, [first(id)]);
+            prior = await versions(id);
+            if (!empty) this.lines.set(id, [typed("racing writer", 5)]);
+            return yield* super.readSessionRaw(id);
+          }
         }
+        const source = new RacingFiles();
+        const writer = new AgentTranscriptIngestService(db, source);
+        const result = await writer.ingestSession(source.discovered(id));
+        expect(result.error?.message).toContain("harness");
+        if (!prior) throw new Error("Concurrent insert did not run");
+        expect(await versions(id)).toEqual(prior);
       }
-      const source = new RacingFiles();
-      const writer = new AgentTranscriptIngestService(db, source);
-      const result = await writer.ingestSession(source.discovered(id));
-      expect(result.error?.message).toContain("harness");
-      if (!prior) throw new Error("Concurrent insert did not run");
-      expect(await versions(id)).toEqual(prior);
-    });
+    );
 
     test("keeps unattributed prompts searchable without assigning them to a person", async () => {
       const id = newChat();
