@@ -35,8 +35,12 @@ function makeStalenessDetector(stale: boolean) {
  * Create a MinskyMCPServer with a controlled staleness detector.
  * We bypass the real filesystem-based detector by assigning our fake after construction.
  */
-async function makeTestServer(stale: boolean): Promise<MinskyMCPServer> {
+async function makeTestServer(
+  stale: boolean,
+  exit?: (code: number) => void
+): Promise<MinskyMCPServer> {
   const server = createTestServer({
+    ...(exit ? { exit } : {}),
     name: "Drift Gate Test Server",
     version: "1.0.0",
     projectContext: { repositoryPath: "/mock/test-repo" },
@@ -334,7 +338,8 @@ describe("Drift gate — dispatcher integration (gate is wired into the request 
   //   - the gate fires (drift error thrown)
   //   - the registered tool's handler is NOT called
   test("CallToolRequestSchema dispatcher invokes checkDriftGate before tool.handler", async () => {
-    const server = await makeTestServer(true);
+    const exited = Promise.withResolvers<number>();
+    const server = await makeTestServer(true, exited.resolve);
 
     let toolHandlerCalled = false;
     server.addTool({
@@ -373,6 +378,10 @@ describe("Drift gate — dispatcher integration (gate is wired into the request 
     expect(threw).toBe(true);
     expect(spy).toHaveBeenCalledTimes(1);
     expect(toolHandlerCalled).toBe(false);
+
+    // The refusal schedules a restart after the call drains. Wait for its
+    // flush timer to deliver the injected exit before the next file starts.
+    expect(await exited.promise).toBe(0);
   });
 
   test("dispatcher allows mutating tool through when fresh", async () => {

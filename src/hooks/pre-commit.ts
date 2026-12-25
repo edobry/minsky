@@ -103,7 +103,11 @@ import {
 } from "./pre-commit-subprocess-failure";
 import { runTypecheckTargets, selectTypecheckTargets } from "./pre-commit-typecheck";
 import { machineTypecheckPlaces, type MachinePlaces } from "../utils/machine-slots";
-import { allTargetsUpToDate, commitCanChangeOutputs } from "./compile-check-scope";
+import {
+  allTargetsUpToDate,
+  commitCanChangeOutputs,
+  commitCompileTargets,
+} from "./compile-check-scope";
 
 /**
  * Env var that, when truthy (`1`, `true`, `yes`), skips a size-budget-exceeded
@@ -2284,14 +2288,20 @@ export class PreCommitHook {
       });
 
     let selection: Awaited<ReturnType<typeof selectTargets>>;
+    let targetsToCheck: string[];
     try {
       selection = await selectTargets();
+      targetsToCheck = await commitCompileTargets(
+        selection.targets,
+        (path) => fsp.lstat(`${this.projectRoot}/${path}`),
+        (args) => this.runGitArgv(args)
+      );
     } catch (error) {
       const message = getErrorMessage(error);
       log.cli(`❌ ${message}`);
       return { success: false, message, exitCode: 1 };
     }
-    const { targets: targetsToCheck, gatedOut } = selection;
+    const { gatedOut } = selection;
 
     // PR #3623 R1: say so when the gate narrowed the set. Without this a
     // gated-out target is indistinguishable from one that was never applicable,
