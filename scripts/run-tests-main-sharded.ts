@@ -129,7 +129,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
-import ts from "typescript";
+import type TS from "typescript";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { parseTestcases, type TestCase } from "./analyze-test-timing";
 import ciWeights from "./ci/test-shard-weights.json";
@@ -811,22 +811,26 @@ export function resolveCaseTimeoutMs(testArgs: readonly string[]): number {
 }
 
 /** A name written as one string, or as strings joined with `+` to fit the line width. */
-function stringOf(node: ts.Expression): string | undefined {
+function stringOf(ts: typeof TS, node: TS.Expression): string | undefined {
   if (ts.isStringLiteralLike(node)) return node.text;
   if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.PlusToken) {
     return undefined;
   }
-  const left = stringOf(node.left);
-  const right = stringOf(node.right);
+  const left = stringOf(ts, node.left);
+  const right = stringOf(ts, node.right);
   return left === undefined || right === undefined ? undefined : left + right;
 }
 
 /** A number written out, as a sum or product, or named by one of `constants`. */
-function numberOf(node: ts.Expression, constants: Map<string, ts.Expression>): number | undefined {
+function numberOf(
+  ts: typeof TS,
+  node: TS.Expression,
+  constants: Map<string, TS.Expression>
+): number | undefined {
   if (ts.isNumericLiteral(node)) return Number(node.text.replaceAll("_", ""));
   if (ts.isBinaryExpression(node)) {
-    const left = numberOf(node.left, constants);
-    const right = numberOf(node.right, constants);
+    const left = numberOf(ts, node.left, constants);
+    const right = numberOf(ts, node.right, constants);
     if (left === undefined || right === undefined) return undefined;
     if (node.operatorToken.kind === ts.SyntaxKind.AsteriskToken) return left * right;
     return node.operatorToken.kind === ts.SyntaxKind.PlusToken ? left + right : undefined;
@@ -835,7 +839,7 @@ function numberOf(node: ts.Expression, constants: Map<string, ts.Expression>): n
   const value = constants.get(node.text);
   if (!value) return undefined;
   constants.delete(node.text); // a constant defined by way of itself must not recurse forever
-  const result = numberOf(value, constants);
+  const result = numberOf(ts, value, constants);
   constants.set(node.text, value);
   return result;
 }
@@ -852,11 +856,14 @@ export function ownTimeoutsOf(
   source: string,
   path = "case.test.ts"
 ): (caseName: string) => number | null | undefined {
+  // Keep this lookup synchronous. Short runs without readable case sources should never
+  // pay for initializing the compiler. Bun caches the module for subsequent files.
+  const ts = require("typescript") as typeof TS;
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const bindings = new Map<string, number>();
-  const constants = new Map<string, ts.Expression>();
-  const declarations = new Map<string, ts.CallExpression[]>();
-  const visit = (node: ts.Node): void => {
+  const constants = new Map<string, TS.Expression>();
+  const declarations = new Map<string, TS.CallExpression[]>();
+  const visit = (node: TS.Node): void => {
     if (
       (ts.isVariableDeclaration(node) ||
         ts.isParameter(node) ||
@@ -877,7 +884,7 @@ export function ownTimeoutsOf(
     }
     if (ts.isCallExpression(node) && /^(?:test|it)\b/.test(node.expression.getText(file))) {
       const [title] = node.arguments;
-      const name = title && stringOf(title);
+      const name = title && stringOf(ts, title);
       if (name !== undefined) declarations.set(name, [...(declarations.get(name) ?? []), node]);
     }
     ts.forEachChild(node, visit);
@@ -886,15 +893,15 @@ export function ownTimeoutsOf(
   // Which binding a repeated name refers to depends on scope, which this does not work out.
   for (const [name, count] of bindings) if (count > 1) constants.delete(name);
 
-  const limitOf = (call: ts.CallExpression) => {
+  const limitOf = (call: TS.CallExpression) => {
     const option = call.arguments[2];
     if (!option) return null;
-    if (!ts.isObjectLiteralExpression(option)) return numberOf(option, constants);
+    if (!ts.isObjectLiteralExpression(option)) return numberOf(ts, option, constants);
     // A spread or shorthand may carry a timeout that cannot be read here.
     if (!option.properties.every(ts.isPropertyAssignment)) return undefined;
     const timeout = option.properties.find((p) => p.name?.getText(file) === "timeout");
     return timeout && ts.isPropertyAssignment(timeout)
-      ? numberOf(timeout.initializer, constants)
+      ? numberOf(ts, timeout.initializer, constants)
       : null;
   };
   return (caseName) => {

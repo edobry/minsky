@@ -340,6 +340,16 @@ jobs:
             exit 1
           }
 
+      - name: Hosted Ops stays up and shuts down cleanly
+        id: hosted-ops
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.cold-start-migrate.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/cluster-tool-stand-ins/bin:$PATH"
+          export MINSKY_POSTGRES_URL="${SMOKE_PG_SCHEME}://${SMOKE_PG_USER}:${SMOKE_PG_PASSWORD}@localhost:5432/minsky_cold_start"
+          bash scripts/ci/smoke-bundled-ops.sh
+
       # Packs what `npm publish` would upload, installs it locally and globally
       # into throwaway folders, and migrates its own empty database from the
       # INSTALLED copy (mt#3887). The limit is above the script's own 300s per
@@ -430,6 +440,7 @@ jobs:
             bundle-boot-smoke (boot and probe /health)=${{ steps.boot.outcome }}
             bundle-boot-smoke (installed-CLI shim)=${{ steps.shim.outcome }}
             cold-start-hooks=${{ steps.cold-start-hooks.outcome }}
+            hosted-ops=${{ steps.hosted-ops.outcome }}
             cold-start-cockpit-web=${{ steps.cold-start-cockpit-web.outcome }}
             rebuild-keeps-serving=${{ steps.rebuild-keeps-serving.outcome }}
             cold-start-migrate=${{ steps.cold-start-migrate.outcome }}

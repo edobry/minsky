@@ -45,10 +45,10 @@ import { getPgRetryCounters } from "@minsky/domain/persistence/postgres-retry";
 import { getSurvivedExceptions } from "../daemon-error-policy";
 import { getPrincipalChannelStatus } from "../principal-channel-launch";
 import { getSchemaReadiness } from "../schema-readiness";
-import { createLaunchJobWatch } from "../launch-job-priority";
+import { createLaunchJobWatch, type LaunchJobWatch } from "../launch-job-priority";
 import { nextConsecutiveDegraded } from "../degraded-run-length";
 import { findRepoRoot } from "../web-dist";
-import { lastBuildProblem } from "@minsky/shared/last-build";
+import { publicBuildProblem } from "@minsky/shared/last-build";
 import type { WidgetModule } from "../types";
 
 const serverStartTime = Date.now();
@@ -186,6 +186,9 @@ export interface PageStatus {
 
 /** Options accepted by {@link mountHealthRoutes}. */
 export interface HealthRoutesOptions {
+  repoRoot?: string;
+  refreshDb?: () => Promise<void>;
+  launchJobWatch?: LaunchJobWatch;
   /** The page's file, or null in dev mode. */
   indexHtml: string | null;
   /** __dirname of server.ts — used to resolve package.json for the version field. */
@@ -201,7 +204,7 @@ export function readPageStatus(
 ): PageStatus {
   return {
     present: indexHtml === null || fs.existsSync(indexHtml),
-    buildProblem: repoRoot ? lastBuildProblem(repoRoot) : null,
+    buildProblem: repoRoot ? publicBuildProblem(repoRoot) : null,
   };
 }
 
@@ -209,7 +212,7 @@ export function readPageStatus(
 export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOptions): void {
   const { serverDirname, availableWidgets, indexHtml } = opts;
 
-  const launchJobWatch = createLaunchJobWatch();
+  const launchJobWatch = opts.launchJobWatch ?? createLaunchJobWatch();
 
   // Separate from the public health probe so tray polling never needs a subprocess.
   app.get("/api/host-sleep", async (_req, res) => {
@@ -257,7 +260,7 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
     // produced; the cost is a one-poll lag into (and out of) degraded, which
     // `dbCheck.checkedAt` makes visible. refreshDbReachability never throws and
     // never issues more than one concurrent probe.
-    void refreshDbReachability();
+    void (opts.refreshDb ?? refreshDbReachability)();
 
     // mt#2578 watchdog TS slice: update the consecutive-degraded counter.
     // "ok" resets; anything else (degraded, unreachable, or unexpected) increments.
@@ -287,7 +290,7 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
       // the tray's watcher rebuilds it without restarting this process. Same
       // value RailFooter renders, from the same build-time resolution.
       webBundle: readWebBundleIdentity(serverDirname),
-      page: readPageStatus(indexHtml),
+      page: readPageStatus(indexHtml, opts.repoRoot),
       uptimeSec,
       // gh#1761, semantics widened by mt#3563: DB reachability as of the last
       // probe. "ok" means a query actually completed through the SHARED pool

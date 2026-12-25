@@ -494,14 +494,13 @@ also exercise account changes, contradictory windows and malformed units.
 
 ## Reading allowances in Cockpit
 
-Conductor opens with **Remaining allowance**. A nearly empty window appears
-in amber with its renewal time. An empty window is marked in red. A stale
-reading describes what was left when it was observed.
-
-Each summary shows the window with the smallest fraction left among current
-readings. Select a provider or model group to see all its windows and when
-each was observed. A weekly percentage and a five-hour percentage refer to
-different amounts of work. Codex may report only a week.
+The work outlook compares Claude, Codex and two Antigravity model groups in a
+fixed order. Conductor advises on compatible work. It does not move jobs.
+Each bar shows the share left in one limit and its renewal time, when known.
+The count includes allowances above 5% in their reported windows with a
+current weekly reading. A missing five-hour reading provides no assurance
+about that window. Low balances appear in amber and empty ones in red.
+Open **Limits, renewals and last readings** for the observation times.
 
 Claude’s shared limits apply across models. The Fable figure accounts for
 both weekly limits. The shared week and five-hour balance each show their own renewal. A zero
@@ -509,27 +508,27 @@ balance in either window pauses use. The raw Fable cap appears in the
 expanded readings.
 
 Antigravity loads automatically while Conductor is visible. The host can
-contact Google through its signed-in `agy` command. Gemini and the Claude
-and GPT group have separate limits. If a request fails, the page says
+contact Google through its signed-in `agy` command. Gemini and Other models have separate limits.
+Other models includes Claude on Antigravity. If a request fails, the page says
 **Limits unavailable** and stops scheduled checks until you return.
 A missing window is unknown. A passed renewal needs a newer reading.
 
-Expand **Forecast and pace** for the current plan and **Capacity details and
-scenarios** for the underlying readings. Importing a balance leaves notices
-about the host’s Claude account visible.
+**Claude usage forecast** starts open. **Estimate a workload** uses automatic
+readings only. You can vary run counts and expected costs without changing
+a balance. When neither Claude nor Codex reports limits, the calculator is hidden.
 
 ## Keeping Claude and Codex limits current
 
 The Conductor page asks the cockpit for both readings, and for the plan read
 its plan view shows (see "The plan view" below), when it opens, again
 every 30 seconds while the tab is visible, and when the tab becomes visible
-again. A hidden or closed page makes
-no requests. These are local reads of the signed-in account's recorded usage;
-they send nothing to the provider and do not change the background collection
-schedule.
+again. The initial visible Claude request and a return to the page
+send `X-Minsky-Conductor-Refresh: visit`. The host decides whether a new
+observation is due and allowed. Interval reads stay passive. The earliest
+possible check is not a scheduled update.
 
 - **Age is a stated condition, not a lock.** The research-runs planner, the
-  renewal comparison, the Fable reset comparison and the headline answer from
+  renewal comparison, and the Fable reset comparison use
   the last known balances, however old. Once a reading is older than 90 seconds,
   each of them says "Based on your balance at <time>, <age>" and words the
   balance as last seen. When the balances were observed at different times, the
@@ -537,8 +536,7 @@ schedule.
   age. Beside a current balance the line covers only the last-seen ones. Age is judged from the source's own observation time, so
   receiving the same old response again never makes it look newer. Past the
   hourly idle interval the page also says that no newer Claude reading has
-  arrived. A reading the person imported never renews on its own, and the page
-  says so.
+  arrived.
 - **What still withholds a comparison.** A row whose scheduled renewal has
   passed reads "Check renewal"; no balance is assumed to have refilled. A row
   that is Unavailable, needs a model specified, has an unverified time or is
@@ -565,8 +563,9 @@ schedule.
   delegation offer keep their own freshness rules. This page only lets a person
   explore plans and starts no work.
 - **Automatic Claude checks have stopped.** This notice can appear even when
-  the last reading is fresh. Reloading the page only reads saved limits. It
-  cannot trigger a new provider check. If the notice is absent, the checker
+  the last reading is fresh. A reload marks a visible visit. The host prevents
+  collection when checks are stopped, enrollment is absent or the daily limit
+  has been reached. If the notice is absent, the checker
   may be configured or its status may be unknown. Neither confirms that
   checks are succeeding.
 - **Stable inputs.** A re-read that reports the same observations leaves the
@@ -574,28 +573,31 @@ schedule.
   time advances.
 - **Failures.** A network or collection failure keeps the last Claude reading and says
   the renewal failed. Denied access, a signed-out account or a missing usage
-  record removes the automatic reading; nothing private is retained. A reading
-  imported by hand always takes priority over the automatic one.
+  record removes the automatic reading; nothing private is retained.
 - **Codex on the Cockpit page** updates when activity on the host produces a new local sample.
   The separate assessment and recommendation commands read live limits on demand.
   Idle time alone never makes an automatic Codex reading overdue. The private
   route checks the host's owner-only, file-backed ChatGPT sign-in before and
   after looking up that account in local Postgres. Only windows recorded
   together for the regular Codex allowance appear. No active provider request
-  is made. A failed check clears the automatic balance. For another credential
-  store or a different conversation, an explicit import remains available.
+  is made. A transport failure removes Codex from calculations. The overview
+  can retain its dated last reading. Loss of access clears it.
   Run `bun --no-env-file scripts/check-conductor-codex.ts` locally to check
   the binding and display parser without printing balances or identifiers.
-- **Version evidence.** The route needs the installed Claude Code version on
-  every read. It runs `claude --version` once and reuses the result while the
-  executable's resolved path and file stamp are unchanged. If either cannot be
-  read, the version is treated as unknown instead of reusing a remembered one.
+- **Version evidence.** Simultaneous owner reads share one `claude --version`
+  check for the same executable. Each read checks the signed-in account independently.
+  Cockpit reuses a successful result while the resolved path and file stamp match.
+  If the two-second deadline expires, the executable changes during a check, or
+  its identity cannot be read, Cockpit cannot confirm current Claude limits.
+  Keep any earlier reading dated and out of current recommendations. A later
+  read can retry. A private diagnostic distinguishes a version failure from a
+  failure to collect usage. Neither means the account ran out of quota.
 
 ### The plan view
 
 The plan view shows what was decided, the pace, and when the allowance runs out. It comes from a third read, `POST /api/conductor/pace`,
-asked as often as the two readings above. The calculators follow it under the
-heading "Work out another plan" ("Work out a plan" when no plan is set).
+asked as often as the two readings above. Open **Forecast assumptions and history** for the underlying
+decision, budget, usage rate, reset assumptions and earlier plans.
 
 - **Failures.** Unlike the Claude reading, a plan read that fails is not kept.
   The view then says "Can't tell" with the reason (the cockpit did not answer,

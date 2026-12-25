@@ -63,52 +63,31 @@ Evaluate the returned status:
 
 ### 0a. Late parallel-work spot-check
 
-The PLANNING → READY gate already ran the full parallel-work check (`/plan-task` gate
-criterion g). But READY → IN-PROGRESS may happen hours or days later, and new PRs may
-have landed in the gap. Re-run an abbreviated check before `session_start`.
+Before `session_start`, get the spec's `In scope` file list. If needed, fetch the spec with
+`mcp__minsky__tasks_spec_get` and reuse it in §2. Reuse the file search only if you just
+completed `/plan-task` gate (g) in this conversation for this task and went straight to
+implementation with unchanged scope. Always run the separate ownership probe in
+`user-preferences`. If another actor holds this task, stop and surface it to the principal.
+The `session_start` guard remains independent.
 
-**Step ordering note:** §0a needs the spec's `## Scope` → `In scope` file list to know
-what to check against. If the spec has not yet been loaded into context, fetch it now via
-`mcp__minsky__tasks_spec_get` (the same call §2 makes) so §0a has the file list to work
-with. §2 will simply re-use the loaded spec when it runs.
+For a later start, another conversation, changed scope or any other case without that check,
+run both searches for the current scope:
 
-Then run both sweeps:
+1. Call `mcp__minsky__changeset_list` with `status: "open"`, `summary: true`. **Stop and report
+   an incomplete search if `truncated: true`.** Use titles and branches only to find candidates.
+   Read each candidate's files with `mcp__github__pull_request_read` method `get_files`
+   (`get_diff` for hunks).
+2. Check merges in the past 24 hours with `mcp__minsky__git_log`, one `path` per call.
+   For empty results, check `pathMatched`. True clears the path. False clears only a new file,
+   otherwise correct the path and retry. An absent field leaves the check unresolved.
 
-1. **Open-PR sweep** — `mcp__minsky__changeset_list` with `status: "open"` and
-   `summary: true`. **If the result has `truncated: true`, STOP: the sweep is incomplete.**
-   Do not pass this check on it; report that the open-PR sweep could not be completed. Scan titles
-   and branches for any PR whose scope plausibly overlaps the spec's `## Scope` → `In scope`
-   files. Titles and branches are a CANDIDATE FILTER, not evidence about files: for any
-   candidate you would act on, read its actual changed-file list with
-   `mcp__github__pull_request_read` method `get_files` before recording a collision.
+Cite the changed files from the PR or path history for any collision. Without a PR for work
+in flight, record "task-level adjacency, files unknown". That alone need not stop work.
 
-   **A file-level collision claim must cite an observed changed-file list (mt#3806).** The
-   evidence is `get_files`/`get_diff` for an open PR, or `mcp__minsky__git_log` with the file
-   path filter (`git_log --path`) for work that already merged — both sweeps below, and both
-   are file-level reads. A task's title, its `## Scope` section, or an inference about where
-   that kind of code lives is not evidence about which files were touched. `get_files` is the
-   cheap default — it returns a filename list, which is the whole question here; reserve
-   `get_diff` for when the hunks actually matter.
-
-   **When the other work has no PR yet, a file-level claim is UNAVAILABLE.** Do not substitute
-   prose for the missing list. Record "task-level adjacency, files unknown" and decide on that
-   basis — which is a weaker finding than a collision and should not, on its own, halt work.
-
-   Origin (mem#892, 2026-08-05): this step halted on a claimed `SessionFilmStage.tsx` collision
-   with mt#3792. That PR changed `PanZoomSVG.tsx`, its test, and a verify script — the stage was
-   never in it. The filename came from mt#3792's title plus an inference about where camera code
-   lives. One `get_files` call falsified it, and was made only after the principal prompted to
-   resume, by which point a turn was spent and a false blocking gap was written into the spec.
-2. **Recently-merged sweep** — `mcp__minsky__git_log` for the last 24 hours; check for any
-   merge that touched files this task plans to modify. A fix that landed overnight is just
-   as bad as one in flight.
-
-If either sweep hits, **halt before `session_start`** and surface the finding to the user
-(task ID or PR number, file overlap, recommendation: wait / coordinate / reframe / proceed
-with explicit acknowledgment).
-
-This is the last-line enforcement.
-The full gate ran at PLANNING; this is the spot-check before the session is created.
+Settle hits before starting as in `/plan-task` gate (g), "No parallel work in flight".
+Record IDs, overlap and clear files in the spec. Coordinate who goes first or narrow scope
+to clear files and record where the rest goes. If waiting, keep the gap open until the other
+work lands. Ask only for reserved decisions.
 
 ### 0b. Load the lifecycle toolset bundle (mt#2822)
 
