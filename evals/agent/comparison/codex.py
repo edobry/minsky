@@ -38,7 +38,7 @@ def has_error(*parts):
     return bool(errors) or any(flags)
 
 
-def answer(item):
+def answer(item, *, file_situation=False):
     """Read one unambiguous MCP answer. A completed request can carry a refusal."""
     status = item.get('status')
     require(status in ('completed', 'failed'), 'Missing terminal tool status')
@@ -48,7 +48,9 @@ def answer(item):
         'content', 'structured_content', 'structuredContent', 'isError', 'is_error', 'error'
     }, 'Unsupported MCP result')
 
-    bodies = [result[k] for k in ('structured_content', 'structuredContent') if k in result]
+    # The original claims and Ask adapters treat a null alternate as absent.
+    bodies = [result[k] for k in ('structured_content', 'structuredContent')
+              if k in result and (file_situation or result[k] is not None)]
     require(all(isinstance(b, dict) for b in bodies), 'Expected an object for each structured answer')
     content = result.get('content', [])
     require(isinstance(content, list) and len(content) <= 1, 'Expected at most one text block')
@@ -174,7 +176,7 @@ def convert(events, situation, tools, replay=None):
                 continue
             require(not pending or json.dumps(pending, sort_keys=True) == json.dumps(call, sort_keys=True),
                     'Completion does not match the started call')
-            body, failed = answer(item)
+            body, failed = answer(item, file_situation=replay is not None)
             if tool in FILE_TOOLS:
                 require(replay is not None, 'Missing file context')
                 if failed:

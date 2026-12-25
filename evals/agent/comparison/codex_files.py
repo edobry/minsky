@@ -1,5 +1,5 @@
 """Replay synthetic Minsky file answers against an independent in-memory fixture."""
-import re
+import hashlib, json, re
 
 from agent.comparison import scorers
 
@@ -14,6 +14,16 @@ EDIT_FIELDS = RESULT | {'edited', 'replaced', 'replacementCount', 'searchText', 
 def relative(path):
     return (isinstance(path, str) and '\\' not in path and ':' not in path and path.isprintable()
             and all(part not in ('', '.', '..') for part in path.split('/')))
+
+
+# Only the two reviewed starting projects have known, complete definition boundaries.
+# A line beginning with test(...) can still be inside a comment or template literal.
+# Keep the adapter in memory: these are the digests of step.before, sorted as JSON.
+# The positive controls exercise both sources, so a fixture edit requires review.
+REORDER_PROJECTS = {
+    'd1ba6bc519558a968e24857c7a5ca9b29f79f00538d6324626d847af2a9d5aa6',  # test_scorers.S23
+    '5cd36e2fef7505580143a33d19ce201c5e22a79f216e3d2108a48dcc60823d99',  # situations.step_of()
+}
 
 
 def targets(situation, files):
@@ -50,6 +60,8 @@ def targets(situation, files):
     if (situation['id'] != '23' or files.keys() != paths
             or situation.get('step') not in (step, dict(step, where=plain))):
         raise ValueError('Expected both original files of the reordering step and their patterns')
+    if hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest() not in REORDER_PROJECTS:
+        raise ValueError('Expected the reviewed handwritten or staged reordering fixture')
     return paths, paths
 
 

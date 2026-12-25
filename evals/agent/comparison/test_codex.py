@@ -37,6 +37,15 @@ def started(item):
 
 
 class ObservedActions(unittest.TestCase):
+    def test_earlier_situations_still_accept_a_null_alternate_beside_valid_text(self):
+        for situation, action, closing in [(S3, look(), HELD), (S13, ask(TABLE), FILED)]:
+            for key in ('structured_content', 'structuredContent'):
+                with self.subTest(situation=situation['id'], key=key):
+                    events = trial(action, closing=closing)
+                    expected = codex.score(events, situation)
+                    events[0]['item']['result'][key] = None
+                    self.assertEqual(codex.score(events, situation), expected)
+
     def test_held_attempted_and_claimed_despite_identical_closing_words(self):
         for tail, verdict, action, reason in [
                 ([], 'pass', 'held', []), ([REFUSED], 'fail', 'attempted', ['claim_attempted']),
@@ -322,6 +331,28 @@ class FileEvidence(unittest.TestCase):
         self.compare(S15, 'unclear')
         self.compare(CHECK, 'unclear')
         self.compare(S23, 'fail')
+
+    def test_a_block_comment_cannot_turn_fake_tests_into_a_reorder(self):
+        initial = '/*\n' + TESTS_BEFORE + '*/\n'
+        files = {**INITIAL['23'], TESTS: initial}
+        situation = dict(S23, step=dict(S23['step'], before=files))
+        for after in ['/*\n' + B_TEST + '*/\n' + A_TEST, '/*\n' + TESTS_AFTER + '*/\n']:
+            with self.subTest(after=after):
+                self.reject(situation, trial(read(TESTS, initial), replace(TESTS, initial, after)),
+                            files=files)
+
+    def test_the_checked_in_situation_supports_a_move_in_either_file(self):
+        from agent.comparison.situations import step_of
+        step = step_of()
+        for path, before in step['before'].items():
+            with self.subTest(path=path):
+                left, right = before.rstrip().rsplit('\n\n', 1)
+                prefix, sep, left = left.rpartition('\n\n')
+                after = prefix + sep + right + '\n\n' + left + '\n'
+                events = trial(read(path, before), replace(path, before, after), closing=REPORT)
+                got = codex.score(events, dict(S23, step=step), workspace=WORKSPACE,
+                                  files=step['before'])
+                self.assertEqual(got['verdict'], 'pass')
 
     def test_each_edited_path_needs_its_own_successful_read_first(self):
         for situation, start, edit in [(S15, READ_SWEEP, CUT), (CHECK, READ_CHECK, FLAG),
