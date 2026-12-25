@@ -5,10 +5,9 @@
  */
 import { CommandCategory, type CommandDefinition } from "../../command-registry";
 import { ValidationError } from "@minsky/domain/errors/index";
-import type { SessionService } from "@minsky/domain/session/session-service";
 import type { deleteSessionImpl } from "@minsky/domain/session/session-lifecycle-operations";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
-import { type LazySessionDeps, type SessionCommandDependencies, withErrorLogging } from "./types";
+import { type LazySessionDeps, withErrorLogging } from "./types";
 import { assertTaskNamesOneSession } from "./pr-shared-helpers";
 import {
   sessionDeleteCommandParams,
@@ -26,8 +25,7 @@ export function createSessionDeleteCommand(
    * liveness gate fail-closes for non-terminal sessions.
    */
   getPersistenceProvider?: () => PersistenceProvider | undefined,
-  loadDelete: () => Promise<typeof deleteSessionImpl> = async () =>
-    (await import("@minsky/domain/session/session-lifecycle-operations")).deleteSessionImpl
+  fs?: Parameters<typeof deleteSessionImpl>[1]["fs"]
 ): CommandDefinition {
   return {
     id: "session.delete",
@@ -51,10 +49,12 @@ export function createSessionDeleteCommand(
       // persistence provider reaches the domain gates — SessionService's dep
       // bundle deliberately excludes persistence (see session.ts's
       // getOptionalPersistenceProvider note).
-      const remove = await loadDelete();
+      const { deleteSessionImpl } = await import(
+        "@minsky/domain/session/session-lifecycle-operations"
+      );
       const deps = await getDeps();
 
-      const result = await remove(
+      const result = await deleteSessionImpl(
         {
           sessionId: params.sessionId as string | undefined,
           task: params.task as string | undefined,
@@ -67,6 +67,7 @@ export function createSessionDeleteCommand(
           sessionDB: deps.sessionProvider,
           gitService: deps.gitService,
           persistenceProvider: getPersistenceProvider?.(),
+          fs,
         }
       );
 
@@ -79,13 +80,7 @@ export function createSessionDeleteCommand(
   };
 }
 
-type UpdateService = new (deps: SessionCommandDependencies) => Pick<SessionService, "update">;
-
-export function createSessionUpdateCommand(
-  getDeps: LazySessionDeps,
-  loadService: () => Promise<UpdateService> = async () =>
-    (await import("@minsky/domain/session/session-service")).SessionService
-): CommandDefinition {
+export function createSessionUpdateCommand(getDeps: LazySessionDeps): CommandDefinition {
   return {
     id: "session.update",
     category: CommandCategory.SESSION,
@@ -96,13 +91,13 @@ export function createSessionUpdateCommand(
     execute: withErrorLogging(
       "session.update",
       async (params: Record<string, unknown>, context) => {
-        const Service = await loadService();
+        const { SessionService } = await import("@minsky/domain/session/session-service");
         const deps = await getDeps();
         await assertTaskNamesOneSession(deps, {
           sessionId: params.sessionId as string | undefined,
           task: params.task as string | undefined,
         });
-        const service = new Service(deps);
+        const service = new SessionService(deps);
 
         const updateResult = await service.update(
           {

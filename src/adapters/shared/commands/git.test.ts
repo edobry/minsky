@@ -16,6 +16,8 @@ import {
   renderGitCount,
 } from "./git";
 import { ValidationError } from "@minsky/domain/errors/index";
+import { TsyringeContainer } from "@minsky/domain/composition/container";
+import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
 import { createSharedCommandRegistry } from "../command-registry";
 
 describe("Git writes through the registry", () => {
@@ -27,12 +29,37 @@ describe("Git writes through the registry", () => {
       pushed: true,
       pushState: "landed" as const,
     }));
-    registerGitCommands(undefined, registry, async () => ({
+    const sessions = new FakeSessionProvider();
+    sessions.getSessionWorkdir = async (id) => `/workspaces/${id}`;
+    const container = new TsyringeContainer().set("sessionProvider", sessions);
+    registerGitCommands(container, registry, async () => ({
       commitChangesFromParams,
       pushFromParamsWithConfirmation,
     }));
     return { registry, commitChangesFromParams, pushFromParamsWithConfirmation };
   }
+
+  test("git.commit resolves a workspace selector without an explicit repository", async () => {
+    const { registry, commitChangesFromParams } = fixture();
+    const params = { session: "feature", message: "commit in workspace" };
+
+    await registry.getCommand("git.commit")?.execute(params, {});
+
+    expect(commitChangesFromParams).toHaveBeenCalledWith(
+      expect.objectContaining({ repo: "/workspaces/feature", message: params.message })
+    );
+  });
+
+  test("git.push resolves a workspace selector without an explicit repository", async () => {
+    const { registry, pushFromParamsWithConfirmation } = fixture();
+
+    await registry.getCommand("git.push")?.execute({ session: "pending" }, {});
+
+    expect(pushFromParamsWithConfirmation).toHaveBeenCalledWith(
+      expect.objectContaining({ repo: "/workspaces/pending" }),
+      expect.any(Object)
+    );
+  });
 
   test("git.commit forwards the message, staging options and repository", async () => {
     const { registry, commitChangesFromParams } = fixture();
