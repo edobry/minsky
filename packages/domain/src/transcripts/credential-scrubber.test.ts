@@ -586,6 +586,18 @@ describe("database URL credentials", () => {
       }
     });
 
+    test(`${scheme} host lists end before the next JSON field`, () => {
+      for (const hosts of ["one:27017,two:27018", "[::1]:27017,db:27018", "a,b:27019,c"]) {
+        for (const suffix of ["", "/db?replicaSet=example", "?retry=1"]) {
+          const url = `${scheme}://${hosts}${suffix}`;
+          const json = JSON.stringify({ url, email: EXAMPLE_EMAIL });
+          for (const input of [json, JSON.stringify({ json })]) {
+            expect(scrubText(input).text === input).toBe(true);
+          }
+        }
+      }
+    });
+
     test(`${scheme} host query preserves the next JSON element`, () => {
       const input = JSON.stringify([`${dbUrl(scheme, "fakeQuerySecret")}?retry=1`, "next"]);
       const { text } = scrubText(input);

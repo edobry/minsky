@@ -99,11 +99,10 @@ const JSON_BOUNDARY = String.raw`["'][,}\]:]`;
 // Only double quotes delimit JSON strings. An apostrophe can be literal userinfo.
 const JSON_OPEN = String.raw`(?<=(?:"\s*:|\[|\[[^\n]*?,)\s*(\\*)"(?:[^"\\]|\\.)*?)`;
 const JSON_CLOSE = String.raw`(?<!\\)\1"\s*[,}\]:]`;
-// A bracketed IPv6 address is one host. Neither its colons nor a query's start userinfo.
-const JSON_HOST = String.raw`(?:\[[^\s@"'\]]+\]|[^:\s@\/?#"'\\]+)`;
-// Only search for the opening quote at a possible closing quote. This keeps
-// ordinary credentials from scanning back over the entire text before them.
-const BARE_JSON_URL = String.raw`${JSON_HOST}(?::\d+)?(?:[\/?#][^\s@"']*)?(?=["\\])${JSON_OPEN}${JSON_CLOSE}`;
+// Without an @ before the end of this string there is no inline password.
+// Counting hosts or parsing ports here would miss replica sets and IPv6.
+// Only search backwards for an opener at a possible closing quote.
+const BARE_JSON_URL = String.raw`(?:[^@\s"\\]|\\[^@\s])*?(?=["\\])${JSON_OPEN}${JSON_CLOSE}`;
 /**
  * The username, which may be empty. It ends before another address, so an address with neither
  * password nor port keeps its text and the text after it. Names such as `postgres` and
