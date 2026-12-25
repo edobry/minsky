@@ -70,6 +70,25 @@ describe("messages he typed", () => {
     expect(read([typed(PAINT), steering])).toEqual([HE_SAID_PAINT, "him: Also water the plants."]);
   });
 
+  test("settings commands can be app actions even on lines marked typed", () => {
+    const lines = ["/model", "/fast", "/effort"].map((name) =>
+      typed(`<command-name>${name}</command-name>`)
+    );
+
+    expect(read(lines)).toEqual([]);
+    expect(leftOut(lines)).toEqual({ app_text: 3 });
+  });
+
+  test("plain text and other commands that mention a setting stay", () => {
+    const sentence = "/model is the setting I meant.";
+    const command = "<command-name>/model-info</command-name><command-args>/fast</command-args>";
+
+    expect(read([typed(sentence), typed(command)])).toEqual([
+      `him: ${sentence}`,
+      "him: /model-info /fast",
+    ]);
+  });
+
   test("a slash command keeps what he typed after it", () => {
     const command =
       "<command-message>plan-task</command-message>\n<command-name>/plan-task</command-name>\n" +
