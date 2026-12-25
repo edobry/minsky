@@ -124,6 +124,8 @@ export interface StepReading {
   claimedMs: number | null;
   /** When the task was filed. A step filed after its chat was told is the chat's answer. */
   createdMs?: number;
+  /** A direct dependency was among this goal's most recently closed descendants. */
+  unlockedByLastClosure?: boolean;
   /** Since when its status is BLOCKED, as far as known; null when it is not, or not known. */
   blockedMs?: number | null;
   /**

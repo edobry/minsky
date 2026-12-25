@@ -9,7 +9,7 @@
  * Registered in `start-command.ts`, documented in `./README.md`.
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
@@ -35,6 +35,8 @@ export interface TableWritesDeps {
   read(): Promise<StoredReading>;
   /** The reading of the last run, as text. Null when there is none. */
   load(): string | null;
+  /** When set, refuse to overwrite a file from before the custom suffix was reserved. */
+  readingPath?: string;
   save(text: string): void;
   tasks: Pick<TaskServiceInterface, "listTasks" | "createTaskFromTitleAndSpec">;
 }
@@ -66,6 +68,9 @@ export async function checkTableWrites(
   const stored = deps.load();
   const before = stored === null ? null : parseReading(stored);
   if (!before) {
+    if (stored !== null && deps.readingPath) {
+      throw new Error(`Refusing to replace an unrecognized file at ${deps.readingPath}`);
+    }
     keep();
     return finish("first-reading");
   }
@@ -113,9 +118,21 @@ export async function checkTableWrites(
   return finish(outcome, figures);
 }
 
-/** Beside `--state-file` when the daemon has one, else in the Minsky state folder. */
-export const readingFile = (stateFile: string | null) =>
-  join(stateFile ? dirname(stateFile) : getMinskyStateDir(), "ops-table-writes.json");
+const SUPERVISED_READING = "ops-table-writes.json";
+const CUSTOM_SUFFIX = ".table-writes.json";
+
+/** Reserve both forms even on case-insensitive filesystems. */
+export function isTableWritesReadingPath(path: string): boolean {
+  const name = basename(path).toLowerCase();
+  return name === SUPERVISED_READING || name.endsWith(CUSTOM_SUFFIX);
+}
+
+/** Keep the supervised Mac and cluster readings. Custom daemons each own a separate file. */
+export function readingFile(stateFile: string | null): string {
+  if (!stateFile) return join(getMinskyStateDir(), SUPERVISED_READING);
+  if (stateFile === "/state/ops/loops.json") return join(dirname(stateFile), SUPERVISED_READING);
+  return `${stateFile}${CUSTOM_SUFFIX}`;
+}
 
 /** Which server cluster and which database in it. A restore into a new one changes this. */
 async function databaseName(db: Pick<PostgresJsDatabase, "execute">): Promise<string> {
@@ -140,8 +157,9 @@ function loadFile(path: string): string | null {
 
 function saveFile(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true });
-  const partial = `${path}.${process.pid}.tmp`;
-  writeFileSync(partial, text);
+  const partial = `${path}.${crypto.randomUUID()}.tmp`;
+  // A custom path may already have a sibling with this name. Never truncate it.
+  writeFileSync(partial, text, { flag: "wx" });
   renameSync(partial, path);
 }
 
@@ -163,6 +181,7 @@ export async function tableWritesOpsTick(
         ...(await readTableWrites(db, new Date())),
         database: await databaseName(db),
       }),
+      readingPath: path.endsWith(CUSTOM_SUFFIX) ? path : undefined,
       load: () => loadFile(path),
       save: (text) => saveFile(path, text),
       tasks: container.get("taskService"),
