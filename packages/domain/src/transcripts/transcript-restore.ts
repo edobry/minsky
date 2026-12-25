@@ -16,7 +16,7 @@ import { lockChat, referencesForAppend } from "./stored-transcript";
 import { ToolCallProjectionPipeline } from "./tool-call-projection-pipeline";
 import { planTranscriptRestore, type RestoreInput } from "./transcript-restore-plan";
 import { readSnapshot, restoreDatabase } from "./transcript-restore-snapshot";
-import { extractTurns } from "./turn-extractor";
+import { extractTurns, WORKER_CONVERSATION_PREFIX } from "./turn-extractor";
 import { classifyWriteOutcome, writeTurnsOfLines } from "./turn-writer";
 import { withWorkerLaunch } from "./user-line-origin";
 
@@ -185,6 +185,9 @@ export async function prepareTranscriptRestore(
 ) {
   try {
     if (typeof id !== "string" || !id.trim() || id.includes("\0")) refuse();
+    // Incoming spawn and hook writers do not hold the worker's lock. Even
+    // locking a known launch cannot exclude a new, higher-priority one.
+    if (id.startsWith(WORKER_CONVERSATION_PREFIX)) refuse();
     const db = restoreDatabase(source);
     const { snapshot } = await db.transaction((tx) => inspect(tx, id, countTokens, false), {
       isolationLevel: "repeatable read",

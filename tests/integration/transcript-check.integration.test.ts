@@ -21,6 +21,7 @@ import {
 import { totalRestoreCounts } from "@minsky/domain/transcripts/transcript-restore-plan";
 import type { ConversationId } from "@minsky/domain/ids";
 import type { RawTurnLine } from "@minsky/domain/transcripts/transcript-source";
+import { AgentSpawnsPipeline } from "@minsky/domain/transcripts/agent-spawns-pipeline";
 import { prepareTranscriptRestore } from "@minsky/domain/transcripts/transcript-restore";
 import {
   writeStoredTurns,
@@ -249,6 +250,55 @@ describe.skipIf(!GATED)("chats stored late or with lines missing", () => {
       const plan = await prepare(id);
       await plan.execute();
       expect((await state(id)).transcript).toEqual([hidden, ...head, ...tail]);
+    });
+
+    test("a stale spawn writer cannot overwrite the restored parent index", async () => {
+      const { id, clean } = await damaged();
+      // Force a pending derived update even though the parent index still matches.
+      await client`UPDATE agent_spawns SET agent_kind=NULL WHERE parent_agent_session_id=${id}`;
+      const waiting = Promise.withResolvers<void>();
+      const observed = drizzle(client, {
+        logger: {
+          logQuery(query) {
+            if (query.includes("pg_advisory_xact_lock")) waiting.resolve();
+          },
+        },
+      });
+      const pipeline = new AgentSpawnsPipeline(observed, dir);
+      let stale: ReturnType<typeof pipeline.runForSession> | undefined;
+      const plan = await prepareTranscriptRestore(
+        source,
+        id as ConversationId,
+        (s) => s.length,
+        async () => {
+          stale = pipeline.runForSession(id);
+          expect(
+            await Promise.race([waiting.promise.then(() => true), stale.then(() => false)])
+          ).toBe(true);
+        }
+      );
+      await plan.execute();
+      const result = await stale;
+      expect(result?.spawnsErrored).toBe(1);
+      expect(result?.firstError).toEqual(new Error("Spawn source changed before write"));
+      expect(await state(id)).toEqual(clean);
+    });
+
+    test("refuses worker restores even before any incoming launch is recorded", async () => {
+      const id = `agent-${nextId("unknown-launch")}` as ConversationId;
+      const line = user("launch", 0);
+      await db
+        .insert(agentTranscriptsTable)
+        .values({ agentSessionId: id, harness: "claude_code", transcript: [] });
+      await db
+        .insert(transcriptLinesTable)
+        .values({ agentSessionId: id, lineOrdinal: 0, line, lineType: line.type });
+      const before = await state(id);
+      expect(
+        (await previewTranscriptRestore(source, [id], (s) => s.length)).counts.missingLines
+      ).toBe(1);
+      await expect(prepare(id)).rejects.toThrow(rejected);
+      expect(await state(id)).toEqual(before);
     });
 
     test("refuses an unplaceable spawn without touching the chat", async () => {
