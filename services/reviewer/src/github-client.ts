@@ -24,6 +24,7 @@ import {
   type PriorReview,
 } from "./prior-review-summary";
 import type { SubmitFindingArgs } from "./output-tools";
+import { formatUnanchoredFindings } from "./anchor-validation";
 import {
   parseProvenance,
   PROVENANCE_MARKER_START,
@@ -436,29 +437,49 @@ function shortenReviewText(text: string, limit: number): string {
   return `${safeTruncate(text, limit - 1, "head")}…`;
 }
 
-// Fenced examples can contain literal finding headers. The closing fence must
-// use the same character and be at least as long as the opening delimiter.
-function reviewProse(lines: string[]): string[] {
+// The prose prompt has no summary field. Keep the first paragraph of each
+// finding, stopping before a different Markdown block or an explicit verdict.
+function proseBlockers(lines: string[]) {
+  const blockers: { header: string; continuation: string[] }[] = [];
+  let current: string[] | undefined;
   let fence: string | undefined;
   let listIndent = 0;
-  return lines.filter((line) => {
-    // In a list item an unclosed example ends with its containing block.
-    // A sibling finding at the outer indentation starts a new item.
+  for (const line of lines) {
+    // A list-contained example ends at the next sibling even if unclosed.
+    const text = line.trim();
     const indent = line.length - line.trimStart().length;
-    if (line.trim() && indent < listIndent) {
+    if (text && indent < listIndent) {
       fence = undefined;
       listIndent = 0;
     }
-    const delimiter = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+    const delimiter = /^(`{3,}|~{3,})/.exec(text)?.[1];
     if (fence !== undefined) {
-      if (delimiter?.startsWith(fence) && line.trim() === delimiter) fence = undefined;
-      return false;
+      if (delimiter?.startsWith(fence) && text === delimiter) fence = undefined;
+      continue;
     }
-    const bullet = /^(?:[-+*]|\d+[.)])\s+/.exec(line)?.[0];
-    if (bullet) listIndent = bullet.length;
-    fence = delimiter;
-    return delimiter === undefined;
-  });
+    if (delimiter) {
+      current = undefined;
+      fence = delimiter;
+      continue;
+    }
+    const bullet = /^(?:[-+*•]|\d+[.)])\s+/.exec(text)?.[0];
+    if (bullet) listIndent = indent + bullet.length;
+    if (countBlockingFindings(line)) {
+      current = [];
+      blockers.push({ header: line, continuation: current });
+    } else if (
+      !text ||
+      bullet ||
+      /^(?:#|>|<!--|\||---|\*\*\*|___)/.test(text) ||
+      /^(?:\*\*)?\[(?:NON-BLOCKING|PRE-EXISTING)\]/i.test(text) ||
+      /^(?:APPROVE|COMMENT|REQUEST_CHANGES)$/.test(text)
+    ) {
+      current = undefined;
+    } else {
+      current?.push(text);
+    }
+  }
+  return blockers;
 }
 
 /** The original blocker fields before the composer mixes summaries and Markdown rationale. */
@@ -482,7 +503,8 @@ function fitReviewBody(
   body: string,
   event: string,
   degraded: ReviewInlineComment[],
-  blockingSummaries?: readonly BlockingSummary[]
+  blockingSummaries?: readonly BlockingSummary[],
+  demoted?: ReviewInlineComment[]
 ): string {
   function formatDegraded(comment: ReviewInlineComment, summaryOnly: boolean): string {
     const where =
@@ -493,11 +515,12 @@ function fitReviewBody(
     return `- ${where}: ${text}`;
   }
 
+  const fullBody = body + (demoted ? formatUnanchoredFindings(demoted) : "");
   const complete =
     degraded.length === 0
-      ? body
+      ? fullBody
       : [
-          body,
+          fullBody,
           "",
           "---",
           "",
@@ -537,15 +560,18 @@ function fitReviewBody(
 
   // Only legacy prose needs Markdown recognition. Even an empty structured
   // list is authoritative: examples in the rationale never become findings.
-  const blockers =
-    blockingSummaries?.map(compactBlocker) ??
-    reviewProse(source).filter((line) => countBlockingFindings(line) > 0);
+  const prose = blockingSummaries === undefined ? proseBlockers(source) : [];
+  const blockers = blockingSummaries?.map(compactBlocker) ?? prose.map(({ header }) => header);
   if (blockers.length) lines.push("## Findings", "");
+  const firstBlocker = lines.length;
   for (const blocker of blockers) lines.push(blocker);
   const heading = "## Unanchored findings";
   const start = source.lastIndexOf(heading);
   const unanchored =
-    start < 0 ? [] : source.slice(start + 1).filter((line) => /^- `.+:\d+` — /.test(line));
+    demoted?.map((comment) => {
+      const summary = comment.body.trimStart().split(/\r?\n/, 1)[0];
+      return `- \`${comment.path}:${comment.line}\` — ${summary}`;
+    }) ?? (start < 0 ? [] : source.slice(start + 1).filter((line) => /^- `.+:\d+` — /.test(line)));
   // Keep object boundaries. A Markdown list inside a comment is still detail.
   for (const comment of degraded) unanchored.push(formatDegraded(comment, true));
   if (unanchored.length) lines.push("", heading, "", ...unanchored);
@@ -591,6 +617,20 @@ function fitReviewBody(
       "Review cannot fit GitHub's body limit without losing required findings or metadata"
     );
   }
+  // Reserve every header and structured field first. A prose paragraph can
+  // run straight into rationale, so only keep complete lines that fit, one
+  // per finding per pass. Never jump over an omitted line within a finding.
+  let spare = remaining();
+  let active = prose.map(({ continuation }, index) => ({ continuation, index }));
+  for (let depth = 0; active.length > 0; depth++) {
+    active = active.filter(({ continuation, index }) => {
+      const next = continuation[depth];
+      if (!next || next.length + 1 > spare) return false;
+      lines[firstBlocker + index] = `${lines[firstBlocker + index]} ${next}`;
+      spare -= next.length + 1;
+      return true;
+    });
+  }
   return lines.join("\n");
 }
 
@@ -607,7 +647,8 @@ export async function submitReview(
   // mt#1345: optional inline comments with optional in_reply_to wiring.
   inlineComments?: ReviewInlineComment[],
   reviewedHead?: string,
-  blockingSummaries?: readonly BlockingSummary[]
+  blockingSummaries?: readonly BlockingSummary[],
+  demoted?: ReviewInlineComment[]
 ): Promise<SubmittedReview> {
   // mt#3852: split replies out of the review payload BEFORE building it.
   //
@@ -673,7 +714,7 @@ export async function submitReview(
   }
 
   // Fold degraded findings in before checking the final size.
-  const finalBody = fitReviewBody(body, event, degraded, blockingSummaries);
+  const finalBody = fitReviewBody(body, event, degraded, blockingSummaries, demoted);
 
   // mt#1086 PR #969 R2 BLOCKING #1: propagate AbortSignal via request: { signal }.
   const response = await withTimeout("github.pulls.createReview", timeoutMs, (signal) => {

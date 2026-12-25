@@ -28,11 +28,7 @@ import {
 } from "./github-client";
 import type { ComposedInlineComment } from "./compose-review";
 import type { ReviewerDb } from "./db/client";
-import {
-  parseRightSideAnchorableLines,
-  partitionInlineComments,
-  formatUnanchoredFindings,
-} from "./anchor-validation";
+import { parseRightSideAnchorableLines, partitionInlineComments } from "./anchor-validation";
 import {
   classifySubmissionError,
   recordSubmissionFailure,
@@ -47,7 +43,7 @@ export interface GuardedSubmitInput {
   baseBranch: string;
   prNumber: number;
   event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
-  /** Annotated review body (the unanchored-findings section is appended here). */
+  /** Annotated review body. Demoted comments stay separate until the client formats the post. */
   body: string;
   /** An empty list means no structured blockers. Omitted for prose reviews. */
   blockingSummaries?: readonly BlockingSummary[];
@@ -118,7 +114,7 @@ export async function submitReviewWithGuards(input: GuardedSubmitInput): Promise
     ? headSha
     : undefined;
   const marker = reviewedHead ? `${reviewerHeadMarker(reviewedHead)}\n` : "";
-  const reviewBody = marker + input.body + formatUnanchoredFindings(unanchored);
+  const reviewBody = marker + input.body;
   const inlineCommentsForSubmit: ReviewInlineComment[] | undefined =
     anchored.length > 0 ? anchored : undefined;
 
@@ -134,7 +130,8 @@ export async function submitReviewWithGuards(input: GuardedSubmitInput): Promise
       timeoutMs,
       inlineCommentsForSubmit,
       reviewedHead,
-      input.blockingSummaries
+      input.blockingSummaries,
+      unanchored
     );
   } catch (submitErr) {
     // Part 2: record a non-retryable failure for the sweeper circuit breaker,

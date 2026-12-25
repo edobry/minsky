@@ -870,6 +870,36 @@ describe("submitReview body size", () => {
     expect(result).toContain(first);
   });
 
+  test("keeps wrapped prose summaries without crossing paragraph or fence boundaries", async () => {
+    const result = await posted(
+      [
+        marker,
+        "- [BLOCKING] state.ts:8 — Reject the invalid state",
+        "  before saving the record.",
+        "",
+        "  Optional explanation.",
+        `  ${"x".repeat(limit)}`,
+        last,
+        "  while the lock is held.",
+        "  ```ts",
+        "  example();",
+        "  ```",
+        "  More rationale.",
+      ].join("\n")
+    );
+    expect(result).toContain("Reject the invalid state before saving the record.");
+    expect(result).toContain("handle failure while the lock is held.");
+    expect(result).not.toContain("Optional explanation");
+    expect(result).not.toContain("More rationale");
+    expect(result).not.toContain("example();");
+  });
+
+  test("keeps a short continuation before an oversized line in the same paragraph", async () => {
+    const result = await posted([first, "  before writing.", "x".repeat(limit), last].join("\n"));
+    expect(result).toContain("validate input before writing.");
+    expect(result).toContain(last);
+  });
+
   test("keeps legacy blockers with or without a path and any supported bullet", async () => {
     const headers = [
       "+ [BLOCKING] foo.ts:7 — verify input",

@@ -25,7 +25,11 @@ import { parsePriorReviewFindings } from "./severity-recovery";
 import { parseFindingsWithText } from "./refutation-recovery";
 import { parseProvenance, serializeProvenance, extractProvenance } from "./review-provenance";
 import type { ComposedInlineComment } from "./compose-review";
-import { partitionInlineComments, parseRightSideAnchorableLines } from "./anchor-validation";
+import {
+  formatUnanchoredFindings,
+  partitionInlineComments,
+  parseRightSideAnchorableLines,
+} from "./anchor-validation";
 
 describe("submitReviewWithGuards", () => {
   const headSha = "a".repeat(40);
@@ -37,7 +41,8 @@ describe("submitReviewWithGuards", () => {
     baseBranch: string,
     event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT" = "APPROVE",
     text = body,
-    blockingSummaries?: Parameters<typeof submitReviewWithGuards>[0]["blockingSummaries"]
+    blockingSummaries?: Parameters<typeof submitReviewWithGuards>[0]["blockingSummaries"],
+    composedInlineComments: ComposedInlineComment[] = []
   ) {
     const requests: { body: string; commit_id?: string }[] = [];
     const octokit = {
@@ -59,7 +64,7 @@ describe("submitReviewWithGuards", () => {
       event,
       body: text,
       blockingSummaries,
-      composedInlineComments: [],
+      composedInlineComments,
       diff: "",
       headSha,
       timeoutMs: 30_000,
@@ -69,6 +74,35 @@ describe("submitReviewWithGuards", () => {
     if (!request) throw new Error("Missing review submission");
     return request;
   }
+
+  test("compacts demoted comments from their original bodies without losing blockers", async () => {
+    const request = await submit(
+      "minsky",
+      "main",
+      "REQUEST_CHANGES",
+      body,
+      [{ file: "src/a.ts", line: 9, summary: "Block the write" }],
+      [
+        { file: "old.ts", line: 7, body: `Check input\n${"x".repeat(66_000)}` },
+        { file: "other.ts", line: 2, body: "Keep me" },
+      ]
+    );
+    expect(request.body.length).toBeLessThanOrEqual(65_536);
+    expect(request.body).toContain("[BLOCKING] src/a.ts:9 — Block the write");
+    expect(request.body).toContain("`old.ts:7` — Check input");
+    expect(request.body).toContain("`other.ts:2` — Keep me");
+    expect(request.body).toContain("shortened");
+  });
+
+  test("preserves the original demotion section when the complete review fits", async () => {
+    const request = await submit("minsky", "main", "COMMENT", body, undefined, [
+      { file: "old.ts", line: 7, body: "Check input\nMore detail" },
+    ]);
+    const rendered = formatUnanchoredFindings([
+      { path: "old.ts", line: 7, body: "Check input\nMore detail" },
+    ]);
+    expect(request.body).toBe(`${reviewerHeadMarker(headSha)}\n${body}${rendered}`);
+  });
 
   test("forwards structured blockers when the head marker tips the body over the limit", async () => {
     const text = "- [BLOCKING] example.ts:4 — quoted example".padEnd(65_530, " ");
