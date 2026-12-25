@@ -156,47 +156,61 @@ export async function checkSessionChangesInBase(
 }
 
 /**
- * Automatically resolves delete conflicts where possible
+ * Keep our side of a complete set of predicted delete/modify conflicts.
+ * A merge commit cannot be path-limited. Check all other staged entries
+ * against Git's AUTO_MERGE tree, which includes legitimate clean merges.
+ * Missing merge metadata or a changed index leaves the merge open.
  */
 export async function autoResolveDeleteConflicts(
   repoPath: string,
-  conflictFiles: ConflictFile[]
-): Promise<void> {
-  try {
-    const deleteConflicts = conflictFiles.filter(
-      (file) =>
-        file.deletionInfo?.canAutoResolve &&
-        (file.status === FileConflictStatus.DELETED_BY_US ||
-          file.status === FileConflictStatus.DELETED_BY_THEM)
-    );
-
-    if (deleteConflicts.length > 0) {
-      for (const file of deleteConflicts) {
-        if (file.status === FileConflictStatus.DELETED_BY_US) {
-          // Accept the deletion (remove the file)
-          await execGitWithTimeout("auto-resolve-rm", `rm -- ${safeShellQuote(file.path)}`, {
-            workdir: repoPath,
-          });
-        } else if (file.status === FileConflictStatus.DELETED_BY_THEM) {
-          // Keep the modified file (add it)
-          await execGitWithTimeout("auto-resolve-add", `add -- ${safeShellQuote(file.path)}`, {
-            workdir: repoPath,
-          });
-        }
-      }
-
-      // Commit the resolution
-      await execAsync(
-        `git -C ${safeShellQuote(repoPath)} commit -m "resolve conflicts: accept file deletions"`
-      );
-      log.debug("Committed auto-resolved delete conflicts", {
-        count: deleteConflicts.length,
-      });
-    }
-  } catch (error) {
-    log.error("Error auto-resolving delete conflicts", { error });
-    throw error;
+  predicted: ConflictFile[],
+  run: typeof execAsync = execAsync,
+  env?: Record<string, string>
+): Promise<boolean> {
+  const options = { cwd: repoPath, env: { ...process.env, ...env } };
+  const actual = await readUnmergedFiles(run, options);
+  const eligible = predicted.filter(
+    (file) =>
+      file.deletionInfo?.canAutoResolve &&
+      (file.status === FileConflictStatus.DELETED_BY_US ||
+        file.status === FileConflictStatus.DELETED_BY_THEM)
+  );
+  const expected = new Map(eligible.map((file) => [file.path, file.status]));
+  if (
+    !actual.length ||
+    expected.size !== predicted.length ||
+    actual.length !== expected.size ||
+    actual.some((file) => expected.get(file.path) !== file.status)
+  ) {
+    return false;
   }
+
+  await run("git rev-parse --verify MERGE_HEAD", options);
+  const names = actual.map(({ path }) => safeShellQuote(path)).join(" ");
+  const excludes = actual
+    .map(({ path }) => safeShellQuote(`:(top,literal,exclude)${path}`))
+    .join(" ");
+  const verifyOtherEntries = () =>
+    run(`git diff --cached --quiet AUTO_MERGE -- ${excludes}`, options);
+  await verifyOtherEntries();
+
+  // Never stage local edits. Preserve the working copy for files we keep.
+  // Only remove files deleted on our side if Git's merge copy is unchanged.
+  const removed = actual.filter((file) => file.status === FileConflictStatus.DELETED_BY_US);
+  if (removed.length) {
+    const paths = removed.map(({ path }) => safeShellQuote(path)).join(" ");
+    await run(`git --literal-pathspecs diff --quiet AUTO_MERGE -- ${paths}`, options);
+    await run(`git --literal-pathspecs rm -- ${paths}`, options);
+  }
+  const kept = actual.filter((file) => file.status === FileConflictStatus.DELETED_BY_THEM);
+  if (kept.length) {
+    const paths = kept.map(({ path }) => safeShellQuote(path)).join(" ");
+    await run(`git --literal-pathspecs restore --staged --source=HEAD -- ${paths}`, options);
+  }
+  await verifyOtherEntries();
+  await run(`git --literal-pathspecs diff --cached --quiet HEAD -- ${names}`, options);
+  await run("git commit --no-edit", options);
+  return true;
 }
 
 /**

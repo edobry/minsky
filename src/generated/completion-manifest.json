@@ -345,7 +345,7 @@
         },
         {
           "name": "merge",
-          "description": "Merge a branch with conflict detection",
+          "description": "Merge a branch in a named repository or workspace. Automatic deletion resolution requires a clean index and working tree and keeps our side of matching conflicts.",
           "options": [
             {
               "flags": ["--session"],

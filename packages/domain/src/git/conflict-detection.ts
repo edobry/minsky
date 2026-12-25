@@ -5,7 +5,11 @@
  * analysis, resolution strategies and merge simulation.
  */
 import { injectable } from "tsyringe";
-import { execAsync as defaultExecAsync, safeShellQuote } from "@minsky/shared/exec";
+import {
+  classifyExecFailure,
+  execAsync as defaultExecAsync,
+  safeShellQuote,
+} from "@minsky/shared/exec";
 import { log as defaultLog } from "@minsky/shared/logger";
 import { gitFetchWithTimeout as defaultGitFetchWithTimeout } from "../utils/git-exec";
 import { generateAdvancedResolutionStrategiesImpl } from "./advanced-resolution-strategies";
@@ -254,6 +258,23 @@ export class ConflictDetectionService {
     return analyzeBranchDivergenceImpl(repoPath, sessionBranch, baseBranch, this.deps);
   }
 
+  /** Check the same environment and index as the merge, including caller overrides. */
+  private async requireCleanMergeTarget(
+    repoPath: string,
+    env?: Record<string, string>
+  ): Promise<void> {
+    const { execAsync: run } = this.deps;
+    const { stdout } = await run(
+      "git status --porcelain -z --untracked-files=all --ignore-submodules=none",
+      { cwd: repoPath, env: { ...process.env, ...env }, timeout: 30_000 }
+    );
+    if (stdout !== "") {
+      throw new Error(
+        "Automatic deletion resolution requires a clean index and working tree. Commit or stash your changes first."
+      );
+    }
+  }
+
   /** Runs a merge command, with variables added for it and for the git hooks it runs. */
   private async runMerge(command: string, env: Record<string, string> | undefined): Promise<void> {
     if (env) await this.deps.execAsync(command, { env: { ...process.env, ...env } });
@@ -294,19 +315,17 @@ export class ConflictDetectionService {
             prediction,
           };
         }
-
-        // Auto-resolve delete conflicts if requested
-        if (
-          prediction.hasConflicts &&
-          prediction.conflictType === ConflictType.DELETE_MODIFY &&
-          options?.autoResolveDeleteConflicts
-        ) {
-          await autoResolveDeleteConflicts(repoPath, prediction.affectedFiles);
-        }
       }
 
-      // Step 2: Perform actual merge if not dry run
+      // Prediction uses a disposable worktree. Never stage its paths here.
       if (!options?.dryRun) {
+        const resolveDeletes =
+          options?.autoResolveDeleteConflicts &&
+          prediction?.hasConflicts &&
+          prediction.conflictType === ConflictType.DELETE_MODIFY;
+        if (options?.autoResolveDeleteConflicts) {
+          await this.requireCleanMergeTarget(repoPath, options.env);
+        }
         const qRepoPath = safeShellQuote(repoPath);
         const beforeHashResult = await this.deps.execAsync(`git -C ${qRepoPath} rev-parse HEAD`);
         const beforeHash = beforeHashResult?.stdout?.toString().trim() || "";
@@ -314,7 +333,7 @@ export class ConflictDetectionService {
         try {
           // mt#1829: sourceBranch is operator/PR-controlled; quote it.
           await this.runMerge(
-            `git -C ${qRepoPath} merge ${safeShellQuote(sourceBranch)}`,
+            `git -C ${qRepoPath} merge ${resolveDeletes ? "--no-overwrite-ignore " : ""}-- ${safeShellQuote(sourceBranch)}`,
             options?.env
           );
 
@@ -341,6 +360,22 @@ export class ConflictDetectionService {
           }
           const conflictedFiles = files.map((file) => file.path);
           if (conflictedFiles.length > 0) {
+            const failure = classifyExecFailure(mergeError);
+            if (
+              resolveDeletes &&
+              prediction &&
+              failure.kind === "exit" &&
+              failure.exitCode === 1 &&
+              !failure.signal &&
+              (await autoResolveDeleteConflicts(
+                repoPath,
+                prediction.affectedFiles,
+                this.deps.execAsync,
+                options?.env
+              ))
+            ) {
+              return { workdir: repoPath, merged: true, conflicts: false, prediction };
+            }
             // Leave the merge in progress so conflict markers remain in the
             // working tree. Agents can resolve them via session_edit_file /
             // session_search_replace and then commit.

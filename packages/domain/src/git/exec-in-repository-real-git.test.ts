@@ -130,7 +130,7 @@ describe("previews leave the caller's folder alone (mt#6163)", () => {
   });
 
   /** `other` changes tracked.txt; the caller has staged, unstaged and untracked work. */
-  function prepare(): void {
+  function prepare(dirty = true): void {
     git(repo, "checkout", "-b", "other");
     writeFileSync(join(repo, "tracked.txt"), "other\n");
     writeFileSync(join(repo, "other.txt"), "other\n");
@@ -140,11 +140,44 @@ describe("previews leave the caller's folder alone (mt#6163)", () => {
     writeFileSync(join(repo, "own.txt"), "own\n");
     git(repo, "add", "-A");
     git(repo, "commit", "-m", "own work");
+    if (!dirty) return;
     writeFileSync(join(repo, "staged.txt"), "staged\n");
     git(repo, "add", "staged.txt");
     writeFileSync(join(repo, "own.txt"), "unsaved\n");
     writeFileSync(join(repo, "untracked.txt"), "untracked\n");
   }
+
+  function deleteTrackedFile() {
+    git(repo, "rm", "--quiet", "tracked.txt");
+    git(repo, "commit", "-m", "delete the file", "--", "tracked.txt");
+  }
+
+  it("refuses automatic deletion resolution without consuming unrelated staged work", async () => {
+    prepare();
+    deleteTrackedFile();
+    const before = snapshot();
+
+    await expect(
+      mergeFromParams({ repo, sourceBranch: "other", autoResolve: true })
+    ).rejects.toThrow("clean index");
+
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("retains our deletion and takes clean incoming edits in a two-parent merge", async () => {
+    prepare(false);
+    deleteTrackedFile();
+    const ours = git(repo, "rev-parse", "HEAD");
+    const theirs = git(repo, "rev-parse", "other");
+
+    const result = await mergeFromParams({ repo, sourceBranch: "other", autoResolve: true });
+
+    expect(result).toMatchObject({ merged: true, conflicts: false });
+    expect(git(repo, "show", "-s", "--format=%P", "HEAD")).toBe(`${ours} ${theirs}`);
+    expect(git(repo, "ls-files", "--", "tracked.txt")).toBe("");
+    expect(read("other.txt")).toBe("other\n");
+    expect(git(repo, "status", "--porcelain")).toBe("");
+  });
 
   it("checkout --preview", async () => {
     prepare();

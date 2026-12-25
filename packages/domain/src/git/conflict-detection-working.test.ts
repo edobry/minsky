@@ -1,6 +1,166 @@
 import { test, expect, describe, mock, beforeEach } from "bun:test";
 import { ConflictDetectionService, type ConflictDetectionDeps } from "./conflict-detection";
-import { ConflictType } from "./conflict-detection-types";
+import { ConflictSeverity, ConflictType, FileConflictStatus } from "./conflict-detection-types";
+import { FakeGitService } from "./fake-git-service";
+import { MergeOperation } from "./operations/advanced-operations";
+
+describe("merge targets", () => {
+  test("never guesses a path from an absent or unresolved workspace", async () => {
+    const git = new FakeGitService();
+    const merge = mock(git.mergeWithConflictPrevention.bind(git));
+    git.mergeWithConflictPrevention = merge;
+    const operation = new MergeOperation({ createGitService: () => git });
+    for (const target of [{}, { repo: " " }, { session: "missing" }]) {
+      await expect(operation.execute({ sourceBranch: "topic", ...target })).rejects.toThrow(
+        "--repo or --session"
+      );
+    }
+    expect(merge).not.toHaveBeenCalled();
+  });
+});
+
+describe("automatic deletion resolution", () => {
+  const conflict = "UD document\0";
+  const failureMessage = "read or write failed";
+  const stage = "restore";
+  const commit = "commit --no-edit";
+  function scenario({
+    before = "",
+    actual = conflict,
+    fail = "",
+    dryRun = false,
+    clean = false,
+    deletedHere = false,
+    exitCode = 1,
+  } = {}) {
+    const calls: string[] = [];
+    class Predicted extends ConflictDetectionService {
+      override async predictMergeConflicts() {
+        calls.push("prediction");
+        return {
+          hasConflicts: !clean,
+          conflictType: clean ? ConflictType.NONE : ConflictType.DELETE_MODIFY,
+          severity: ConflictSeverity.AUTO_RESOLVABLE,
+          affectedFiles: clean
+            ? []
+            : [
+                {
+                  path: "document",
+                  status: deletedHere
+                    ? FileConflictStatus.DELETED_BY_US
+                    : FileConflictStatus.DELETED_BY_THEM,
+                  deletionInfo: {
+                    canAutoResolve: true,
+                    deletedInBranch: "main" as const,
+                    modifiedInBranch: "session" as const,
+                    lastCommitHash: "original",
+                  },
+                },
+              ],
+          resolutionStrategies: [],
+          userGuidance: "manual",
+          recoveryCommands: [],
+        };
+      }
+    }
+    let attempted = false;
+    const execAsync = async (cmd: string) => {
+      calls.push(cmd);
+      if (fail && cmd.includes(fail)) throw new Error(failureMessage);
+      let stdout = "";
+      if (cmd.includes("status")) stdout = attempted ? actual : before;
+      if (cmd.includes("rev-parse"))
+        stdout = cmd.includes("MERGE_HEAD") ? "source" : attempted && clean ? "new" : "original";
+      if (cmd.includes(" merge ")) {
+        attempted = true;
+        if (!clean) throw Object.assign(new Error("conflict"), { code: exitCode });
+      }
+      return { stdout, stderr: "" };
+    };
+    const service = new Predicted({ ...createMockDeps(), execAsync: execAsync as ExecAsyncFn });
+    return {
+      calls,
+      result: service.mergeWithConflictPrevention("/repo", "topic", "HEAD", {
+        autoResolveDeleteConflicts: true,
+        dryRun,
+      }),
+    };
+  }
+
+  test("a fatal merge error cannot trigger resolution even with unmerged paths", async () => {
+    const { calls, result } = scenario({ exitCode: 128 });
+    expect(await result).toMatchObject({ merged: false, conflicts: true });
+    expect(calls.some((cmd) => cmd.includes(commit))).toBe(false);
+  });
+
+  test("a changed working copy prevents removal of a path deleted on our side", async () => {
+    const { calls, result } = scenario({
+      actual: "DU document\0",
+      deletedHere: true,
+      fail: "diff --quiet AUTO_MERGE",
+    });
+    await expect(result).rejects.toThrow(failureMessage);
+    expect(calls.some((cmd) => cmd.includes(" rm ") || cmd.includes(commit))).toBe(false);
+  });
+
+  test("commit errors propagate without retry or abort", async () => {
+    const { calls, result } = scenario({ fail: commit });
+    await expect(result).rejects.toThrow(failureMessage);
+    expect(calls.filter((cmd) => cmd.includes(commit))).toHaveLength(1);
+    expect(calls.some((cmd) => cmd.includes("--abort"))).toBe(false);
+  });
+
+  test("leaves staged and working changes untouched on a predicted deletion", async () => {
+    for (const before of ["M  unrelated\0", " M document\0"]) {
+      const { calls, result } = scenario({ before });
+      await expect(result).rejects.toThrow("clean");
+      expect(calls.some((cmd) => / merge |restore|commit /.test(cmd))).toBe(false);
+    }
+  });
+
+  test("a failed index check prevents the merge", async () => {
+    const { calls, result } = scenario({ fail: "status" });
+    await expect(result).rejects.toThrow(failureMessage);
+    expect(calls.some((cmd) => cmd.includes(" merge "))).toBe(false);
+  });
+
+  test("preview stops after prediction", async () => {
+    const { calls, result } = scenario({ dryRun: true });
+    expect(await result).toMatchObject({ merged: false, conflicts: true });
+    expect(calls).toEqual(["prediction"]);
+  });
+
+  test("a clean merge needs no resolution", async () => {
+    const { calls, result } = scenario({ clean: true });
+    expect(await result).toMatchObject({ merged: true, conflicts: false });
+    expect(calls.some((cmd) => cmd.includes(commit))).toBe(false);
+  });
+
+  test("resolves only after Git reports matching unmerged paths", async () => {
+    const { calls, result } = scenario();
+    expect(await result).toMatchObject({ merged: true, conflicts: false });
+    const index = (part: string) => calls.findIndex((cmd) => cmd.includes(part));
+    expect(index(" merge ")).toBeGreaterThan(index("prediction"));
+    expect(index(stage)).toBeGreaterThan(index(" merge "));
+    expect(index(commit)).toBeGreaterThan(index(stage));
+  });
+
+  test("mixed or changed conflicts stay open for manual review", async () => {
+    for (const actual of [`${conflict}UU code\0`, "DU document\0"]) {
+      const { calls, result } = scenario({ actual });
+      expect(await result).toMatchObject({ merged: false, conflicts: true });
+      expect(calls.some((cmd) => cmd.includes(stage) || cmd.includes(commit))).toBe(false);
+    }
+  });
+
+  test("failed resolution and verification errors never fall through to commit", async () => {
+    for (const fail of [stage, "MERGE_HEAD", "diff --cached"]) {
+      const { calls, result } = scenario({ fail });
+      await expect(result).rejects.toThrow(failureMessage);
+      expect(calls.some((cmd) => cmd.includes(commit))).toBe(false);
+    }
+  });
+});
 
 type ExecAsyncFn = ConflictDetectionDeps["execAsync"];
 type GitFetchFn = ConflictDetectionDeps["gitFetchWithTimeout"];
