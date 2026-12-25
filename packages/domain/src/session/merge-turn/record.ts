@@ -42,6 +42,76 @@ export interface MergeTurnRecord {
   outcome: "merged" | RefusalKind | "error";
 }
 
+export interface MergePhaseRecord {
+  attemptId: string;
+  at: string;
+  repository: string;
+  pullRequest: number;
+  headSha: string;
+  base: string;
+  baseSha?: string;
+  phase:
+    | "queued"
+    | "checking"
+    | "merge-started"
+    | "cancelled-before-merge"
+    | "refused"
+    | "unknown"
+    | "merged";
+}
+
+export interface MergeEvidence {
+  nextId: () => string;
+  write: (record: MergePhaseRecord) => void;
+}
+
+/** Separate from the one-row-per-turn statistics. Only the forge coordinates go here. */
+export const localMergeEvidence: MergeEvidence = {
+  nextId: () => crypto.randomUUID(),
+  write: (row) => {
+    const dir = getMinskyStateDirWithOverride();
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(join(dir, "merge-phases.jsonl"), `${JSON.stringify(row)}\n`, { mode: 0o600 });
+  },
+};
+
+export function phaseRecorder(
+  evidence: MergeEvidence | undefined,
+  turn: MergeTurnRecord,
+  target: { headSha: string; baseRef: string } | undefined,
+  now: () => Date
+): (phase: MergePhaseRecord["phase"]) => void {
+  const { repository, pullRequest } = turn;
+  if (
+    !evidence ||
+    !target ||
+    !/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(repository) ||
+    !pullRequest ||
+    !target.headSha ||
+    !target.baseRef
+  )
+    return () => {};
+  const { headSha, baseRef: base } = target;
+  let attemptId: string | undefined;
+  return (phase) => {
+    try {
+      attemptId ??= evidence.nextId();
+      evidence.write({
+        attemptId,
+        at: now().toISOString(),
+        repository,
+        pullRequest,
+        headSha,
+        base,
+        baseSha: turn.baseSha,
+        phase,
+      });
+    } catch {
+      log.warn("merge turn: phase evidence unavailable", { pullRequest, phase });
+    }
+  };
+}
+
 export type WriteRecord = (record: MergeTurnRecord) => void;
 
 export function mergeTurnRecordPath(): string {
