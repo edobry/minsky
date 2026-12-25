@@ -1,0 +1,215 @@
+import { z } from "zod";
+import type { QueryRowsFn } from "../widgets/reviewer-bot-status";
+import { head, number, type Head, type QueuePull } from "./github";
+
+// One statement and snapshot for the entire batch. Use only real PR triggers. A synthetic
+// held request has different semantics. Neither payloads nor error text leave the database.
+export const activityQuery = `WITH wanted AS (
+ SELECT * FROM jsonb_to_recordset($1::text::jsonb)
+ AS k(owner text, repo text, pr integer, sha text, opened timestamptz)
+), events AS (
+ SELECT k.owner, k.repo, k.pr, k.sha, w.received_at,
+   coalesce(w.processed_at, w.received_at) AS delivery,
+   count(*) OVER by_head AS deliveries,
+   row_number() OVER (by_head ORDER BY w.received_at DESC, w.id) AS position,
+   CASE
+     WHEN w.outcome = 'failed_at_reviewer' THEN
+       CASE
+         WHEN w.error_details->>'message' = 'concurrent_inflight' THEN 'duplicate'
+         WHEN w.error_details->>'message' LIKE 'Tier 1 (human-authored). %'
+           OR w.error_details->>'message' LIKE 'Tier 2 (co-authored). Tier-2 review is not enabled%'
+           OR w.error_details->>'message' LIKE 'No tier hint found in PR body.%review skipped.'
+           THEN 'skipped'
+         WHEN w.error_details->>'stage' = 'reviewer' THEN 'failed'
+         ELSE 'unknown'
+       END
+     WHEN w.outcome = 'failed_at_tier_resolve' THEN 'failed'
+     ELSE w.outcome::text
+   END AS outcome
+ FROM reviewer_webhook_events w JOIN wanted k
+ ON lower(w.body #>> '{repository,owner,login}') = lower(k.owner)
+ AND lower(w.body #>> '{repository,name}') = lower(k.repo)
+ AND w.body #>> '{pull_request,number}' = k.pr::text
+ AND w.body #>> '{pull_request,head,sha}' = k.sha
+ WHERE w.event_type = 'pull_request' AND w.outcome <> 'failed_at_signature'
+ AND w.received_at >= (SELECT min(opened) FROM wanted)
+ AND w.body->>'action' IN ('opened', 'synchronize', 'reopened', 'ready_for_review')
+ WINDOW by_head AS (PARTITION BY k.owner, k.repo, k.pr, k.sha)
+), posts AS (
+ SELECT k.owner, k.repo, k.pr, k.sha,
+   CASE WHEN count(*) = 1 AND min(m.iteration_index) > 0 THEN min(m.iteration_index) END AS iteration
+ FROM wanted k JOIN reviewer_convergence_metrics m
+ ON lower(m.pr_owner) = lower(k.owner) AND lower(m.pr_repo) = lower(k.repo)
+ AND m.pr_number = k.pr AND m.head_sha = k.sha
+ GROUP BY k.owner, k.repo, k.pr, k.sha
+), findings AS (
+ SELECT DISTINCT ON (p.owner, p.repo, p.pr, p.sha, f.natural_key)
+   p.owner, p.repo, p.pr, p.sha, f.file, f.line, f.severity, f.disposition
+ FROM posts p JOIN reviewer_findings f
+ ON lower(f.pr_owner) = lower(p.owner) AND lower(f.pr_repo) = lower(p.repo)
+ AND f.pr_number = p.pr AND f.head_sha = p.sha AND f.round = p.iteration
+ ORDER BY p.owner, p.repo, p.pr, p.sha, f.natural_key, f.created_at DESC, f.id
+), ranked AS (
+ SELECT *, row_number() OVER (PARTITION BY owner, repo, pr, sha
+ ORDER BY (severity = 'BLOCKING') DESC, file, line) AS position FROM findings
+), locations AS (
+ SELECT owner, repo, pr, sha,
+ jsonb_agg(jsonb_build_object('file', file, 'line', line, 'severity', severity,
+ 'disposition', disposition) ORDER BY position) AS findings
+ FROM ranked WHERE position <= 21 GROUP BY owner, repo, pr, sha
+)
+SELECT k.owner, k.repo, k.pr, k.sha, i.acquired_at AS acquired, i.expires_at AS expires,
+ f.last_failure_at AS failure, f.consecutive_count AS failures, f.circuit_open AS circuit,
+ e.delivery, e.outcome, e.deliveries::int AS deliveries,
+ p.iteration, coalesce(l.findings, '[]'::jsonb) AS findings
+FROM wanted k
+LEFT JOIN events e ON e.owner = k.owner AND e.repo = k.repo
+ AND e.pr = k.pr AND e.sha = k.sha AND e.position = 1
+LEFT JOIN reviewer_inflight_reviews i
+ ON lower(i.owner) = lower(k.owner) AND lower(i.repo) = lower(k.repo)
+ AND i.pr_number = k.pr AND i.head_sha = k.sha
+LEFT JOIN reviewer_submission_failures f
+ ON lower(f.owner) = lower(k.owner) AND lower(f.repo) = lower(k.repo)
+ AND f.pr_number = k.pr AND f.head_sha = k.sha
+LEFT JOIN posts p ON p.owner = k.owner AND p.repo = k.repo AND p.pr = k.pr AND p.sha = k.sha
+LEFT JOIN locations l ON l.owner = k.owner AND l.repo = k.repo AND l.pr = k.pr AND l.sha = k.sha`;
+
+const identity = z.object({
+  owner: z.string(),
+  repo: z.string(),
+  pr: number,
+  sha: head,
+});
+const timestamp = z
+  .union([z.date(), z.string().datetime({ offset: true })])
+  .transform((v) => new Date(v).toISOString())
+  .nullable();
+const finding = z.object({
+  file: z.string(),
+  line: z.number().int().nullable(),
+  severity: z.string(),
+  disposition: z.string().nullable(),
+});
+const evidence = identity.extend({
+  acquired: timestamp,
+  expires: timestamp,
+  failure: timestamp,
+  failures: z.number().int().nonnegative().nullable(),
+  circuit: z.boolean().nullable(),
+  delivery: timestamp,
+  outcome: z
+    .enum([
+      "received",
+      "tier_resolved",
+      "reviewer_called",
+      "review_submitted",
+      "skipped",
+      "duplicate",
+      "failed",
+      "unknown",
+    ])
+    .nullable(),
+  deliveries: number.nullable(),
+  iteration: number.nullable(),
+  findings: z.array(finding),
+});
+
+type Evidence = z.infer<typeof evidence>;
+
+export function headKey(item: Head) {
+  return `${item.owner.toLowerCase()}/${item.repo.toLowerCase()}#${item.pr}@${item.sha}`;
+}
+
+export async function activity(pulls: QueuePull[], load: () => Promise<QueryRowsFn>) {
+  const records = new Map<string, Evidence>();
+  if (!pulls.length) return records;
+  try {
+    const query = await load();
+    const wanted = pulls.map(({ owner, repo, pr, sha, createdAt: opened }) => ({
+      owner,
+      repo,
+      pr,
+      sha,
+      opened,
+    }));
+    let failed = false;
+    const rows = await query(activityQuery, [JSON.stringify(wanted)], () => {
+      failed = true;
+    });
+    if (failed) return records;
+    const duplicates = new Set<string>();
+    for (const row of rows) {
+      const parsed = evidence.safeParse(row);
+      if (!parsed.success) continue;
+      const key = headKey(parsed.data);
+      if (records.has(key)) duplicates.add(key);
+      records.set(key, parsed.data);
+    }
+    for (const key of duplicates) records.delete(key);
+  } catch {
+    // intentional-swallow: caller reports activity unavailable. Never expose SQL diagnostics.
+    records.clear();
+  }
+  return records;
+}
+
+const count = z.number().int().nonnegative();
+const pass = z.object({
+  index: count,
+  role: z.enum(["primary", "fallback", "second"]),
+  parentIndex: count.nullable(),
+  mode: z.enum(["initial", "verification"]).nullable(),
+  scope: z.enum(["full", "incremental"]).nullable(),
+  provider: z.string().nullable(),
+  model: z.string().nullable(),
+  coverage: z.enum(["complete", "partial", "skipped", "unknown"]),
+  supplied: count,
+  total: count.nullable(),
+  unit: z.enum(["chunks", "diff"]),
+  truncated: z.boolean().nullable(),
+  calls: count,
+  retries: count.optional(),
+  outcome: z.enum(["returned", "interrupted", "skipped"]),
+});
+const passIdentity = identity.extend({ iteration: number });
+const passRow = passIdentity.extend({ passes: z.array(pass).nonempty() });
+
+export type PassKey = Head & { iteration: number };
+export type LoadPasses = (keys: PassKey[]) => Promise<readonly unknown[]>;
+export type Pass = z.infer<typeof pass>;
+
+export function passKey(item: PassKey) {
+  return `${headKey(item)}/${item.iteration}`;
+}
+
+export async function passEvidence(keys: PassKey[], load?: LoadPasses) {
+  const records = new Map<string, Pass[] | null>();
+  if (!load || keys.length === 0) return { records, unavailable: false };
+  const wanted = new Set(keys.map(passKey));
+  let unavailable = false;
+  try {
+    for (const row of await load(keys)) {
+      // Check uniqueness before inspecting the payload. A malformed sibling is still
+      // a second candidate for the same review, regardless of its position in the batch.
+      const match = passIdentity.safeParse(row);
+      if (!match.success) {
+        unavailable = true;
+        continue;
+      }
+      const key = passKey(match.data);
+      if (!wanted.has(key)) continue;
+      const parsed = passRow.safeParse(row);
+      if (records.has(key) || !parsed.success) {
+        records.set(key, null);
+        unavailable = true;
+        continue;
+      }
+      records.set(key, parsed.data.passes);
+    }
+  } catch {
+    // intentional-swallow: report a failed reader separately from no recorded passes.
+    records.clear();
+    unavailable = true;
+  }
+  return { records, unavailable };
+}

@@ -1,0 +1,239 @@
+import type express from "express";
+import { z } from "zod";
+import { listProjects } from "@minsky/domain/project/projects-repository";
+import { isAllProjects, type ProjectScope } from "@minsky/domain/project/scope";
+import type { ChecksResult } from "@minsky/domain/repository/github-pr-checks";
+import {
+  parseGitHubRepoRef,
+  repoRefFromProjectSlug,
+  sameRepoRef,
+  type ChangesetRepoRef,
+} from "@minsky/shared/changeset-id";
+import {
+  describeServerPersistenceUnavailability,
+  getContextInspectorDb,
+  getDefaultChangesetRepoRef,
+  getReviewerQueueGraph,
+  getServerChecksReader,
+} from "../db-providers";
+import { ALL_PROJECTS_PARAM } from "../project-scope";
+import { buildQueryRows, type QueryRowsFn } from "../widgets/reviewer-bot-status";
+import { activity, headKey, passEvidence, type LoadPasses } from "../reviewer-queue/activity";
+import {
+  head,
+  HeadChangedError,
+  number,
+  readOpen,
+  readThreads,
+  type RequestGraph,
+} from "../reviewer-queue/github";
+import { makeRow } from "../reviewer-queue/rows";
+import { createHistoryGate } from "./reviewer-history";
+
+const selector = z.object({ project: z.string().min(1).max(256).optional() }).strict();
+const rowSelector = selector.extend({
+  repository: z
+    .string()
+    .max(256)
+    .regex(/^[\w.-]+\/[\w.-]+$/),
+  pr: z
+    .string()
+    .regex(/^[1-9]\d*$/)
+    .transform(Number)
+    .pipe(number.max(2147483647)),
+  sha: head,
+});
+const filters = z.union([selector, rowSelector]);
+
+export interface QueueSources {
+  projects: () => Promise<{ id: string; slug: string; repoUrl: string | null }[]>;
+  defaultRepo: () => Promise<ChangesetRepoRef | null>;
+  github: (repo: ChangesetRepoRef) => Promise<RequestGraph | null>;
+  checks: (repo: ChangesetRepoRef) => Promise<((sha: string) => Promise<ChecksResult>) | null>;
+  query: () => Promise<QueryRowsFn>;
+  loadPasses?: LoadPasses;
+}
+
+export class ProjectRegistryUnavailable extends Error {
+  constructor(description: string) {
+    // The canonical description includes raw driver details after its diagnostic
+    // prefix. Only project the known causes, even for an unfamiliar provider.
+    const reason = description.startsWith("Persistence is not configured:")
+      ? "Persistence is not configured"
+      : description.startsWith("Postgres IS configured, but persistence failed to initialize:") ||
+          description.startsWith("Postgres IS configured, but initialization failed AT BOOT:")
+        ? "Postgres initialization failed"
+        : "Check project storage";
+    super(`Project registry unavailable. ${reason}.`);
+  }
+}
+
+const production: QueueSources = {
+  projects: async () => {
+    const db = await getContextInspectorDb();
+    if (!db) throw new ProjectRegistryUnavailable(await describeServerPersistenceUnavailability());
+    return listProjects(db);
+  },
+  defaultRepo: getDefaultChangesetRepoRef,
+  github: getReviewerQueueGraph,
+  checks: getServerChecksReader,
+  query: buildQueryRows,
+};
+
+// The middleware intentionally degrades failed slug resolution to ALL. Do not perform
+// credentialed reads on that fallback, or accept an arbitrary repo supplied by the browser.
+async function repositories(
+  project: string | undefined,
+  scope: ProjectScope | undefined,
+  sources: QueueSources
+) {
+  const explicit = project !== undefined && project !== ALL_PROJECTS_PARAM;
+  if (!scope || explicit === isAllProjects(scope)) throw new Error("Project unavailable");
+  const rows = await sources.projects();
+  const selected = explicit ? rows.filter((row) => row.slug === project && row.id === scope) : rows;
+  if (!selected.length) throw new Error("Project unavailable");
+  const unique = new Map<string, ChangesetRepoRef>();
+  let partial = false;
+  for (const row of selected) {
+    const ref =
+      row.repoUrl == null ? repoRefFromProjectSlug(row.slug) : parseGitHubRepoRef(row.repoUrl);
+    if (!ref || !repoRefFromProjectSlug(`${ref.owner}/${ref.repo}`)) {
+      partial = true;
+      continue;
+    }
+    unique.set(`${ref.owner}/${ref.repo}`.toLowerCase(), ref);
+  }
+  if (!unique.size || (explicit && (partial || selected.length !== 1))) {
+    throw new Error("Repository unavailable");
+  }
+  return { repos: Array.from(unique.values()), partial };
+}
+
+// Eight per-request repository reads at the tracked list cadence cap one open page at
+// 1,920 list queries/hour, even when many projects are configured. Never queue later
+// pages in the background. Selecting a project addresses it directly.
+const repositoryLimit = 8;
+
+export async function readQueue(
+  input: z.infer<typeof selector>,
+  scope: ProjectScope | undefined,
+  sources: QueueSources,
+  nowMs = Date.now()
+) {
+  const { repos, partial } = await repositories(input.project, scope, sources);
+  const pages = await Promise.allSettled(
+    repos.slice(0, repositoryLimit).map(async (repo) => {
+      const request = await sources.github(repo);
+      if (!request) throw new Error("GitHub unavailable");
+      return readOpen(repo, request);
+    })
+  );
+  const available = pages.flatMap((page) => (page.status === "fulfilled" ? [page.value] : []));
+  if (!available.length) throw new Error("Queue unavailable");
+  const unavailable = new Set<string>();
+  if (partial || available.length !== repos.length) unavailable.add("repositories");
+  if (available.some((page) => page.partial)) unavailable.add("pull requests");
+  const pulls = available.flatMap((page) => page.pulls);
+  const [records, defaultRepo] = await Promise.all([
+    activity(pulls, sources.query),
+    sources.defaultRepo(),
+  ]);
+  const keys = pulls.flatMap((item) => {
+    const record = records.get(headKey(item));
+    if (!record) unavailable.add("activity");
+    if (!item.complete) unavailable.add("bot reviews");
+    if (!item.single || !record?.iteration) return [];
+    const { owner, repo, pr, sha } = item;
+    return [{ owner, repo, pr, sha, iteration: record.iteration }];
+  });
+  const passes = await passEvidence(keys, sources.loadPasses);
+  if (passes.unavailable) unavailable.add("pass evidence");
+  const rows = pulls.map((item) => makeRow(item, records, passes.records, defaultRepo, nowMs));
+  rows.sort(
+    (a, b) => a.rank - b.rank || b.quietMs - a.quietMs || a.changesetId.localeCompare(b.changesetId)
+  );
+  return { at: new Date(nowMs).toISOString(), rows, unavailable: [...unavailable] };
+}
+
+async function readChecks(sources: QueueSources, repo: ChangesetRepoRef, sha: string) {
+  try {
+    const reader = await sources.checks(repo);
+    if (!reader) return null;
+    const checks = await reader(sha);
+    const { total, passed, failed, pending } = checks.summary;
+    return {
+      total,
+      passed,
+      failed,
+      pending,
+      incomplete: Boolean(
+        checks.checkRunsIncomplete || checks.workflowRunsUnreadable || checks.timedOut
+      ),
+    };
+  } catch {
+    // intentional-swallow: CI is independent of thread activity, and errors may include private URLs.
+    return null;
+  }
+}
+
+export async function readQueueDetail(
+  input: z.infer<typeof rowSelector>,
+  scope: ProjectScope | undefined,
+  sources: QueueSources,
+  nowMs = Date.now()
+) {
+  const { repos } = await repositories(input.project, scope, sources);
+  const requested = repoRefFromProjectSlug(input.repository);
+  const repo = repos.find((r) => sameRepoRef(r, requested));
+  if (!repo) throw new Error("Repository unavailable");
+  const request = await sources.github(repo);
+  if (!request) throw new Error("GitHub unavailable");
+  // Bind the requested SHA to the open pull before reading its checks. The response is
+  // explicitly dated and used only under that SHA in the browser.
+  const threads = await readThreads({ ...repo, pr: input.pr, sha: input.sha }, request);
+  const ci = await readChecks(sources, repo, input.sha);
+  return { at: new Date(nowMs).toISOString(), sha: input.sha, threads, ci };
+}
+
+export type ReviewerQueueSnapshot = Awaited<ReturnType<typeof readQueue>>;
+export type ReviewerQueueDetail = Awaited<ReturnType<typeof readQueueDetail>>;
+
+// Separate slots so a manual detail request cannot displace the regular list read.
+const listGate = createHistoryGate();
+const detailGate = createHistoryGate();
+
+export function mountReviewerQueueRoutes(
+  app: express.Express,
+  sources = production,
+  clock: () => number = Date.now
+) {
+  app.get("/api/reviewer/queue", async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const parsed = filters.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid reviewer queue filters" });
+      return;
+    }
+    const input = parsed.data;
+    try {
+      const result =
+        "repository" in input
+          ? await detailGate(() => readQueueDetail(input, req.projectScope, sources, clock()))
+          : await listGate(() => readQueue(input, req.projectScope, sources, clock()));
+      if (!result) {
+        res.status(503).json({ error: "Reviewer queue busy or timed out" });
+        return;
+      }
+      res.json(result);
+    } catch (error) {
+      if (error instanceof HeadChangedError) {
+        res.status(409).json({ error: "Head changed. Refresh the queue." });
+        return;
+      }
+      // Never return provider diagnostics, delivery contents or private credentials.
+      const reason =
+        error instanceof ProjectRegistryUnavailable ? error.message : "Reviewer queue unavailable";
+      res.status(503).json({ error: reason });
+    }
+  });
+}

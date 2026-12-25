@@ -1,0 +1,507 @@
+import { describe, expect, test } from "bun:test";
+import express from "express";
+import { ALL_PROJECTS } from "@minsky/domain/project/scope";
+import {
+  MINSKY_REVIEWER_USER_ID,
+  reviewerHeadMarker,
+} from "@minsky/domain/repository/review-verdict";
+import {
+  mountReviewerQueueRoutes,
+  ProjectRegistryUnavailable,
+  readQueue,
+  readQueueDetail,
+  type QueueSources,
+} from "./reviewer-queue";
+
+const slug = "team/example";
+const scope = "project-id";
+const otherSlug = "team/other";
+const sha = "a".repeat(40);
+const old = "b".repeat(40);
+const now = Date.parse("2026-12-01T12:00:00Z");
+const minute = 60_000;
+const at = (minutes: number) => new Date(now - minutes * minute).toISOString();
+const key = { owner: "team", repo: "example", pr: 7, sha };
+const selector = { project: slug };
+const detail = { ...selector, repository: slug, pr: key.pr, sha };
+const project = { slug, id: scope, repoUrl: null };
+const actor = { __typename: "Bot", login: "minsky-reviewer", databaseId: MINSKY_REVIEWER_USER_ID };
+const url = "https://github.com/team/example/pull/7";
+const posted = {
+  state: "APPROVED",
+  body: reviewerHeadMarker(sha),
+  submittedAt: at(5),
+  commit: { oid: sha },
+  author: actor,
+  url: `${url}#pullrequestreview-1`,
+};
+const pull = {
+  number: key.pr,
+  title: "Update tests",
+  headRefName: "feature",
+  headRefOid: sha,
+  isDraft: false,
+  createdAt: at(60),
+  updatedAt: at(4),
+  reviews: { nodes: [] as (typeof posted)[], pageInfo: { hasPreviousPage: false } },
+};
+const review = (...nodes: (typeof posted)[]) => ({
+  ...pull,
+  reviews: { ...pull.reviews, nodes },
+});
+
+function list(nodes: unknown[], nameWithOwner = slug, more = false) {
+  return {
+    repository: { nameWithOwner, pullRequests: { nodes, pageInfo: { hasNextPage: more } } },
+  };
+}
+
+const empty = {
+  ...key,
+  acquired: null,
+  expires: null,
+  failure: null,
+  failures: null,
+  circuit: null,
+  delivery: null,
+  outcome: null,
+  deliveries: null,
+  iteration: null,
+  findings: [],
+};
+
+function sources(nodes: unknown[], evidence: Record<string, unknown> = {}): QueueSources {
+  return {
+    projects: async () => [project],
+    defaultRepo: async () => null,
+    github: async () => async () => list(nodes),
+    checks: async () => null,
+    query: async () => async () => [{ ...empty, ...evidence }],
+  };
+}
+
+async function queue(deps: QueueSources) {
+  return readQueue(selector, scope, deps, now);
+}
+
+async function withRoute(
+  deps: QueueSources,
+  run: (get: (params: string) => Promise<Response>) => Promise<void>
+) {
+  const app = express();
+  app.use((req, _res, next) => {
+    req.projectScope = req.query.project === slug ? scope : ALL_PROJECTS;
+    next();
+  });
+  mountReviewerQueueRoutes(app, deps, () => now);
+  const server = app.listen(0, "127.0.0.1");
+  try {
+    await new Promise<void>((resolve) => server.once("listening", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("No bound port");
+    const endpoint = `http://127.0.0.1:${address.port}/api/reviewer/queue`;
+    const get = (params: string) => fetch(`${endpoint}?${params}`);
+    await run(get);
+  } finally {
+    server.close();
+  }
+}
+
+describe("Reviewer queue", () => {
+  test("a current comment after a push does not revive an old approval", async () => {
+    const earlier = { ...posted, body: reviewerHeadMarker(old), commit: { oid: old } };
+    const comment = { ...posted, state: "COMMENTED", submittedAt: at(1) };
+    const afterPush = await queue(sources([review(earlier, comment)]));
+    expect(afterPush.rows[0]).toMatchObject({
+      state: "posted",
+      verdict: "commented",
+      reviewed: sha,
+    });
+    const unchanged = await queue(sources([review(posted, comment)]));
+    expect(unchanged.rows[0]).toMatchObject({ state: "posted", verdict: "approved" });
+  });
+
+  test("malformed review evidence cannot hide an otherwise valid open PR", async () => {
+    const malformed = { ...pull, reviews: { nodes: [{ state: "APPROVED" }] } };
+    const result = await queue(sources([malformed]));
+    expect(result.rows[0]).toMatchObject({ state: "unknown", verdict: null, sha });
+    expect(result.unavailable).toContain("bot reviews");
+  });
+
+  test("verified error comments never become reviews or displace a standing decision", async () => {
+    const header = "**Independent adversarial review (Chinese-wall)**\nTier: 2\n\n---\n\n";
+    const error = "**reviewer-service error: chain-of-thought leakage detected**";
+    const skipped = "⚠️ **Automated review skipped** — the reviewer returned no content.";
+    for (const text of [skipped, error, header + error]) {
+      const notice = {
+        ...posted,
+        state: "COMMENTED",
+        submittedAt: at(2),
+        body: `${reviewerHeadMarker(sha)}\n${text}`,
+        url: `${url}#pullrequestreview-9`,
+      };
+      const only = await queue(sources([review(notice)], { iteration: 1 }));
+      expect(only.rows[0]).toMatchObject({ state: "failed", verdict: null, iteration: null });
+      const withVerdict = await queue(sources([review(posted, notice)], { iteration: 1 }));
+      expect(withVerdict.rows[0]).toMatchObject({
+        state: "failed",
+        verdict: "approved",
+        reviewUrl: posted.url,
+        iteration: 1,
+      });
+      const historical = { ...notice, body: `${reviewerHeadMarker(old)}\n${text}` };
+      expect((await queue(sources([review(historical)]))).rows[0]).toMatchObject({
+        state: "unreviewed",
+        verdict: null,
+      });
+    }
+    const comment = {
+      ...posted,
+      state: "COMMENTED",
+      body: `${reviewerHeadMarker(sha)}\n${header}## Findings\nPreserve this notice:\n${error}`,
+    };
+    expect((await queue(sources([review(comment)]))).rows[0]).toMatchObject({
+      state: "posted",
+      verdict: "commented",
+    });
+  });
+
+  test("a project outage explains the cause without credentialed reads or private detail", async () => {
+    const deps = sources([]);
+    let reads = 0;
+    deps.github = async () => {
+      reads++;
+      return null;
+    };
+    await withRoute(deps, async (get) => {
+      const missing = "Persistence is not configured";
+      const failed = "Postgres initialization failed";
+      for (const [cause, message] of [
+        [missing, missing],
+        ["Postgres IS configured, but persistence failed to initialize", failed],
+        ["Postgres IS configured, but initialization failed AT BOOT", failed],
+        ["Unexpected driver diagnostic", "Check project storage"],
+      ] as const) {
+        deps.projects = async () => {
+          throw new ProjectRegistryUnavailable(`${cause}: private diagnostic`);
+        };
+        const response = await get(`project=${slug}`);
+        expect(response.status).toBe(503);
+        expect(await response.json()).toEqual({
+          error: `Project registry unavailable. ${message}.`,
+        });
+      }
+      expect(reads).toBe(0);
+    });
+  });
+
+  test("route validates selectors before any repository access and rejects a changed head", async () => {
+    const deps = sources([]);
+    const seen: string[] = [];
+    deps.github = async () => async (_document, variables) => {
+      seen.push(String(variables.pr ?? "list"));
+      return variables.pr
+        ? {
+            repository: {
+              nameWithOwner: slug,
+              pullRequest: { number: key.pr, state: "OPEN", headRefOid: old, reviewThreads: null },
+            },
+          }
+        : list([]);
+    };
+    await withRoute(deps, async (get) => {
+      expect((await get("project=none")).status).toBe(503);
+      expect((await get("project=all&project=team/example")).status).toBe(400);
+      expect((await get("repository=team/example")).status).toBe(400);
+      expect((await get("project=all&pr=7&sha=abc&repository=team/example")).status).toBe(400);
+      expect(seen).toEqual([]);
+      const result = await get(`project=${slug}`);
+      expect(result.status).toBe(200);
+      expect(result.headers.get("cache-control")).toBe("no-store");
+      expect(await result.json()).toEqual({ at: at(0), rows: [], unavailable: [] });
+      const moved = await get(`project=${slug}&repository=${slug}&pr=7&sha=${sha}`);
+      expect(moved.status).toBe(409);
+      expect(seen).toEqual(["list", "7"]);
+    });
+  });
+
+  test("intervention precedes recency and the oldest issue in a group appears first", async () => {
+    const deps = sources([pull, { ...pull, number: 9 }, { ...pull, number: 8 }]);
+    deps.query = async () => async () => [
+      { ...empty, acquired: at(2), expires: at(-1) },
+      { ...empty, pr: 9, failure: at(4), failures: 2 },
+      { ...empty, pr: 8, failure: at(25), failures: 4 },
+    ];
+    expect((await queue(deps)).rows.map((row) => row.pr)).toEqual([8, 9, 7]);
+  });
+
+  test("duplicate activity and unavailable optional readers do not invent attributable passes", async () => {
+    const deps = sources([review(posted)], { iteration: 1 });
+    deps.loadPasses = async () => {
+      throw new Error("sensitive");
+    };
+    const result = await queue(deps);
+    expect(result.rows[0]?.passes).toBeNull();
+    expect(result.unavailable).toContain("pass evidence");
+    deps.query = async () => async () => [empty, { ...empty, iteration: 1 }];
+    expect((await queue(deps)).rows[0]).toMatchObject({ state: "unknown", passes: null });
+  });
+
+  test("loads CI and unresolved bot threads separately and refuses a head that moved", async () => {
+    const deps = sources([]);
+    const comment = {
+      author: actor,
+      url: `${url}#discussion_r123`,
+      pullRequestReview: { url: posted.url },
+    };
+    const thread = {
+      path: "src/index.ts",
+      line: 13,
+      isResolved: false,
+      isOutdated: false,
+      comments: { nodes: [comment] },
+    };
+    const pr = {
+      number: key.pr,
+      headRefOid: sha,
+      state: "OPEN",
+      reviewThreads: {
+        pageInfo: { hasNextPage: false },
+        nodes: [thread, { ...thread, isResolved: true }, { ...thread, isOutdated: true }],
+      },
+    };
+    deps.github = async () => async () => ({
+      repository: { nameWithOwner: slug, pullRequest: pr },
+    });
+    deps.checks = async () => async (commit) => {
+      expect(commit).toBe(sha);
+      return {
+        allPassed: false,
+        summary: { passed: 1, pending: 1, failed: 0, total: 2 },
+        checks: [],
+      };
+    };
+    const result = await readQueueDetail(detail, scope, deps, now);
+    expect(result.ci).toMatchObject({ pending: 1 });
+    expect(result.threads).toEqual([
+      { file: thread.path, line: thread.line, url: comment.url, reviewUrl: posted.url },
+    ]);
+    pr.reviewThreads.pageInfo.hasNextPage = true;
+    expect((await readQueueDetail(detail, scope, deps, now)).threads).toBeNull();
+    pr.headRefOid = old;
+    await expect(readQueueDetail(detail, scope, deps, now)).rejects.toThrow(/head changed/i);
+  });
+
+  test("only unambiguous, matching pass evidence is served, including partial coverage", async () => {
+    const pass = {
+      index: 0,
+      role: "primary",
+      parentIndex: null,
+      mode: "initial",
+      scope: "incremental",
+      provider: "openai",
+      model: "example",
+      coverage: "partial",
+      supplied: 2,
+      total: 3,
+      unit: "chunks",
+      truncated: true,
+      calls: 1,
+      retries: 0,
+      outcome: "returned",
+    } as const;
+    const exact = { ...key, iteration: 1, passes: [pass] };
+    const deps = sources([review(posted)], { iteration: 1 });
+    deps.loadPasses = async (keys) => {
+      expect(keys).toEqual([{ ...key, iteration: 1 }]);
+      return [exact];
+    };
+    expect((await queue(deps)).rows[0]?.passes).toEqual([pass]);
+    const malformed = { ...exact, passes: [{ ...pass, calls: -1 }] };
+    for (const rows of [
+      [exact, malformed],
+      [malformed, exact],
+      [exact, exact],
+      [malformed],
+      [exact, { ...malformed, owner: "TEAM" }, exact],
+    ]) {
+      deps.loadPasses = async () => rows;
+      const result = await queue(deps);
+      expect(result.rows[0]?.passes).toBeNull();
+      expect(result.unavailable).toContain("pass evidence");
+    }
+    for (const rows of [[], [{ ...exact, sha: old }], [{ ...exact, iteration: 2 }]]) {
+      deps.loadPasses = async () => rows;
+      const result = await queue(deps);
+      expect(result.rows[0]?.passes).toBeNull();
+      expect(result.unavailable).not.toContain("pass evidence");
+    }
+    deps.loadPasses = async () => [{ ...exact, iteration: 0 }];
+    expect((await queue(deps)).rows[0]?.passes).toBeNull();
+    deps.loadPasses = async () => [{ ...malformed, iteration: 2 }, exact];
+    expect((await queue(deps)).rows[0]?.passes).toEqual([pass]);
+    deps.query = async () => async () => [{ ...empty, iteration: 2 }];
+    deps.loadPasses = async () => [
+      exact,
+      { ...exact, iteration: 2, passes: [{ ...pass, calls: 3 }] },
+    ];
+    expect((await queue(deps)).rows[0]?.passes?.[0]?.calls).toBe(3);
+  });
+
+  test("a moved commit and a later approval for an older head cannot authorize the new one", async () => {
+    const stale = { ...posted, body: reviewerHeadMarker(old), submittedAt: at(1) };
+    const result = await queue(sources([review(posted, stale)]));
+    expect(result.rows[0]).toMatchObject({
+      state: "stale",
+      sha,
+      reviewed: old,
+      verdict: null,
+      branch: "feature",
+    });
+    expect(JSON.stringify(result)).not.toContain("minsky-reviewed-head");
+  });
+
+  test("dismissals, ambiguous reviewers and incomplete review histories withdraw verdicts", async () => {
+    for (const pr of [
+      review(posted, { ...posted, state: "DISMISSED", submittedAt: at(1) }),
+      review({ ...posted, author: { ...actor, databaseId: 1 } }),
+      review({ ...posted, body: "" }),
+      review({ ...posted, body: `${posted.body}\n${posted.body}` }),
+      { ...pull, reviews: { nodes: [posted], pageInfo: { hasPreviousPage: true } } },
+    ]) {
+      const result = await queue(sources([pr]));
+      expect(result.rows[0]).toMatchObject({ state: "unknown", verdict: null });
+    }
+  });
+
+  test("only the repository and exact head carrying a lease are running", async () => {
+    const deps = sources([pull], { acquired: at(12), expires: at(-1) });
+    deps.projects = async () => [project, { ...project, slug: otherSlug, id: "other" }];
+    deps.github = async (repo) => async () => list([pull], `team/${repo.repo}`);
+    const result = await readQueue({}, ALL_PROJECTS, deps, now);
+    expect(result.rows[0]).toMatchObject({
+      state: "delayed",
+      repo: key.repo,
+      elapsedMs: 12 * minute,
+      changesetId: "team/example#7",
+    });
+    expect(result.rows[1]).toMatchObject({ repo: "other", state: "unknown", elapsedMs: null });
+  });
+
+  test("separates active, lapsed, absent and intentionally skipped work", async () => {
+    const cases = [
+      [{ acquired: at(1), expires: at(-1) }, "running"],
+      [{ acquired: at(15), expires: at(1) }, "unknown"],
+      [{}, "unreviewed"],
+      [{ delivery: at(8), outcome: "skipped", deliveries: 1 }, "skipped"],
+      [{ delivery: at(2), outcome: "duplicate", deliveries: 2 }, "unknown"],
+      [{ failure: at(8), failures: 3, circuit: true }, "failed"],
+    ] as const;
+    for (const [evidence, state] of cases) {
+      const result = await queue(sources([pull], evidence));
+      expect(result.rows[0]?.state).toBe(state);
+    }
+  });
+
+  test("a successful retry supersedes old failures and a later failure retains the standing decision", async () => {
+    const deps = sources([review(posted)], { failure: at(9), failures: 3, circuit: false });
+    expect((await queue(deps)).rows[0]).toMatchObject({
+      state: "posted",
+      verdict: "approved",
+      failures: 0,
+      reviewUrl: posted.url,
+    });
+    const later = sources([review(posted)], { failure: at(1), failures: 2, circuit: true });
+    expect((await queue(later)).rows[0]).toMatchObject({
+      state: "failed",
+      verdict: "approved",
+      failures: 2,
+    });
+  });
+
+  test("links blocking findings to the unique current round and keeps unassessed separate", async () => {
+    const finding = { file: "src/index.ts", line: 13, severity: "BLOCKING", disposition: null };
+    const deps = sources([review({ ...posted, state: "CHANGES_REQUESTED" })], {
+      iteration: 2,
+      findings: [finding],
+    });
+    const row = (await queue(deps)).rows[0];
+    expect(row).toMatchObject({ verdict: "changes_requested", iteration: 2, findings: [finding] });
+    expect(row?.passes).toBeNull();
+    deps.github = async () => async () => list([review(posted, { ...posted, submittedAt: at(1) })]);
+    expect((await queue(deps)).rows[0]).toMatchObject({ iteration: null, findings: null });
+  });
+
+  test("a failure callback, rejection or missing row does not turn an outage into a zero", async () => {
+    for (const rows of [
+      async (_sql: string, _params?: unknown[], failed?: () => void) => {
+        failed?.();
+        return [];
+      },
+      async () => {
+        throw new Error("private diagnostic");
+      },
+      async () => [],
+    ]) {
+      const result = await queue({ ...sources([pull]), query: async () => rows });
+      expect(result.rows[0]?.state).toBe("unknown");
+      expect(result.unavailable).toContain("activity");
+      expect(JSON.stringify(result)).not.toContain("private diagnostic");
+    }
+  });
+
+  test("unknown, conflicting and non-GitHub projects cannot widen the reader", async () => {
+    const deps = sources([pull]);
+    let reads = 0;
+    deps.github = async () => {
+      reads++;
+      return async () => list([pull]);
+    };
+    await expect(readQueue(selector, ALL_PROJECTS, deps, now)).rejects.toThrow();
+    await expect(readQueue({ project: otherSlug }, scope, deps, now)).rejects.toThrow();
+    await expect(
+      readQueueDetail({ ...detail, repository: otherSlug }, scope, deps, now)
+    ).rejects.toThrow();
+    deps.projects = async () => [{ ...project, repoUrl: "https://example.invalid/team/example" }];
+    await expect(queue(deps)).rejects.toThrow();
+    expect(reads).toBe(0);
+  });
+
+  test("a clipped list, an inaccessible repository and a verified empty list are distinct", async () => {
+    const deps = sources([]);
+    expect(await queue(deps)).toMatchObject({ rows: [], unavailable: [] });
+    deps.github = async () => async () => list([pull], slug, true);
+    expect((await queue(deps)).unavailable).toContain("pull requests");
+    deps.github = async () => async () => list([pull], otherSlug);
+    await expect(queue(deps)).rejects.toThrow();
+    deps.github = async () => null;
+    await expect(queue(deps)).rejects.toThrow();
+  });
+
+  test("26 heads, another refresh and one push cost three list requests and zero detail reads", async () => {
+    const deps = sources([]);
+    let requests = 0;
+    let queries = 0;
+    let checks = 0;
+    const pulls = Array.from({ length: 26 }, (_, i) => ({ ...pull, number: i + 1 }));
+    deps.github = async () => async (_document, variables) => {
+      expect(variables).toMatchObject({ owner: key.owner, repo: key.repo });
+      requests++;
+      return list(pulls);
+    };
+    deps.query = async () => async (_sql, params) => {
+      queries++;
+      const keys = JSON.parse(String(params?.[0])) as Record<string, unknown>[];
+      return keys.map((item) => ({ ...empty, ...item }));
+    };
+    deps.checks = async () => {
+      checks++;
+      return null;
+    };
+    expect((await queue(deps)).rows).toHaveLength(26);
+    expect((await queue(deps)).rows).toHaveLength(26);
+    pulls[0] = { ...pull, number: 1, headRefOid: old };
+    expect((await queue(deps)).rows.find(({ pr }) => pr === 1)?.sha).toBe(old);
+    expect({ requests, queries, checks }).toEqual({ requests: 3, queries: 3, checks: 0 });
+  });
+});
