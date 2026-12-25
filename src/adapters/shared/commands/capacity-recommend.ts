@@ -32,7 +32,7 @@ import {
 } from "@minsky/domain/capacity/live-account";
 import {
   ASSESSMENT_HORIZON_MS,
-  codexSessionOf,
+  collectForCaller,
   withCollectionStatus,
 } from "@minsky/domain/capacity/provider-assessment";
 import {
@@ -105,7 +105,7 @@ import { defaultCapacityStateDir } from "@minsky/domain/capacity/live";
 import type { VerifiedAccount } from "@minsky/domain/capacity/subscriptions";
 import type { CapacityState, Provider } from "@minsky/domain/capacity/types";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
-import { readClaudeVersion, resolveCallerTrust } from "./capacity";
+import { liveCodexClient, readClaudeVersion, resolveCallerTrust } from "./capacity";
 import { WAIT_NOT_SHORT_BELOW } from "@minsky/domain/capacity/capacity-wait";
 import { CAPACITY_WAIT_COMMAND } from "./capacity-wait";
 
@@ -114,6 +114,7 @@ export const CAPACITY_RECOMMEND_COMMAND_ID = "capacity.recommend";
 type Env = Readonly<Record<string, string | undefined>>;
 
 export interface RecommendCommandDeps {
+  readonly codexClient?: ReturnType<typeof liveCodexClient>;
   readonly env: () => Env;
   readonly transports: () => ReadonlySet<McpServerTransport>;
   readonly claudeVersion: () => Promise<string | null>;
@@ -338,25 +339,6 @@ function untrusted(deps: RecommendCommandDeps) {
   };
 }
 
-async function requestFor(
-  provider: Provider,
-  deps: RecommendCommandDeps
-): Promise<CapacityCollectRequest | "no-local-client" | "identity-unverified"> {
-  if (provider === "openai") {
-    const session = codexSessionOf(deps.env());
-    if (session === "conflict") return "identity-unverified";
-    return session === null ? "no-local-client" : { provider, sessionId: session };
-  }
-  let version: string | null;
-  try {
-    version = await deps.claudeVersion();
-  } catch {
-    // intentional-swallow: an unreadable version means no local client can be identified
-    return "no-local-client";
-  }
-  return version === null ? "no-local-client" : { provider, claudeVersion: version };
-}
-
 interface PaceRow {
   readonly scope: string;
   readonly durationMinutes: number;
@@ -457,7 +439,8 @@ function zoneOf(deps: RecommendCommandDeps): string | undefined {
 }
 
 interface AccountPromotions {
-  readonly accountBinding: string;
+  /** Only Claude exposes the local binding needed to submit reset evidence. */
+  readonly accountBinding?: string;
   /** Null when the history could not be read. */
   readonly view: PromotionsView | null;
 }
@@ -500,15 +483,15 @@ async function readPromotionViews(
             now: assessedAt,
             nextRenewalAt: renewal?.resetAt ?? null,
           });
-    out[handle] = { accountBinding, view };
+    out[handle] = provider === "anthropic" ? { accountBinding, view } : { view };
   }
   return out;
 }
 
-const promotionBlock = ({ accountBinding, view }: AccountPromotions): object =>
+const promotionBlock = ({ view, ...publicFields }: AccountPromotions): object =>
   view === null
-    ? { accountBinding, status: "unavailable" }
-    : { accountBinding, status: "read", ...view };
+    ? { ...publicFields, status: "unavailable" }
+    : { ...publicFields, status: "read", ...view };
 
 /**
  * The pace plan in force for the Claude account (mt#6285), read from the same record the pace
@@ -740,14 +723,9 @@ async function adviseFromLocal(
       });
       continue;
     }
-    const request = await requestFor(client.provider, deps);
-    if (typeof request === "string") {
-      unassessed.push({ account: client.handle, provider: client.provider, reason: request });
-      continue;
-    }
-    let snapshot: CapacitySnapshot;
+    let collected;
     try {
-      snapshot = await deps.collect(request);
+      collected = await collectForCaller(client.provider, { kind: "local", env: deps.env() }, deps);
     } catch {
       // intentional-swallow: collector errors can carry paths; only the state is reported
       unassessed.push({
@@ -757,6 +735,15 @@ async function adviseFromLocal(
       });
       continue;
     }
+    if (collected === "conflict" || collected === null) {
+      unassessed.push({
+        account: client.handle,
+        provider: client.provider,
+        reason: collected === null ? "no-local-client" : "identity-unverified",
+      });
+      continue;
+    }
+    const { snapshot } = collected;
     if (snapshot.kind === "unknown") {
       const identity = snapshot.reason.startsWith("identity-");
       unassessed.push({
@@ -766,7 +753,12 @@ async function adviseFromLocal(
       });
       continue;
     }
-    const verified = await deps.verify(request, snapshot.accountRef);
+    const verified =
+      "proof" in snapshot
+        ? snapshot.proof
+        : collected.request === null
+          ? null
+          : await deps.verify(collected.request, snapshot.accountRef);
     if (verified === null) {
       unassessed.push({
         account: client.handle,
@@ -928,6 +920,7 @@ export const liveRecommendDeps = (): RecommendCommandDeps => {
     claudeVersion: () => readClaudeVersion(),
     collect: (request) => collectCapacityLive(request),
     verify: (request, ref) => verifyLiveAccount(request, ref, (account ??= liveAccountDeps())),
+    codexClient: liveCodexClient(),
     codexModels: () => readCodexModels(process.env, homedir()),
     recent: (provider, nativeId, now) =>
       withRecentHistory((sql) => readRecentReadings(sql, provider, nativeId, now)),

@@ -12,7 +12,9 @@
  * without calling the real ConfigWriter.
  */
 /* eslint-disable custom/no-real-fs-in-tests -- integration test: exercises real ConfigWriter + Zod schema against temp dirs */
-import { describe, test, expect } from "bun:test";
+import { describe, test, expect, beforeAll, afterAll } from "bun:test";
+import { __setCredentialInvalidationPersistenceProviderForTests } from "@minsky/domain/credentials/invalidations";
+import { removalNote, replacementNote } from "@minsky/domain/credentials/file-notes";
 import { createServer } from "http";
 import type { Server } from "http";
 import { mkdtempSync, rmSync } from "fs";
@@ -194,6 +196,72 @@ describe("Credential schema integration", () => {
       expect(result.error).toBeUndefined();
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The answer says what the backup still holds (mt#6404)
+// ---------------------------------------------------------------------------
+
+describe("Credential routes and the configuration backup", () => {
+  const variables = ["HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"] as const;
+  const before = variables.map((name) => [name, process.env[name]] as const);
+  let home: string;
+
+  beforeAll(() => {
+    home = mkdtempSync(join(tmpdir(), "minsky-cred-backup-"));
+    process.env.HOME = home;
+    process.env.XDG_CONFIG_HOME = join(home, ".config");
+    process.env.XDG_STATE_HOME = join(home, ".local", "state");
+    __setCredentialInvalidationPersistenceProviderForTests(async () => null);
+  });
+
+  afterAll(() => {
+    __setCredentialInvalidationPersistenceProviderForTests(null);
+    for (const [name, value] of before) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  test("adding over a key and removing it both name the backup, never a key", async () => {
+    // The real credential module. This provider checks the shape only, so
+    // nothing is called. Joined at run time: no key-shaped literal in the file.
+    const key = (tag: string) => ["sk", "ant", "oat01", tag + "x".repeat(60)].join("-");
+    const [first, second] = [key("first"), key("second")];
+    const backup = join(home, ".config", "minsky", "config.yaml.backup");
+    const { url, close } = await startTestServer();
+    const send = async (method: string, path: string, body?: unknown) => {
+      const res = await fetch(`${url}${path}`, {
+        method,
+        headers: AUTH_HEADERS,
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      expect(res.status).toBe(200);
+      return res.text();
+    };
+    try {
+      const add = (token: string) =>
+        send("POST", "/api/credentials/add", { provider: "claude-code-token", token });
+      const initial = await add(first);
+      const replacing = await add(second);
+      const removing = await send("DELETE", "/api/credentials/claude-code-token");
+
+      expect((JSON.parse(initial) as { note?: string }).note).toBeUndefined();
+      expect((JSON.parse(replacing) as { note?: string }).note).toBe(
+        replacementNote({ previousKeyBackup: backup }) ?? "no sentence"
+      );
+      expect((JSON.parse(removing) as { note?: string }).note).toBe(
+        removalNote({ removed: true, backupFiles: [backup] }) ?? "no sentence"
+      );
+      for (const answer of [initial, replacing, removing]) {
+        expect(answer).not.toContain(first);
+        expect(answer).not.toContain(second);
+      }
+    } finally {
+      await close();
     }
   });
 });

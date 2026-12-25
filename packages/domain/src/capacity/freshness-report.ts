@@ -99,6 +99,7 @@ export interface FreshnessReport {
 const isBlock = (gap: GapReason): gap is EvidenceBlock => EVIDENCE_BLOCKS.includes(gap);
 
 function refreshOf(nextCheck: NextCheck): WaitingHelp["forRefresh"] {
+  if (nextCheck.kind === "on-demand") return "none";
   if (nextCheck.kind === "passive") return "passive-only";
   return nextCheck.kind === "unavailable" ? "none" : "scheduled-check";
 }

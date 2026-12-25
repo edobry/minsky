@@ -175,7 +175,8 @@ function fableFirstWithShare(): Fixture {
 /** The readings are fresh, yet the read cannot judge them. */
 function unknownNotOld(): Fixture {
   const { now, read } = fixtures.tonight;
-  return { now, read: { ...read, verdict: { value: "unknown", reason: "history-unavailable" } } };
+  const verdict = { value: "unknown", code: "no-reading", reason: "history-unavailable" } as const;
+  return { now, read: { ...read, verdict } };
 }
 
 /** Paused, and the slow pace does not reach today's limit before the week renews. */

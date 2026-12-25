@@ -39,6 +39,7 @@ const DISPLAY_NAME_OVERRIDES: Readonly<Record<string, string>> = Object.freeze({
   cohere: "Cohere",
   mistral: "Mistral",
   morph: "Morph",
+  nvidia: "NVIDIA",
 });
 
 export function displayNameFor(providerId: string): string {

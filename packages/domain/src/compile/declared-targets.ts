@@ -33,8 +33,8 @@ const TARGET_SOURCES = {
 
 export const COMPILE_TARGET_ORDER = Object.keys(TARGET_SOURCES);
 
-/** The file's YAML, or `undefined` when there is no file. */
-async function readProjectConfig(
+/** The committed config's YAML, or `undefined` when there is no file. */
+export async function readProjectConfig(
   workspacePath: string,
   fsDeps: Pick<MinskyCompileFsDeps, "readFile">
 ): Promise<unknown> {

@@ -559,6 +559,31 @@ describe("mt#5981 — neighbouring values of every other shape", () => {
     ["pem-private-key", FAKE_PEM_KEY, FAKE_PEM_KEY.replaceAll("Zm", "Qm")],
     ["jwt", FAKE_JWT, FAKE_JWT.replaceAll("c", "d")],
     ["bearer-token", `Bearer ${FAKE_BEARER_HEX}`, `Bearer ${FAKE_BEARER_B64}`],
+    // mt#6406. Two made-up values each, joined at run time.
+    ...[
+      ["github-fine-grained-token", "github_pat_", "A".repeat(82), "B".repeat(82)],
+      ["google-api-key", "AIza", "A".repeat(35), "B".repeat(35)],
+      ["google-auth-key", "AQ.Ab8R", "A".repeat(46), "B".repeat(46)],
+      ["google-oauth-access-token", "ya29.", "A".repeat(60), "B".repeat(60)],
+      ["atlassian-api-token", "ATATT3", "A".repeat(186), "B".repeat(186)],
+      ["gitlab-token", "glpat-", "A".repeat(20), "B".repeat(20)],
+      ["bitbucket-app-password", "ATBB", "A".repeat(32), "B".repeat(32)],
+      ["supabase-access-token", "sbp_", "a".repeat(40), "b".repeat(40)],
+      ["supabase-secret-key", "sb_secret_", "A".repeat(31), "B".repeat(31)],
+      ["notion-token", "ntn_", "1".repeat(46), "2".repeat(46)],
+      ["braintrust-service-token", "bt-st-", "A".repeat(40), "B".repeat(40)],
+      ["telegram-bot-token", "123456789:A", "A".repeat(34), "B".repeat(34)],
+      [
+        "railway-token",
+        "RAILWAY_TOKEN=",
+        "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+        "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+      ],
+    ].map(([shape = "", sigil = "", first = "", second = ""]): [string, string, string] => [
+      shape,
+      `${sigil}${first}`,
+      `${sigil}${second}`,
+    ]),
   ];
 
   test("every shape except the postgres one has a pair here", () => {
@@ -740,5 +765,145 @@ describe("mt#6065 — the secret scan's rule for database addresses", () => {
     for (const host of ["[::1]:5432", "${DB_HOST}", "<db-host>", ""]) {
       expect(await secretScanFindings(pgUrl("fakepw", host, "/mydb"))).toHaveLength(1);
     }
+  });
+});
+
+describe("mt#6406 — provider key shapes", () => {
+  // Every value is made up and joined at run time, so no key-shaped literal sits in this file.
+  const body = (length: number) => "Ab1".repeat(length).slice(0, length);
+  const uuid = ["0a1b2c3d", "4e5f", "4a6b", "8c7d", "9e0f1a2b3c4d"].join("-");
+
+  const SUPABASE_PAT = "supabase-access-token";
+  const TELEGRAM = "telegram-bot-token";
+
+  const KEYS: [string, string][] = [
+    ["google-api-key", ["AI", "za", body(35)].join("")],
+    ["google-auth-key", ["AQ", ".Ab8R", body(46)].join("")],
+    ["google-oauth-access-token", ["ya29", body(60)].join(".")],
+    ["atlassian-api-token", ["ATA", "TT3", body(186)].join("")],
+    ["gitlab-token", ["glpat", body(20)].join("-")],
+    ["gitlab-token", `${["glpat", body(40)].join("-")}.01${"a1b2c3d"}`],
+    ["bitbucket-app-password", ["AT", "BB", body(32)].join("")],
+    [SUPABASE_PAT, ["sbp", "v0", "a1b2".repeat(10)].join("_")],
+    ["github-fine-grained-token", ["github", "pat", body(22), body(59)].join("_")],
+    [SUPABASE_PAT, ["sbp", "a1b2".repeat(10)].join("_")],
+    [SUPABASE_PAT, ["sbp", "oauth", "a1b2".repeat(10)].join("_")],
+    [SUPABASE_PAT, ["sbp", `fc${body(40)}`].join("_")],
+    ["supabase-secret-key", ["sb", "secret", `${body(22)}_${body(8)}`].join("_")],
+    ["notion-token", ["ntn", `${"1".repeat(11)}${body(35)}`].join("_")],
+    ["notion-token", ["secret", body(43)].join("_")],
+    ["braintrust-service-token", ["bt", "st", body(40)].join("-")],
+    [TELEGRAM, ["123456789", `AA${body(33)}`].join(":")],
+  ];
+
+  test.each(KEYS)("%s is redacted and reported", (shape, key) => {
+    for (const text of [key, `KEY="${key}"`, `line\\n${key}`, `value: ${key}, next`]) {
+      expect(checkForUnmaskedCredentials(text).matchedShapes).toEqual([shape]);
+      const scrubbed = scrubText(text);
+      expect(scrubbed.text).not.toContain(key);
+      expect(scrubbed.redactions.map((hit) => hit.shape)).toEqual([shape]);
+    }
+  });
+
+  test.each(KEYS)("%s does not match from inside a longer word", (_shape, key) => {
+    // Digits start a Telegram token, so only a digit in front makes its number longer.
+    const inside = /^\d/.test(key) ? `${"9".repeat(8)}${key}` : `over${key}`;
+
+    expect(checkForUnmaskedCredentials(inside).matchedShapes).toEqual([]);
+  });
+
+  test("a Telegram token in an API address is redacted", () => {
+    const token = ["123456789", `AA${body(33)}`].join(":");
+
+    const { text } = scrubText(`https://api.telegram.org/bot${token}/getMe`);
+
+    expect(text).not.toContain(token);
+  });
+
+  test("the longer GitHub installation token is caught through its JWT part", () => {
+    const jwt = [`eyJ${body(20)}`, `eyJ${body(40)}`, body(43)].join(".");
+
+    const found = checkForUnmaskedCredentials(["ghs", "123456", jwt].join("_"));
+
+    expect(found.matchedShapes).toEqual(["jwt"]);
+  });
+
+  test.each([
+    "docs/AIza-prefix.md and the word AIzaSy",
+    "FAQ.About the settings, see AQ.Ab",
+    "scripts/check-sbp_tokens.ts reads sbp_access_token_for_the_project",
+    "a key starts with `sb_secret_` or `sb_publishable_`",
+    `the sb_publishable_ key is public: ${["sb", "publishable", body(31)].join("_")}`,
+    "client_secret_basic and MINSKY_secret_request_in_chat_detector_name",
+    "the debt-st-atement-of-work-for-the-quarter document, cntn_ and ntn_token",
+    "github_pat_ tokens are fine-grained; see github_pat_handling.md",
+    `at 1700000000:Archived, sha256:${"ab12".repeat(16)}`,
+  ])("ordinary text is left alone: %s", (text) => {
+    expect(checkForUnmaskedCredentials(text).matchedShapes).toEqual([]);
+    expect(scrubText(text).text).toBe(text);
+  });
+
+  const telegram = ["123456789", `AA${body(33)}`].join(":");
+  const oldNotion = ["secret", body(43)].join("_");
+
+  test.each([
+    [TELEGRAM, telegram, `_${telegram}_`],
+    [TELEGRAM, telegram, `${telegram}-next`],
+    [TELEGRAM, telegram, `${telegram}next`],
+    ["notion-token", oldNotion, `_${oldNotion}_`],
+    ["notion-token", oldNotion, `${oldNotion}next`],
+  ])("%s is redacted with text glued to it", (shape, key, text) => {
+    const scrubbed = scrubText(text);
+
+    expect(scrubbed.text).not.toContain(key);
+    expect(scrubbed.redactions.map((hit) => hit.shape)).toEqual([shape]);
+  });
+
+  test.each([
+    "1700000000:Archived_the_old_rows",
+    `localhost:8080:A${"b".repeat(20)}`,
+    "issue 123456:Add-the-follow-up-work",
+    "the prefixes AQ.Ab8R, ya29., ATATT3, ATBB and glpat- named in prose",
+    "glpat-<your-token> and ya29.... are placeholders",
+  ])("ordinary text stays as it is: %s", (text) => {
+    expect(checkForUnmaskedCredentials(text).matchedShapes).toEqual([]);
+  });
+
+  test("a Railway account token in an Authorization header is caught as a bearer token", () => {
+    const found = checkForUnmaskedCredentials(`Authorization: Bearer ${uuid}`);
+
+    expect(found.matchedShapes).toEqual(["bearer-token"]);
+  });
+
+  describe("Railway tokens, which are bare UUIDs", () => {
+    test.each([
+      `RAILWAY_TOKEN=${uuid}`,
+      `RAILWAY_API_TOKEN="${uuid}"`,
+      `export MINSKY_RAILWAY_API_TOKEN='${uuid}'`,
+      `{"RAILWAY_TOKEN": "${uuid}"}`,
+      `{\\"RAILWAY_TOKEN\\":\\"${uuid}\\"}`,
+      `RAILWAY_TOKEN: ${uuid}`,
+      `Project-Access-Token: ${uuid}`,
+      `{"project-access-token": "${uuid}"}`,
+      `-H 'PROJECT-ACCESS-TOKEN: ${uuid}'`,
+    ])("the value after the variable or header name is redacted: %s", (text) => {
+      expect(checkForUnmaskedCredentials(text).matchedShapes).toEqual(["railway-token"]);
+      expect(scrubText(text).text).not.toContain(uuid);
+    });
+
+    test.each([
+      uuid,
+      `taskId: ${uuid}`,
+      `RAILWAY_SERVICE_ID=${uuid}`,
+      `RAILWAY_PROJECT_ID="${uuid}"`,
+      `set RAILWAY_TOKEN first, then open service ${uuid}`,
+      `RAILWAY_TOKEN_ID=${uuid}`,
+      `apiToken: ${uuid}`,
+      `send the Project-Access-Token header, then open ${uuid}`,
+      `X-Request-Id: ${uuid}`,
+    ])("an ordinary id is left alone: %s", (text) => {
+      expect(checkForUnmaskedCredentials(text).matchedShapes).toEqual([]);
+      expect(scrubText(text).text).toBe(text);
+    });
   });
 });

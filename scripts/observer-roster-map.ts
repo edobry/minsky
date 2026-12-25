@@ -83,6 +83,9 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
   ],
   "Turn-starter notes": ["inject-turn-starter"],
   "Composing step": ["compose-step"],
+  // The start hook is lifecycle plumbing in the main; this entry documents the one text it
+  // injects, after a compaction.
+  "After-compaction text": ["session-start"],
   "Memory-capture notice": ["inject-memory-capture"],
   "Answered-ask notice": ["inject-ask-responses"],
   "Ask-conversation stamp": ["stamp-ask-conversation"],
@@ -160,7 +163,6 @@ export const ROSTER_EXEMPT: Record<string, string> = {
   "post-session-start": "lifecycle plumbing, not an observer",
   "rationalization-review": "test fixture",
   "second-guard": "test fixture \u2014 dispatcher ordering test",
-  "session-start": "lifecycle plumbing, not an observer",
   "ensure-compiled":
     "chat-start repair of missing generated files, not an observer; silent unless files were missing",
 };

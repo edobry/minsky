@@ -341,6 +341,27 @@ function planScenario(line: PlanLine, renewsAt: number | null, lines: Lines): Sc
 }
 
 /**
+ * What the reset a plan names a moment for gives the shared week back, by the Fable level the plan
+ * names for that moment; with why when the plan or Fable's share does not say.
+ */
+export function plannedResetBack(
+  plan: PacePlan,
+  line: PlanLine,
+  moment: number,
+  share: number | null
+): Read<number> {
+  const fableThen = targetBy(plan, "fable-week", moment);
+  const back =
+    fableThen === null || expectedPercentAt(line, moment) === null
+      ? null
+      : expectedBack("fable", { shared: FULL_PERCENT, fable: fableThen }, share);
+  if (back !== null) return { value: back };
+  return {
+    reason: fableThen === null ? "plan-names-no-fable-level-for-the-reset" : "fable-share-unknown",
+  };
+}
+
+/**
  * The same three lines by the plan's own course. A plan that names a moment for the reset states
  * its limits with the reset used, so "without" raises the line after that moment by what the reset
  * was to give back.
@@ -374,17 +395,11 @@ export function planForecast(
     };
   }
   const fableThen = targetBy(plan, "fable-week", moment);
-  const back =
-    fableThen === null || expectedPercentAt(line, moment) === null
-      ? null
-      : expectedBack("fable", { shared: FULL_PERCENT, fable: fableThen }, share);
+  const back = plannedResetBack(plan, line, moment, share);
   return {
-    withoutReset:
-      back === null
-        ? unknownScenario(
-            fableThen === null ? "plan-names-no-fable-level-for-the-reset" : "fable-share-unknown"
-          )
-        : planScenario(raisedAfter(line, moment, back), renewsAt, lines),
+    withoutReset: failed(back)
+      ? unknownScenario(back.reason)
+      : planScenario(raisedAfter(line, moment, back.value), renewsAt, lines),
     withReset: asStated,
     resetMoment: {
       when: { state: "at", earliest: moment, latest: moment, open: false },

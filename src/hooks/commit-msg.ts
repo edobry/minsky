@@ -32,6 +32,12 @@ import {
   NO_DEPLOY_IMPACT_CLAIM_OVERRIDE_ENV,
 } from "./no-deploy-impact-claim-detector";
 import { isOverrideTruthy } from "./nul-byte-detector";
+import {
+  evaluateRaisedLimits,
+  formatRaisedLimits,
+  RAISED_LIMIT_DIFF_COMMAND,
+  RAISED_LIMIT_GUARD_NAME,
+} from "./raised-limit-detector";
 
 export interface CommitMsgResult {
   success: boolean;
@@ -39,17 +45,24 @@ export interface CommitMsgResult {
   errors: string[];
 }
 
+interface CommitMsgExecOptions {
+  encoding: string;
+  maxBuffer?: number;
+}
+
 export interface CommitMsgDeps {
   readFileSync?: (path: string, encoding: BufferEncoding) => string;
-  execSync?: (command: string, options?: { encoding: string }) => string;
+  execSync?: (command: string, options?: CommitMsgExecOptions) => string;
 }
+
+const RAISED_LIMIT_DIFF_MAX_BUFFER = 16 * 1024 * 1024;
 
 /**
  * Unified commit message validation hook
  */
 export class CommitMsgHook {
   private readonly readFileSync: (path: string, encoding: BufferEncoding) => string;
-  private readonly execSync: (command: string, options?: { encoding: string }) => string;
+  private readonly execSync: (command: string, options?: CommitMsgExecOptions) => string;
 
   constructor(
     private commitMsgFile: string,
@@ -60,8 +73,11 @@ export class CommitMsgHook {
       ((p: string, e: BufferEncoding) => String(nodeReadFileSync(p, { encoding: e })));
     this.execSync =
       deps?.execSync ??
-      ((cmd: string, opts?: { encoding: string }) =>
-        nodeExecSync(cmd, { encoding: (opts?.encoding ?? "utf8") as BufferEncoding }).toString());
+      ((cmd: string, opts?: CommitMsgExecOptions) =>
+        nodeExecSync(cmd, {
+          encoding: (opts?.encoding ?? "utf8") as BufferEncoding,
+          ...(opts?.maxBuffer !== undefined ? { maxBuffer: opts.maxBuffer } : {}),
+        }).toString());
   }
 
   /**
@@ -100,6 +116,9 @@ export class CommitMsgHook {
       if (!deployClaimValidation.valid) {
         errors.push(deployClaimValidation.error || "False [no-deploy-impact] claim");
       }
+
+      const raisedLimitError = this.findUnexplainedRaisedLimit(commitMessage);
+      if (raisedLimitError) errors.push(raisedLimitError);
 
       // Return result
       if (errors.length > 0) {
@@ -177,6 +196,39 @@ export class CommitMsgHook {
     if (!violation) return { valid: true };
 
     return { valid: false, error: formatFalseNoDeployImpactClaim(violation) };
+  }
+
+  /**
+   * Refuse a commit that raises an existing time limit in non-test code unless
+   * the message explains why with a `Limit raised:` line (mt#5969). Skipped
+   * during merges (`MERGE_HEAD`) and fails open with a warning if git cannot be
+   * read. Uses an enlarged `maxBuffer` so large staged patches do not trip
+   * `execSync`'s 1 MiB default and silently bypass the check.
+   */
+  private findUnexplainedRaisedLimit(commitMessage: string): string | null {
+    const overrides = (process.env["MINSKY_HOOK_OVERRIDE"] ?? "").toLowerCase().split(",");
+    if (overrides.some((name) => ["all", RAISED_LIMIT_GUARD_NAME].includes(name.trim()))) {
+      log.cli(`⚠️  ${RAISED_LIMIT_GUARD_NAME} skipped by MINSKY_HOOK_OVERRIDE`);
+      return null;
+    }
+    try {
+      // A merge brings in commits that were judged when they were written. The file is read by its
+      // path: a branch that is called MERGE_HEAD must not look like a merge.
+      const merging = this.execSync(
+        'test -f "$(git rev-parse --git-path MERGE_HEAD)" && echo merging || echo no',
+        { encoding: "utf8" }
+      );
+      if (merging.trim() === "merging") return null;
+      const diff = this.execSync(RAISED_LIMIT_DIFF_COMMAND, {
+        encoding: "utf8",
+        maxBuffer: RAISED_LIMIT_DIFF_MAX_BUFFER,
+      });
+      const raised = evaluateRaisedLimits(commitMessage, diff);
+      return raised.length > 0 ? formatRaisedLimits(raised) : null;
+    } catch (error) {
+      log.error(`⚠️  Raised time limits could not be checked: ${error}. Proceeding.`);
+      return null;
+    }
   }
 
   /**

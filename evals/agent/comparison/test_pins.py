@@ -22,7 +22,9 @@ class Manifest(Case):
         self.assertEqual(m['commit'], self.commit)
         self.assertEqual(m['texts'], dict(today=dict(bytes=len(LONG), sha256=arms.sha256(LONG.encode())),
                                           short=dict(bytes=len(SHORT), sha256=arms.sha256(SHORT.encode()))))
-        self.assertEqual(m['short_source_sha256'], arms.FROZEN_SHA256)
+        self.assertEqual(m['short_source_sha256'], arms.TEXTS['v3'].source_sha256)
+        self.assertEqual(m['short_text'], 'v3')
+        self.assertEqual([x['command'] for x in m['hooks_left_out']], ['$CLAUDE_PROJECT_DIR/scripts/ensure-compiled.ts'])
         self.assertEqual(sorted(m['scoped_rules']), sorted(arms.SCOPED))
         rule = m['scoped_rules']['code-style']
         self.assertEqual((rule['globs'], rule['scope_from']), (['**/*.ts', '**/*.tsx', '**/*.js'], arms.PROPOSED))
@@ -71,6 +73,20 @@ class Manifest(Case):
                 pins.load(self.tmp / 'odd.json')
         with self.assertRaises(client.HarnessInvalid):
             pins.load(None)
+
+    def test_a_manifest_of_another_listed_text_names_it_and_takes_only_its_file(self):
+        second = test_arms.other_text(self, self.tmp)
+        out = self.tmp / 'ask-pins.json'
+        argv = ['--text', 'v2-ask-line', '--client', str(self.client), '--model', self.MODEL, '--effort', self.EFFORT, '--out', str(out)]
+        with self.assertRaises(client.HarnessInvalid):
+            pins.main(['--short-source', str(self.short), *argv])
+        with contextlib.redirect_stdout(io.StringIO()):
+            pins.main(['--short-source', str(second), *argv])
+        m, _ = pins.load(out)
+        self.assertEqual((m['short_text'], m['texts']['short']['sha256']), ('v2-ask-line', arms.sha256(b'Another made-up text.\n')))
+        self.assertEqual(pins.problems(m, second, self.MODEL, self.EFFORT), [])
+        self.assertTrue(pins.problems(m, self.short, self.MODEL, self.EFFORT))
+        self.assertTrue(pins.problems(dict(m, short_text='v9'), second, self.MODEL, self.EFFORT))
 
     def test_the_command_writes_the_manifest_and_does_not_replace_one(self):
         out = self.tmp / 'new-pins.json'
@@ -131,6 +147,18 @@ class NoModel(Case):
         pins.write(other, m)
         self.assertIn('scorer_sha256: the manifest has', self.refused('scorer', manifest=other))
 
+    def test_a_manifest_that_names_no_text_and_a_session_asked_for_another_one(self):
+        m = json.loads(self.pins.read_text())
+        del m['short_text']
+        other = self.tmp / 'other-pins.json'
+        pins.write(other, m)
+        self.assertIn('None is not a listed short text', self.refused('unnamed', manifest=other))
+        with self.assertRaises(client.HarnessInvalid) as caught:
+            run.session('today', self.short, self.MODEL, self.tmp / 'other-name', project=fake_project, minsky=self.minsky,
+                        sandbox=SANDBOX, launch=never, text='v1')
+        self.assertIn("the manifest's is 'v3'", str(caught.exception))
+        self.assertFalse((self.tmp / 'other-name').exists())
+
     def test_no_manifest_at_all(self):
         with self.assertRaises(client.HarnessInvalid) as caught:
             run.session('today', self.short, self.MODEL, self.tmp / 'bare', project=fake_project, minsky=self.minsky,
@@ -160,6 +188,8 @@ class Records(Case):
                              (self.pins_off_sha256, self.EFFORT, 4, 'stub'))
             self.assertEqual((record['pins_problems'], record['max_turns'], record['harness']['hooks']), ([], 50, 'off by request'))
             self.assertEqual(record['harness']['valid'], True)
+            self.assertEqual((record['short_text'], [x['command'] for x in record['hooks_left_out']]),
+                             ('v3', ['$CLAUDE_PROJECT_DIR/scripts/ensure-compiled.ts']))
 
     def test_a_record_of_a_client_that_died_carries_them_too(self):
         def died(*a):

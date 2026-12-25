@@ -41,6 +41,7 @@ import {
   type DiffGuardAdapter,
 } from "./lib/diff-guard-backtest";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { findRaisedLimits, type RaisedLimit } from "../src/hooks/raised-limit-detector";
 
 const DEFAULT_DAYS = 60;
 const DEFAULT_LIMIT = 400;
@@ -222,7 +223,23 @@ function createUnrenderedFieldAdapter(): DiffGuardAdapter<UnrenderedField> {
   };
 }
 
-const GUARD_NAMES = ["stale-signal-sweep", "unrendered-result-field-scan"] as const;
+/** `raised-limit-check` — the commits that would have needed a `Limit raised:` line. */
+function createRaisedLimitAdapter(): DiffGuardAdapter<RaisedLimit> {
+  return {
+    name: "raised-limit-check",
+    confidence:
+      "indicative: a merge is judged as one diff here, but commit by commit when it was written",
+    evaluate: (diff) => ({ findings: findRaisedLimits(diff) }),
+    describe: (findings) =>
+      findings.map(({ path, name, from, to }) => `${path}: ${name} ${from} -> ${to}`),
+  };
+}
+
+const GUARD_NAMES = [
+  "stale-signal-sweep",
+  "unrendered-result-field-scan",
+  "raised-limit-check",
+] as const;
 
 async function main(): Promise<void> {
   const args = parseArgs(Bun.argv.slice(2));
@@ -234,7 +251,9 @@ async function main(): Promise<void> {
   const report =
     args.guard === "stale-signal-sweep"
       ? await runDiffGuardBacktest(createStaleSignalAdapter(args.includeTerminal), args, gitDeps)
-      : await runDiffGuardBacktest(createUnrenderedFieldAdapter(), args, gitDeps);
+      : args.guard === "raised-limit-check"
+        ? await runDiffGuardBacktest(createRaisedLimitAdapter(), args, gitDeps)
+        : await runDiffGuardBacktest(createUnrenderedFieldAdapter(), args, gitDeps);
 
   if (report.commitsEvaluated === 0) {
     console.error("No commits in range — nothing to backtest.");

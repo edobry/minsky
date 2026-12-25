@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { PlanReading } from "./conductor-plan";
 import { planView, type PlanView } from "./conductor-plan-words";
+import { rangeFixtures } from "./conductor-plan.ranges.fixtures";
 import { fixtures, unknownFieldsFixture, type FixtureName } from "./conductor-plan.states.fixtures";
 
 const UTC = "UTC";
@@ -63,7 +64,13 @@ describe("on plan with a planned run-out tonight", () => {
   });
   test("the pace is a number with its unit and its window", () => {
     const pace = row(view, "Pace");
-    expect(pace.text).toBe("Fable: 15% of its week an hour over the last hour, 9% an hour today.");
+    // Updating test expectation: the text ended after "9% an hour today." while the fixture's
+    // plan carried no `pacePerHourNow`. The read sends one for every plan with a line, so the
+    // fixture now does, and the row sets the plan's pace beside the measured one, with the shared
+    // week's pace it is a pace of: the sentences a plan with a daily share already had.
+    expect(pace.text).toBe(
+      "Fable: 15% of its week an hour over the last hour, 9% an hour today. The shared week: 5% of the week an hour over the last hour, 2% an hour today. The plan's pace is 1.8% of the week an hour."
+    );
     expect(pace.detail).toBe(
       "Fable is 92% used: empty Thu between 12:10 AM and 12:30 AM. The shared week is 61% used, at 5% of the week an hour."
     );
@@ -106,6 +113,17 @@ describe("on plan with a planned run-out tonight", () => {
     ]);
     expect(view.planIsSet).toBe(true);
   });
+  test("two plans that read alike each say when they were recorded", () => {
+    const { now, read } = rangeFixtures["plans-alike"];
+    expect(planView({ state: "read", read }, { now, timeZone: UTC }).plans).toEqual([
+      { name: "Full by noon", text: "you, Wednesday at 11:23 PM, recorded today at 5:50 AM" },
+      {
+        name: "Full by noon",
+        text: "you, Wednesday at 11:23 PM, recorded Wednesday at 11:24 PM, replaced",
+      },
+      { name: "Even days", text: "you, Wednesday at 11:23 PM, replaced" },
+    ]);
+  });
 });
 
 describe("the reset is due now", () => {
@@ -116,7 +134,12 @@ describe("the reset is due now", () => {
     expect(view.you).toMatchObject({
       text: "Use the reset now.",
       need: true,
-      link: { href: "/ask/ask%23103", label: "Where to do it" },
+      // Updating test expectation (mt#6361): the link is the address the read gives
+      // (`needsPrincipal.askLink`). It was "/ask/ask%23103", made by the page from the ask's id.
+      link: {
+        href: "https://cockpit.example.test/ask/00000000-0000-4000-8000-000000000103",
+        label: "Where to do it",
+      },
     });
   });
   test("the reset row says now and what it changes in both levels", () => {

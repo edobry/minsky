@@ -5,6 +5,7 @@
  * The sentences say where the pace leads and never whether that is good. They count "used"
  * only, and every percent says of what. Nothing here claims to have observed a chat.
  */
+import type { DoesNotApplyReason } from "@minsky/domain/capacity/pace-read-types";
 import {
   NEEDS_WORDS,
   UNREAD,
@@ -59,6 +60,8 @@ export type PlanView = {
 };
 
 const NO_CHECK = "The page does not check who is running.";
+// Typed by the read's list of codes, so a code the read renames fails the type check.
+const NOT_IN_PLAN: DoesNotApplyReason = "not-in-plan";
 const TARGET_NAMES: Record<LevelId, string> = {
   "shared-week": "the shared week",
   "fable-week": "Fable's week",
@@ -166,11 +169,8 @@ function subText(read: PaceRead, point: VerdictPoint | null, clock: Clock): stri
 
 /** An address of a page, in this cockpit or on the web; nothing else is made into a link. */
 const isAddress = (text: string) => /^(https?:\/\/|\/)/.test(text);
-/**
- * An ask as an address in this cockpit, unless the read already gave an address. The cockpit's
- * ask page finds an ask by its uuid and by its short id alike.
- */
-const askHref = (ask: string) => (isAddress(ask) ? ask : `/ask/${encodeURIComponent(ask)}`);
+/** An ask by its uuid, as a plan may name it. */
+const ASK_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function youLine(read: PaceRead): PlanView["you"] {
   const needs = read.needsPrincipal;
@@ -184,9 +184,14 @@ function youLine(read: PaceRead): PlanView["you"] {
     return { ...line("Nothing needs you.", more), need: false };
   }
   const words = NEEDS_WORDS[needs.item];
+  // The address the read gives (`askLink`). When it gives none and names the ask by its uuid,
+  // the ask's page in this cockpit: a path, so no host is written here. A short id (`ask#12`)
+  // is only a label and is made into no address.
+  const own = needs.ask.known && ASK_UUID.test(needs.ask.value) ? `/ask/${needs.ask.value}` : null;
+  const address = needs.askLink?.known ? needs.askLink.value : own;
   return {
     ...line(words.text),
-    link: needs.ask.known ? { href: askHref(needs.ask.value), label: words.link } : null,
+    link: address !== null && isAddress(address) ? { href: address, label: words.link } : null,
     need: true,
   };
 }
@@ -242,7 +247,12 @@ function planOnly(read: PaceRead, clock: Clock): Line {
 function workingLine(read: PaceRead, clock: Clock): Line {
   const { roster } = read;
   if (roster.state === "none") {
-    return line(roster.reason === UNREAD ? UNKNOWN_PART : "No plan says who works.", NO_CHECK);
+    let text =
+      roster.reason === NOT_IN_PLAN && read.plan.state === "active"
+        ? "The plan does not say who works."
+        : "No plan says who works.";
+    if (roster.reason === UNREAD) text = UNKNOWN_PART;
+    return line(text, NO_CHECK);
   }
   const resting = roster.resting.length ? ` Resting: ${roster.resting.join(", ")}.` : "";
   const { decidedBy, decidedAt } = roster;
@@ -262,6 +272,19 @@ function workingLine(read: PaceRead, clock: Clock): Line {
 }
 
 const PLAN_STATES = { active: "", replaced: ", replaced", ended: ", ended" } as const;
+
+/** The plans so far; entries that would read alike but for their state also say when recorded. */
+function plansSoFar(read: PaceRead, clock: Clock): PlanView["plans"] {
+  const entries = read.recentPlans.map(({ name, setBy, chosenAt, recordedAt, state }) => {
+    const chosen = `${setBy}, ${momentLong(chosenAt, clock)}`;
+    return { name, chosen, recordedAt, state, key: JSON.stringify([name, chosen]) };
+  });
+  return entries.map(({ name, chosen, recordedAt, state, key }) => {
+    const alike = entries.filter((entry) => entry.key === key).length > 1;
+    const recorded = alike ? `, recorded ${momentLong(recordedAt, clock)}` : "";
+    return { name, text: `${chosen}${recorded}${PLAN_STATES[state]}` };
+  });
+}
 
 function viewOfRead(read: PaceRead, clock: Clock): PlanView {
   const point = verdictPoint(read);
@@ -287,10 +310,7 @@ function viewOfRead(read: PaceRead, clock: Clock): PlanView {
       name: LEVEL_NAMES[id],
       text: levelText(read, id, clock),
     })),
-    plans: read.recentPlans.map((plan) => ({
-      name: plan.name,
-      text: `${plan.setBy}, ${momentLong(plan.chosenAt, clock)}${PLAN_STATES[plan.state]}`,
-    })),
+    plans: plansSoFar(read, clock),
     plansNote: isUnread(read, "recentPlans") ? UNKNOWN_PART : "None recorded.",
     planIsSet: planIsSet(read),
     point,

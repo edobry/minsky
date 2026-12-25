@@ -32,6 +32,18 @@ const WORKER_TOOLS: ReadonlySet<string> = new Set<ConnectorCallTool>([
 ]);
 const PROMPT_TOOL = "session.generate_prompt";
 
+/**
+ * The ask tools that are told who calls them, beside `asks.create`. An answer goes back to
+ * the chat that filed the Ask, and only that chat is given a new receipt with its own edit.
+ * Kept here because `server.ts` is at its length limit.
+ */
+export const ASK_TOOLS_NEEDING_CALLER = [
+  "asks.list",
+  "asks.respond",
+  "asks.wait-for-response",
+  "asks.edit",
+] as const;
+
 export const CONNECTOR_REFUSAL =
   "This chat cannot start or recover workers, so nothing was created or changed. Through " +
   "this connector only a Claude Code chat on the Mac that runs Minsky can, and this call " +

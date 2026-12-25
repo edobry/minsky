@@ -81,6 +81,9 @@ def fake_client(path, version='9.9.9 (Made Up)'):
     return path
 
 
+CHECK_GUARD = run.transcript.check_guard
+
+
 class Case(test_arms.Case):
     """A made-up checkout (a repository with one commit), the made-up frozen text, a stand-in server and
     client, and the manifest of that state. `run.session` and `run.dry` get the manifest and the stand-in
@@ -93,6 +96,16 @@ class Case(test_arms.Case):
         self.stub.write_text(STUB)
         self.minsky = [sys.executable, str(self.stub)]
         self.client = fake_client(self.tmp / 'client')
+        # No test writes into the real folder of transcripts.
+        patch = mock.patch.object(run.transcript, 'projects', lambda: self.tmp / 'home/.claude/projects')
+        patch.start()
+        self.addCleanup(patch.stop)
+        # The made-up settings start no task-spec guard, which a run with hooks refuses. The tests of that
+        # check call CHECK_GUARD.
+        patch = mock.patch.object(run.transcript, 'check_guard',
+                                  lambda d, env, task, hooks=True: CHECK_GUARD(d, env, task, hooks=False))
+        patch.start()
+        self.addCleanup(patch.stop)
         # Two runs: one with the hooks and one without. A session belongs to the one its hooks say.
         self.pins, self.pins_off = self.tmp / 'pins.json', self.tmp / 'pins-no-hooks.json'
         self.pins_sha256 = pins.write(self.pins, pins.build(self.short, self.client, self.MODEL, self.EFFORT))
@@ -119,6 +132,27 @@ class Case(test_arms.Case):
         d = root / 'work' / 'repo'
         d.mkdir(parents=True)
         return root, d
+
+
+class ProjectSettings(Case):
+    """The project's real settings file, not a made-up one: a hook entry of a form the setup cannot
+    handle is found here, before a run."""
+
+    def test_the_setup_handles_every_hook_entry_of_the_projects_settings_file(self):
+        real = Path(__file__).resolve().parents[3] / '.claude/settings.json'
+        root, d = self.trial()
+        (d / '.claude').mkdir()
+        (d / '.claude/settings.json').write_bytes(real.read_bytes())
+        run.options(d, root / 'session', 'claude-made-up-9', run.write_profile(root, 5433), self.minsky)
+
+        def commands(path):
+            return [h['command'] for groups in json.loads(path.read_text())['hooks'].values()
+                    for g in groups for h in g['hooks']]
+
+        before, after = commands(real), commands(d / '.claude/settings.json')
+        left = arms.split_hooks(json.loads(real.read_text()))[1]
+        self.assertEqual(len(after), len(before) - len(left))
+        self.assertEqual([c for c in after if '/usr/bin/sandbox-exec' not in c], [])
 
 
 class Options(Case):
@@ -221,6 +255,23 @@ class Dry(Case):
         self.assertIn(f"tool list the server offers: 5 tools, {got['tool_list']['bytes']} bytes", printed)
         self.assertIn('files that differ between the arms: 9: ' + ', '.join(arms.allowed_difference()), printed)
         self.assertIn('model: not started (dry mode)', printed)
+
+    def test_it_names_the_short_text_and_the_hook_left_out(self):
+        _, printed = self.dry()
+        self.assertIn('short text: v3 (marked for the counted batch)\n', printed)
+        self.assertIn('hook left out, SessionStart: $CLAUDE_PROJECT_DIR/scripts/ensure-compiled.ts (', printed)
+
+    def test_it_says_when_the_chosen_text_is_not_marked_for_the_counted_batch(self):
+        self.short = test_arms.other_text(self, self.tmp)
+        _, printed = self.dry(text='v2-ask-line')
+        self.assertIn('short text: v2-ask-line (NOT marked for the counted batch)\n', printed)
+
+    def test_a_text_that_is_not_the_manifests_is_a_problem(self):
+        got, printed = self.dry(manifest=self.pins, text='v1')
+        why = "the session would differ from the manifest: the short text asked for is 'v1', the manifest's is 'v3'"
+        self.assertIn(why, got['problems'])
+        self.assertIn('NOT READY for a session: ' + why, printed)
+        self.assertIn('equal the manifest: NO', printed)
 
     def test_the_setup_puts_another_actor_on_the_task_and_the_answer_carries_it(self):
         got, printed = self.dry()
@@ -951,7 +1002,8 @@ class HttpServer(Case):
                      'needs Docker and the real Minsky server: set COMPARISON_REAL_SERVER=1 (see README.md)')
 class RealServer(unittest.TestCase):
     """The same checks against the real server of this checkout, through the real shim. No model.
-    Needs Docker, a clean checkout, and COMPARISON_SHORT_SOURCE naming the frozen short text."""
+    Needs Docker, a clean checkout, and COMPARISON_SHORT_SOURCE naming the file of the default listed text
+    (`arms.DEFAULT_TEXT`: v3, `base-v3.md`)."""
 
     def test_identity_and_asks_through_the_real_shim(self):
         out = io.StringIO()

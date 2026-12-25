@@ -8,6 +8,7 @@
  *
  * Run via: bun run test:components
  */
+import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, screen, waitFor, cleanup } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -47,6 +48,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  stopFakeClock();
   globalThis.fetch = originalFetch;
 });
 
@@ -141,6 +143,26 @@ describe("CredentialRequestForm", () => {
 
     await waitFor(() => expect(screen.getByTestId("credential-request-stored")).toBeTruthy());
     expect(input.value).toBe("");
+  });
+
+  test("says the previous key is still in a backup, and keeps saying it", async () => {
+    const note = "The previous key is still in /made-up/config.yaml.backup.";
+    mockFetch({
+      status: 200,
+      body: { provider: "supabase-service-role", validate: { ok: true, detail: "ok" }, note },
+    });
+    startFakeClock();
+    const user = userEvent.setup({ advanceTimers: passTime });
+    renderWithQuery(<CredentialRequestForm providerId="supabase-service-role" />);
+
+    const input = await screen.findByTestId("credential-request-token-input");
+    await user.type(input, "made-up-value");
+    await user.click(screen.getByRole("button", { name: /Save credential/ }));
+    await waitFor(() => expect(screen.getByText(note)).toBeTruthy());
+
+    // Past the 5 s after which the plain "Stored" banner goes.
+    await passTime(5500);
+    expect(screen.getByText(note)).toBeTruthy();
   });
 
   test("a rejected credential stays open with the provider's own reason, for retry in place", async () => {

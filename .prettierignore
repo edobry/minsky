@@ -142,3 +142,5 @@ target/
 evals/
 # Skill reference files are copied verbatim into .claude/skills/ (mt#5923).
 .minsky/skills/**/references/*.md
+# The short always-loaded text is copied into the compiled output byte for byte.
+.minsky/rules/always-loaded/short.md
