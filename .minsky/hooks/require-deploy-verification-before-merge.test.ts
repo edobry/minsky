@@ -465,6 +465,39 @@ describe("PR body claims of no deploy impact (mt#4913)", () => {
     expect(checkDeployVerification(files, DEPLOY_CHANGE_TITLE, body).blocked).toBe(false);
   });
 
+  // A span closes on the same run length. A fence can close with a longer run of the
+  // same character. Neither kind of example may change how a later claim is read.
+  test.each([
+    ["double backticks", `\`\`${tag}\`\``],
+    ["an embedded backtick", `\`\`a \` ${tag}\`\``],
+    ["a shorter fence inside a longer one", `\`\`\`\`md\n\`\`\`\n${tag}\n\`\`\`\``],
+    ["a mismatched fence", `~~~\n\`\`\`\n${tag}\n~~~`],
+    ["an unterminated fence", `~~~md\n${tag}`],
+    ["an inline comment", `Example <!-- ${tag} --> only`],
+    ["a multiline comment", `<!--\n${tag}\n-->`],
+  ])("ignores a tag inside %s", (_example, markdown) => {
+    const body = `${commitment}\n\n${markdown}`;
+
+    expect(checkDeployVerification(files, DEPLOY_CHANGE_TITLE, body).blocked).toBe(false);
+    expect(couldBlockUnreadList(DEPLOY_CHANGE_TITLE, body)).toBe(false);
+  });
+
+  test.each([
+    ["a longer backtick closer", `\`\`\`md\nexample\n\`\`\`\`\n${tag}`],
+    ["a longer tilde closer", `~~~md\nexample\n~~~~\n${tag}`],
+    ["unmatched inline delimiters", `Text \` ${tag} \`\``],
+    ["a quoted comment opener", `\`\`\`\n<!--\n\`\`\`\n${tag}\n<!-- note -->`],
+    ["separately quoted comment markers", `\`<!--\` ${tag} \`-->\``],
+    ["a link label", `${tag}(https://example.org)`],
+  ])("rejects a visible claim with %s", (_example, markdown) => {
+    const body = `${commitment}\n\n${markdown}`;
+    const result = checkDeployVerification(files, DEPLOY_CHANGE_TITLE, body);
+
+    expect(result.blocked).toBe(true);
+    expect(result.reason).toContain(schema);
+    expect(couldBlockUnreadList(DEPLOY_CHANGE_TITLE, body)).toBe(true);
+  });
+
   test("requires the file list for a body claim unless the title bypasses the check", () => {
     expect(couldBlockUnreadList(DEPLOY_CHANGE_TITLE, asserted)).toBe(true);
     expect(couldBlockUnreadList(DEPLOY_CHANGE_TITLE, quoted)).toBe(false);

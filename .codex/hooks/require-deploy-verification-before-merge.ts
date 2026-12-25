@@ -68,7 +68,6 @@ import type { MergeGateFireLogContext } from "./merge-gate-fire-log";
 import { resolveMergeGateTaskId, unresolvedMergeOutcome } from "./merge-gate-task-resolution";
 import { classifyOverride } from "./fire-log";
 import { computeFenceInternalLines } from "./markdown-sections";
-import { messageClaimsNoDeployImpact } from "../../src/hooks/no-deploy-impact-claim-detector.ts";
 
 /** This guard's fire-log identifier (mt#3084, evaluation-loop Phase 3). */
 const GUARD_NAME = "require-deploy-verification-before-merge";
@@ -122,8 +121,33 @@ export function isUsabilityClaimOverrideSet(): boolean {
 const DEPLOY_VERIFICATION_MARKER =
   /^(?: {0,3}(#{1,6})\s+deploy verification\s*:?|deploy verification\s*:)\s*(.*)$/im;
 
-/** Title bypass tag for false-positive deploy-surface matches. */
+/** The same literal tag is a title bypass or a claim in the PR body. */
 const NO_DEPLOY_IMPACT_TAG = /\[no-deploy-impact\]/i;
+const HTML_COMMENT = /<!--[\s\S]*?-->/g;
+
+// The pinned bun-types 1.2.12 predates Bun 1.5's built-in Markdown renderer.
+type MarkdownRenderer = {
+  render(
+    source: string,
+    callbacks: Record<"code" | "codespan" | "link", (text: string) => string>
+  ): string;
+};
+
+/** Read the claim anywhere outside code, even when another section commits to a check. */
+function bodyClaimsNoDeployImpact(body: string): boolean {
+  if (!NO_DEPLOY_IMPACT_TAG.test(body)) return false;
+
+  // Let Markdown pair delimiters before removing comments. An example containing
+  // `<!--` must not hide the prose after its closing fence or inline span.
+  const { markdown } = Bun as typeof Bun & { markdown: MarkdownRenderer };
+  const prose = markdown.render(body, {
+    code: () => " ",
+    codespan: () => " ",
+    // Keep the brackets when Markdown reads the tag as a link label.
+    link: (label) => `[${label}]`,
+  });
+  return NO_DEPLOY_IMPACT_TAG.test(prose.replace(HTML_COMMENT, ""));
+}
 
 /**
  * Put-off language (mt#2353 Recurrence 3): "deferred to §10", "will verify
@@ -355,14 +379,11 @@ export function hasDeployVerification(prBody: string): boolean {
  * lines before the next heading).
  */
 export function assessDeployVerification(prBody: string): DeployVerificationSection {
-  const stripped = prBody.replace(/<!--[\s\S]*?-->/g, "");
-  // A claim anywhere in the visible body needs the file list, even alongside a commitment.
-  // Share the commit-message detector's inline-code and fenced-example exceptions (mt#4913).
-  if (messageClaimsNoDeployImpact(stripped)) {
+  if (bodyClaimsNoDeployImpact(prBody)) {
     return { status: "claims-no-impact", putOffWords: [] };
   }
   const refused = new Set<string>();
-  const lines = stripped.split("\n");
+  const lines = prBody.replace(HTML_COMMENT, "").split("\n");
   // Fence-aware (mt#3530). Same defect as `hasExecutionEvidence` had, found by
   // sweeping the family rather than reported: a `Deploy verification:` marker whose
   // only occurrence is inside a code fence is a QUOTED EXAMPLE, and it satisfied this
