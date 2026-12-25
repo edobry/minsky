@@ -79,7 +79,7 @@ import {
 import type { DiscoveredSession, RawTurnLine, TranscriptSource } from "./transcript-source";
 import { CODEX_HARNESS, ConversationHarnessConflict, isSidecarLineType } from "./transcript-source";
 import { type AttachmentRow, buildAttachmentRow } from "./attachment-row-builder";
-import { classifyWriteOutcome, writeStoredTurns, writeTailTurns } from "./turn-writer";
+import { classifyWriteOutcome, writeStoredTurnsForIngest, writeTailTurns } from "./turn-writer";
 import {
   appendAllWaitingLines,
   appendWaitingLines,
@@ -1002,7 +1002,7 @@ export class AgentTranscriptIngestService {
     let unfinished: Error | undefined;
     if (changedFromTurn === null) {
       try {
-        const stored = await writeStoredTurns(this.db, agentSessionId);
+        const stored = await writeStoredTurnsForIngest(this.db, agentSessionId);
         const writeResult = stored.result;
         persistedCwd = stored.cwd;
         // mt#3514: derive the degraded/ok verdict from classifyWriteOutcome

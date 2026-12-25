@@ -47,6 +47,7 @@ import {
   extractTurnsForAllTranscripts,
   fetchTranscriptPage,
   writeStoredTurns,
+  writeTurnsForTranscript,
 } from "@minsky/domain/transcripts/turn-writer";
 import { getSessionsDir } from "@minsky/shared/paths";
 
@@ -181,11 +182,14 @@ function randomChat(length: number, random: () => number): RawTurnLine[] {
 }
 
 if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
-  const traffic = { statements: 0, received: 0 };
+  const traffic = { statements: 0, received: 0, projectionReads: 0 };
   const client = postgres(DATABASE_URL, {
     max: 6,
     onnotice: () => {},
-    debug: () => void traffic.statements++,
+    debug: (_connection, query) => {
+      traffic.statements++;
+      if (/^select .* from "agent_tool_call_projection"/i.test(query)) traffic.projectionReads++;
+    },
     transform: {
       value: {
         from: (value: unknown) => {
@@ -348,13 +352,22 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       expect(await detectToolCallProjectionDrift(db, [])).toEqual([]);
       expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
 
-      // A turn-only reparse picks up an earlier exchange. Both old target turns
-      // still exist, with exactly the old total number of calls across the chat.
+      // Rebuild with an earlier exchange, then deliberately restore the stale
+      // projection. A normal rebuild now keeps the two in sync.
+      const previous = await db
+        .select()
+        .from(agentToolCallProjectionTable)
+        .where(eq(agentToolCallProjectionTable.agentSessionId, id));
       await db
         .update(agentTranscriptsTable)
         .set({ transcript: [user("early", 0), answer("early reply", 1), ...original] })
         .where(eq(agentTranscriptsTable.agentSessionId, id));
       await writeStoredTurns(db, id);
+      expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
+      await db
+        .delete(agentToolCallProjectionTable)
+        .where(eq(agentToolCallProjectionTable.agentSessionId, id));
+      await db.insert(agentToolCallProjectionTable).values(previous);
       const before = (await storedOf(id)).calls;
       const reports = await detectToolCallProjectionDrift(db, [other, id, other]);
       expect(reports).toEqual([
@@ -428,26 +441,52 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       ]);
     });
 
-    test("recognizes a public question from supplied Codex parts when its projection is missing", async () => {
-      const id = newChat();
-      await ingestCodexConversation(db, [
-        {
-          records: [
-            { type: "session_meta", payload: { id, source: "vscode" } },
-            {
-              type: "response_item",
-              timestamp: at(1),
-              payload: {
-                type: "function_call",
-                name: "request_user_input_async",
-                arguments: JSON.stringify({ questions: [{ title: "Which sample?" }] }),
-              },
+    const question = (id: ConversationId) => [
+      {
+        records: [
+          { type: "session_meta", payload: { id, source: "vscode" } },
+          {
+            type: "response_item",
+            timestamp: at(1),
+            payload: {
+              type: "function_call",
+              name: "request_user_input_async",
+              arguments: JSON.stringify({ questions: [{ title: "Which sample?" }] }),
             },
-          ],
-        },
-      ]);
-      // Model missing projection independently of whether this writer later
-      // refreshes its own calls. Only the synthetic fixture is affected.
+          },
+        ],
+      },
+    ];
+    const projectionTable = "agent_tool_call_projection";
+    const sweep = (id: ConversationId) =>
+      extractTurnsForAllTranscripts(db, {
+        fetchPage: async (_db, cursor) => (cursor === null ? [{ agentSessionId: id }] : []),
+      });
+    test("projects a Codex question on save, replay and append and still detects a missing row", async () => {
+      const id = newChat();
+      const parts = question(id);
+      await ingestCodexConversation(db, parts);
+      expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
+      expect((await storedOf(id)).calls).toHaveLength(1);
+      await whileRefusing("INSERT OR UPDATE", projectionTable, async () => {
+        await ingestCodexConversation(db, parts);
+        expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
+        await ingestCodexConversation(db, [
+          ...parts,
+          {
+            records: [
+              { type: "session_meta", payload: { id } },
+              {
+                type: "response_item",
+                timestamp: at(2),
+                payload: { type: "message", role: "user", content: "blue" },
+              },
+            ],
+          },
+        ]);
+        expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
+      });
+      // Keep the detector's negative control by removing only the fixture row.
       await db
         .delete(agentToolCallProjectionTable)
         .where(eq(agentToolCallProjectionTable.agentSessionId, id));
@@ -465,6 +504,63 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
           ],
         },
       ]);
+    });
+
+    test("a refused question projection rolls back the entire nested Codex save", async () => {
+      const id = newChat();
+      await whileRefusing("INSERT", projectionTable, async () => {
+        await expect(ingestCodexConversation(db, question(id))).rejects.toThrow("projection");
+      });
+      expect(await storedOf(id)).toMatchObject({ lines: [], calls: [], turns: [], transcript: [] });
+      expect(
+        await db
+          .select()
+          .from(agentTranscriptsTable)
+          .where(eq(agentTranscriptsTable.agentSessionId, id))
+      ).toHaveLength(0);
+    });
+
+    test("paged rebuild shifts calls, removes obsolete slots and repairs drift even with unchanged turns", async () => {
+      const id = newChat();
+      const original = [user("one", 2), answer("work", 3, call(send, one), call(read, two))];
+      await ingest(id, original);
+      const change = async (transcript: RawTurnLine[]) =>
+        db
+          .update(agentTranscriptsTable)
+          .set({ transcript })
+          .where(eq(agentTranscriptsTable.agentSessionId, id));
+      await change([user("early", 0), answer("start", 1), ...original]);
+      expect((await sweep(id)).transcriptsErrored).toBe(0);
+      const calls = async () => (await storedOf(id)).calls.map((row) => row.slice(0, 4));
+      const shifted = [
+        [1, 0, send, computeArgFingerprint(one)],
+        [1, 1, read, computeArgFingerprint(two)],
+      ];
+      expect(await calls()).toEqual(shifted);
+      await db
+        .delete(agentToolCallProjectionTable)
+        .where(eq(agentToolCallProjectionTable.agentSessionId, id));
+      expect((await sweep(id)).transcriptsErrored).toBe(0);
+      expect(await calls()).toEqual(shifted);
+      await change([user("end", 4)]);
+      await whileRefusing("DELETE", projectionTable, async () => {
+        expect((await sweep(id)).transcriptsErrored).toBe(1);
+      });
+      expect(await turnsOf(id)).toHaveLength(2);
+      expect(await calls()).toEqual(shifted);
+      expect((await sweep(id)).transcriptsErrored).toBe(0);
+      expect(await calls()).toEqual([]);
+    });
+
+    test("ordinary whole and tail ingestion each read the stored projection once", async () => {
+      const id = newChat();
+      const tails = new ChatTails();
+      traffic.projectionReads = 0;
+      await ingest(id, talk(3), tails);
+      expect(traffic.projectionReads).toBe(1);
+      await ingest(id, [user("extra", 10), answer("reply", 11, call(read))], tails);
+      expect(traffic.projectionReads).toBe(2);
+      expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
     });
 
     test("separates missing turns and respects the writer's zero-turn safeguard", async () => {
@@ -494,7 +590,8 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
         .update(agentTranscriptsTable)
         .set({ transcript: [user("no calls", 0)] })
         .where(eq(agentTranscriptsTable.agentSessionId, id));
-      await writeStoredTurns(db, id);
+      // The low-level turn fixture leaves deletion to the projector under test.
+      await writeTurnsForTranscript(db, id, await transcriptOf(id));
       expect((await pipeline.runForSession(id)).orphansDeleted).toBe(1);
       expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
     });

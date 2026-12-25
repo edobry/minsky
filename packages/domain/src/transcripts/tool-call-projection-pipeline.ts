@@ -11,7 +11,9 @@
  * right after spawn extraction (mirroring mt#3109's placement), so every
  * ingest path — transcripts_ingest, the MCP boot sweep, the SessionEnd hook,
  * and the cadence sweep — writes projection rows with no per-consumer
- * duplication (all four funnel through `ingestSession`).
+ * duplication (all four funnel through `ingestSession`). Outside file ingest,
+ * `writeStoredTurns` runs the same projection under the conversation lock,
+ * in the transaction that writes the turns.
  * `projectToolCallsForAllTranscripts` drives the same per-session logic in a
  * batched, resumable sweep for the one-time backfill
  * (`scripts/backfill-agent-tool-call-projection.ts`), which can walk either
@@ -202,9 +204,12 @@ export class ToolCallProjectionPipeline {
     // matches AgentSpawnsPipeline's fail-open posture for its own query
     // failures: never let a derived-table writer crash the shared ingest path.
     if (!Array.isArray(rows)) {
-      log.error(
+      const error = new Error(
         `ToolCallProjectionPipeline: turns query for session ${agentSessionId} did not return an array`
       );
+      log.error(error.message);
+      result.turnsErrored++;
+      result.firstError = error;
       return result;
     }
 
@@ -213,7 +218,8 @@ export class ToolCallProjectionPipeline {
 
     const stored = await this.loadStoredRows(agentSessionId, fromTurn, result);
     if (stored === null) {
-      result.turnsErrored = rows.length;
+      // A read failure still blocks orphan cleanup when the last call was removed.
+      result.turnsErrored = Math.max(1, rows.length);
       return result;
     }
 
