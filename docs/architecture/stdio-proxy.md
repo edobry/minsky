@@ -116,8 +116,9 @@ Paths through the proxy:
   idle-gap sequencing) sets a `pendingStaleExit` flag
   and defers `process.exit(0)` until the first IDLE GAP — its in-flight
   request counter reaching 0 — bounded by the running calls' own time limits
-  (`src/mcp/call-limits.ts`, 31 to 61 minutes) so a continuously-busy server
-  cannot postpone the exit indefinitely. Crucially, requests that ARRIVE during this drain
+  (`src/mcp/call-limits.ts`, ordinarily 31 to 61 minutes). Each service in an existing
+  post-merge deployment watch can advance that deadline as described in the
+  [daemon guide](../local-mcp-daemon.md). Requests that ARRIVE during this drain
   window are served normally on the still-loaded code, not rejected — only
   true graceful shutdown (SIGTERM/SIGINT `drain()`) rejects new admissions.
   Once the exit fires, the child's stdio closes. The proxy's
