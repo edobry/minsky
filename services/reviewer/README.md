@@ -507,8 +507,12 @@ When the tray runs it, it is the cockpit tray app's **Reviewer daemon** entry. T
   to turn this off, for example for a hand-run instance that nothing would respawn. An instance that
   did not start from a git checkout never does it.
 - **Reviews asked for while it waits** are left to the next process, which starts them together.
-  Webhooks are still answered and recorded, and a `/review` comment or a call of `/retrigger` is
-  recorded too (`review_left_to_next_process`). The wait ends with the last running review, after 30
+  After verifying the signature and admitting a webhook, the Reviewer checks for comments on
+  ordinary issues. If it recognizes one, it returns HTTP 200 and logs `webhook_skipped_issue_comment`
+  without storing a receipt. Other admitted deliveries, including PR comments, still go through
+  the usual receipt process when the database is configured.
+  When it saves a `/review` request on a PR or a call to `/retrigger` for the next process,
+  it logs `review_left_to_next_process`. The wait ends with the last running review, after 30
   minutes at the latest, which is as long as one Claude run may take. Then the usual drain follows.
 - **Restart by hand**, when you want one anyway: tray menu →
   **Reviewer daemon → Restart**. Stop and Restart wait until no review is in flight (`inflightCount`
