@@ -168,6 +168,9 @@ test("does not assert a current verdict about an old reading", () => {
   const claude = showClaude(1, 80, 120000);
   expect(claude.getByText(/Stale/)).toBeDefined();
   expect(claude.queryByText("Claude is almost out")).toBeNull();
+  const outlook = screen.getByRole("region", { name: "Work outlook" });
+  expect(outlook.textContent).toMatch(/Claude was nearly out on Dec/);
+  expect(outlook.textContent).not.toContain("Claude has room");
 });
 test("missing conversion data leaves usable Fable unknown", () => {
   const claude = showClaude(1, 80, 0, null);
@@ -382,6 +385,7 @@ test("retains a dated Antigravity observation on transport failure, but clears i
   fail = true;
   await passTime(30000);
   await waitFor(() => expect(outlook.textContent).toContain("Last 72%"));
+  let denied = true;
   view.rerender(
     <QueryClientProvider client={client}>
       <ConductorAllowance
@@ -390,6 +394,7 @@ test("retains a dated Antigravity observation on transport failure, but clears i
         claudeLoading={false}
         codexLoading={false}
         load={async () => {
+          if (!denied) throw new TypeError("offline");
           throw new Error("denied");
         }}
       />
@@ -398,11 +403,16 @@ test("retains a dated Antigravity observation on transport failure, but clears i
   await client.invalidateQueries();
   await passTime(1);
   await waitFor(() => expect(outlook.textContent).not.toContain("72%"));
+  denied = false;
+  await client.invalidateQueries();
+  await passTime(10);
+  expect(outlook.textContent).not.toContain("72%");
 });
 
 test("a passed renewal retires the dated Fable ceiling", () => {
   const claude = showClaude(1, 75, 120000, 0.5, NOW - 1);
   expect(claude.queryByText(/Last usable Fable ceiling/)).toBeNull();
+  expect(screen.queryByText(/Claude was nearly out/)).toBeNull();
   expect(screen.getByRole("region", { name: "Work outlook" }).textContent).toContain(
     "Renewal passed"
   );

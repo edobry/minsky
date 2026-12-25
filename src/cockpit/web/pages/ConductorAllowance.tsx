@@ -383,13 +383,23 @@ export function ConductorAllowance({
   // during a Strict Mode remount. Stop periodic reads on failure until a new visit.
   const query = useQuery({
     queryKey: ["conductor", "antigravity"],
-    queryFn: () => load?.() ?? null,
+    queryFn: async () => {
+      try {
+        return (await load?.()) ?? null;
+      } catch (error) {
+        if (error instanceof TypeError || (error instanceof Error && error.name === "TimeoutError"))
+          throw error;
+        // Replace cached data on denial or invalid responses. Later network errors
+        // must never expose a reading from before access was lost.
+        return null;
+      }
+    },
     enabled: !!load && active,
     retry: false,
     gcTime: 0,
     staleTime: refreshMs ?? Infinity,
     refetchInterval: (q) =>
-      active && q.state.status === "success" && load ? (refreshMs ?? false) : false,
+      active && q.state.status === "success" && q.state.data && load ? (refreshMs ?? false) : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -409,12 +419,7 @@ export function ConductorAllowance({
     return { entry, balance: allowance(entry.rows, nowMs) };
   });
   const reading = !load || query.isError ? null : query.data;
-  const priorGroups =
-    load &&
-    query.isError &&
-    (query.error instanceof TypeError || query.error.name === "TimeoutError")
-      ? query.data
-      : null;
+  const priorGroups = load && query.isError ? query.data : null;
   const observed = reading ?? priorGroups;
   const groups = ["Gemini", "Other models"].map((name, i) => {
     const group = observed?.groups.find(

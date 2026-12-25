@@ -58,7 +58,8 @@ test("tries a smaller workload without sacrificing the final review", async () =
 test("compares a hypothetical reset without changing the current plan", async () => {
   await workload();
   fireEvent.click(screen.getByRole("checkbox", { name: /Compare/ }));
-  expect(screen.getByText(/6 runs would fit/)).toBeDefined();
+  // A weekly reset leaves the five-hour allowance at 68. After review, 56 points buy four runs.
+  expect(screen.getByText(/4 runs would fit/)).toBeDefined();
   expect(screen.getByRole("status").textContent).toContain("8 points short");
 });
 
@@ -1556,27 +1557,36 @@ test("an earliest Claude check is not an update in progress", async () => {
   expect(await screen.findByText(/Next check possible/)).toBeDefined();
   expect(screen.queryByText(/Updating/)).toBeNull();
 });
-test("only opening and returning to a visible Claude view request a refresh", async () => {
-  startFakeClock();
-  const cadence = 30000;
-  const visits: boolean[] = [];
-  renderPage(
-    <ConductorPage
-      loadClaude={async (_signal, visit) => {
-        visits.push(visit === true);
-        return ok(CLAUDE_NOW);
-      }}
-      now={() => CLAUDE_NOW}
-      refreshMs={cadence}
-    />
-  );
-  await screen.findByText(/Claude: last observed/);
-  await passTime(cadence);
-  expect(visits).toEqual([true, false]);
-  focusManager.setFocused(false);
-  await passTime(cadence);
-  focusManager.setFocused(true);
-  await waitFor(() => expect(visits).toEqual([true, false, true]));
-  await passTime(cadence);
-  expect(visits).toEqual([true, false, true, false]);
-});
+test.each(["pending", "settled"])(
+  "a return during a %s passive Claude read marks just the visit",
+  async (state) => {
+    startFakeClock();
+    const visits: boolean[] = [];
+    const cadence = 30000;
+    let release: (reading: ClaudeFetch) => void = () => {};
+    const pending = new Promise<ClaudeFetch>((resolve) => {
+      release = resolve;
+    });
+    renderPage(
+      <ConductorPage
+        loadClaude={async (_signal, visit) => {
+          visits.push(visit === true);
+          return state === "pending" && visits.length === 2 ? pending : ok(CLAUDE_NOW);
+        }}
+        now={() => CLAUDE_NOW}
+        refreshMs={cadence}
+      />
+    );
+    await screen.findByText(/Claude: last observed/);
+    await passTime(cadence);
+    expect(visits).toEqual([true, false]);
+    focusManager.setFocused(false);
+    await passTime(cadence);
+    focusManager.setFocused(true);
+    await waitFor(() => expect(visits).toEqual([true, false, true]));
+    release(ok(CLAUDE_NOW));
+    expect(visits).toEqual([true, false, true]);
+    await passTime(cadence);
+    expect(visits).toEqual([true, false, true, false]);
+  }
+);

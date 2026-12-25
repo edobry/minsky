@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { parseAssessment, type Snapshot } from "./conductor";
 import type { BoostNotice, ReadingReason, ReadingResult } from "./conductor-claude";
@@ -68,19 +68,24 @@ export function useConductorReading(
     retry: false,
     gcTime: 0,
     staleTime: Infinity,
-    refetchOnWindowFocus: () => {
-      // Focus refetch happens synchronously. If an in-flight read is reused,
-      // never let this visit marker reach a later interval.
-      visit.current = true;
-      queueMicrotask(() => {
-        visit.current = false;
-      });
-      return "always";
-    },
+    refetchOnWindowFocus: source === "Claude" ? false : "always",
     refetchOnReconnect: "always",
     refetchInterval: load === null ? false : refreshMs,
     refetchIntervalInBackground: false,
   });
+  const enabled = !!load;
+  const refetch = query.refetch;
+  useEffect(() => {
+    if (source !== "Claude" || !enabled) return;
+    return focusManager.subscribe((focused) => {
+      if (!focused) return;
+      // Cancel even a pending first read without cached data. A focus
+      // refetch alone can reuse that passive request and lose the visit.
+      void client.cancelQueries({ queryKey: ["conductor", source], exact: true });
+      visit.current = true;
+      void refetch();
+    });
+  }, [client, enabled, source, refetch]);
   return {
     refresh: query.data?.refresh,
     last: load && !query.isError ? query.data?.last : null,

@@ -453,7 +453,7 @@ function Planner({
             ...r,
             afterReset:
               r.durationMinutes === 300
-                ? 100
+                ? (r.left ?? undefined)
                 : r.scope === "model:fable"
                   ? reset.fable
                   : reset.shared,
@@ -521,7 +521,7 @@ function Planner({
                     .
                   </span>{" "}
                   This assumes an eligible reset restores the shared week to {number(reset.shared)}%
-                  and refills Fable and the five-hour allowance. The weekly date stays fixed.
+                  and refills Fable’s week. The five-hour balance and weekly date stay fixed.
                   Eligibility is unknown.
                 </p>
               )}

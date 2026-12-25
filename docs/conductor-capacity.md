@@ -563,8 +563,9 @@ possible check is not a scheduled update.
   delegation offer keep their own freshness rules. This page only lets a person
   explore plans and starts no work.
 - **Automatic Claude checks have stopped.** This notice can appear even when
-  the last reading is fresh. Reloading the page only reads saved limits. It
-  cannot trigger a new provider check. If the notice is absent, the checker
+  the last reading is fresh. A reload marks a visible visit. The host prevents
+  collection when checks are stopped, enrollment is absent or the daily limit
+  has been reached. If the notice is absent, the checker
   may be configured or its status may be unknown. Neither confirms that
   checks are succeeding.
 - **Stable inputs.** A re-read that reports the same observations leaves the

@@ -96,21 +96,36 @@ export function ConductorOutlook({
     read.assembledAt <= now &&
     (read.verdict.value !== "paused-by-five-hour-window" || read.verdict.until > now) &&
     read.verdict.value !== "unknown" &&
-    read.verdict.value !== "no-plan";
+    read.verdict.value !== "no-plan" &&
+    read.verdict.value !== "no-pace-target";
   const stop =
     confirmed &&
     (read.verdict.value === "stopped-for-today" ||
       read.verdict.value === "paused-by-five-hour-window");
+  const priorLow = a?.shared
+    .filter(
+      (r) =>
+        !issueOf(r, now) &&
+        isAged(r, now) &&
+        r.left !== null &&
+        r.left <= NEAR_EMPTY &&
+        r.observedAt != null
+    )
+    .sort((x, y) => (x.left ?? Infinity) - (y.left ?? Infinity))[0];
+  const caution =
+    priorLow?.observedAt != null
+      ? `Claude was ${priorLow.left === 0 ? "out of quota" : "nearly out"} on ${date.format(priorLow.observedAt)}.`
+      : "";
   const constrained = a?.empty
     ? "Claude is out of quota."
     : a?.low
       ? "Claude is nearly out."
       : stop
         ? "The Claude budget calls for a pause."
-        : "";
+        : caution;
   const alternative = services.slice(2).find((s) => s.room);
   const headline = b?.room
-    ? confirmed && constrained
+    ? confirmed && (stop || a?.empty || a?.low)
       ? "Work can continue on Codex"
       : "Codex has room"
     : a?.room && confirmed && !stop
@@ -124,16 +139,15 @@ export function ConductorOutlook({
             : a?.room
               ? "Claude has quota, budget unconfirmed"
               : "No confirmed spare capacity";
-  const advice =
-    b?.room && constrained
-      ? "Move only compatible work."
-      : a?.room && confirmed && !stop
-        ? "Claude is within its reported limits."
-        : b?.room
-          ? "Check model compatibility before moving work."
-          : alternative
-            ? "Check model compatibility before switching."
-            : "Check each limit before starting work.";
+  const advice = b?.room
+    ? "Conductor recommends Codex for compatible work."
+    : a?.room && confirmed && !stop
+      ? "Claude is within its reported limits."
+      : alternative
+        ? `Conductor recommends Antigravity for work supported by ${alternative.name}.`
+        : stop
+          ? "Conductor recommends pausing Claude work."
+          : "There isn’t enough confirmed capacity to recommend a provider.";
   const fable = a && allowance(a.rows, now).note;
   const room = services.filter((s) => s.room).length;
   const missing = services.filter((s) => !s.known && !s.empty).length;
@@ -146,10 +160,10 @@ export function ConductorOutlook({
         )}
         {advice}
       </p>
-      <p className={cn(muted, "mt-1")}>Conductor gives advice. It won’t move running work.</p>
+      <p className={cn(muted, "mt-1")}>Running work stays where it is.</p>
       <figure className="mt-4 rounded-xl border bg-card p-3 sm:p-5">
         <figcaption className="text-sm font-medium">
-          {room} of {services.length} above {NEAR_EMPTY}% on reported limits
+          {room} of {services.length} allowances above {NEAR_EMPTY}% on reported limits
           {missing > 0 ? ` · ${missing} unconfirmed` : ""}
         </figcaption>
         <table className="mt-2 w-full table-fixed text-left [&_td]:pl-3">

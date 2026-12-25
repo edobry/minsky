@@ -168,3 +168,18 @@ test("a daily Claude stop explains which work should pause", async () => {
   ).toBeDefined();
   expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Pause Claude work");
 });
+
+test("an active roster without a usage target cannot confirm a Claude budget", async () => {
+  const { read, now } = fixtures.behind;
+  show(
+    async () => ({
+      state: "read",
+      read: { ...read, verdict: { value: "no-pace-target", usedPercent: 34 } },
+    }),
+    now
+  );
+  await screen.findByText(/Claude budget/);
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
+    "Claude has quota, budget unconfirmed"
+  );
+});
