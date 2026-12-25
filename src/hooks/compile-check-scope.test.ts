@@ -134,7 +134,7 @@ describe("runCompileCheck", () => {
     expect((await runStep()).result).toMatchObject(refused);
   });
 
-  for (const action of ["edit", "delete"]) {
+  for (const action of ["edit", "delete", "index-only edit", "index-only deletion", "refresh"]) {
     test(`a staged ${action} of just the tracked Codex skill runs the check`, async () => {
       const output = ".agents/skills/demo/SKILL.md";
       stageSkill(".agents/skills/\n");
@@ -143,14 +143,25 @@ describe("runCompileCheck", () => {
       write(output, compiled);
       git("add", "--force", output);
       git("commit", "--quiet", "--message", "tracked skill");
-      if (action === "edit") {
+      if (action === "refresh") {
         write(output, compiled.replace("First.", "Changed."));
         git("add", "--update");
+        git("commit", "--quiet", "--message", "old skill");
+        write(output, compiled);
+        git("add", "--update");
+      } else if (action === "edit" || action === "index-only edit") {
+        write(output, compiled.replace("First.", "Changed."));
+        git("add", "--update");
+        if (action === "index-only edit") write(output, compiled);
+      } else if (action === "index-only deletion") {
+        git("rm", "--cached", "--quiet", output);
       } else {
         git("rm", "--quiet", output);
       }
       expect(git("diff", "--cached", "--name-only").trim()).toBe(output);
-      expect((await runStep()).result).toMatchObject(refused);
+      expect((await runStep()).result).toMatchObject(
+        action === "refresh" ? { success: true } : refused
+      );
     });
   }
 

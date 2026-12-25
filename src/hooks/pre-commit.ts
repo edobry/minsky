@@ -2288,19 +2288,20 @@ export class PreCommitHook {
       });
 
     let selection: Awaited<ReturnType<typeof selectTargets>>;
+    let targetsToCheck: string[];
     try {
       selection = await selectTargets();
+      targetsToCheck = await commitCompileTargets(
+        selection.targets,
+        (path) => fsp.lstat(`${this.projectRoot}/${path}`),
+        (args) => this.runGitArgv(args)
+      );
     } catch (error) {
       const message = getErrorMessage(error);
       log.cli(`❌ ${message}`);
       return { success: false, message, exitCode: 1 };
     }
     const { gatedOut } = selection;
-    const targetsToCheck = await commitCompileTargets(
-      selection.targets,
-      (path) => fsp.lstat(`${this.projectRoot}/${path}`),
-      (args) => this.runGitArgv(args)
-    );
 
     // PR #3623 R1: say so when the gate narrowed the set. Without this a
     // gated-out target is indistinguishable from one that was never applicable,
