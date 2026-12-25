@@ -185,10 +185,11 @@ function trackPendingWork() {
     // Bound the scan even when a callback adds work on every turn during shutdown.
     for (const [file, entries] of [...files]) {
       if (file === next) continue;
+      // Keep the bucket open while a pending callback may replace its own timer.
+      if (entries.some(live)) {
+        await new Promise<void>((resolve) => nextTurn(() => nextTurn(resolve)));
+      }
       files.delete(file);
-      if (!entries.some(live)) continue;
-      // Allow queued cleanup and child exit notifications to run without a fixed sleep.
-      await new Promise<void>((resolve) => nextTurn(() => nextTurn(resolve)));
       const counts = { interval: 0, timeout: 0, child: 0 };
       for (const entry of entries) {
         if (live(entry)) counts[entry.kind]++;
@@ -227,7 +228,9 @@ const withStartEnvironment = (start: AnySpawn, asyncChild = false): AnySpawn => 
     const result = Array.isArray(command)
       ? start(command, complete(options))
       : start(complete(command as SpawnOptions));
-    if (asyncChild) pending.record(Bun.main, "child", result);
+    if (asyncChild && runsTests) {
+      pending.record(runningTimer?.first?.file ?? runningTimer?.file ?? Bun.main, "child", result);
+    }
     return result;
   };
 };
@@ -310,7 +313,7 @@ const rememberOrigin = <Start extends typeof setTimeout | typeof setInterval | t
         }
       };
       const handle = Reflect.apply(target, self, [run, ...rest]);
-      if (kind) pending.record(origin.file, kind, handle);
+      if (kind) pending.record(origin.first?.file ?? origin.file, kind, handle);
       return handle;
     },
   });

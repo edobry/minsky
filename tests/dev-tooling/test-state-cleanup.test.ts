@@ -82,24 +82,44 @@ test("case", async () => {
 });
 `;
 
-test("the preload names only the file leaving a timer and child alive", async () => {
+test("the preload attributes a rearmed timer and child before the next test cleans up", async () => {
   const dirs = makeRoot();
-  // EOF on the pipe ends the child even in the deliberately leaking case.
+  // EOF on the pipe ends the child even if the fixture fails before cleanup.
   const start = `
     const timer = setInterval(() => {}, 60_000);
-    const deadline = setTimeout(() => {}, 60_000).unref();
+    let deadline = setTimeout(() => {}, 60_000).unref();
     const child = Bun.spawn(["bun", "-e", "await Bun.stdin.text()"], { stdin: "pipe" });
-  `;
-  writeFileSync(join(dirs.root, "leaking.test.ts"), testFile(start));
-
-  const { output, exitCode } = await runTestFile(
-    dirs,
-    testFile(`${start}
+    const clean = async () => {
       clearInterval(timer);
       clearTimeout(deadline);
       child.stdin.end();
       await child.exited;
-    `),
+    };
+  `;
+  // Rearm from the first file's timer chain when the next module has loaded.
+  // A process-end scan alone sees nothing because the second test clears both sets.
+  writeFileSync(
+    join(dirs.root, "leaking.test.ts"),
+    testFile(`${start}
+      globalThis.cleanPrevious = clean;
+      function retry() {
+        if (!globalThis.nextLoaded) return setImmediate(retry);
+        clearTimeout(deadline);
+        deadline = setTimeout(() => {}, 60_000).unref();
+        globalThis.rearmed = true;
+      }
+      setImmediate(retry);
+    `)
+  );
+
+  const { output, exitCode } = await runTestFile(
+    dirs,
+    `globalThis.nextLoaded = true;\n${testFile(`
+      expect(globalThis.rearmed).toBe(true);
+      await globalThis.cleanPrevious();
+      ${start}
+      await clean();
+    `)}`,
     { args: ["./leaking.test.ts"] }
   );
 
@@ -279,7 +299,14 @@ describe("tests/setup.ts makes a process.exit inside a test process fail the run
 
   test("but leaves a script alone that only loads the preload", async () => {
     const { root, tmp } = makeRoot();
-    writeFileSync(join(root, "script.ts"), "process.exit(0);");
+    // Plain scripts still get the child environment wrapper, with no test hooks to drain records.
+    writeFileSync(
+      join(root, "script.ts"),
+      `const child = Bun.spawn([process.execPath, "-e",
+         "process.exit(process.env.MINSKY_TEST_IGNORE_LOCAL_FILES_IN ? 0 : 1)"
+       ], { env: {} });
+       process.exit(await child.exited);`
+    );
     const script = Bun.spawn(["bun", "--preload", SETUP, "./script.ts"], {
       cwd: root,
       env: { PATH: process.env.PATH, HOME: join(root, "home"), TMPDIR: tmp },

@@ -226,6 +226,20 @@ original incident.
 - `bunfig.toml` — `[test]` defaults (`preload`, `randomize`, `pathIgnorePatterns`) used by
   bare `bun test`
 
+## Pending work between test files
+
+The preload checks work from earlier files before the next file's first test body.
+It checks remaining work after the final file. A timer callback that replaces its own
+timer during the two cleanup turns keeps the original file's attribution. The
+[advisory report](testing.md#pending-timers-or-children) counts pending handles at
+that instant. It cannot establish how long they remain active.
+
+Silence does not establish cleanup. The check sees real global timeouts and intervals
+through Bun's timer handles, and direct children launched through the wrapped
+`Bun.spawn`. It can miss work that ends before inspection, work between retries,
+fake timers, calls that bypass the wrappers, garbage-collected handles, and anything
+a child starts. A process that exits early can miss the final check.
+
 ## Test order is randomized
 
 `bunfig.toml` sets `[test] randomize = true`. Every `bun test` process shuffles the files it was
