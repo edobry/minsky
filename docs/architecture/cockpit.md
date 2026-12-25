@@ -149,7 +149,8 @@ not.
 | `/asks`                    | Asks                | Interactive ask management                                                                                                                                                                                                                                                                                                  |
 | `/proposals`               | Proposals           | EngProd toil-miner curation gate: filed `engprod-proposal` tasks grouped by mining run, with evidence + Accept (tag swap to `engprod-accepted`) / Reject (CLOSED) — task row + ledger verdict, atomically — see `src/cockpit/routes/engprod-proposals.ts`)                                                                  |
 | `/activity`                | Activity            | Event stream                                                                                                                                                                                                                                                                                                                |
-| `/services`                | Services            | Status cards for the MCP server, reviewer, ops daemon, cockpit daemon and embeddings pipeline, always rendered while healthy; instance-wide whatever project filter is active. Target of the home calm line's links                                                                                                         |
+| `/services`                | Services            | Shows all five service cards even when healthy, regardless of the project filter. The Home status line links to these cards except for Reviewer. The reviewer card links to `/reviewer`.                                                                                                                                    |
+| `/reviewer`                | Reviewer            | Home and Services link here. Health, anomalies, configuration and activity cover the whole reviewer service. The project filter scopes the open PRs and drafts recorded by workspaces. These records cannot confirm a bot review on the current commit.                                                                     |
 | `/conductor`               | Conductor           | The page reads Claude and Codex usage from the host every 30 seconds while visible and on return. Balances show their observation age. Planning uses only current readings. Explicit imports override one provider in the current tab. See [Conductor](../conductor-capacity.md) for source and freshness details.          |
 | `/embeddings`              | Embeddings          | Provider health + index coverage                                                                                                                                                                                                                                                                                            |
 | `/memories`                | Memories            | Memory subsystem — browse, search, detail, health, plus curation worklists and a growth panel. Two page VIEWS swap the table out entirely: `?mem_view=families` and `?mem_view=duplicates`. Filter state lives in `mem_f_*` URL params so a view is shareable                                                               |
@@ -184,6 +185,35 @@ Callers with a generic `if (!res.ok)` path are unaffected — both statuses are 
 same error state. A guard test in `src/cockpit/db-unavailable-response.test.ts` asserts the whole
 HTTP layer keeps classifying, and carries the enumerated exceptions (500s with no error object to
 classify) with their reasons.
+
+## Reviewer history API
+
+`GET /api/reviewer/history` accepts `project=owner/repo` (omitted or `all` for all projects).
+An unresolved explicit project returns 503. Optional `repository`, `pr`, `sha` (full lowercase SHA),
+`provider`, `model` and `outcome` filters narrow the selection. Outcomes are `approve`,
+`request_changes`, `comment`, `unknown`, `skipped` and `failure`. Select `period=24h`, `7d`
+(default) or `30d`. The interval includes `from` and excludes `until` (ISO UTC, at most now).
+Buckets start at `from` and span one hour for 24h or one day otherwise.
+
+Request `limit` (1–100, default 50) rows, newest first with ID breaking ties. For subsequent
+pages send the same filters, the returned `until` and `snapshot`, and an `offset` equal to the
+number of rows already read. The server compares the selected evidence on each read. On 409
+(`history_changed`), discard prior pages and restart. Invalid inputs return 400. A busy reader
+or a read exceeding the status widget’s 15-second budget returns 503.
+
+`total` counts evidence rows before paging. `totals` and `buckets` describe the full selection.
+A unique match on repository, PR, SHA and iteration combines timing and post evidence.
+Ambiguous records stay separate, so row counts can exceed distinct runs. Verdicts and findings
+use post time. Execution milliseconds, recorded model, token samples and `estimatedUsd` use
+timing time. The estimate uses prices recorded at execution. Missing prices are unknown,
+zero is measured, and `billedUsd` and request-to-post latency are unavailable. Iteration zero
+marks skipped work. Only the latest retained failure per head has a usable timestamp.
+Successful submission clears it, so historical failure totals remain unknown.
+
+Check `status` and `unavailable` before charting. A failed query or more than 10,000 records
+in a source marks that source unavailable. Missing attempts suppress totals. Missing findings
+or failures produce partial data. A missing finding count can also mean no evidence was
+recorded. Use sample counts to distinguish missing evidence from measured zero.
 
 ## Widgets
 
@@ -272,7 +302,8 @@ and must not be hardcoded into widget vocabularies.
 | Widget ID                                                                                                                                   | Page                            | Surface                                                                                                                                                                                                                                                                                                                                                               |
 | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `attention`, `agents` (data), `mcp-server-status`, `reviewer-bot-status`, `ops-daemon-status`, `cockpit-daemon-status`, `embeddings-health` | `/`                             | Home triage radiator — a FIXED curated composition, not a registry-driven grid: the needs-you band reads `/api/asks`, the fleet strip reads the `agents` widget, and the substrate band reads the five health widgets (anomalous ones expand to full cards). New registry widgets do not auto-append to home.                                                         |
-| `mcp-server-status`, `reviewer-bot-status`, `ops-daemon-status`, `cockpit-daemon-status`, `embeddings-health`                               | `/services`                     | Drill-down for the home substrate line: the same five cards, always rendered (home expands only anomalous ones). Same `["widget", "<id>"]` query keys as home, one cache. Each card sits in a section whose id is the widget id, so `/services#<widget-id>` lands on it. Instance-wide: states so via `InstanceScopeCue` while a project filter is active.            |
+| `mcp-server-status`, `reviewer-bot-status`, `ops-daemon-status`, `cockpit-daemon-status`, `embeddings-health`                               | `/services`                     | All five cards stay visible here. Home expands only anomalous cards. Same `["widget", "<id>"]` query keys as home, one cache. Each card sits in a section whose id is the widget id, so `/services#<widget-id>` lands on it. Instance-wide: states so via `InstanceScopeCue` while a project filter is active.                                                        |
+| `reviewer-bot-status`                                                                                                                       | `/reviewer`                     | Reuses the service-wide status query and anomaly banners. The tracked PR list shares the Changesets query keyed by the selected project and links to `/changeset/:id` using the server’s repository-aware identifier.                                                                                                                                                 |
 | `basic-health`, `credentials`                                                                                                               | `/settings`                     | Receipts (uptime/version/widgets-loaded via `BasicHealthBody`) + credentials manager — kept off home (anomaly-over-inventory)                                                                                                                                                                                                                                         |
 | `task-graph`, `task-list`, `workstreams`                                                                                                    | Dedicated pages                 | Page route only; `workstreams` self-fetches with an `altitude` param                                                                                                                                                                                                                                                                                                  |
 | `memories-health`                                                                                                                           | `/memories`                     | Page-level health indicator (sourced from `EmbeddingsHealthTracker.getInstance().getSummary()` — same data as the home-page `embeddings-health` card)                                                                                                                                                                                                                 |
