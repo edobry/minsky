@@ -1,10 +1,11 @@
 # Planted faults: do the selected tests find them?
 
-Two checks run only the tests that they select for a change: the [quick check for a push](push-check.md)
-(`scripts/check-push.ts`) and the gate before a push (`scripts/run-tests-gated.ts`).
-`scripts/planted-faults.ts` measures both selections. It puts one fault at a time into a scratch copy
-of the repository, asks both checks which tests they would run, and runs each selection until a test
-catches the fault or the selection is exhausted.
+This offline experiment compares the [retired quick check](push-check.md) with the pre-push
+gate (`scripts/run-tests-gated.ts`). It uses the selection logic directly. It does not launch
+the old command or watcher.
+
+`scripts/planted-faults.ts` puts one fault at a time into a scratch copy of the repository
+and runs each selection until a test catches the fault or the selection is exhausted.
 
 ```bash
 # Test every fault. When either check misses one, run the suite on that fault alone.

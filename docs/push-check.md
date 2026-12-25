@@ -1,60 +1,37 @@
-# The quick check for a push
+# The retired quick check for a push
 
-`bun scripts/check-push.ts` answers one question within seconds: what can this change break? It runs
-on a machine that is already running, with the repository, the packages and what it learned about
-the files in place, and it runs only what the change can reach.
+The standalone quick check and its branch watcher were retired on December 25, 2026.
+The old launch commands now return status 2. They do not check a commit, contact GitHub,
+start a watcher or remove previous results.
 
-It answers in two steps. A first verdict comes within seconds, from the tests that load a changed
-file, the type checks, lint and format. The final verdict comes when every other test that the
-change can reach has run too: see [The first verdict](#the-first-verdict).
+## Current checks
 
-It gates nothing and posts nothing. `ci.yml` still runs everything for every push, and the
-[check before a merge](merge-check.md) still checks a pull request together with the newest `main`.
-The quick check is being tried beside them to find out how fast it is and how often it is wrong.
+The pre-commit hook checks staged changes. The pre-push hook runs
+`scripts/run-tests-gated.ts`. To run that gate locally, use `bun run test:all`.
+For the full main suite, use `MINSKY_PREPUSH_FULL_SUITE=1 bun run test:all`.
 
-## Use it
+GitHub runs [CI](../.github/workflows/ci.yml) on pushes to `main` and pull requests targeting
+`main`. A new push can supersede an earlier run for the same pull request. The
+[check before a merge](merge-check.md) still checks a pull request together with the newest
+`main`.
+
+## Reading earlier results
+
+These commands read existing files offline. Add `--state <directory>` to select another archive.
 
 ```bash
-# The files here, with changes that are not committed, against origin/main
-bun scripts/check-push.ts
-
-# The first verdict, and nothing after it
-bun scripts/check-push.ts --first-only
-
-# A pushed commit, in a work tree of its own that is kept between checks
-bun scripts/check-push.ts --head <commit>
-
-# A commit that is merged already, against the one before it
-bun scripts/check-push.ts --head <commit> --against <commit>~1
+bun scripts/push-check-report.ts
+bun scripts/push-check-lookback.ts report
 ```
 
-With `--head` the check uses the work tree in the state folder, one check at a time. While the
-watcher or another check is busy there it refuses, with no result and exit code 2, and names the
-process. Wait, or give it a folder of its own with `--state`: the first check there takes longer,
-because it fetches the repository and installs the packages. The folder is held by the file
-`check.lock` with the number of the process in it. A process that is gone holds nothing; only
-after a restart of the machine can another program have got the same number, and then the file
-has to be deleted by hand.
+The first reads trial records and any saved CI runs. The second reads `lookback-times.jsonl`
+in the separate timing archive. The [planted faults comparison](planted-faults.md) still uses
+the selection logic in scratch copies. It does not start the watcher.
 
-| Option            | Meaning                                                                                   |
-| ----------------- | ----------------------------------------------------------------------------------------- |
-| `--processes <n>` | The most programs at once. Default: half the cores, at most 6.                            |
-| `--nice <n>`      | Gives way to other work, as `nice -n`. Default 0; the watcher uses 10.                    |
-| `--types bun`     | Bun's own type checker with saved results, see below. Default `tsgo`, as CI.              |
-| `--base <ref>`    | The branch to compare with. Default `origin/main` here, `main` with `--head`.             |
-| `--state <dir>`   | Where its copy, work tree and records are. Default `~/.local/state/minsky/push-check`.    |
-| `--json <file>`   | Writes the whole result there.                                                            |
-| `--first-only`    | Ends after the first verdict. The other tests do not run.                                 |
-| `--first-with`    | For measuring: `folder-tests`, `second-zone`, both with a comma, or `nothing`. See below. |
+## Historical results
 
-Exit code 0: passed. 1: something fails, and the lines name the check and the file. 2: no result,
-for example because a program died; that is never a pass. With `--first-only` the code is never 0
-or 1, because the other tests did not run: 3 when the first verdict is a pass, 4 when it is a fail,
-2 when there is no result.
-
-A failing test has a line at the moment it fails, the first verdict has one when it is there, and
-the output ends with the final verdict and the time of each part. A run on a branch that changes
-the check itself:
+The rest of this page describes the trial as it worked in December 2026. The selection rules,
+limits and measurements below apply to that experiment. Here is one recorded example.
 
 ```text
 first verdict after 8.4 s: pass (10 test files of step 1, types, lint, format). 160 test files run now for the final verdict.
@@ -109,17 +86,9 @@ A `bun.lock` that does not fit the `package.json` files is a failure, as `bun in
 --frozen-lockfile` refuses it in CI. The other checks still run, with packages installed without
 the lock.
 
-`--processes` holds for everything the check starts: no more programs than that run at once, also
-while failing tests run again and while the base is looked at. The type checker and the linter use
-threads of their own inside one program.
-
 It uses the dependency map, the selection of folder tests, the programs and the comparison with the
 base of the check before a merge (`scripts/merge-combination/`). Only the question differs: that
 check asks what both sides of a merge reach, this one what one side reaches.
-
-To add a kind of check, for example the tests of a folder in another language, add a `Suite` to
-`SUITES` in `scripts/push-check/run.ts`, and say in which step it runs: 1 when the first verdict
-shall wait for it, 2 otherwise. Its time and its findings then appear like the others.
 
 ## The first verdict
 
@@ -147,15 +116,13 @@ It says little in two cases, and says so in its line:
 - **No test loads what changed.** Step 1 has no test, and the first verdict is from the type
   checks, lint and format alone.
 
-`--first-only` ends after step 1. Its exit code is 3 for a pass and 4 for a fail, never 0 or 1.
-
 ### What step 1 takes
 
-Measured by `bun scripts/push-check-lookback.ts step-one --count 15` on the 15 newest commits of
+The trial measured the 15 newest commits of
 `main` on 2026-12-23, each against the commit before it, one run for each commit and way. Step 1
 ran alone, with `nice`, on a Mac with 16 cores that other work kept busy: its load average was
 between 7 and 34 when a run began. On a quiet machine these are upper bounds. Every test ran for 2
-of the 15 commits. With `--newest 3b9d49c62` the command begins at the same commit again.
+of the 15 commits. The newest commit was `3b9d49c62`.
 
 | Step 1                                                        | Test files, middle case | First verdict, middle case | Slowest tenth from |
 | ------------------------------------------------------------- | ----------------------- | -------------------------- | ------------------ |
@@ -178,26 +145,11 @@ first verdict of the middle commit came after 22 seconds and not after 9. That i
 is open. Of the tests that failed in CI (next section), step 1 would have run 49 of 288 with them
 and 31 without, and of the 120 that failed on one branch alone 27 and 18.
 
-`FIRST_STEP` in `scripts/push-check/steps.ts` is the place to change either, and `--first-with`
-tries another choice for one run.
-
 ### What it would have run of the tests that failed in CI
 
-Two commands look back at CI:
-
-```sh
-bun scripts/push-check-lookback.ts collect --logs <folder> --out scripts/push-check/ci-failures-2026-12.json
-bun scripts/push-check-lookback.ts failures --from scripts/push-check/ci-failures-2026-12.json
-```
-
-`collect` lists the runs of CI on pull requests that failed in the last 14 days, from the public
-API of GitHub, and reads the log of every job of theirs that did not succeed. The logs are not
-public: it gets them with `minsky forge ci_run_view_log`, which needs the sign-in to GitHub that
-Minsky has, one run after the other, and keeps each answer in the folder. It writes one entry for
-each failing test of each run. `failures` then selects for each commit as the check would, against
-the base the branch had at that push, and says for each test whether step 1 would have run it, in
-the zone it failed in. It selects and does not run: whether a test would have failed here as it
-did in CI is not known from it.
+The trial compared the saved [CI failures](../scripts/push-check/ci-failures-2026-12.json)
+with the tests selected against each branch's base at the time of its push. It counted a match
+only in the time zone where the test failed. It did not rerun those tests.
 
 Collected on 2026-12-23: 241 runs failed since 2026-12-09, and the logs of all 241 were read. In
 177 of them a test failed that is no known flake, 297 failing tests in all; a test that failed in
@@ -248,7 +200,7 @@ to the change. How often it is the final verdict on real pushes is what the tria
 report counts that.
 
 30 of the 120 the quick check would not have run in either step. That is a limit of the selection,
-not of the two steps, and the output of `failures` names each test file with its count.
+not of the two steps, and the archived comparison named each test file with its count.
 
 ### Why the quick check would not have run them
 
@@ -363,7 +315,7 @@ On the 50 newest commits of `main` on 2026-12-22, every test ran for 4.
   `bunfig.toml` or to the test preload is not tried on them here. 9 of the 31 were of this kind.
 - A break that needs the newest `main` to show. That is the check before a merge.
 
-`ci.yml` catches all of these today, later than this check.
+The trial relied on CI to cover these gaps.
 
 ## The type check and saved results
 
@@ -382,58 +334,16 @@ means "no error"):
 | A new file with an error                   | 2              | 2                    | 1           | 1              |
 | Nothing                                    | 0              | 0                    | 0           | 0              |
 
-So `tsgo` with saved results is not used anywhere here. The default is `tsgo` in full, which is
-what CI runs. `--types bun` uses `bun check --incremental`, which found all seven; whether it
-reports exactly what `tsgo` reports for this repository has not been compared, so it is a choice
-for a trial and not the default. Its saved results lie in the work tree, where a test of a branch
-could write them: one more reason not to gate anything on it.
+The trial used `tsgo` in full by default, as CI did. Bun's incremental checker found all seven
+planted errors. We did not establish that it finds the same errors across this repository.
+Its cached results were also writable by the branch under test.
 
 ## The trial beside CI
 
-A watcher looks at the branches of the repository, checks every newly pushed commit, and writes one
-record for each. Nothing of it reaches GitHub.
-
-```bash
-# Start it. It ends by itself at the time given, 14 days at most.
-bun scripts/push-check-watch.ts start --until 2026-12-25T21:00
-
-bun scripts/push-check-watch.ts status
-bun scripts/push-check-watch.ts stop
-```
-
-It is no service: nothing starts it again after a restart of the machine. Start it again by hand
-with the same command; a commit that has a record is never checked again, whatever state the
-watcher was in when it went down. `stop` ends the programs of a running check and starts no
-further ones; that check leaves no record and runs again after the next start. To remove everything
-of the trial, stop it and delete the state folder.
-
-A setting that is no number, or another type checker than the two, is refused before anything
-starts.
-
-How it behaves:
-
-- **Which commits:** the newest commit of every branch of `edobry/minsky` except `main`. It reads
-  the branches with `git ls-remote`, which lists pull requests of forks under another name
-  (`refs/pull/...`), and it takes branches only. What was there at its first look is not checked.
-- **One at a time.** A newer commit of a branch takes the place of an older one that still waits;
-  the older one gets a record `replaced`. A commit that two branches have is checked once. A push
-  that comes and is replaced while a check runs is never seen: the report counts those from the
-  runs of `ci.yml`.
-- **How it learns of a push:** it asks every 10 seconds (`--poll-seconds`), without a token and
-  without GitHub's API, whose limit of 60 requests an hour is shared. A push therefore waits 5
-  seconds on average before it is seen; the report gives the measured delay. To reach it at once,
-  the tool that pushes can tell it, or GitHub can send a webhook; neither is built.
-- **A busy machine:** up to a load average of the number of cores it uses 6 programs
-  (`--processes`), above that 2. Above `--max-load` (default 2.5 times the cores, 40 on a Mac with 16) it starts nothing and holds back every commit that waits. One that was held back for 20
-  minutes in all (`--patience-minutes`) gets a record `not-run`. The time while the watcher was not
-  running does not count. All programs run with `nice 10`. Its type checks take none of the
-  machine's places for type checks, which commits wait for: it would then measure their queue.
-  What bounds it is its own number of programs. Every record has the load at the first
-  sight, at the start and at the end, and how long the commit was held back for the load.
-- **What the branch's code sees:** the variables that the check before a merge allows (`PATH`,
-  `TMPDIR`, the language settings, Bun's package cache) and an empty home folder in the state
-  folder. No secret, no address of a database or a service. That is no sandbox: a program can read
-  files of this user by their full path.
+The watcher polled the repository every ten seconds, excluded `main` and handled one commit
+at a time. A newer commit replaced an older one waiting on the same branch. The watcher
+reduced parallelism under load and recorded a commit as `not-run` after twenty minutes of
+waiting for capacity. A commit replaced between polls could appear in CI alone.
 
 ### The records
 
@@ -441,7 +351,7 @@ In the state folder (`~/.local/state/minsky/push-check`): `checks.jsonl` with on
 commit, `watch.log`, `watch-state.json`, the copy of the repository (`mirror.git`), the work tree
 (`tree`) and `facts.json`, what it knows about files by their content.
 
-A line that a crash cut short is left out and counted; `status` and the report say how many.
+The report counts lines it could not read, including a final line cut short by a crash.
 
 A record has the branch and commit, when the commit was seen, started and ended, the load at each of
 these, how long it was held back, how many programs it was allowed, the verdict, what failed, the
@@ -469,12 +379,7 @@ tests UTC` and `other tests UTC`, so the report never puts the two kinds into on
 
 ### The report
 
-```bash
-bun scripts/push-check-report.ts --fetch-ci
-```
-
-`--fetch-ci` asks GitHub once for the runs of `ci.yml` since the trial began, a hundred for each
-request and without a token, and keeps them in `ci-runs.json`. The report then says:
+The offline trial report uses the saved `ci-runs.json` when available. The figures include
 
 - the time from the push to the verdict: middle case, where the slowest tenth begins, and the share
   under 16 seconds, for all commits and by the load of the machine. The time of the push is when
@@ -508,10 +413,8 @@ by a file name in quotes, which the test may read or not. The first kind alone i
 what an earlier measurement with `bun test --changed` found for the main suite: 18 test files in
 the middle case.
 
-So the check gives a first verdict from the tests of the first kind, and runs the others after it:
-see [The first verdict](#the-first-verdict). What both take was measured by running the check, with
-`bun scripts/push-check-lookback.ts times --count 50 --newest 3b9d49c62`, on the 50 newest commits
-of `main` on 2026-12-23, each against the commit before it, one run for each. The Mac has 16 cores,
+The trial measured both steps once for each of the 50 newest commits on `main` through
+`3b9d49c62` on December 23, 2026. Each comparison used the preceding commit. The Mac had 16 cores,
 the check ran with `nice`, and the load average was between 8 and 23 when a check began, so on a
 quiet machine these are upper bounds. `report` prints the table.
 

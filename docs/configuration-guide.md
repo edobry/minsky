@@ -186,9 +186,6 @@ In a checkout of Minsky's own source, a check that reads a generated file genera
 - **The size budget.** A compile that writes never fails on size: it prints a warning. Only
   `compile --check` fails when `CLAUDE.md` or `AGENTS.md` is over its budget, or one always-loaded
   rule is over the per-rule ceiling. The `static-checks` job runs it once, right after its install.
-- **The check of a pushed commit** (`scripts/push-check`) keeps one work tree and its packages
-  between checks, and git leaves ignored files alone on a checkout. It therefore compiles before
-  every check, whether or not it had to install.
 - **The check before a merge** (`scripts/merge-combination`) compiles in the combined tree, and in
   the tree of the base branch after installing there.
 - **The builds.** `bun run build` and the native build (`bun run build:aot`, the release packages
