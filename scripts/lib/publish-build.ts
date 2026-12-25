@@ -198,10 +198,16 @@ export function publishBuild(
       }
       for (const { source, target } of parts) {
         const folder = join(root, target);
-        // A reservation without an entry point is pending. A first web build can
-        // leave only hashed assets behind, which don't constitute a served page.
-        const entry = join(folder, target === PAGE_FOLDER ? "index.html" : "minsky.js");
-        if ((startTimes[target] ?? 0) > startedAt && statSync(entry, { throwIfNoEntry: false })) {
+        // The page is installed after ordinary files and migration metadata. On
+        // first publication, the bundle alone does not make dist usable.
+        const entries =
+          target === PAGE_FOLDER ? ["index.html"] : ["minsky.js", "cockpit-web/index.html"];
+        if (
+          (startTimes[target] ?? 0) > startedAt &&
+          entries.every((entry) =>
+            statSync(join(folder, entry), { throwIfNoEntry: false })?.isFile()
+          )
+        ) {
           skipped.push(target);
           continue;
         }

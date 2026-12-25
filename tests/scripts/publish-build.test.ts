@@ -263,3 +263,24 @@ test("a first web copy stopped before the index leaves no usable page to skip", 
   expect(read(root, WEB, "index.html")).toBe("page-1.js");
   expect(read(root, WEB, "assets/page-1.js")).toBe("script 1");
 });
+
+test("a first full build stopped after minsky.js still needs its bundled page", () => {
+  const parts = [
+    { source: built, target: DIST },
+    { source: join(built, "cockpit-web"), target: WEB },
+  ];
+  writeBuild(2);
+  const stop = () => {
+    write(inUse, "minsky.js", "bundle 2");
+    throw new Error("before bundled page");
+  };
+  expect(() => publishBuild(root, 20, parts, { publish: stop })).toThrow("before bundled page");
+  writeBuild(1);
+  expect(publishBuild(root, 10, parts)).toEqual([]);
+  expect(readAll(inUse)).toEqual({ migrations: 1, snapshot: 0, page: "page-1.js" });
+  expect(read(root, WEB, "index.html")).toBe("page-1.js");
+  writeBuild(2);
+  expect(publishBuild(root, 20, parts)).toEqual([]);
+  expect(publishBuild(root, 10, parts)).toEqual([DIST, WEB]);
+  expect(readAll(inUse).migrations).toBe(2);
+});

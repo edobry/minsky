@@ -1,8 +1,6 @@
 /** The background build that git's post-merge hook starts (mt#5975). */
 /* eslint-disable custom/no-real-fs-in-tests -- the record is a file that other processes read */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import type { Express } from "express";
-import { mountHealthRoutes } from "../../src/cockpit/routes/health";
 import { spawn } from "child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -130,33 +128,32 @@ test("the build outlives the git command that started it", async () => {
 
 test("only the local operator sees the build log and diagnostic fields", () => {
   const log = "/Users/invented/private/build.log";
-  let body: unknown;
-  type Handler = (request: unknown, response: { json: (value: unknown) => void }) => void;
-  const routes = new Map<string, Handler>();
-  const app = {
-    get: (path: string, handler: Handler) => routes.set(path, handler),
-  } as unknown as Express;
-  mountHealthRoutes(app, {
-    indexHtml: null,
-    serverDirname: root,
-    availableWidgets: new Map(),
-    repoRoot: root,
-    refreshDb: async () => {},
-    degradedPolls: { count: 0 },
-    launchJobWatch: { current: () => ({ state: "not-checked", slowed: [], checkedAt: null }) },
-  });
-  const health = routes.get("/api/health");
-  if (!health) throw new Error("missing health route");
+  // Poll in a separate process so requests cannot change this process's watchdog count.
+  const probe = `
+    import "./src/reflect-polyfill";
+    import { mountHealthRoutes } from "./src/cockpit/routes/health";
+    const routes = new Map();
+    const root = process.argv.at(-1);
+    mountHealthRoutes({ get: (path, handler) => routes.set(path, handler) }, {
+      indexHtml: null,
+      serverDirname: root,
+      availableWidgets: new Map(),
+      repoRoot: root,
+      refreshDb: async () => {},
+      launchJobWatch: { current: () => ({ state: "not-checked", slowed: [], checkedAt: null }) },
+    });
+    routes.get("/api/health")({}, { json: (value) => console.log(JSON.stringify(value)) });
+  `;
   const readHealth = () => {
-    health(
-      {},
-      {
-        json: (value) => {
-          body = value;
-        },
-      }
-    );
-    return body;
+    const result = Bun.spawnSync(["bun", "-e", probe, root], {
+      cwd: REPO,
+      stderr: "pipe",
+      timeout: 10_000,
+    });
+    if (!result.success) throw new Error(result.stderr.toString());
+    const body = result.stdout.toString();
+    expect(body).not.toMatch(/private|invented/);
+    return JSON.parse(body);
   };
   const failed = {
     pid: 23,
@@ -170,11 +167,9 @@ test("only the local operator sees the build log and diagnostic fields", () => {
   expect(readHealth()).toMatchObject({
     page: { present: true, buildProblem: "The last build failed." },
   });
-  expect(JSON.stringify(body)).not.toMatch(/private|invented/);
 
   writeFileSync(lastBuildPath(root), JSON.stringify({ ...failed, commit: null }));
   expect(readHealth()).toMatchObject({ status: "ok" });
-  expect(JSON.stringify(body)).not.toMatch(/private|invented/);
   leave({ ...BUILD, pid: 23, startedAt: new Date(Date.now() - 2 * BUILD_LIMIT_MS).toISOString() });
   expect(readHealth()).toMatchObject({ page: { buildProblem: "The last build was interrupted." } });
   leave({ ...BUILD, pid: 23, finishedAt: BUILD.startedAt });

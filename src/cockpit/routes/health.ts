@@ -65,8 +65,15 @@ export function getProcessStartedAtMs(): number {
  */
 const WIDGET_FETCH_TIMEOUT_MS = 30_000;
 
-// The tray tracks consecutive degraded DB polls across all mounts in this process.
-const processDegradedPolls = { count: 0 };
+/**
+ * Consecutive DB-degraded poll counter (mt#2578 watchdog TS slice).
+ *
+ * Incremented on each /api/health call when db !== "ok"; reset to 0 when db === "ok".
+ * The tray watchdog reads this (alongside db field) to distinguish a transient failure
+ * from a sustained DB outage without needing to track poll history on its own.
+ * Module-level (not per-request) — intentional: the counter persists across health polls.
+ */
+let consecutiveDegradedCount = 0;
 
 // Lazy + memoized: this module loads during CLI command registration (e.g. on
 // `--help`), so a module-level spawn would run `git rev-parse` — and leak
@@ -181,7 +188,6 @@ export interface PageStatus {
 export interface HealthRoutesOptions {
   repoRoot?: string;
   refreshDb?: () => Promise<void>;
-  degradedPolls?: { count: number };
   launchJobWatch?: LaunchJobWatch;
   /** The page's file, or null in dev mode. */
   indexHtml: string | null;
@@ -206,7 +212,6 @@ export function readPageStatus(
 export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOptions): void {
   const { serverDirname, availableWidgets, indexHtml } = opts;
 
-  const degradedPolls = opts.degradedPolls ?? processDegradedPolls;
   const launchJobWatch = opts.launchJobWatch ?? createLaunchJobWatch();
 
   // Separate from the public health probe so tray polling never needs a subprocess.
@@ -262,7 +267,7 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
     const dbStatus = getDbStatus();
     // mt#4598: the rule itself lives in `degraded-run-length.ts` so it can be
     // replayed against a recorded failure sequence without driving this handler.
-    degradedPolls.count = nextConsecutiveDegraded(degradedPolls.count, dbStatus);
+    consecutiveDegradedCount = nextConsecutiveDegraded(consecutiveDegradedCount, dbStatus);
 
     res.json({
       status: "ok",
@@ -409,8 +414,8 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
         checkedAt: new Date().toISOString(),
       },
       // consecutiveDegraded: how many consecutive /api/health calls have seen
-      // db !== "ok". Resets to 0 on "ok". Read-only mirror of degradedPolls.count.
-      consecutiveDegraded: degradedPolls.count,
+      // db !== "ok". Resets to 0 on "ok". Read-only mirror of consecutiveDegradedCount.
+      consecutiveDegraded: consecutiveDegradedCount,
       // mt#3857: `activeSessions` carries the LIVE subset only, and the registry
       // total rides alongside as a scalar. This endpoint is the most-polled surface
       // in the system — every 5s by the tray supervisor, 3x/15s by the webview — so
