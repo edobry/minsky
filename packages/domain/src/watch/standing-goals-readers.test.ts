@@ -106,6 +106,39 @@ describe("steps named for a stalled goal", () => {
     }
   });
 
+  for (const parent of [{ ...closed("group", last - HOUR), kind: "umbrella" }, task("leaf")]) {
+    test(`a closure beneath ${parent.id} changes ranking alone, even with a cycle`, () => {
+      const goal = only(
+        rows({
+          tasks: [
+            task(GOAL),
+            parent,
+            closed("before"),
+            closed("nested", last + HOUR),
+            task("other", { createdMs: last }),
+            task(STEP),
+          ],
+          children: [
+            ...[parent.id, "before", "other", STEP].map((step) => ({ goal: GOAL, step })),
+            { goal: parent.id, step: "nested" },
+            { goal: "nested", step: parent.id },
+          ],
+          dependencies: [
+            { step: STEP, on: "nested" },
+            { step: "other", on: "before" },
+          ],
+        })
+      );
+      const verdict = decideGoal(goal, NOW);
+      if (verdict.state !== "standing-still") throw new Error("expected a stalled goal");
+      expect(verdict.sinceMs).toBe(last);
+      expect(verdict.steps).toEqual(
+        parent.status === "DONE" ? ["other", STEP] : [parent.id, "other", STEP]
+      );
+      expect(messageText(goal, verdict, NOW)).toContain(`Could start: ${STEP} "Task ${STEP}"`);
+    });
+  }
+
   test("a reopened predecessor keeps its dependent out of the message", () => {
     const predecessor = "reopened";
     const goal = only(

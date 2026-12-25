@@ -238,8 +238,37 @@ export function assembleGoals(
     return { workerRunning, lastWorkMs: workerRunning ? nowMs : lastWorkMs };
   };
 
+  const childIds = new Map<string, string[]>();
+  for (const { goal, step } of rows.children) {
+    const ids = childIds.get(goal);
+    if (ids) ids.push(step);
+    else childIds.set(goal, [step]);
+  }
   const childrenOf = (id: string): TaskRow[] =>
-    rows.children.filter((edge) => edge.goal === id).flatMap((edge) => tasks.get(edge.step) ?? []);
+    (childIds.get(id) ?? []).flatMap((step) => tasks.get(step) ?? []);
+
+  // Ranking looks through closed containers and leaves. The standstill clock and eligibility
+  // still use the narrower walk below. Iterating the growing set visits each id once.
+  const lastClosedBelow = (goalId: string): Set<string> => {
+    const descendants = new Set([goalId]);
+    for (const id of descendants) {
+      for (const child of childIds.get(id) ?? []) descendants.add(child);
+    }
+    descendants.delete(goalId);
+    const latest = new Set<string>();
+    let lastMs = -Infinity;
+    for (const id of descendants) {
+      const task = tasks.get(id);
+      if (!task || task.createdMs > nowMs) continue;
+      const at = closedMs(task);
+      if (at === null || at > nowMs || at < lastMs) continue;
+      if (at > lastMs) latest.clear();
+      latest.add(id);
+      lastMs = at;
+    }
+    return latest;
+  };
+
   /**
    * The tasks below a goal. A step is an open task that could be started itself. An umbrella, a
    * work package and a task with an open child are never started themselves: their open child
@@ -262,8 +291,9 @@ export function assembleGoals(
     };
     const seen = new Set([goalId]);
     const visit = (id: string, above: TaskRow[]): void => {
-      for (const edge of rows.children)
-        if (edge.goal === id && !tasks.has(edge.step)) found.missing.push(edge.step);
+      for (const step of childIds.get(id) ?? []) {
+        if (!tasks.has(step)) found.missing.push(step);
+      }
       for (const child of childrenOf(id)) {
         if (seen.has(child.id)) continue;
         seen.add(child.id);
@@ -390,14 +420,8 @@ export function assembleGoals(
         .filter((ask) => ask.task === entry.id)
         .map((ask) => ({ id: ask.id, taskId: entry.id, createdMs: ask.createdMs ?? null }))
     );
-    const closures = all.map((entry) => ({ id: entry.id, at: closedMs(entry) }));
-    const lastStepClosedMs = latestOf(
-      closures.map(({ at }) => at),
-      nowMs
-    );
-    const lastClosed = new Set(
-      closures.filter(({ at }) => at !== null && at === lastStepClosedMs).map(({ id }) => id)
-    );
+    const lastStepClosedMs = latestOf(all.map(closedMs), nowMs);
+    const lastClosed = lastClosedBelow(task.id);
     const unlocked = new Set(
       rows.dependencies.filter(({ on }) => lastClosed.has(on)).map(({ step }) => step)
     );
