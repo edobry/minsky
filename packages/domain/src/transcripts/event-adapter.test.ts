@@ -533,6 +533,67 @@ describe("adaptTranscriptToEvents — AT3: unknown-tool fallback + coverage metr
   });
 });
 
+describe("spawn targets", () => {
+  const kind = "Explore";
+  const firstChild = "agent-a1234567890000001";
+  const secondChild = "agent-a1234567890000002";
+  const callIds = ["spawn-first", "spawn-second", "spawn-unresolved"] as const;
+  const legacyTarget = { realm: "agents", id: `agents:${kind}` };
+  const transcript = [
+    assistantMsg(
+      callIds.map((id) => ({
+        type: "tool_use",
+        id,
+        name: "Agent",
+        input: { subagent_type: kind, prompt: "Count invented orchard bins." },
+      })),
+      "2026-12-25T10:00:00.000Z"
+    ),
+    userMsg(
+      [
+        {
+          type: "tool_result",
+          tool_use_id: callIds[2],
+          content: `Unverified result names ${firstChild}`,
+        },
+      ],
+      "2026-12-25T10:00:01.000Z"
+    ),
+  ];
+
+  test("matches parallel Agent calls to distinct children by tool-use id", () => {
+    const spawnChildren = new Map([
+      [callIds[1], secondChild],
+      [callIds[0], firstChild],
+      ["stale-call", "agent-a1234567890000003"],
+    ]);
+
+    const spawns = adaptTranscriptToEvents(transcript, {
+      ...PRINCIPAL_CONTEXT,
+      spawnChildren,
+    }).filter((event) => event.verb === "spawn");
+
+    expect(spawns.map((event) => event.target.id)).toEqual([
+      `agents:spawn:${firstChild}:${kind}`,
+      `agents:spawn:${secondChild}:${kind}`,
+      legacyTarget.id,
+    ]);
+    expect(new Set(spawns.map((event) => event.batchId)).size).toBe(1);
+    expect(spawns.map((event) => event.target.raw)).toEqual(
+      callIds.map(() => ({ subagent_type: kind }))
+    );
+  });
+
+  test("keeps legacy kind targets when the caller has no link projection", () => {
+    const spawns = adaptTranscriptToEvents(transcript, PRINCIPAL_CONTEXT).filter(
+      (event) => event.verb === "spawn"
+    );
+
+    expect(spawns).toHaveLength(callIds.length);
+    for (const spawn of spawns) expect(spawn.target).toMatchObject(legacyTarget);
+  });
+});
+
 describe("adaptTranscriptToEvents — mt#3258 SC 3: coverage-hole sweep (Skill, tasks_children, + others)", () => {
   test("a Skill invocation maps to a real realm/target, not unknown:Skill", () => {
     const transcript: TranscriptMessage[] = [

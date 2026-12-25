@@ -106,6 +106,8 @@
  * @see PanZoomSVG.tsx — ambient camera drift
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { entityToPath } from "../../lib/entity-codec";
 import type { EventOutcome, SemanticEvent } from "@minsky/domain/transcripts/event-schema";
 import { PanZoomSVG } from "../PanZoomSVG";
 import type { StageLayout } from "../../lib/session-film-layout";
@@ -263,10 +265,9 @@ function outcomeStrokeClassName(outcome: EventOutcome | undefined): string {
 /**
  * Best-effort subagent kind for a spawn bud's label (spec SC 5: "a spawn
  * event buds a small static avatar-badge (kind/outcome)"). Mirrors
- * `event-adapter.ts`'s `agentSpawnTargetExtractor`, which sets
- * `target.raw` to the RAW tool-call input (containing `subagent_type` for
- * the `Agent`/dispatch tool) — read defensively since `raw`'s shape is
- * tool-specific and not itself part of the versioned schema contract.
+ * `event-adapter.ts`'s `agentSpawnTargetExtractor`, which supplies the
+ * subagent kind as `target.raw.subagent_type`. Older events may carry the
+ * whole input in that field.
  */
 function spawnKindLabel(raw: unknown): string {
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
@@ -397,6 +398,8 @@ export function SessionFilmStage({
   const selectedDestination = selectedEntity
     ? resolveTargetDestination(selectedEntity, subjectAgentId)
     : null;
+  const selectedChildConversation =
+    selectedDestination?.kind === "entity" && selectedDestination.type === "conversation";
   // Recomputed only when the SELECTION changes, not on every animation frame —
   // this component re-renders on the ambient clock, and a full pass over the
   // event stream per tick would be paid continuously for a panel that is
@@ -770,6 +773,8 @@ export function SessionFilmStage({
                   data-spawn-bud="true"
                   data-spawn-kind={spawnKindLabel(entity?.raw)}
                   className="cursor-pointer"
+                  // A spawn click needs its own target when the canvas would capture the pointer.
+                  onPointerDown={(event) => event.stopPropagation()}
                   onClick={() => node.entityId && selectEntity(node.entityId)}
                   onMouseEnter={(e) =>
                     showHoverTooltip(e, nodeTooltipText(node.label, node.realm, entity))
@@ -796,7 +801,7 @@ export function SessionFilmStage({
                     textAnchor="middle"
                     className="fill-muted-foreground text-[8px] font-mono"
                   >
-                    {spawnKindLabel(entity?.raw)}
+                    {node.label}
                   </text>
                 </g>
               );
@@ -1062,7 +1067,7 @@ export function SessionFilmStage({
         <div
           ref={detailPanelRef}
           data-testid="session-film-entity-detail-panel"
-          className="absolute bottom-2 left-2 z-10 flex max-h-[60%] w-72 flex-col rounded border border-border bg-card text-xs shadow-sm"
+          className="absolute right-2 bottom-2 z-10 flex max-h-[60%] w-72 max-w-[calc(100vw-2rem)] flex-col rounded border border-border bg-card text-xs shadow-sm md:right-auto md:left-2"
         >
           <div className="flex items-start justify-between gap-2 border-b border-border p-2">
             <div className="min-w-0">
@@ -1070,19 +1075,16 @@ export function SessionFilmStage({
                   and WRAPS rather than truncating. A truncated `file:src/…`
                   answers neither "what is this?" nor "which one?" — the two
                   questions a click is asking. */}
-              {/* A routable entity's readable name is its own ref (`mt#3795`),
-                  not the composite `minsky:task:mt#3795` the display-label
-                  fallback yields for this realm — which printed the same ugly
-                  string twice, once as the heading and once as the id beneath
-                  (seen live before this). */}
               <div className="truncate font-semibold text-foreground">
-                {selectedDestination.kind === "entity"
+                {selectedDestination.kind === "entity" && !selectedChildConversation
                   ? selectedDestination.id
                   : targetDisplayLabel(selectedEntity)}
               </div>
-              <div className="break-all font-mono text-[10px] text-muted-foreground">
-                {selectedEntity.id}
-              </div>
+              {!selectedChildConversation && (
+                <div className="break-all font-mono text-[10px] text-muted-foreground">
+                  {selectedEntity.id}
+                </div>
+              )}
             </div>
             <button
               type="button"
@@ -1112,7 +1114,16 @@ export function SessionFilmStage({
                 rather than rendering nothing, which is indistinguishable from a
                 link we failed to draw. */}
             {selectedDestination.kind === "entity" ? (
-              <EntityRef type={selectedDestination.type} id={selectedDestination.id} />
+              selectedChildConversation ? (
+                <Link
+                  to={entityToPath(selectedDestination.type, selectedDestination.id)}
+                  className="text-primary underline underline-offset-2"
+                >
+                  Open child conversation
+                </Link>
+              ) : (
+                <EntityRef type={selectedDestination.type} id={selectedDestination.id} />
+              )
             ) : selectedDestination.kind === "self" ? (
               <div>This film&rsquo;s own subject — no separate page.</div>
             ) : (

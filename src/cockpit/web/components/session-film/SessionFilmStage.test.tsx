@@ -728,7 +728,8 @@ describe("SessionFilmStage — entity inspector panel (mt#3793)", () => {
         events={events}
         batchRows={rows}
         {...props}
-      />
+      />,
+      { wrapper: MemoryRouter }
     );
     const node = layout.nodes.find((n) => n.entityId === entityId);
     if (!node) throw new Error("fixture node missing — test setup bug");
@@ -798,7 +799,17 @@ describe("SessionFilmStage — entity inspector panel (mt#3793)", () => {
     expect(panel.textContent).toContain("file:workspace:foo.ts");
   });
 
-  test("a spawn target is named a subagent kind rather than linked to a conversation", () => {
+  test("a resolved spawn panel links to its child conversation with a readable label", () => {
+    const child = "agent-a1234567890000001";
+    const id = `agents:spawn:${child}:Explore`;
+    const events = [ev({ verb: "spawn", target: { realm: "agents", id } })];
+    const panel = openPanelFor(id, events);
+
+    expect(panel.textContent).toContain("Explore · 000001");
+    expect(panel.querySelector("a")?.getAttribute("href")).toBe(`/conversation/${child}`);
+  });
+
+  test("an unresolved spawn panel still names the subagent kind", () => {
     const events = [ev({ verb: "spawn", target: { realm: "agents", id: "agents:Explore" } })];
     const panel = openPanelFor("agents:Explore", events);
 
