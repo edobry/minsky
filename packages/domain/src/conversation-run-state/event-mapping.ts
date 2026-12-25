@@ -89,8 +89,7 @@ const NEEDS_INPUT_CLEARED: RunStatePatch = {
 };
 
 // A worker can keep the conversation busy or need operator input. Its own prompt,
-// context and termination say nothing about the parent's lifecycle. Keep this
-// policy in sync with the standalone record-conversation-run-state hook.
+// context and termination say nothing about the parent's lifecycle.
 const SHARED_WORKER_EVENTS: ReadonlySet<string> = new Set([
   "PreToolUse",
   "PostToolUse",
@@ -112,7 +111,7 @@ export function mapHookEventToRunState(
   payload: HookPayload,
   observedAt: Date
 ): RunStatePatch | null {
-  // Also handle marked events forwarded by older hooks.
+  // A parent may set agent_type too. Only a nonempty agent_id marks a worker.
   if (str(payload, "agent_id") && !SHARED_WORKER_EVENTS.has(eventName)) return null;
 
   switch (eventName) {

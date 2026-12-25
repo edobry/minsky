@@ -66,33 +66,45 @@ const CONSUMED_PAYLOAD_KEYS = [
 ] as const;
 
 describe("buildIngestBody", () => {
-  test.each(["PreCompact", "PostCompact", "UserPromptSubmit", "Stop", "StopFailure", "SessionEnd"])(
-    "ignores worker %s even when bounding could discard the worker id",
-    (event) => {
-      const parent = { ...BASE_INPUT, hook_event_name: event, agent_type: "lead" };
-      expect(buildIngestBody(parent, AT)?.["eventName"]).toBe(event);
-      expect(buildIngestBody({ ...parent, agent_id: "worker-1" }, AT)).toBeNull();
+  const workerId = "worker-1";
 
-      const oversized = {
-        ...parent,
-        agent_id: "w".repeat(MAX_BODY_CHARS),
-        ...Object.fromEntries(Array.from({ length: 80 }, (_, i) => [i, "x".repeat(1024)])),
-      };
-      expect(buildIngestBody(oversized, AT)).toBeNull();
-    }
-  );
+  test.each([
+    "PreCompact",
+    "PostCompact",
+    "UserPromptSubmit",
+    "Stop",
+    "StopFailure",
+    "SessionEnd",
+    "PreToolUse",
+    "PostToolUse",
+    "Notification",
+    "PermissionRequest",
+  ])("forwards %s with its original parent or worker origin", (event) => {
+    const parent = { ...BASE_INPUT, hook_event_name: event, agent_type: "lead" };
+    expect(buildIngestBody(parent, AT)?.["payload"]).toEqual(parent);
 
-  test.each(["PreToolUse", "PostToolUse", "Notification", "PermissionRequest"])(
-    "forwards worker %s under the parent conversation",
-    (event) => {
-      const input = { ...BASE_INPUT, hook_event_name: event, agent_id: "worker-1" };
-      expect(buildIngestBody(input, AT)).toMatchObject({
-        conversationId: BASE_INPUT.session_id,
-        eventName: event,
-        payload: input,
-      });
-    }
-  );
+    // Only the mapper decides whether this event can update the parent.
+    const worker = { ...parent, agent_id: workerId };
+    expect(buildIngestBody(worker, AT)).toMatchObject({
+      conversationId: BASE_INPUT.session_id,
+      eventName: event,
+      payload: worker,
+    });
+
+    const oversized = {
+      ...worker,
+      agent_id: "w".repeat(MAX_BODY_CHARS),
+      ...Object.fromEntries(Array.from({ length: 80 }, (_, i) => [i, "x".repeat(1024)])),
+    };
+    const body = buildIngestBody(oversized, AT);
+    expect(body).toMatchObject({ payload: { agent_id: expect.stringMatching(/^w+/) } });
+    expect(JSON.stringify(body).length).toBeLessThanOrEqual(MAX_BODY_CHARS);
+  });
+
+  test("drops a worker event when the envelope leaves no room for origin", () => {
+    const input = { ...BASE_INPUT, agent_id: workerId, cwd: "x".repeat(MAX_BODY_CHARS) };
+    expect(buildIngestBody(input, AT)).toBeNull();
+  });
 
   test("forwards the whole payload so the mapping can stay server-side", () => {
     const input: ClaudeHookInput = { ...BASE_INPUT, tool_name: "Bash" } as ClaudeHookInput;

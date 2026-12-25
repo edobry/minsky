@@ -186,13 +186,14 @@ function truncationMarker(chars: number): TruncationMarker {
 }
 
 /**
- * Bound the payload by SIZE, never by field name.
+ * Bound the payload by size, evicting origin metadata last.
  *
  * Deliberately generic: `buildIngestBody`'s contract is that the event -> column
  * mapping stays server-side so revising it never requires redistributing hooks
  * across the fleet. An allowlist of the keys `event-mapping.ts` happens to read
  * today would move field selection into the hook and break exactly that
- * property, so this bounds by size and lets the server keep choosing.
+ * property. Only agent_id gets priority because losing it changes whose event
+ * this is, independent of the columns the server chooses to update.
  *
  * Oversized strings are truncated in place (keeping the type, so a consumer's
  * `typeof value === "string"` test still passes); oversized non-strings become a
@@ -245,24 +246,15 @@ export function boundPayload(
   // KEY as well as the value, since a key is just as able to be the bulk.
   // Consumed fields are short scalars, so they are the last things standing.
   const entries = Object.entries(bounded);
-  const entrySize = ([key, value]: [string, unknown]): number =>
-    key.length + (JSON.stringify(value) ?? "").length;
-  entries.sort((a, b) => entrySize(b) - entrySize(a)); // largest first
+  const evictionPriority = ([key, value]: [string, unknown]): number =>
+    key === "agent_id" ? -1 : key.length + (JSON.stringify(value) ?? "").length;
+  entries.sort((a, b) => evictionPriority(b) - evictionPriority(a));
   while (entries.length > 0 && JSON.stringify(Object.fromEntries(entries)).length > budget) {
     entries.shift();
   }
 
   return Object.fromEntries(entries);
 }
-
-// Mirror event-mapping.ts here because this hook also runs outside the repo.
-// Workers contribute tool activity and requests for input to the parent.
-const SHARED_WORKER_EVENTS: ReadonlySet<string> = new Set([
-  "PreToolUse",
-  "PostToolUse",
-  "Notification",
-  "PermissionRequest",
-]);
 
 /**
  * Build the ingest body from a harness payload.
@@ -273,25 +265,15 @@ const SHARED_WORKER_EVENTS: ReadonlySet<string> = new Set([
  *
  * The payload is forwarded whole but SIZE-BOUNDED (see {@link boundPayload}):
  * the event -> column mapping stays server-side (event-mapping.ts) so revising
- * it never requires recompiling and redistributing hooks across the fleet, and
- * the bound is by size rather than by key so that property survives.
+ * it never requires recompiling and redistributing hooks across the fleet.
  *
- * Returns null for unaddressable events and worker-only lifecycle changes.
+ * Returns null for unaddressable events or if bounding would lose worker origin.
  */
 export function buildIngestBody(
   input: ClaudeHookInput,
   observedAt: Date
 ): Record<string, unknown> | null {
   if (!input?.session_id || !input?.hook_event_name) return null;
-
-  // Check before bounding can remove agent_id. A parent can have agent_type too.
-  if (
-    typeof input.agent_id === "string" &&
-    input.agent_id.length > 0 &&
-    !SHARED_WORKER_EVENTS.has(input.hook_event_name)
-  ) {
-    return null;
-  }
 
   const envelope = {
     conversationId: input.session_id,
@@ -305,10 +287,11 @@ export function buildIngestBody(
   // covers the `,"payload":{}` that joining the two adds.
   const budget = MAX_BODY_CHARS - JSON.stringify(envelope).length - 16;
 
-  return {
-    ...envelope,
-    payload: boundPayload({ ...input } as Record<string, unknown>, Math.max(budget, 0)),
-  };
+  const payload = boundPayload({ ...input }, Math.max(budget, 0));
+  // Never relabel a worker event as the parent's if even the id cannot fit.
+  if (typeof input.agent_id === "string" && input.agent_id && !payload["agent_id"]) return null;
+
+  return { ...envelope, payload };
 }
 
 /** Post the body, bounded. Resolves to true only on a 2xx. Never throws. */
