@@ -1028,16 +1028,21 @@ export const OPS_LOOP_DEFINITIONS: readonly OpsLoopDefinition[] = [
       packageLifecycleOpsTick(container, { executeOverride: context?.execute === true }),
   },
   tableWritesLoop(null),
-  // Transcript check (mt#6099): whether chats were stored late or with lines missing.
-  // Reads the chat files of this machine and the database; live, it files one task.
-  {
+  transcriptCheckLoop(null),
+];
+
+function transcriptCheckLoop(
+  stateFile: string | null,
+  run: typeof transcriptCheckOpsTick = transcriptCheckOpsTick
+): OpsLoopDefinition {
+  return {
     name: "transcript-check",
     envPrefix: "TRANSCRIPT_CHECK",
     defaultIntervalMs: 86_400_000, // 24 hours
     executeFlag: "TRANSCRIPT_CHECK_EXECUTE",
-    tick: (container, context) => transcriptCheckOpsTick(container, context?.execute === true),
-  },
-];
+    tick: (container, context) => run(container, context?.execute === true, stateFile),
+  };
+}
 
 /**
  * Table writes (mt#5950): names tables whose rows are written again and again. Reads
@@ -1060,11 +1065,14 @@ function tableWritesLoop(
 /** The table above for a daemon that keeps its record in `stateFile`. */
 export function opsLoopDefinitions(
   stateFile: string | null,
-  tableWrites: typeof tableWritesOpsTick = tableWritesOpsTick
+  tableWrites: typeof tableWritesOpsTick = tableWritesOpsTick,
+  transcriptCheck: typeof transcriptCheckOpsTick = transcriptCheckOpsTick
 ): OpsLoopDefinition[] {
-  return OPS_LOOP_DEFINITIONS.map((loop) =>
-    loop.name === "table-writes" ? tableWritesLoop(stateFile, tableWrites) : loop
-  );
+  return OPS_LOOP_DEFINITIONS.map((loop) => {
+    if (loop.name === "table-writes") return tableWritesLoop(stateFile, tableWrites);
+    if (loop.name === "transcript-check") return transcriptCheckLoop(stateFile, transcriptCheck);
+    return loop;
+  });
 }
 
 // ---------------------------------------------------------------------------
