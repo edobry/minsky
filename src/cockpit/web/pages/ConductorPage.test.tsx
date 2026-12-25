@@ -491,6 +491,7 @@ test("a failed re-read keeps the last observed balances with a failure note", as
   renderPage(<ConductorPage loadClaude={load} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
   await screen.findByText(/Claude: last observed/);
   expect(await screen.findByText(/couldn’t be requested/)).toBeDefined();
+  expect(screen.getByRole("region", { name: "Work outlook" }).textContent).toContain("Last 60%");
   expect(screen.getByText(/Claude: last observed/)).toBeDefined();
 });
 

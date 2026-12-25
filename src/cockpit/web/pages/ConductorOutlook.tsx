@@ -11,7 +11,7 @@ import type { PlanReading } from "../lib/conductor-plan";
 import type { Refresh } from "../lib/conductor-claude";
 import { cn } from "../lib/utils";
 
-export type Pool = { name: string; rows: PlanRow[]; pending?: boolean };
+export type Pool = { name: string; rows: PlanRow[]; pending?: boolean; eligible?: boolean };
 const date = new Intl.DateTimeFormat(undefined, {
   month: "short",
   day: "numeric",
@@ -28,7 +28,10 @@ function summarize(pool: Pool, now: number) {
     (row) => !row.scope || row.scope === "all" || row.scope === "none"
   );
   const usable = shared.filter((row) => !issueOf(row, now) && !isAged(row, now));
-  const known = usable.some((r) => r.durationMinutes === WEEK) && usable.length === shared.length;
+  const known =
+    pool.eligible !== false &&
+    usable.some((r) => r.durationMinutes === WEEK) &&
+    usable.length === shared.length;
   const empty = usable.some((row) => row.left === 0);
   const low = usable.some((row) => row.left !== null && row.left <= NEAR_EMPTY);
   return { ...pool, shared, empty, low, room: known && !low, known };

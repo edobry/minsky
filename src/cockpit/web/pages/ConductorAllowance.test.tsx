@@ -323,6 +323,10 @@ test("a full Antigravity window can have a known balance without a renewal time"
   );
   const group = within(await screen.findByRole("group", { name: "Other models" }));
   expect(group.getByText("100%")).toBeDefined();
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("No confirmed spare capacity");
+  expect(screen.getByRole("region", { name: "Work outlook" }).textContent).toContain(
+    "4 unconfirmed"
+  );
   expect(group.getAllByText(/Full · no renewal time reported/).length).toBeGreaterThan(0);
   expect(screen.queryByText(/GPT/)).toBeNull();
 });
@@ -416,4 +420,53 @@ test("a passed renewal retires the dated Fable ceiling", () => {
   expect(screen.getByRole("region", { name: "Work outlook" }).textContent).toContain(
     "Renewal passed"
   );
+});
+
+test("returning to the visible page within the interval retries a denied Antigravity read", async () => {
+  startFakeClock();
+  const original = Object.getOwnPropertyDescriptor(document, "hidden");
+  const visibility = (hidden: boolean) => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+    fireEvent(document, new Event("visibilitychange"));
+  };
+  let calls = 0;
+  const load = async () => {
+    if (++calls === 1) throw new Error("denied");
+    return {
+      observedAt: NOW,
+      groups: [
+        {
+          models: "Gemini" as const,
+          availability: "headroom" as const,
+          weekly: { remainingFraction: 0.72, resetsAt: null },
+          fiveHour: { remainingFraction: 0.87, resetsAt: null },
+          expired: [],
+        },
+      ],
+    };
+  };
+  try {
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ConductorAllowance
+          snapshots={[]}
+          nowMs={NOW}
+          claudeLoading={false}
+          codexLoading={false}
+          load={load}
+          refreshMs={30000}
+        />
+      </QueryClientProvider>
+    );
+    await screen.findByText("Limits unavailable");
+    visibility(true);
+    await passTime(1);
+    visibility(false);
+    await passTime(1);
+    expect(calls).toBe(2);
+    await screen.findByRole("group", { name: "Gemini" });
+  } finally {
+    if (original) Object.defineProperty(document, "hidden", original);
+    else Reflect.deleteProperty(document, "hidden");
+  }
 });

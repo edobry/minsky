@@ -397,7 +397,7 @@ export function ConductorAllowance({
     enabled: !!load && active,
     retry: false,
     gcTime: 0,
-    staleTime: refreshMs ?? Infinity,
+    staleTime: (q) => (q.state.data && q.state.status === "success" ? (refreshMs ?? Infinity) : 0),
     refetchInterval: (q) =>
       active && q.state.status === "success" && q.state.data && load ? (refreshMs ?? false) : false,
     refetchIntervalInBackground: false,
@@ -407,13 +407,11 @@ export function ConductorAllowance({
   const entries = ["Claude", "Codex"].map((name) => {
     const current = snapshots.find((s) => s.source === name);
     const prior = last?.find((s) => s?.source === name);
-    const snapshot = current ?? prior;
+    // The receipt marks a failed attempt explicitly, even if its retained
+    // observation is still within the normal freshness window.
     const entry = {
       name,
-      rows:
-        snapshot && snapshot === prior
-          ? snapshot.rows.map((row) => ({ ...row, expiresAt: 0 }))
-          : (snapshot?.rows ?? []),
+      rows: prior ? prior.rows.map((row) => ({ ...row, expiresAt: 0 })) : (current?.rows ?? []),
       pending: name === "Claude" ? claudeLoading : codexLoading,
     };
     return { entry, balance: allowance(entry.rows, nowMs) };
@@ -433,6 +431,10 @@ export function ConductorAllowance({
               priorGroups ? { ...r, expiresAt: 0 } : r
             )
           : [],
+      eligible:
+        group?.availability === "headroom" &&
+        !!group.weekly?.resetsAt &&
+        !!group.fiveHour?.resetsAt,
       pending: !!load && query.isPending,
     };
   });
