@@ -18,12 +18,21 @@
  * `all` does both; `idle` does neither. Appends fill the 1 GB test database, so a
  * long run needs a higher `--append-every`.
  *
+ * On macOS, --notification-probe 1 or 24 writes one assistant line per
+ * generated chat 3 s after health and reports timing in ms from that write.
+ * --after-startup waits 65 s instead. --replay-notification suppresses the
+ * native callback and delivers a synthetic event 5 s after size detection.
+ * Requires Swift. Use --physical-home for a private folder below the user's
+ * home instead of the temporary directory. Both are discarded on exit.
+ * The probe exits 1 on missing vnode evidence, a duplicate, or capture over 5 s.
+ *
  * Exit 0: the peak stayed below `--max-mb` (default 2048, the tray's limit).
  * Exit 1: it did not, or the run failed. Without Docker it skips with exit 0.
  */
 import "reflect-metadata";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { measureNotifications, startObserver } from "./lib/transcript-notifications";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -149,11 +158,11 @@ interface MadeUpTranscript {
   exchanges: number;
 }
 
-function writeTranscripts(projectsDir: string): MadeUpTranscript[] {
+function writeTranscripts(projectsDir: string, sizes = TRANSCRIPT_SIZES_MB): MadeUpTranscript[] {
   const dir = join(projectsDir, "-tmp-made-up-project");
   mkdirSync(dir, { recursive: true });
   const start = Date.now() - 24 * 60 * 60 * 1000;
-  return TRANSCRIPT_SIZES_MB.map((megabytes) => {
+  return sizes.map((megabytes) => {
     const sessionId = crypto.randomUUID();
     const path = join(dir, `${sessionId}.jsonl`);
     writeFileSync(path, "");
@@ -203,9 +212,22 @@ async function main(): Promise<number> {
       "max-mb": { type: "string", default: "2048" },
       "database-cpus": { type: "string", default: "2" },
       "append-every": { type: "string", default: "2" },
+      "notification-probe": { type: "string" },
+      "replay-notification": { type: "boolean" },
+      "after-startup": { type: "boolean" },
+      "physical-home": { type: "boolean" },
       log: { type: "string" },
     },
   });
+  const probe = values["notification-probe"];
+  if (probe !== undefined && (!["1", "24"].includes(probe) || process.platform !== "darwin")) {
+    throw new Error("--notification-probe needs macOS and either 1 or 24 chats");
+  }
+  if (
+    (values["after-startup"] || values["replay-notification"] || values["physical-home"]) &&
+    !probe
+  )
+    throw new Error("Notification controls require --notification-probe");
   const load = values.load;
   const seconds = Number(values.seconds);
   const maxMb = Number(values["max-mb"]);
@@ -231,8 +253,11 @@ async function main(): Promise<number> {
     throw new Error("the Cockpit page is not built: run `bun run cockpit:build` first");
   }
 
-  const home = mkdtempSync(join(tmpdir(), "cockpit-memory-"));
+  const home = mkdtempSync(
+    join(probe && values["physical-home"] ? homedir() : tmpdir(), "cockpit-memory-")
+  );
   const handle = newHandle("cockpit-memory");
+  let observer: Awaited<ReturnType<typeof startObserver>> | undefined;
   let cockpit: ReturnType<typeof Bun.spawn> | undefined;
   let sql: postgres.Sql | undefined;
   try {
@@ -254,8 +279,9 @@ async function main(): Promise<number> {
     await fillDatabase(sql);
 
     const projectsDir = join(home, ".claude", "projects");
-    const transcripts = writeTranscripts(projectsDir);
-    const totalMb = TRANSCRIPT_SIZES_MB.reduce((sum, size) => sum + size, 0);
+    const sizes = probe === "1" ? [80] : TRANSCRIPT_SIZES_MB;
+    const transcripts = writeTranscripts(projectsDir, sizes);
+    const totalMb = sizes.reduce((sum, size) => sum + size, 0);
     // Stored beforehand, so the run measures appends to known chats, not a first import.
     const stored = await new AgentTranscriptIngestService(
       drizzle(sql),
@@ -273,9 +299,17 @@ async function main(): Promise<number> {
     const port = freePort();
     const base = `http://127.0.0.1:${port}`;
     const logFile = Bun.file(values.log ?? join(home, "cockpit.log"));
+    if (probe)
+      observer = await startObserver(
+        home,
+        transcripts.map((t) => t.path)
+      );
     cockpit = Bun.spawn(
       [
         process.execPath,
+        ...(probe
+          ? ["--no-env-file", "--preload", join(import.meta.dir, "lib", "transcript-timing.ts")]
+          : []),
         join(repo, "src", "cli.ts"),
         "cockpit",
         "start",
@@ -284,13 +318,14 @@ async function main(): Promise<number> {
         String(port),
       ],
       {
-        cwd: repo,
+        cwd: probe ? home : repo,
         env: {
           HOME: home,
           BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
           PATH: `${resolve(process.execPath, "..")}:/usr/bin:/bin:/usr/sbin:/sbin`,
           TMPDIR: home,
           LANG: "C",
+          TRANSCRIPT_PROBE_REPLAY: values["replay-notification"] ? "1" : "0",
           MINSKY_STATE_DIR: join(home, "state"),
           MINSKY_PERSISTENCE_BACKEND: "postgres",
           MINSKY_POSTGRES_URL: url,
@@ -310,7 +345,7 @@ async function main(): Promise<number> {
       if (healthy) break;
       if (cockpit.exitCode !== null) throw new Error(`Cockpit exited with ${cockpit.exitCode}`);
       if (performance.now() > startDeadline) throw new Error("Cockpit did not become healthy");
-      await Bun.sleep(500);
+      await Bun.sleep(probe ? 50 : 500);
     }
 
     // A busy machine answers slowly. The limit is only ever lowered below the container's own.
@@ -319,6 +354,23 @@ async function main(): Promise<number> {
       if (!limited.ok) throw new Error(`could not slow the database down: ${limited.stderr}`);
     }
 
+    if (observer) {
+      const writes = transcripts.map(({ path, sessionId: id, exchanges }) => {
+        const assistant = exchangeLines(id, exchanges, new Date()).split("\n")[1];
+        if (!assistant) throw new Error("Missing synthetic assistant line");
+        return { path, id, line: `${assistant}\n`, uuid: JSON.parse(assistant).uuid as string };
+      });
+      return await measureNotifications({
+        home,
+        pid,
+        sql,
+        writes,
+        observer,
+        maxMb,
+        afterStartup: values["after-startup"],
+        replay: values["replay-notification"],
+      });
+    }
     const samples: number[] = [];
     let appends = 0;
     let requests = 0;
@@ -404,6 +456,10 @@ async function main(): Promise<number> {
     console.log(`${passed ? "PASS" : "FAIL"}: peak ${peak} MB, limit ${maxMb} MB`);
     return passed ? 0 : 1;
   } finally {
+    if (observer) {
+      observer.kill();
+      await observer.exited;
+    }
     if (cockpit) {
       cockpit.kill("SIGTERM");
       await Promise.race([cockpit.exited, Bun.sleep(5_000)]);
