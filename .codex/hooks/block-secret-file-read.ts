@@ -80,6 +80,7 @@
 // @see docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md — D1/D2
 
 import { collectStrings, commandStartDirectory, MONITOR_TOOL, readInput } from "./types";
+import { posix } from "node:path";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
@@ -1917,6 +1918,17 @@ function isRefusedForRead(path: string): boolean {
   return EXPLICIT_SECRET_PATH_PATTERNS.some((re) => re.test(path));
 }
 
+/** Only direct reads name a literal file. Search patterns keep their original spelling. */
+function isRefusedForDirectRead(path: string): boolean {
+  if (isRefusedForRead(path)) return true;
+  // Check before resolving ".." so case variants retain the same denials.
+  const folded = path.toLowerCase();
+  if (folded !== path && isRefusedForRead(folded)) return true;
+  // normalize keeps a trailing slash, which would hide a name anchored to the end.
+  const normalized = posix.normalize(folded).replace(/\/$/, "");
+  return normalized !== folded && isRefusedForRead(normalized);
+}
+
 /** The reader named in a hit from Claude Code's Grep tool. */
 const GREP_TOOL = "Grep";
 
@@ -1975,7 +1987,7 @@ const textOf = (value: unknown): string => (typeof value === "string" ? value : 
  */
 function fileReadHits(reader: string, path: string, root: string): SecretReadHit[] {
   if (path === "") return [];
-  const refused = isRefusedForRead(path) || isProtectedKeyPath(resolveFrom(root, path));
+  const refused = isRefusedForDirectRead(path) || isProtectedKeyPath(resolveFrom(root, path));
   return refused ? [{ segment: path, reader, path, kind: "file-read" }] : [];
 }
 
@@ -2040,7 +2052,7 @@ export function findForCall(input: ToolHookInput): SecretReadHit[] {
   if (input.tool_name === GREP_TOOL) return findGrepToolReads(toolInput, input.cwd ?? "");
   if (input.tool_name === "Read") {
     const path = toolInput.file_path;
-    return typeof path === "string" && isRefusedForRead(path)
+    return typeof path === "string" && isRefusedForDirectRead(path)
       ? [{ segment: path, reader: "Read", path, kind: "file-read" }]
       : [];
   }

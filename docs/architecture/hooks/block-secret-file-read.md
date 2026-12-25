@@ -128,6 +128,14 @@ minsky security check-credentials --quiet --file <file>   # exit 0 clean, 1 foun
 
 Those last two forms are allowed for every file check 1 covers.
 
+### Direct file reads
+
+For `Read`, `session_read_file` and `repo_read_file`, the guard checks the original path and
+a lowercase copy, then checks that copy with repeated or trailing slashes and `.` and `..`
+segments resolved. Any check can refuse the read. The refusal reports the original path. The protected folder takes
+precedence over the example, sample, template and public key exceptions. This is a text check
+and does not follow symlinks. Search patterns keep their own rules.
+
 ### The Grep tool
 
 Claude Code's own `Grep` tool is refused when it would print lines of a file that `Read` is refused
