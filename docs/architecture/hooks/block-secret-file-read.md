@@ -130,20 +130,22 @@ Those last two forms are allowed for every file check 1 covers.
 
 ### Direct file reads
 
-For `Read`, `session_read_file` and `repo_read_file`, the guard checks the original path and
-a lowercase copy, then checks that copy with repeated or trailing slashes and `.` and `..`
-segments resolved. Any check can refuse the read. The refusal reports the original path. The protected folder takes
-precedence over the example, sample, template and public key exceptions. This is a text check
-and does not follow symlinks. Search patterns keep their own rules.
+For `Read`, `session_read_file` and `repo_read_file`, the guard removes trailing slashes and
+final `.` segments so that example, sample, template and public key suffixes still count.
+It checks that spelling and a lowercase copy before resolving `..`, then checks the normalized
+lowercase path. Any check can refuse the read. The refusal reports the original path. The
+protected folder takes precedence over suffix exceptions. The guard does not follow symlinks.
 
 ### The Grep tool
 
-Claude Code's own `Grep` tool is refused when it would print lines of a file that `Read` is refused
-for: `output_mode: "content"` with the file named by `path`, by `glob`, or by the two together, or
-with no `path` from inside the protected folder. The search `pattern` is never read as a path.
+Claude Code's `Grep` checks the supplied spelling without the extra lowercase and normalized
+checks for direct reads. It refuses `output_mode: "content"` when `path`, `glob` or their
+combination names a protected file, or when a search without `path` starts inside the
+protected folder. The search `pattern` is never read as a path.
 `output_mode: "files_with_matches"` (the default) and `"count"` print no line and pass. Examples,
-templates and public keys pass as they do for `Read`. A glob that starts with `!` excludes what it
-names and is not judged; a brace list (`{.env,.env.local}`) is judged by each alternative.
+templates and public keys outside protected locations pass when the supplied spelling ends
+in the exempt suffix. A glob starting with `!` excludes what it names and is not judged.
+A brace list (`{.env,.env.local}`) is judged by each alternative.
 
 ### Minsky's own file readers and searchers
 

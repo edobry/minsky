@@ -518,7 +518,11 @@ describe.each(["Read", SESSION_READ, REPO_READ])("%s direct path checks", (reade
     THROWAWAY_EXAMPLE,
     ".ENV.SAMPLE",
     ".MCP.JSON.Template",
+    ".mcp.json.template/.",
+    ".MCP.JSON.Template//./",
     "certs/ID_RSA.PUB",
+    "certs/id_rsa.pub/",
+    "certs/ID_RSA.PUB/./.",
     "src/../src/main.ts",
     "docs/environment.md",
   ])("allows %s", (path) => {

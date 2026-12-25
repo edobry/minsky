@@ -1920,10 +1920,13 @@ function isRefusedForRead(path: string): boolean {
 
 /** Only direct reads name a literal file. Search patterns keep their original spelling. */
 function isRefusedForDirectRead(path: string): boolean {
-  if (isRefusedForRead(path)) return true;
-  // Check before resolving ".." so case variants retain the same denials.
-  const folded = path.toLowerCase();
-  if (folded !== path && isRefusedForRead(folded)) return true;
+  // Apply the suffix exceptions to the final component, even before resolving "..".
+  const parts = path.split("/");
+  while (parts.at(-1) === "" || parts.at(-1) === ".") parts.pop();
+  const spelled = parts.join("/");
+  if (isRefusedForRead(spelled)) return true;
+  const folded = spelled.toLowerCase();
+  if (folded !== spelled && isRefusedForRead(folded)) return true;
   // normalize keeps a trailing slash, which would hide a name anchored to the end.
   const normalized = posix.normalize(folded).replace(/\/$/, "");
   return normalized !== folded && isRefusedForRead(normalized);
