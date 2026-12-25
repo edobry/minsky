@@ -19,11 +19,12 @@
  * Exit: 0 = all checks pass, 1 = a check failed.
  */
 
-import { mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync } from "fs";
+import { mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync, copyFileSync } from "fs";
 import { tmpdir } from "os";
-import { join } from "path";
+import { dirname, join, resolve } from "path";
 
 const WORKFLOW = ".github/workflows/deploy-minsky-mcp.yml";
+const REDEPLOY_HELPER = "scripts/ci/railway-redeploy.sh";
 
 /** The line the extracted slice starts at — everything before it is npm install + token selection. */
 const SLICE_START = "# Railway identifiers from services/<svc>/deploy.config.ts, kept";
@@ -71,9 +72,9 @@ interface RunResult {
   railwayCalls: string[];
 }
 
-/** Run the extracted bash with a stub `railway` on PATH. */
+/** Run the extracted bash with a stub for both direct and helper-driven Railway calls. */
 async function runWorkflowBash(script: string, cwd: string = repoRoot): Promise<RunResult> {
-  const dir = mkdtempSync(join(tmpdir(), "mt3933-"));
+  const dir = mkdtempSync(resolve(tmpdir(), "mt3933-"));
   const callLog = join(dir, "railway-calls.log");
 
   // The stub records its argv and succeeds, so the run exercises the real
@@ -93,8 +94,9 @@ async function runWorkflowBash(script: string, cwd: string = repoRoot): Promise<
     stdout: "pipe",
     stderr: "pipe",
     env: {
-      ...process.env,
       PATH: `${stubDir}:${process.env.PATH ?? ""}`,
+      // The helper changes directory per attempt and honors RAILWAY_BIN ahead of PATH.
+      RAILWAY_BIN: stub,
       // Supplied by the part of the step this slice deliberately skips.
       DEPLOY_TOKEN: "stub-token-not-a-real-credential",
       DEPLOY_TOKEN_SOURCE: "TEST_TOKEN",
@@ -191,7 +193,11 @@ console.log("\n[4] Scope — a same-image service in a DIFFERENT Railway project
 // environment. Run against a fixture tree so the case can exist without
 // inventing a service in the real repo.
 const fixtureRoot = mkdtempSync(join(tmpdir(), "mt3933-fixture-"));
-await Bun.$`mkdir -p ${join(fixtureRoot, "services")}`.quiet();
+// The extracted workflow invokes the executable relative to its working directory.
+const fixtureHelper = join(fixtureRoot, REDEPLOY_HELPER);
+await Bun.$`mkdir -p ${dirname(fixtureHelper)}`.quiet();
+copyFileSync(join(repoRoot, REDEPLOY_HELPER), fixtureHelper);
+
 for (const svc of EXPECTED) {
   const dest = join(fixtureRoot, "services", svc.name);
   await Bun.$`mkdir -p ${dest}`.quiet();
