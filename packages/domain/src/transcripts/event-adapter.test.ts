@@ -9,6 +9,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import { MCP_COMMAND_EFFECTS } from "@minsky/shared/tool-effect";
 import {
   adaptTranscriptToEvents,
   computeAdapterCoverage,
@@ -24,6 +25,7 @@ const PRINCIPAL_CONTEXT: AdapterContext = {
 
 /** Registered tool name reused across fixtures (avoids magic-string duplication). */
 const READ_FILE_TOOL = "session_read_file";
+const MINSKY_REALM = "minsky-substrate";
 
 function assistantMsg(content: unknown[], timestamp: string, uuid?: string): TranscriptMessage {
   return { type: "assistant", role: "assistant", content, timestamp, uuid };
@@ -32,6 +34,98 @@ function assistantMsg(content: unknown[], timestamp: string, uuid?: string): Tra
 function userMsg(content: unknown, timestamp: string, uuid?: string): TranscriptMessage {
   return { type: "user", role: "user", content, timestamp, uuid };
 }
+
+describe("Minsky edit tool mapping", () => {
+  const path = "src/x.ts";
+  const taskId = "mt#1";
+  const fileTarget = { realm: "repo", id: `file:workspace:${path}` };
+  const taskTarget = { realm: MINSKY_REALM, id: `minsky:task:${taskId}` };
+
+  function adaptToolCall(name: string, input: Record<string, string>) {
+    const call = { type: "tool_use", id: "synthetic-call", name, input };
+    const transcript = [assistantMsg([call], "2026-12-25T10:00:00.000Z")];
+    const [event] = adaptTranscriptToEvents(transcript, PRINCIPAL_CONTEXT);
+    return event;
+  }
+
+  test("session_search_replace writes to the edited workspace file", () => {
+    const event = adaptToolCall("mcp__minsky__session_search_replace", { path });
+
+    expect(event).toMatchObject({ verb: "write", target: fileTarget });
+  });
+
+  test("tasks_spec_search_replace writes to the edited task", () => {
+    const event = adaptToolCall("mcp__minsky__tasks_spec_search_replace", { taskId });
+
+    expect(event).toMatchObject({ verb: "write", target: taskTarget });
+  });
+
+  const nonContentSessionMutations = new Set([
+    // Workspace lifecycle, metadata, and branch operations.
+    "session.apply_post_merge_state_sync",
+    "session.cleanup",
+    "session.commit",
+    "session.delete",
+    "session.migrate",
+    "session.migrate-backend",
+    "session.repair",
+    "session.start",
+    "session.update",
+    // Filesystem structure operations.
+    "session.create_directory",
+    "session.delete_file",
+    "session.move_file",
+    "session.rename_file",
+  ]);
+
+  function missingEditMappings(inventory: typeof MCP_COMMAND_EFFECTS): string[] {
+    return Object.entries(inventory).flatMap(([id, effect]) => {
+      if (effect !== "mutates") return [];
+      const editsSpec = id.startsWith("tasks.spec.");
+      // session.pr.* writes changesets. Other session mutations need a file
+      // write target or a documented reason to be excluded.
+      const needsFileTarget =
+        id.startsWith("session.") &&
+        !id.startsWith("session.pr.") &&
+        !nonContentSessionMutations.has(id);
+      if (!editsSpec && !needsFileTarget) return [];
+
+      const name = `mcp__minsky__${id.replaceAll(".", "_")}`;
+      const event = adaptToolCall(name, editsSpec ? { taskId } : { path });
+      const target = editsSpec ? taskTarget : fileTarget;
+      return event?.verb === "write" &&
+        event.target.realm === target.realm &&
+        event.target.id === target.id
+        ? []
+        : [id];
+    });
+  }
+
+  test("registered file and spec editors have explicit write targets", () => {
+    // tool-effect-coverage.test.ts checks this independent inventory against MCP
+    // registrations. A fallback mapping cannot extract a file or task target.
+    expect(missingEditMappings(MCP_COMMAND_EFFECTS)).toEqual([]);
+  });
+
+  test("reports a new workspace editor without a file suffix", () => {
+    const id = "session.synthetic_patch_edit";
+    const inventory = { ...MCP_COMMAND_EFFECTS, [id]: "mutates" } as const;
+
+    expect(missingEditMappings(inventory)).toEqual([id]);
+  });
+
+  test("native Edit still targets the edited file", () => {
+    const event = adaptToolCall("Edit", { file_path: path });
+
+    expect(event).toMatchObject({ verb: "write", target: fileTarget });
+  });
+
+  test("session_grep_search remains a repository search", () => {
+    const event = adaptToolCall("mcp__minsky__session_grep_search", { query: "sample" });
+
+    expect(event).toMatchObject({ verb: "search", target: { realm: "repo" } });
+  });
+});
 
 test("an empty file_path falls through to the path supplied by the tool", () => {
   const call = {
@@ -190,7 +284,7 @@ describe("adaptTranscriptToEvents — AT2: principal + policy actors", () => {
     ];
 
     const events = adaptTranscriptToEvents(transcript, PRINCIPAL_CONTEXT);
-    const merge = events.find((e) => e.verb === "write" && e.target.realm === "minsky-substrate");
+    const merge = events.find((e) => e.verb === "write" && e.target.realm === MINSKY_REALM);
     expect(merge).toBeDefined();
     expect(merge?.actor.kind).toBe("policy");
     expect(merge?.actor.guardName).toBe("require-review-before-merge");
@@ -480,9 +574,7 @@ describe("adaptTranscriptToEvents — mt#3258 SC 3: coverage-hole sweep (Skill, 
       ),
     ];
     const events = adaptTranscriptToEvents(transcript, PRINCIPAL_CONTEXT);
-    const childrenEvent = events.find(
-      (e) => e.verb === "read" && e.target.realm === "minsky-substrate"
-    );
+    const childrenEvent = events.find((e) => e.verb === "read" && e.target.realm === MINSKY_REALM);
     expect(childrenEvent).toBeDefined();
     expect(childrenEvent?.unmapped).toBe(false);
     expect(childrenEvent?.target.id).toBe("minsky:task:mt#3258");

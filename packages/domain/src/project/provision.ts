@@ -69,7 +69,9 @@ async function defaultConnect(
   const { drizzle } = await import("drizzle-orm/postgres-js");
   const postgres = (await import("postgres")).default;
   const { createPostgresClientWithOptionalTls } = await import("../persistence/postgres-tls");
+  const { directPostgresOptions } = await import("../persistence/postgres-socket");
   const sql = createPostgresClientWithOptionalTls(postgres, connectionString, {
+    ...directPostgresOptions(),
     prepare: false,
     max: 1,
   });

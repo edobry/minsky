@@ -164,8 +164,12 @@ the word `env` is a search.
   alternative of a brace list. A pattern that starts with `!`, and `exclude_pattern`, leave files
   out and are not judged. A search with no `include_pattern`, or of an ordinary folder, passes.
 - `repo_search` (`pattern`, `path`): it always returns the matching lines, so it is refused when
-  `path` names such a file. No `path`, an ordinary folder, and a pathspec that excludes (`:!path`,
-  `:(exclude)path`) pass.
+  `path` explicitly names such a file. The guard reads the name after
+  [Git pathspec modifiers](https://git-scm.com/docs/gitglossary#def_pathspec), including
+  `:(top,literal)`, `:/` and `:(icase)`. It folds case for `icase` and reports the supplied
+  pathspec. Exclusions such as `:/!path` and `:(top,exclude)path` pass. The search text
+  `pattern` is never treated as a path. The guard does not enumerate files matched by a
+  wildcard or directory search.
 
 Does NOT cover: a program that opens the file itself; `echo "$(cat ...)"`; a path that reaches the
 reader through the input of `xargs`; `sh -c` inside `find -exec`; a path held in a variable
