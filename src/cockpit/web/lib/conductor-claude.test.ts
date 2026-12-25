@@ -24,6 +24,12 @@ test("posts to the fixed route with no-store and no caller-chosen input", async 
   expect(seen?.url).toBe("/api/conductor/claude-reading");
   expect(seen?.init?.method).toBe("POST");
   expect(seen?.init?.body).toBe("{}");
+  const marker = "X-Minsky-Conductor-Refresh";
+  expect(new Headers(seen?.init?.headers).has(marker)).toBe(false);
+  await fetchClaudeReading(spy, undefined, undefined, true);
+  expect(new Headers(seen?.init?.headers).get(marker)).toBe("visit");
+  await fetchCodexReading(spy);
+  expect(new Headers(seen?.init?.headers).has(marker)).toBe(false);
 });
 
 test.each([
@@ -124,4 +130,32 @@ test("only a stopped Claude checker adds a notice to a successful reading", asyn
     expect(await fetchClaudeReading(response(other))).toEqual(expected);
   }
   expect(await fetchCodexReading(response("stopped"))).toEqual(expected);
+});
+
+test("keeps recognized refresh state and does not infer an update from an earliest time", async () => {
+  const reading = { kind: "x" };
+  const refresh = { state: "waiting", earliestAt: 123 } as const;
+  expect(await fetchClaudeReading(answer(200, { status: "ok", reading, refresh }))).toEqual({
+    status: "ok",
+    text: JSON.stringify(reading),
+    refresh,
+  });
+  expect(
+    await fetchClaudeReading(
+      answer(503, {
+        status: "unavailable",
+        reason: "unavailable",
+        refresh: { state: "updating", earliestAt: null },
+      })
+    )
+  ).toEqual({
+    status: "unavailable",
+    reason: "unavailable",
+    refresh: { state: "updating", earliestAt: null },
+  });
+  expect(
+    await fetchClaudeReading(
+      answer(200, { status: "ok", reading, refresh: { state: "bogus", earliestAt: 123 } })
+    )
+  ).toEqual({ status: "ok", text: JSON.stringify(reading) });
 });

@@ -2,16 +2,64 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   compareReset,
   elapsedPercent,
-  exampleWindows,
+  type Snapshot,
   fableUsable,
-  scenarioStart,
   type PlanRow,
   type ResetTiming,
 } from "./conductor";
-import { basis, chartCounts, example, parseAssessment } from "./conductor";
+import { basis, chartCounts, parseAssessment } from "./conductor";
 import { project, readingIssue, untilReturn } from "./conductor";
 
 const NOW = Date.parse("2026-12-19T18:00:00Z");
+// December 19 in the Conductor RFC. Only the balances come from the snapshot.
+// The run and review estimates are editable examples. No reset inventory is known.
+const example: Snapshot = {
+  source: "Claude · Fable",
+  rows: [
+    {
+      label: "All models · 5h",
+      scope: "all",
+      durationMinutes: 300,
+      left: 68,
+      review: 12,
+      run: 14,
+      afterReset: 100,
+    },
+    {
+      label: "All models weekly",
+      scope: "all",
+      durationMinutes: 10080,
+      left: 57,
+      review: 6,
+      run: 6,
+      afterReset: 87,
+    },
+    {
+      label: "Fable weekly",
+      scope: "model:fable",
+      durationMinutes: 10080,
+      share: 0.5,
+      left: 40,
+      review: 12,
+      run: 12,
+      afterReset: 100,
+    },
+  ],
+};
+
+const hourMs = 3_600_000;
+const scenarioStart = NOW;
+
+// The example's clock and renewals are illustrative, separate from the reported balances.
+const exampleWindows: Snapshot = {
+  ...example,
+  rows: example.rows.map((row) => ({
+    ...row,
+    observedAt: scenarioStart,
+    resetAt: scenarioStart + (row.durationMinutes === 300 ? 1 : 48) * hourMs,
+  })),
+};
+
 const READING = {
   allowance: { limitId: "codex", scope: "none", durationMinutes: 10080 },
   observedAt: NOW - 1000,
