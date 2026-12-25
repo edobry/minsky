@@ -498,7 +498,10 @@ describe("verifyRemoteRefAdvanced", () => {
     "not-an-id\trefs/heads/main",
     `${SHA_A}\trefs/heads/main\n${SHA_B}\trefs/heads/main`,
   ])("does not trust ambiguous remote evidence %s", async (stdout) => {
-    const { deps } = makeDeps([[RX_LS_REMOTE, { stdout }]]);
+    const { deps } = makeDeps([
+      [/ remote get-url /, { stdout: "one" }],
+      [RX_LS_REMOTE, { stdout }],
+    ]);
     const check = await verifyRemoteRefAdvanced(WORKDIR, "main", SHA_A, deps, { exactRef: true });
     expect(check.confirmed).toBe(false);
     expect(check.remoteSha).toBeUndefined();

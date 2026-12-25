@@ -207,6 +207,32 @@ An unavailable check cannot tell you whether the goal has more steps.
 Neither field changes merge success or the outcome of task and workspace updates.
 See [Standing goals](standing-goals.md) for what counts as an open step.
 
+## Recovering a push after a lost reply
+
+Use `minsky git status --session <workspace> --push-evidence`, or `git_status` with
+`pushEvidence: true` and the workspace repository path. Run it on the machine with that
+clone. It reads the current branch, local commit, origin and push records without starting
+a push. You cannot combine it with `--repair-lock`.
+
+Check the branch and local commit against the attempt first. A handover can move either one.
+`activity: running` means another owner still holds the push. Wait for it to finish even if
+the commit is visible. `idle` describes the local marker only. `unknown` means ownership
+could not be checked. The last attempt belongs to this local commit when available. Missing
+evidence does not establish that a push failed.
+
+| Remote state | What the read established                                                                                                                      |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `matches`    | The branch points to the local commit. Do not push again.                                                                                      |
+| `absent`     | Origin returned no such branch.                                                                                                                |
+| `different`  | Compare the two commits before deciding whether the branch can advance.                                                                        |
+| `unknown`    | The check failed, ownership changed during the probe, or the fetch and push destinations could not be verified as the same single destination. |
+
+Repeat the read after a transition. Resolve unknown ownership or destination before any
+write. For an idle, confirmed pending push, check the original caller and any hook failure
+before using the normal clean-worktree commit resume. A push result cannot tell you whether
+a pull request exists. Check the workspace PR and search the forge by head branch separately
+before considering another create request.
+
 ## Error Codes
 
 The PR workflow commands use specific exit codes to indicate common failure conditions:

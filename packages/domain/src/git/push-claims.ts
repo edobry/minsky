@@ -140,7 +140,12 @@ const outcome = z.enum([
 ]);
 export type PushOutcome = z.infer<typeof outcome>;
 const sha = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
-const receipt = z.object({ commit: sha, startedAt: z.string().datetime(), result: outcome });
+const receipt = z.object({
+  generation: z.string().optional(),
+  commit: sha,
+  startedAt: z.string().datetime(),
+  result: outcome,
+});
 const markerSchema = z.object({
   branch: z.string(),
   remote: z.string(),
@@ -209,21 +214,30 @@ export async function inspectPush(
   branch: string,
   commit: string,
   deps: PushClaimDeps
-): Promise<PushActivity> {
+): Promise<PushActivity & { generation?: string }> {
   try {
     const { path, resultPath } = await claimPaths(workdir, "origin", branch, deps.execAsync);
     const marker = loadActive(path, branch, "origin");
     if (marker) {
       const status = readPushStatus(marker, deps, (t) => ownTokens.has(t));
       if (status === "ended") return UNKNOWN_ACTIVITY;
-      return { activity: "running", runningCommit: marker.commit, lastAttempt: null };
+      return {
+        generation: marker.token,
+        activity: "running",
+        runningCommit: marker.commit,
+        lastAttempt: null,
+      };
     }
     const saved = readOptional(resultPath);
     const last = saved === undefined ? null : receipt.parse(saved);
     return {
       activity: "idle",
       runningCommit: null,
-      lastAttempt: last?.commit === commit ? last : null,
+      generation: last?.generation ?? last?.startedAt,
+      lastAttempt:
+        last?.commit === commit
+          ? { commit: last.commit, startedAt: last.startedAt, result: last.result }
+          : null,
     };
   } catch {
     // intentional-swallow: a malformed or inaccessible marker cannot establish idle.
@@ -289,17 +303,24 @@ function makeClaim(path: string, marker: PushMarker, resultPath: string): PushCl
       attempt("update", () => writeMarker(path, current));
     },
     release(result) {
-      if (result)
-        attempt("record", () => {
+      // Keep the marker if a failed write would expose an older receipt as current.
+      attempt("finalize", () => {
+        if (result) {
           const draft = `${resultPath}.${marker.token}`;
           writeFileSync(
             draft,
-            JSON.stringify({ commit: marker.commit, startedAt: marker.startedAt, result }),
+            JSON.stringify({
+              generation: marker.token,
+              commit: marker.commit,
+              startedAt: marker.startedAt,
+              result,
+            }),
             { mode: 0o600 }
           );
           renameSync(draft, resultPath);
-        });
-      attempt("remove", () => unlinkSync(path));
+        }
+        unlinkSync(path);
+      });
       ownTokens.delete(marker.token);
     },
     abandon() {
@@ -324,7 +345,6 @@ export async function claimPush(
       branch,
       deps.execAsync
     );
-    mkdirSync(directory, { recursive: true });
     mkdirSync(directory, { recursive: true });
 
     const take = (): PushClaimResult => {

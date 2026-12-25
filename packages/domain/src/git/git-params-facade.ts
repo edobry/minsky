@@ -221,7 +221,8 @@ export async function pullFromParams(params: {
 async function inspectOrigin(
   workdir: string,
   branch: string,
-  localCommit: string | null
+  localCommit: string | null,
+  verify: typeof verifyRemoteRefAdvanced
 ): Promise<PushEvidence> {
   const unknown: PushEvidence = {
     branch,
@@ -231,15 +232,12 @@ async function inspectOrigin(
     ...UNKNOWN_ACTIVITY,
   };
   if (!localCommit || !branch || branch === "(detached)") return unknown;
-  const remote = await verifyRemoteRefAdvanced(workdir, branch, localCommit, defaultExecDeps, {
-    exactRef: true,
-  });
-  const activity = await inspectPush(
-    workdir,
-    branch,
-    localCommit,
-    localPushDeps(defaultExecDeps.execAsync)
-  );
+  const deps = localPushDeps(defaultExecDeps.execAsync);
+  const before = await inspectPush(workdir, branch, localCommit, deps);
+  const remote = await verify(workdir, branch, localCommit, defaultExecDeps, { exactRef: true });
+  const { generation, ...activity } = await inspectPush(workdir, branch, localCommit, deps);
+  if (before.activity !== activity.activity || before.generation !== generation)
+    return { ...unknown, ...activity };
   return {
     ...activity,
     branch,
@@ -254,18 +252,26 @@ async function inspectOrigin(
           : "unknown",
   };
 }
-export async function statusFromParams(params: {
-  pushEvidence?: boolean;
-  repo?: string;
-  repairLock?: boolean;
-}): Promise<StatusResult> {
+export async function statusFromParams(
+  params: {
+    pushEvidence?: boolean;
+    repo?: string;
+    repairLock?: boolean;
+  },
+  verify = verifyRemoteRefAdvanced
+): Promise<StatusResult> {
   if (params.repairLock && params.pushEvidence)
     throw Error("Push evidence is read-only and cannot be combined with lock repair");
   return statusImpl(
     {
       repoPath: params.repo,
       repairLock: params.repairLock,
-      ...(params.pushEvidence ? { inspectOrigin } : {}),
+      ...(params.pushEvidence
+        ? {
+            inspectOrigin: (workdir: string, branch: string, commit: string | null) =>
+              inspectOrigin(workdir, branch, commit, verify),
+          }
+        : {}),
     },
     defaultExecDeps
   );

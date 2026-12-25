@@ -10,6 +10,7 @@ import type { ClaimPush, PushClaim, PushClaimResult, RunningPush } from "./push-
  * Session resolution must be done before calling pushImpl — pass resolved repoPath.
  */
 export interface PushOptions {
+  claimedTarget?: { branch: string; expectedSha: string };
   repoPath?: string;
   remote?: string;
   force?: boolean;
@@ -231,7 +232,11 @@ export async function pushImpl(options: PushOptions, deps: PushDependencies): Pr
   if (!branch) {
     throw new Error(`Cannot push: rev-parse returned an empty branch name for ${workdir}.`);
   }
-  const qBranch = safeShellQuote(branch);
+  const target = options.claimedTarget;
+  if (target && branch !== target.branch) throw new Error("Checkout branch changed before push");
+  const qBranch = safeShellQuote(
+    target ? `${target.expectedSha}:refs/heads/${target.branch}` : branch
+  );
 
   // 2. Validate remote exists
   const { stdout: remotesOut } = await deps.execAsync(`git -C ${qWorkdir} remote`);
@@ -330,6 +335,22 @@ export interface RemoteRefVerification {
   timedOut?: boolean;
 }
 
+/** ls-remote uses the fetch URL. Never put a resolved URL in argv or diagnostics. */
+export async function samePushDestination(
+  read: (push: boolean) => Promise<string>,
+  timeoutMs = DEFAULT_REMOTE_VERIFY_TIMEOUT_MS
+): Promise<boolean> {
+  try {
+    const result = await raceAgainstTimeout(Promise.all([read(false), read(true)]), timeoutMs);
+    if (result.timedOut) return false;
+    const [fetchUrl, pushUrl] = result.value.map((value) => value.replace(/\n$/, ""));
+    return !!fetchUrl && !/[\r\n]/.test(fetchUrl) && fetchUrl === pushUrl;
+  } catch {
+    // intentional-swallow: a failed URL lookup makes verification inconclusive.
+    return false;
+  }
+}
+
 /**
  * Bounded, direct check of whether `<remote>`'s `<branch>` head already
  * matches `expectedSha` (mt#3177). Uses `git ls-remote`, which queries the
@@ -356,6 +377,25 @@ export async function verifyRemoteRefAdvanced(
   const qWorkdir = safeShellQuote(workdir);
   const qRemote = safeShellQuote(remote);
   const qRef = safeShellQuote(`refs/heads/${branch}`);
+  if (
+    options.exactRef &&
+    !(await samePushDestination(
+      async (push) =>
+        (
+          await deps.execAsync(
+            push
+              ? `git -C ${qWorkdir} remote get-url --push --all ${qRemote}`
+              : `git -C ${qWorkdir} remote get-url --all ${qRemote}`
+          )
+        ).stdout,
+      timeoutMs
+    ))
+  ) {
+    return {
+      confirmed: false,
+      checkError: "Push destination is unavailable or differs from fetch.",
+    };
+  }
 
   try {
     const raced = await raceAgainstTimeout(
@@ -502,6 +542,8 @@ export interface PushWithConfirmationResult extends PushResult {
 export interface PushWithConfirmationConfig {
   /** A clean-tree retry must recheck origin after obtaining the claim. */
   resume?: boolean;
+  /** HEAD on which the caller checked the retry gates. */
+  expectedSha?: string;
   /** Bound for the underlying push call itself. Default `DEFAULT_PUSH_CONFIRM_TIMEOUT_MS`. */
   pushTimeoutMs?: number;
   /** Bound for the remote-ref verification fallback. Default `DEFAULT_REMOTE_VERIFY_TIMEOUT_MS`. */
@@ -735,6 +777,9 @@ export async function pushWithConfirmation(
     ...timing(),
   });
   if (!target && (deps.requireClaim || config.resume)) return uncertain();
+  if (config.expectedSha !== undefined && config.expectedSha !== target?.expectedSha) {
+    return uncertain();
+  }
   let claim: PushClaim | undefined;
   if (target) {
     const { branch, expectedSha: commit } = target;
@@ -799,12 +844,16 @@ export async function pushWithConfirmation(
 
   let run: PushRun;
   try {
-    run = await runPush({ ...options, onStart: (command) => claim?.started(command) }, deps, {
-      pushTimeoutMs,
-      stopWaitMs: config.stopWaitMs ?? DEFAULT_PUSH_STOP_WAIT_MS,
-      callSignal: config.callSignal,
-      startPushLimit: config.startPushLimit,
-    });
+    run = await runPush(
+      { ...options, claimedTarget: target, onStart: (command) => claim?.started(command) },
+      deps,
+      {
+        pushTimeoutMs,
+        stopWaitMs: config.stopWaitMs ?? DEFAULT_PUSH_STOP_WAIT_MS,
+        callSignal: config.callSignal,
+        startPushLimit: config.startPushLimit,
+      }
+    );
   } catch (error) {
     claim?.release();
     throw error;
@@ -838,6 +887,7 @@ export async function pushWithConfirmation(
   const verification = target
     ? await verifyRemoteRefAdvanced(workdir, target.branch, target.expectedSha, deps, {
         remote: options.remote,
+        exactRef: deps.requireClaim,
         timeoutMs: config.verifyTimeoutMs,
       })
     : undefined;

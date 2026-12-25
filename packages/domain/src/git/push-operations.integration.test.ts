@@ -8,6 +8,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawn } from "child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
+import { execAsync } from "@minsky/shared/exec";
+import { createPushClaimer } from "./push-claims";
+import { pushWithConfirmation, verifyRemoteRefAdvanced } from "./push-operations";
 import { clockShiftSource } from "../../../../tests/clock-shift";
 import {
   pushFromParamsWithConfirmation,
@@ -238,6 +241,49 @@ describe("observing a push after a lost reply", () => {
     expect(pidsIn(fixture.hookRuns)).toEqual([]);
   }, 40000);
 
+  test("an ordinary push refuses a cached branch from a different checkout", async () => {
+    const fixture = await makePushFixture();
+    letHooksGo(fixture);
+    const result = await push(fixture, { branch: "task/previous" });
+    expect(result.pushed).toBe(false);
+    expect(pidsIn(fixture.hookRuns)).toEqual([]);
+    expect(git(fixture.remote, "branch", "--list")).toBe("");
+  }, 40000);
+
+  test("a replacement commit cannot inherit the checks of a clean retry", async () => {
+    const fixture = await makePushFixture();
+    const expectedSha = git(fixture.work, "rev-parse", "HEAD");
+    git(fixture.work, "commit", "--allow-empty", "-m", "replacement");
+    letHooksGo(fixture);
+    const result = await push(fixture, { resume: true, expectedSha });
+    expect(result).toMatchObject({ pushed: false, pushState: "unknown" });
+    expect(pidsIn(fixture.hookRuns)).toEqual([]);
+    expect(remoteHead(fixture)).toBeNull();
+  }, 40000);
+
+  test("failed publication of a receipt leaves an unresolved attempt", async () => {
+    const fixture = await makePushFixture();
+    letHooksGo(fixture);
+    const result = await pushWithConfirmation(
+      { repoPath: fixture.work },
+      {
+        requireClaim: true,
+        execAsync,
+        claimPush: async (request) => {
+          const claim = await createPushClaimer(execAsync)(request);
+          const [marker] = markers(fixture);
+          if (!marker) throw new Error("Expected the push claim before publishing its receipt");
+          const receipt = marker.slice(0, -5).replace(/\/([^/]+)$/, "-$1.result");
+          mkdirSync(receipt);
+          return claim;
+        },
+      }
+    );
+    expect(result.pushed).toBe(true);
+    expect(markers(fixture)).toHaveLength(1);
+    expect(await observe(fixture)).toMatchObject({ activity: "unknown", lastAttempt: null });
+  }, 40000);
+
   test("a stale branch after a handover cannot push the current branch under a different claim", async () => {
     const fixture = await makePushFixture();
     letHooksGo(fixture);
@@ -245,6 +291,67 @@ describe("observing a push after a lost reply", () => {
     expect(result).toMatchObject({ pushed: false, pushState: "unknown", pushUnconfirmed: true });
     expect(pidsIn(fixture.hookRuns)).toEqual([]);
     expect(remoteHead(fixture)).toBeNull();
+  }, 40000);
+
+  test("a checkout move after validation cannot change the claimed source or destination", async () => {
+    const fixture = await makePushFixture();
+    const commit = git(fixture.work, "rev-parse", "HEAD");
+    letHooksGo(fixture);
+    let moved = false;
+    const result = await pushWithConfirmation(
+      { repoPath: fixture.work },
+      {
+        requireClaim: true,
+        claimPush: createPushClaimer(execAsync),
+        execAsync: async (command, options) => {
+          if (command.endsWith(" remote") && !moved) {
+            moved = true;
+            git(fixture.work, "commit", "--allow-empty", "-m", "replacement");
+            git(fixture.work, "switch", "-c", "other");
+          }
+          return execAsync(command, options);
+        },
+      },
+      { resume: true }
+    );
+    expect(moved).toBe(true);
+    expect(result.pushed).toBe(true);
+    expect(remoteHead(fixture)).toBe(commit);
+    expect(git(fixture.remote, "branch", "--format=%(refname)")).toBe(`refs/heads/${BRANCH}`);
+  }, 40000);
+
+  test("a completed hook between observations invalidates an earlier absence", async () => {
+    const fixture = await makePushFixture();
+    const running = push(fixture);
+    await hookRunning(fixture);
+    let finished = false;
+    const result = await statusFromParams(
+      { repo: fixture.work, pushEvidence: true },
+      async (...args) => {
+        const reply = await verifyRemoteRefAdvanced(...args);
+        letHooksGo(fixture);
+        await running;
+        finished = true;
+        return reply;
+      }
+    );
+    if (!finished) letHooksGo(fixture);
+    await running;
+    expect(result.pushEvidence).toMatchObject({ remoteState: "unknown", remoteCommit: null });
+    expect(remoteHead(fixture)).toBe(git(fixture.work, "rev-parse", "HEAD"));
+  }, 40000);
+
+  test("a fetch-only match with another push destination cannot confirm a resume", async () => {
+    const fixture = await makePushFixture();
+    letHooksGo(fixture);
+    await push(fixture);
+    const other = join(fixture.root, "other.git");
+    git(fixture.root, "init", "--bare", other);
+    git(fixture.work, "remote", "set-url", "--push", "origin", other);
+    const result = await push(fixture, { resume: true });
+    expect(result).toMatchObject({ pushed: false, pushState: "unknown", pushUnconfirmed: true });
+    expect(await observe(fixture)).toMatchObject({ remoteState: "unknown", remoteCommit: null });
+    expect(pidsIn(fixture.hookRuns)).toHaveLength(1);
   }, 40000);
 
   test("a clean resume sees a late landing before starting another hook", async () => {
