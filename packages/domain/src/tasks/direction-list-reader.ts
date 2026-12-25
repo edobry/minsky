@@ -286,6 +286,7 @@ const SAID_AFTER = new RegExp(
 const OTHERS = "agent|claude|codex|supervisor|reviewer|bot|assistant|worker|model";
 const SOMEONE_ELSE = new RegExp(
   `\\b(?:${OTHERS})(?:['’]s|s['’])` +
+    `|\\b(?:${OTHERS})s?\\b[\\s*_]*:[\\s*_>]*$` +
     `|\\b(?:${OTHERS})s?\\b(?:\\s+[^\\s.!?]+){0,2}?\\s+` +
     `(?:proposed|suggested|offered|said|wrote|typed|answered|replied|asked|noted)\\b` +
     `|\\b(?:reading|option|proposal|paraphrase|reworded)\\b|\\(agent\\)`,

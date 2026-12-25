@@ -146,7 +146,6 @@ reported as one that could not be read; see above.
 
 ## Not handled yet
 
-- The briefs written by a dispatch recovery and by the supervision sweep do not carry the lines.
 - The five minutes for which "serves no list" is remembered are a chosen value, not a measured
   one.
 - When some paragraphs of an older list can be read and others cannot, the ones left out are
