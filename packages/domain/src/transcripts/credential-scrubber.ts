@@ -90,12 +90,16 @@ const DB_NEXT_WITH_PASSWORD = String.raw`${DB_NEXT}[^:\s\/@]*:[^@\s]{0,500}@`;
 /** Behind a line break or tab that is written as two characters, as in JSON inside JSON. */
 const AFTER_ESCAPED_BREAK = String.raw`(?<=\\[nrt])`;
 const JSON_BOUNDARY = String.raw`["'][,}\]:]`;
-// Treat a bracketed IPv6 address as a single host. Its colons and those in a query
-// are not userinfo. Require a plausible next JSON value after a comma or colon:
-// digits, a slash and a quote-comma can also be part of a password.
+// In JSON the closing quote has the same number of backslashes as the opening
+// quote, even when the JSON is itself a string. A quote inside the password has
+// more. Match both ends instead of guessing what kind of JSON value follows.
+// The opening quote must belong to an object or array. Two adjacent raw URLs
+// can be separated by quotes and commas without belonging to any container.
+const JSON_OPEN = String.raw`(?<=(?:[:{\[]|\[[^\n]*?,)\s*(\\*)(["'])${DB_NEXT})`;
+const JSON_CLOSE = String.raw`(?<!\\)\1\2[,}\]:]`;
+// A bracketed IPv6 address is one host. Neither its colons nor a query's start userinfo.
 const JSON_HOST = String.raw`(?:\[[^\s@"'\]]+\]|[^:\s@\/?#"'\\]+)`;
-const JSON_END = String.raw`["'](?:[}\]](?=[,}\]"\\\s]|$)|[,:]\s*(?:\\*["']|[\[{]|(?:-?[\d.]+|true|false|null)\s*[,}\]]))`;
-const BARE_JSON_URL = String.raw`${JSON_HOST}(?::\d+)?(?:[\/?#][^\s@"']*|\\*)${JSON_END}`;
+const BARE_JSON_URL = String.raw`${JSON_OPEN}${JSON_HOST}(?::\d+)?(?:[\/?#][^\s@"']*)?${JSON_CLOSE}`;
 /**
  * The username, which may be empty. It ends before another address, so an address with neither
  * password nor port keeps its text and the text after it. Names such as `postgres` and
@@ -114,7 +118,8 @@ const DB_USERNAME =
 // second has only a username. A raw password with that exact prefix is ambiguous:
 // encode the separator. A hyphen, slash or dot alone is never a list separator.
 const AFTER_PORT = String.raw`(?:[,;|&"']|<br>|\)\(|\\r\\n|\\[rnt])`;
-const DB_PASSWORD = String.raw`(?!\d+${AFTER_PORT}${DB_NEXT})[^@\s]*@`;
+// A fragment may begin at the scheme, without its opening quote. Preserve a following URL.
+const DB_PASSWORD = String.raw`(?!\d+(?:${AFTER_PORT}|["'],["'][^@\s]*)${DB_NEXT})[^@\s]*@`;
 /**
  * More of a password that holds a literal `@`. It stops at a slash, at a space, and at `",`
  * `"}` `"]` `":` (and the single-quoted forms), where a JSON value ends and a later `@`

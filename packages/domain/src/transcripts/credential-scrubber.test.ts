@@ -490,7 +490,7 @@ function* databaseExamples() {
         const second = dbUrl(scheme, password, user);
         yield { input: first + separator + second, markers: [NEIGHBOUR, start, end] };
       }
-      for (const boundary of ['",', "',", '":', "':", '",1', '"]', '"}']) {
+      for (const boundary of ['",', "',", '":', "':", '",1', '"]', '"}', '",[', '",{', '","']) {
         const end = `fakeQuotedTail${draw()}`;
         const password = `${draw()}/part${boundary}${end}`;
         const input = dbUrl("postgres", NEIGHBOUR) + separator + dbUrl(scheme, password);
@@ -520,6 +520,25 @@ describe("database URL credentials", () => {
         expect(text.includes("fakeSecond") || text.includes("fakeThird")).toBe(false);
         expect(checkForUnmaskedCredentials(text).hasUnmaskedCredential).toBe(false);
         if (input.startsWith("[") || input.startsWith("{")) JSON.parse(text);
+      }
+    });
+
+    test(`${scheme} reads JSON boundaries independently of the following value`, () => {
+      const bare = `${scheme}://db.example.invalid:5432`;
+      for (const value of [1e40, -1e-12, [], {}, false, null, "plain"]) {
+        const input = JSON.stringify([bare, value, EXAMPLE_EMAIL]);
+        expect(scrubText(input).text === input).toBe(true);
+      }
+    });
+
+    test(`${scheme} escaped password punctuation stays inside the URL`, () => {
+      for (const punctuation of ['",[', '",{', '","', '",1e40,', '"]']) {
+        const json = JSON.stringify([dbUrl(scheme, `123/part${punctuation}fakeTail`), "after"]);
+        for (const input of [json, JSON.stringify({ json })]) {
+          const { text } = scrubText(input);
+          expect(text.includes("fakeTail")).toBe(false);
+          JSON.parse(text);
+        }
       }
     });
 
