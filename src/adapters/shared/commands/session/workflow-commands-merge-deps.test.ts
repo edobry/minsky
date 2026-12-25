@@ -24,18 +24,23 @@ import { MergeTurn } from "@minsky/domain/session/merge-turn/merge-turn";
 // Exercise the recursive statement against an isolated graph, including cycles.
 function goalReader(db: Database) {
   const dialect = new SQLiteSyncDialect();
-  const connection = {
+  const tx = {
     execute(query: SQL) {
       const { sql, params } = dialect.sqlToQuery(query);
+      if (sql.includes("set_config")) return [];
       return db.query(sql).all(...(params as SQLQueryBindings[]));
     },
+  };
+  const connection = {
+    transaction: (run: (executor: typeof tx) => Promise<string[]>) => run(tx),
   };
   const deps = buildSessionMergeDeps({} as Parameters<typeof buildSessionMergeDeps>[0], {
     has: (key) => key === "persistence",
     get: () => ({ getDatabaseConnection: async () => connection }),
   });
-  if (!deps.readGoalsWithoutSteps) throw new Error("Missing merge goal reader");
-  return deps.readGoalsWithoutSteps;
+  const read = deps.readGoalsWithoutSteps;
+  if (!read) throw new Error("Missing merge goal reader");
+  return (taskId: string) => read(taskId, new AbortController().signal);
 }
 
 function graph() {

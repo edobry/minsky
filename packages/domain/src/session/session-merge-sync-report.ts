@@ -25,6 +25,8 @@
  *   the sibling command that has propagated these fields correctly since mt#1841.
  */
 
+import { isTerminal } from "../tasks/workflows.ts";
+import { settlesWithin, systemClock, type MergeClock } from "./merge-turn/patience.ts";
 import type { PostMergeStateSyncResult } from "./session-merge-status-sync";
 
 /**
@@ -55,29 +57,46 @@ export interface MergeGoalNotice {
   goalCheckError?: string;
 }
 
-export type ReadGoalsWithoutSteps = (taskId: string) => Promise<string[]>;
+export type ReadGoalsWithoutSteps = (taskId: string, signal: AbortSignal) => Promise<string[]>;
+
+// Match the existing standing-goals reader's statement budget. The outer deadline
+// includes connection acquisition and still works if the driver ignores cancellation.
+export const GOAL_READ_MS = 30_000;
+
+export async function readBeforeGoalDeadline<T>(
+  read: (signal: AbortSignal) => Promise<T>,
+  clock: MergeClock = systemClock
+): Promise<T | undefined> {
+  const controller = new AbortController();
+  try {
+    return await settlesWithin(clock, GOAL_READ_MS, read(controller.signal));
+  } catch {
+    // intentional-swallow: return an unavailable check without exposing tags or driver details.
+    return undefined;
+  } finally {
+    controller.abort();
+  }
+}
 
 export async function checkMergedGoals(
   sync: PostMergeStateSyncResult,
   taskId: string | undefined,
-  read: ReadGoalsWithoutSteps | undefined
+  read: ReadGoalsWithoutSteps | undefined,
+  before: string | undefined,
+  clock?: MergeClock
 ): Promise<MergeGoalNotice> {
-  if (!taskId || sync.taskUpdateError !== undefined) return {};
+  if (!taskId || sync.taskUpdateError !== undefined || isTerminal(before)) return {};
   const unavailable = { goalCheckError: "Could not check for goals without an open step." };
-  if (!read) return unavailable;
-  try {
-    const ids = await read(taskId);
-    if (!ids.length) return {};
-    return {
-      goalsWithoutSteps: ids.map((id) => ({
-        id,
-        message: `${id} is still open. No task holds the next step.`,
-      })),
-    };
-  } catch {
-    // intentional-swallow: expose the failure without returning private goal tags or driver details.
-    return unavailable;
-  }
+  if (!before || !read || (sync.taskId !== undefined && sync.taskId !== taskId)) return unavailable;
+  const ids = await readBeforeGoalDeadline((signal) => read(taskId, signal), clock);
+  if (!ids) return unavailable;
+  if (!ids.length) return {};
+  return {
+    goalsWithoutSteps: ids.map((id) => ({
+      id,
+      message: `${id} is still open. No task holds the next step.`,
+    })),
+  };
 }
 
 export interface MergeSyncReport {

@@ -2,13 +2,32 @@ import { sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { TERMINAL_TASK_STATUS_VALUES } from "../tasks/workflows.ts";
 import { MAIN_GOAL_TAG_PREFIX, mainGoalChat } from "../watch/standing-goals.ts";
+import { GOAL_READ_MS } from "./session-merge-sync-report";
+
+export async function readMergedGoals(
+  db: Pick<PostgresJsDatabase, "transaction">,
+  taskId: string,
+  signal: AbortSignal
+): Promise<string[]> {
+  signal.throwIfAborted();
+  return db.transaction(
+    async (tx) => {
+      signal.throwIfAborted();
+      // Drizzle execute has no AbortSignal. Bound server work on this transaction only.
+      await tx.execute(sql`select set_config('statement_timeout', ${String(GOAL_READ_MS)}, true)`);
+      signal.throwIfAborted();
+      return queryGoalsWithoutSteps(tx, taskId);
+    },
+    { accessMode: "read only" }
+  );
+}
 
 /**
  * One snapshot includes the merged task itself even when it has no ancestors.
  * UNION deduplicates ids on the way up and (goal, id) pairs on the way down,
  * so cycles terminate and a shared descendant counts for each of its goals.
  */
-export async function queryGoalsWithoutSteps(
+async function queryGoalsWithoutSteps(
   db: Pick<PostgresJsDatabase, "execute">,
   taskId: string
 ): Promise<string[]> {

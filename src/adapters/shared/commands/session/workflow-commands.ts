@@ -25,7 +25,7 @@ import { sessionCommitCommandParams } from "../session-parameters";
 import { type AIReviewResult } from "@minsky/domain/ai/review-service";
 import type { SessionMergeDependencies } from "@minsky/domain/session/session-merge-operations";
 import { createMergeTurn } from "@minsky/domain/session/merge-turn/merge-turn";
-import { queryGoalsWithoutSteps } from "@minsky/domain/session/session-merge-goals";
+import { readMergedGoals } from "@minsky/domain/session/session-merge-goals";
 import type {
   PersistenceProvider,
   SqlCapablePersistenceProvider,
@@ -744,11 +744,11 @@ export function buildSessionMergeDeps(
     gitService: deps.gitService,
     persistenceProvider,
     mergeTurn: createMergeTurn(persistenceProvider),
-    readGoalsWithoutSteps: async (taskId) => {
+    readGoalsWithoutSteps: async (taskId, signal) => {
       const provider = persistenceProvider as SqlCapablePersistenceProvider | undefined;
       const db = await provider?.getDatabaseConnection?.();
       if (!db) throw new Error("Task database unavailable");
-      return queryGoalsWithoutSteps(db, taskId);
+      return readMergedGoals(db, taskId, signal);
     },
     signal: call.callSignal,
     onProgress: call.onProgress,
