@@ -136,6 +136,34 @@ interface PullRequestClosedPayload {
   repository: { owner: { login: string }; name: string };
 }
 
+function isWebhookObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isGitHubId(value: unknown): boolean {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+/** Keep ambiguous deliveries for investigation, including an explicit null PR marker. */
+function isOrdinaryIssueComment(payload: Record<string, unknown>): boolean {
+  const { issue, comment, repository, action } = payload;
+  if (action !== "created" && action !== "edited" && action !== "deleted") return false;
+  if (!isWebhookObject(issue) || "pull_request" in issue || !isWebhookObject(comment)) return false;
+  if (!isWebhookObject(repository) || !isWebhookObject(repository.owner)) return false;
+
+  return (
+    typeof repository.owner.login === "string" &&
+    repository.owner.login.trim().length > 0 &&
+    typeof repository.name === "string" &&
+    repository.name.trim().length > 0 &&
+    isGitHubId(issue.id) &&
+    isGitHubId(issue.number) &&
+    isGitHubId(comment.id) &&
+    typeof comment.body === "string" &&
+    comment.body.trim().length > 0
+  );
+}
+
 /**
  * Recognized /review command pattern. The ENTIRE first line of the comment
  * (trimmed) must be exactly `/review` — no surrounding text. This matches
@@ -304,7 +332,14 @@ export function createApp(
   // Injected only by tests: the GitHub client of `/retrigger` and of the comment commands.
   retriggerOctokit: typeof createOctokit = createOctokit,
   // Injected only by tests: the first pause before a failed read for `/review` is tried again.
-  prReadRetryBaseMs = PR_READ_RETRY_BASE_MS
+  prReadRetryBaseMs = PR_READ_RETRY_BASE_MS,
+  {
+    skipLogger = log,
+    writeStatusComment,
+  }: {
+    skipLogger?: Pick<typeof log, "info">;
+    writeStatusComment?: (owner: string, repo: string, pr: number, body: string) => Promise<void>;
+  } = {}
 ): {
   server: ReturnType<typeof Bun.serve>;
   gracefulShutdown: () => Promise<void>;
@@ -449,6 +484,10 @@ export function createApp(
     body: string
   ): Promise<void> {
     try {
+      if (writeStatusComment) {
+        await writeStatusComment(owner, repo, prNumber, body);
+        return;
+      }
       const octokit = await createOctokit(cfg);
       const { login: botLogin } = await getAppIdentity(cfg);
       await upsertStatusComment(
@@ -1577,6 +1616,12 @@ export function createApp(
         }
 
         if (!admit()) return rejecting();
+
+        if (eventName === "issue_comment" && parsedBody && isOrdinaryIssueComment(parsedBody)) {
+          const event = "webhook_skipped_issue_comment";
+          skipLogger.info(event, { event });
+          return new Response("ok", { status: 200 });
+        }
 
         // Persist webhook receipt for forensic investigation (mt#1372) AND,
         // as of mt#2799, as the durable row boot-time recovery reads to

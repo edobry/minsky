@@ -167,10 +167,21 @@ function namedSteps(
   titleChars: number
 ): Array<{ id: string; title: string }> {
   if (verdict.state !== "standing-still") return [];
-  const titles = new Map(goal.steps.map((step) => [step.id, step.title]));
-  return verdict.steps
+  const steps = new Map(goal.steps.map((step) => [step.id, step]));
+  return [...verdict.steps]
+    .sort((a, b) => {
+      const left = steps.get(a);
+      const right = steps.get(b);
+      const leftUnlocked = left?.unlockedByLastClosure ?? false;
+      const rightUnlocked = right?.unlockedByLastClosure ?? false;
+      if (leftUnlocked !== rightUnlocked) return leftUnlocked ? -1 : 1;
+      if (left?.createdMs !== right?.createdMs) {
+        return (right?.createdMs ?? -Infinity) - (left?.createdMs ?? -Infinity);
+      }
+      return a.localeCompare(b);
+    })
     .slice(0, MAX_NAMED_TASKS)
-    .map((id) => ({ id, title: short(titles.get(id) ?? "", titleChars) }));
+    .map((id) => ({ id, title: short(steps.get(id)?.title ?? "", titleChars) }));
 }
 
 /**
