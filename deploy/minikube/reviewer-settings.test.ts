@@ -19,6 +19,9 @@ const withoutComments = (source: string) =>
 /** Upper-case words in the Reviewer's source that are not settings. */
 const WORDS = new Set([
   "AGENT_AUTHORED",
+  // Google returns these reasons in errorDetails when it refuses a review.
+  "API_KEY_EXPIRED",
+  "API_KEY_INVALID",
   "CO_AUTHORED",
   "HUMAN_AUTHORED",
   "BUG_HIT",
