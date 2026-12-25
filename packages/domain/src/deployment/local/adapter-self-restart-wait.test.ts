@@ -205,7 +205,9 @@ describe("a caller that outlives the restart (the CLI)", () => {
     expect(w.elapsedMs()).toBeLessThanOrEqual(120_000);
     expect(err.message).toContain("It was given 120 seconds to restart on the change and did not.");
     expect(err.message).toContain("Do not ask the operator to restart it.");
-    expect(err.message).toContain(`\`${START_COMMAND}\` forces one.`);
+    // A busy service can still be finishing work at the idle recheck.
+    expect(err.message).not.toContain(START_COMMAND);
+    expect(err.message).toContain("running calls");
   });
 
   test("waits no longer than the caller's timeout when that is the smaller", async () => {
@@ -490,6 +492,8 @@ describe("the instance that answered is the checking process itself", () => {
     expect(err.message).toContain("Its checkout already holds the change, so it restarts itself");
     expect(err.message).toContain(CANNOT_WAIT_FOR_SELF);
     expect(err.message).toContain("Run this check again in about 120 seconds.");
+    expect(err.message).not.toContain(START_COMMAND);
+    expect(err.message).toContain("running calls");
     expect(err.message).not.toContain("If that checkout is behind");
     expect(err.message).not.toContain("\n");
   });
@@ -514,6 +518,8 @@ describe("the instance that answered is the checking process itself", () => {
     expect(err.message).toContain(CANNOT_WAIT_FOR_SELF);
     expect(err.message).toContain("If that checkout is behind, update it");
     expect(err.message).not.toContain("already holds the change");
+    expect(err.message).not.toContain(START_COMMAND);
+    expect(err.message).toContain("running calls");
   });
 
   test("a checkout read that fails outright still ends in the self-check message", async () => {

@@ -486,6 +486,17 @@ describe("resolveOpsDaemonSettings", () => {
     ).toEqual({ port: OPS_LOCAL_DAEMON_PORT, statePath: null });
   });
 
+  test.each([
+    "/scratch/a.json.table-writes.json",
+    "/scratch/a.json.TABLE-WRITES.JSON",
+    "/state/ops/ops-table-writes.json",
+    "/home/me/.local/state/minsky/ops-table-writes.json",
+  ])("refuses a reading as a scheduler record before either daemon writes (%s)", (stateFile) => {
+    expect(() => resolveOpsDaemonSettings({ portFromCli: null, stateFile })).toThrow(
+      "--state-file"
+    );
+  });
+
   test("another port without a state file of its own is refused", () => {
     expect(() =>
       resolveOpsDaemonSettings({ portFromCli: 48790, defaultStatePath: MACHINE_STATE })
