@@ -23,7 +23,12 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
   "Coverage-claim-path": ["coverage-claim-path-detector"],
   "Substrate-bypass": ["substrate-bypass-detector"],
   // Many-to-one: the entry's own text names its Stop sibling, so it documents both.
-  "Retrospective-trigger": ["retrospective-trigger-scanner", "turn-end-retro-scan"],
+  "Retrospective-trigger": [
+    "retrospective-trigger-scanner",
+    "turn-end-retro-scan",
+    "retrospective-trigger-confirm",
+    "retrospective-trigger-nomination",
+  ],
   "Retrospective-completeness": ["retrospective-completeness-detector"],
   "Turn-end-untaken-action": ["turn-end-untaken-action-scan"],
   "Turn-end-unwalked-task": ["turn-end-unwalked-task-scan"],
@@ -163,6 +168,7 @@ export const ROSTER_EXEMPT: Record<string, string> = {
   "post-session-start": "lifecycle plumbing, not an observer",
   "rationalization-review": "test fixture",
   "second-guard": "test fixture \u2014 dispatcher ordering test",
+  "stop-at-decision-scan": "retired in fbf4c3e95, retained for historical fire-log records",
   "ensure-compiled":
     "chat-start repair of missing generated files, not an observer; silent unless files were missing",
 };
