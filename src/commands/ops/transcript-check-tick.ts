@@ -77,8 +77,8 @@ export interface TranscriptCheckDeps {
   /** The Cockpit's journal as text. Null when there is none. */
   loadJournal(): string | null;
   /** What the last run kept, as text. Null when there is none. */
-  loadState(): string | null;
-  saveState(text: string): void;
+  loadState(path: string): string | null;
+  saveState(path: string, text: string): void;
   listFiles(): Promise<ChatFile[]>;
   snapshot(chat: SampledChat, id: string, nowMs: number): Promise<ChatSnapshot>;
   readStored(chats: ChatSnapshot[]): Promise<Map<string, StoredChat>>;
@@ -207,11 +207,16 @@ async function compareSample(
   const sample = sampleChats(await deps.listFiles(), deps.now(), deps.random);
   const snapshots: ChatSnapshot[] = [];
   for (const chat of sample) {
+    const id = basename(chat.file.path, ".jsonl");
     try {
-      snapshots.push(await deps.snapshot(chat, basename(chat.file.path, ".jsonl"), deps.now()));
+      snapshots.push(await deps.snapshot(chat, id, deps.now()));
     } catch (err) {
-      // A file that was replaced during the read is left for tomorrow's sample.
-      if (!(err instanceof TranscriptChangedDuringReadError)) throw err;
+      // A file replaced or removed since listing is left for tomorrow's sample.
+      if (err instanceof TranscriptChangedDuringReadError) continue;
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === "ENOENT") continue;
+      result.failures.push(`Chat ${id} could not be read (${code ?? "unknown error"}).`);
+      result.failureCause ??= err;
     }
   }
   // Two files in different folders can carry the same id. One of them is enough.
@@ -280,7 +285,8 @@ Duplicate check: the job files no new task while one with the tag \`${TRANSCRIPT
 
 export async function checkTranscripts(
   deps: TranscriptCheckDeps,
-  execute: boolean
+  execute: boolean,
+  stateFile: string | null = null
 ): Promise<TranscriptCheckResult> {
   const result: TranscriptCheckResult = {
     outcome: "nothing-found",
@@ -291,7 +297,10 @@ export async function checkTranscripts(
     measuredShare: null,
   };
   const journal = await freshJournal(deps);
-  const before = parseState(deps.loadState());
+  // Only the supervised daemon advances the Cockpit's baseline and heartbeat.
+  const statePath =
+    stateFile === null ? transcriptCheckStatePath() : `${stateFile}.transcript-check.json`;
+  const before = parseState(deps.loadState(statePath));
   judgeDelay(journal, before, deps.now(), result);
   try {
     await compareSample(deps, result);
@@ -335,7 +344,7 @@ export async function checkTranscripts(
     lateRounds,
     errorRounds,
   };
-  deps.saveState(`${JSON.stringify(kept)}\n`);
+  deps.saveState(statePath, `${JSON.stringify(kept)}\n`);
   return result;
 }
 
@@ -357,27 +366,28 @@ function saveFile(path: string, text: string): void {
 
 export async function transcriptCheckOpsTick(
   container: AppContainerInterface,
-  execute: boolean
+  execute: boolean,
+  stateFile: string | null
 ): Promise<void> {
   const persistence = container.get("persistence");
   const db = isSqlCapable(persistence) ? await persistence.getDatabaseConnection() : null;
   if (!db) {
     throw new Error(`transcript_check: ${describePersistenceUnavailability(persistence)}`);
   }
-  const statePath = transcriptCheckStatePath();
   const result = await checkTranscripts(
     {
       now: () => Date.now(),
       loadJournal: () => loadFile(saveDelayJournalPath()),
-      loadState: () => loadFile(statePath),
-      saveState: (text) => saveFile(statePath, text),
+      loadState: loadFile,
+      saveState: saveFile,
       listFiles: () => listChatFiles(join(homedir(), ".claude", "projects")),
       snapshot: snapshotChat,
       readStored: (chats) => readStoredChats(db, chats),
       sleep: (ms) => Bun.sleep(ms),
       tasks: container.get("taskService"),
     },
-    execute
+    execute,
+    stateFile
   );
   log.info("transcript_check.tick_finished", {
     event: "transcript_check.tick_finished",
