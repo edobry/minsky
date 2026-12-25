@@ -1,0 +1,356 @@
+#!/usr/bin/env bun
+/**
+ * Manual evidence capture only. Keep the four sources independent even when the daemon hangs.
+ * See docs/incidents/2026-12-25-local-cluster-stall.md for interpretation and response.
+ */
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { MINUTE, PRODUCTION, SECOND } from "./backup-alarm";
+
+// One watcher healthcheck timeout (backup.compose.yaml) for the entire capture, without retries.
+export const DEADLINE_MS = 10 * SECOND;
+const SAMPLE_BYTES = 1024 ** 2;
+const STALE = 2 * MINUTE; // BACKUP.md
+const RECENT = 5 * MINUTE; // MOVE.md's recovery check
+const MONITOR = "monitor.log";
+const ROTATIONS = 2; // The incident spanned two monitor rotations.
+
+export type Run = (args: string[], signal: AbortSignal) => Promise<string>;
+type Reading = { status: "ok" | "timeout" | "failed"; raw: string };
+type Read = (args: string[]) => Promise<Reading>;
+
+const iso = (ms: number) => new Date(ms).toISOString();
+const positive = (n: unknown): n is number =>
+  typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+const record = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Never pass through a Docker field. A listed node and a responsive node are separate facts. */
+function docker(list: Reading, inspect: Reading, nowMs: number) {
+  const row = /^([a-f0-9]{64}) (created|running|restarting|removing|paused|exited|dead)$/.exec(
+    list.raw.trim()
+  );
+  const details = /^(created|running|restarting|removing|paused|exited|dead) (\S+)$/.exec(
+    inspect.raw.trim()
+  );
+  const start = timestamp(details?.[2] ?? "");
+  const listed = row?.[2] ?? null;
+  const observed = details?.[1] ?? null;
+  function state() {
+    if (list.status !== "ok" && inspect.status !== "ok") return "unavailable";
+    if (list.status === "ok" && !list.raw.trim() && !details) return "absent";
+    if (listed && inspect.status === "timeout") return "node-inspect-timeout";
+    if (!listed || !observed || listed !== observed) return "inconclusive";
+    if (observed !== "running") return observed;
+    if (!start || Date.parse(start) > nowMs + DEADLINE_MS) return "inconclusive";
+    return nowMs - Date.parse(start) < RECENT ? "recent-start" : "running";
+  }
+  return {
+    id: row?.[1],
+    summary: {
+      state: state(),
+      list: list.status,
+      inspect: inspect.status,
+      listed,
+      observed,
+      startedAt: start,
+    },
+  };
+}
+
+function backup(reading: Reading, nowMs: number) {
+  const unknown = {
+    status: reading.status === "ok" ? "invalid" : reading.status,
+    watcher: "unknown",
+    database: "unknown",
+  };
+  if (reading.status !== "ok") return unknown;
+  let data: unknown;
+  try {
+    data = JSON.parse(reading.raw);
+  } catch {
+    // intentional-swallow: the parser's error can contain the private status text.
+    return unknown;
+  }
+  if (!record(data)) return unknown;
+  const { at, problems, warnings, counts, safe } = data;
+  if (
+    !positive(at) ||
+    at > nowMs + DEADLINE_MS ||
+    !Array.isArray(problems) ||
+    !Array.isArray(warnings) ||
+    !record(counts) ||
+    (safe !== null &&
+      (!record(safe) ||
+        !positive(safe.end) ||
+        (safe.since !== null && (!positive(safe.since) || safe.since > at))))
+  )
+    return unknown;
+  // assess() omits zero counts. A present null is malformed.
+  const failedSamples = Object.hasOwn(counts, "database") ? counts.database : 0;
+  if (!positive(failedSamples)) return unknown;
+  // assess() carries the safe point and unprotected gap over a failed read. Never emit the gap.
+  // The fail counter leads the problem list by up to three looks.
+  const stale = nowMs - at > STALE;
+  const failed = failedSamples > 0 || problems.includes("database");
+  // A first failure can predate identification. A successful read always supplies the system.
+  if (!failed && (typeof data.system !== "string" || !data.system.trim())) return unknown;
+  return {
+    status: "ok",
+    sampledAt: iso(at),
+    watcher: stale ? "stale" : "fresh",
+    database: stale ? "unknown" : failed ? "failed" : "answered",
+    failedSamples,
+    problems: problems.length,
+    warnings: warnings.length,
+    protectedAt: safe && positive(safe.since) ? iso(safe.since) : null,
+    protectedThrough: safe?.end ?? null,
+  };
+}
+
+/** Only canonical UTC times leave the parser. Docker logs include nanoseconds. */
+function timestamp(line: string) {
+  const match = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.exec(line);
+  const ms = match && Date.parse(match[0]);
+  return ms !== null && Number.isFinite(ms) ? iso(ms) : null;
+}
+
+/** Desktop may prefix a JSON record with a separate UTC timestamp. Prefer that clock. */
+function entry(line: string) {
+  const prefix = /^\[([^\]]{1,40})\]\s*/.exec(line);
+  const time = prefix && timestamp(prefix[1]);
+  const body = prefix ? line.slice(prefix[0].length) : line;
+  if (!body.startsWith("{")) return time ? { at: time, text: body, component: null } : null;
+  let row: unknown;
+  try {
+    row = JSON.parse(body);
+  } catch {
+    // intentional-swallow: the tail may cut a record in half. Never echo its text.
+    return null;
+  }
+  if (!record(row) || typeof row.msg !== "string") return null;
+  const at = time ?? (typeof row.time === "string" ? timestamp(row.time) : null);
+  return at ? { at, text: row.msg, component: row.component } : null;
+}
+
+function history(
+  reading: Reading,
+  observe: (text: string, at: string, component: unknown) => void
+) {
+  let firstAt: string | null = null;
+  let lastAt: string | null = null;
+  let entries = 0;
+  let rejected = 0;
+  for (const line of reading.raw.split("\n")) {
+    if (!line.trim()) continue;
+    const event = entry(line);
+    if (!event) {
+      rejected++;
+      continue;
+    }
+    const { at, text, component } = event;
+    if (!firstAt || at < firstAt) firstAt = at;
+    if (!lastAt || at > lastAt) lastAt = at;
+    entries++;
+    observe(text, at, component);
+  }
+  function status() {
+    if (reading.status !== "ok") return reading.status;
+    if (!entries) return "invalid";
+    return rejected ? "partial" : "ok";
+  }
+  return { status: status(), firstAt, lastAt, entries, rejected };
+}
+
+function vm(reading: Reading) {
+  let oomKills = 0;
+  let panics = 0;
+  let diskFull = 0;
+  let ioErrors = 0;
+  let containerdDeadlines = 0;
+  let healthStartTimeouts = 0;
+  let lastContainerdDeadlineAt: string | null = null;
+  let lastHealthStartTimeoutAt: string | null = null;
+  const coverage = history(reading, (line, at, component) => {
+    if (/out of memory: killed process|oom-kill:/i.test(line)) oomKills++;
+    if (/kernel panic/i.test(line)) panics++;
+    if (/no space left on device|\bENOSPC\b/i.test(line)) diskFull++;
+    if (/\bI\/O error\b/i.test(line)) ioErrors++;
+    if (
+      component === "containerd" &&
+      line.includes("post event") &&
+      line.includes("context deadline exceeded")
+    ) {
+      containerdDeadlines++;
+      lastContainerdDeadlineAt = at;
+    }
+    if (component === "command" && line.includes("timed out starting health check for container")) {
+      healthStartTimeouts++;
+      lastHealthStartTimeoutAt = at;
+    }
+  });
+  return {
+    ...coverage,
+    oomKills,
+    panics,
+    diskFull,
+    ioErrors,
+    containerdDeadlines,
+    lastContainerdDeadlineAt,
+    healthStartTimeouts,
+    lastHealthStartTimeoutAt,
+  };
+}
+
+function counts() {
+  return {
+    sent: 0,
+    replies: 0,
+    unmatched: 0,
+    lastSentAt: null as string | null,
+    lastReplyAt: null as string | null,
+  };
+}
+
+/** An unmatched request is evidence only in these log tails. It may have finished elsewhere. */
+function requests(
+  recent: Reading,
+  previous: { samples: Reading[]; directory: Reading },
+  id: string | undefined
+) {
+  const restarts = counts();
+  const inspections = counts();
+  function countRequest(line: string, at: string) {
+    const match =
+      /(>>|<<)\s+(GET|POST)\s+\/(?:v\d+\.\d+\/)?containers\/([^/ ]+)\/(restart|json)(?=[?\s]|$)/.exec(
+        line
+      );
+    if (!match || (match[3] !== id && match[3] !== PRODUCTION)) return;
+    const [, direction, method, , action] = match;
+    const restart = action === "restart";
+    if (method !== (restart ? "POST" : "GET")) return;
+    const count = restart ? restarts : inspections;
+    if (direction === ">>") {
+      count.sent++;
+      count.unmatched++;
+      count.lastSentAt = at;
+    } else {
+      count.replies++;
+      count.unmatched = Math.max(0, count.unmatched - 1);
+      count.lastReplyAt = at;
+    }
+  }
+
+  // Count in file order. A readable older tail must not conceal a missing current one.
+  const older = previous.samples.map((sample) => history(sample, countRequest));
+  const current = history(recent, countRequest);
+  const logs = [...older, current];
+  const rotations = previous.directory.status;
+  const entries = logs.reduce((n, log) => n + log.entries, 0);
+  const complete = rotations === "ok" && logs.every((log) => log.status === "ok");
+  const times = logs.flatMap((log) => (log.firstAt && log.lastAt ? [log.firstAt, log.lastAt] : []));
+  times.sort();
+  return {
+    status: complete ? "ok" : entries ? "partial" : current.status,
+    firstAt: times.at(0) ?? null,
+    lastAt: times.at(-1) ?? null,
+    entries,
+    current,
+    rotations,
+    files: [...previous.samples, recent].filter((s) => s.status === "ok").length,
+    match: id ? "name-and-id" : "name-only",
+    restarts,
+    inspections,
+  };
+}
+
+async function collect(home: string, read: Read, nowMs: number) {
+  const host = ["docker", "--host", `unix://${join(home, ".docker/run/docker.sock")}`, "container"];
+  const log = join(home, "Library/Containers/com.docker.docker/Data/log");
+  const tail = (path: string) => read(["/usr/bin/tail", "-c", String(SAMPLE_BYTES), path]);
+  const monitor = (name: string) => tail(join(log, "host", name));
+  const older = async () => {
+    const directory = await read(["/bin/ls", "-1", join(log, "host")]);
+    const files = directory.raw
+      .split("\n")
+      .filter((name) => /^monitor\.log\.\d{8}-\d{6}\.\d{3}$/.test(name))
+      .sort()
+      .slice(-ROTATIONS);
+    return { directory, samples: await Promise.all(files.map(monitor)) };
+  };
+  const [list, inspect, status, consoleLog, init, current, previous] = await Promise.all([
+    read([
+      ...host,
+      "ls",
+      "--all",
+      "--no-trunc",
+      "--filter",
+      `name=^/${PRODUCTION}$`,
+      "--format",
+      "{{.ID}} {{.State}}",
+    ]),
+    read([...host, "inspect", "--format", "{{.State.Status}} {{.State.StartedAt}}", PRODUCTION]),
+    tail(join(home, ".local/share/minsky/cluster/backup/state/status.json")),
+    tail(join(log, "vm/console.log")),
+    tail(join(log, "vm/init.log")),
+    monitor(MONITOR),
+    older(),
+  ]);
+  const { id, summary } = docker(list, inspect, nowMs);
+  return {
+    capturedAt: iso(nowMs),
+    docker: summary,
+    backup: backup(status, nowMs),
+    vm: { console: vm(consoleLog), init: vm(init) },
+    requests: requests(current, previous, id),
+  };
+}
+
+export async function captureIncident(home: string, run: Run, nowMs: number = Date.now()) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const deadline = Promise.withResolvers<undefined>();
+  const timer = setTimeout(() => {
+    deadline.resolve(undefined);
+    controller.abort();
+  }, DEADLINE_MS);
+
+  const read: Read = async (args) => {
+    try {
+      const raw = signal.aborted
+        ? undefined
+        : await Promise.race([run(args, signal), deadline.promise]);
+      return raw === undefined ? { status: "timeout", raw: "" } : { status: "ok", raw };
+    } catch {
+      // intentional-swallow: preserve the failure without copying child errors or paths.
+      return { status: signal.aborted ? "timeout" : "failed", raw: "" };
+    }
+  };
+  try {
+    return await collect(home, read, nowMs);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const runLocal: Run = async (args, signal) => {
+  const child = Bun.spawn(args, {
+    env: { HOME: homedir(), PATH: process.env.PATH },
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "ignore",
+    maxBuffer: SAMPLE_BYTES,
+    signal,
+    killSignal: "SIGKILL",
+  });
+  const output = await new Response(child.stdout).text();
+  if ((await child.exited) !== 0) throw Error("Read failed");
+  return output;
+};
+
+if (import.meta.main) {
+  const result = await captureIncident(homedir(), runLocal);
+  await Bun.write(Bun.stdout, `${JSON.stringify(result, null, 2)}\n`);
+  // A wedged child may still hold a pipe open after cancellation. Never wait for it on exit.
+  process.exit(0);
+}
