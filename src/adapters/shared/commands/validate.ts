@@ -31,6 +31,10 @@ import {
 } from "./workspace-inside-session";
 import {
   machineTypecheckPlaces,
+  machineLintPlaces,
+  runInLintPlace,
+  type LintPlaceReport,
+  VALIDATE_PLACE_WAIT_MS,
   takeMachineSlot,
   type MachinePlaces,
   type SlotClock,
@@ -114,7 +118,7 @@ export const typecheckParams = {
 /**
  * Result type for validate.lint command
  */
-interface LintResult {
+interface LintResult extends LintPlaceReport {
   success: boolean;
   errorCount: number;
   warningCount: number;
@@ -156,7 +160,7 @@ export interface TypecheckError {
  * own limit is longer. 300 s of waiting leave 1620 s for the checks, which take about one to five
  * minutes together on a busy machine.
  */
-export const VALIDATE_PLACE_WAIT_MS = 300_000;
+export { VALIDATE_PLACE_WAIT_MS };
 
 /** One project to check: the name its result goes by, and the check itself. */
 export interface PlacedCheck {
@@ -499,7 +503,8 @@ export interface ValidateCommandDeps {
     binaryPath: string,
     projectPath?: string
   ) => Promise<TypecheckError[]>;
-  /** The machine's places for type checks; undefined when nothing is limited. */
+  /** Independent pools for lint and type checks. Undefined disables admission. */
+  lintPlaces: () => MachinePlaces | undefined;
   machinePlaces: () => MachinePlaces | undefined;
 }
 
@@ -512,6 +517,7 @@ export const liveValidateCommandDeps: ValidateCommandDeps = {
   readPinnedTsgoVersion,
   listTypecheckProjects: (root) => listTypecheckProjects(root),
   runTypecheckTarget,
+  lintPlaces: machineLintPlaces,
   machinePlaces: () => machineTypecheckPlaces(),
 };
 
@@ -557,7 +563,10 @@ export function registerValidateCommands(
           deps.realpath
         );
 
-        const { stdout: output, stderr, exitCode } = await deps.runEslint(workspacePath);
+        const { result, ...admission } = await runInLintPlace(deps.lintPlaces(), () =>
+          deps.runEslint(workspacePath)
+        );
+        const { stdout: output, stderr, exitCode } = result;
 
         // ESLint returns non-zero when issues are found but still outputs JSON on stdout
         let fileResults: EslintFileResult[] = [];
@@ -569,6 +578,7 @@ export function registerValidateCommands(
           // so the cause is diagnosable, mirroring runTypecheckTarget's TSGO_RUNNER path.
           const tail = (stderr.trim() || output.trim() || "no output").slice(0, 2000);
           return {
+            ...admission,
             success: false,
             errorCount: 1,
             warningCount: 0,
@@ -598,6 +608,7 @@ export function registerValidateCommands(
         const status: "pass" | "fail" = totalErrors === 0 ? "pass" : "fail";
 
         return {
+          ...admission,
           success: totalErrors === 0,
           errorCount: totalErrors,
           warningCount: totalWarnings,
