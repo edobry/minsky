@@ -23,6 +23,11 @@ export interface FilePosition {
   before: Uint8Array;
 }
 
+export interface JsonlOpenOptions {
+  open?: typeof fs.open;
+  throwOnOpenError?: boolean;
+}
+
 /**
  * Yields every line up to the size the file had when the read began, without the
  * newline. Lines that are appended meanwhile belong to the next read. A last line
@@ -32,7 +37,7 @@ export interface FilePosition {
  * line. There is none when the last line is complete but has no newline yet: its place
  * would be read twice.
  *
- * A file that cannot be opened has no lines. A file that is replaced, cut short or
+ * An open error yields no lines unless throwOnOpenError is set. A file that is replaced, cut short or
  * rewritten during the read makes the read THROW, after its last line at the latest,
  * so a caller must not store anything before the loop has ended.
  *
@@ -41,12 +46,18 @@ export interface FilePosition {
  */
 export async function* readJsonlLines(
   path: string,
-  { chunkBytes = DEFAULT_CHUNK_BYTES, from }: { chunkBytes?: number; from?: FilePosition } = {}
+  {
+    chunkBytes = DEFAULT_CHUNK_BYTES,
+    from,
+    open = fs.open,
+    throwOnOpenError,
+  }: JsonlOpenOptions & { chunkBytes?: number; from?: FilePosition } = {}
 ): AsyncGenerator<string, FilePosition | undefined, undefined> {
   let handle: FileHandle;
   try {
-    handle = await fs.open(path, "r");
-  } catch {
+    handle = await open(path, "r");
+  } catch (err) {
+    if (throwOnOpenError) throw err;
     // intentional-swallow: the file is gone or unreadable; the next event or sweep retries it
     return undefined;
   }
@@ -107,11 +118,12 @@ export async function* readJsonlLines(
 /** Like {@link readJsonlLines}, but yields the parsed objects and skips all other lines. */
 export async function* readJsonlObjects(
   path: string,
-  from?: FilePosition
+  from?: FilePosition,
+  options?: JsonlOpenOptions
 ): AsyncGenerator<Record<string, unknown>, FilePosition | undefined, undefined> {
   let end: FilePosition | undefined;
   const lines = (async function* () {
-    end = yield* readJsonlLines(path, { from });
+    end = yield* readJsonlLines(path, { ...options, from });
   })();
   for await (const line of lines) {
     const parsed = parseJsonlLine(line.trim());
