@@ -152,6 +152,10 @@ function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean)
   if (receiver === UNKNOWN || automations.some((turn) => turn.effect === UNKNOWN)) {
     return result(UNCERTAIN, "unverified receiver or automation");
   }
+  const progress = row.progress || automations.some((turn) => turn.effect === PROGRESS);
+  if (!step && (progress || contacts.length)) {
+    return result(UNCERTAIN, "unattributed progress or contact");
+  }
 
   const sameBoundary = ordinary === old?.ordinary;
   const sameStep = !step || !old?.step || step === old.step;
@@ -171,10 +175,7 @@ function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean)
   state.seenIdle = (sameBoundary && state.seenIdle) || receiver === "idle";
   state.ordinary = ordinary;
   state.step = step ?? (retain ? old?.step : undefined);
-  state.progressed =
-    row.progress ||
-    automations.some((turn) => turn.effect === PROGRESS) ||
-    (sameBoundary && sameStep && !!old?.progressed);
+  state.progressed = progress || (sameBoundary && sameStep && !!old?.progressed);
   if (contacts.length && state.contacts.some((value, index) => value !== contacts[index])) {
     state.contradictory = true;
     return result(UNCERTAIN, "conflicting contact history");

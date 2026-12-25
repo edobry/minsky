@@ -115,6 +115,17 @@ describe("idle work", () => {
     expect(check(absorbed, missing)[0]?.decision).toBe("review");
   });
 
+  test.each([{ progress: true }, { automations: [{ id: OTHER, effect: "progress" }] }])(
+    "does not resolve a named contact with unidentified progress %j",
+    (patch) => {
+      const sent = check({ contacts: [WAKE] });
+      const unidentified = check({ step: undefined, ...patch }, sent);
+      const elsewhere = check({ step: OTHER }, unidentified);
+      expect(check({}, elsewhere)).toMatchObject([{ decision: "review", contacts: [WAKE] }]);
+      expect(unidentified).toMatchObject([{ decision: UNCERTAIN, progressed: false }]);
+    }
+  );
+
   test("retains an unanswered contact across progress on a different step", async () => {
     const sent = check({ contacts: [WAKE] });
     const elsewhere = check({ step: OTHER, progress: true }, sent);
