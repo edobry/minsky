@@ -4,10 +4,13 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { codexRolloutLines, isCodexRollout } from "./codex-rollout";
+import { codexRolloutLines, isCodexRollout, readCodexConversation } from "./codex-rollout";
 import { readField } from "./transcript-line-fields";
 import { OPERATOR_ORIGIN, classifyUserLineOrigin } from "./user-line-origin";
 
+const TOOL_OUTPUT = "function_call_output";
+const SEND_TO_THREAD = "send_message_to_thread";
+const INPUT_TEXT = "input_text";
 const PAINT = "Paint the shed.";
 
 const session = (source: unknown = "vscode") => ({ type: "session_meta", payload: { source } });
@@ -20,12 +23,12 @@ const user = (text: string, marks?: Record<string, unknown>) =>
   item({
     type: "message",
     role: "user",
-    content: [{ type: "input_text", text }],
+    content: [{ type: INPUT_TEXT, text }],
     internal_chat_message_metadata_passthrough: marks,
   });
 const writtenBy = (type: string) => ({ content_item_metadata: [{ provenance: { type } }] });
 const outputOf = (name: string) =>
-  item({ type: "function_call_output", namespace: "codex_app", name, output: "The gate is shut." });
+  item({ type: TOOL_OUTPUT, namespace: "codex_app", name, output: "The gate is shut." });
 
 /** Who wrote each user-role line, as the shared rule reads it. */
 const writers = (...records: unknown[]) =>
@@ -59,7 +62,7 @@ describe("who wrote a user-role message", () => {
   });
 
   test("a message from another chat is a peer's, any other tool output is not a message", () => {
-    expect(writers(session(), outputOf("send_message_to_thread"))).toEqual(["peer"]);
+    expect(writers(session(), outputOf(SEND_TO_THREAD))).toEqual(["peer"]);
     expect(writers(session(), outputOf("create_thread"))).toEqual(["peer"]);
     expect(writers(session(), outputOf("list_threads"))).toEqual([]);
   });
@@ -70,8 +73,8 @@ test("parts the app added to a message of his are cut, and his picture is kept",
     type: "message",
     role: "user",
     content: [
-      { type: "input_text", text: "context" },
-      { type: "input_text", text: PAINT },
+      { type: INPUT_TEXT, text: "context" },
+      { type: INPUT_TEXT, text: PAINT },
       { type: "input_image" },
     ],
     internal_chat_message_metadata_passthrough: {
@@ -96,4 +99,170 @@ test("a message whose content is plain text is read too", () => {
 
 test("a record that could not be parsed stays visible as null", () => {
   expect([...codexRolloutLines([session(), null])]).toEqual([null]);
+});
+
+const CHAT = "chat-a";
+const start = (id = CHAT, source: unknown = "vscode") => ({
+  type: "session_meta",
+  payload: { id, source },
+});
+const typed = (text: string, id?: string) => {
+  const record = user(text, writtenBy("user"));
+  return { ...record, payload: { ...record.payload, id } };
+};
+const part = (...records: unknown[]) => ({ records: [start(), ...records] });
+
+describe("readCodexConversation", () => {
+  test("a partially copied prefix remains aligned as more continuation records arrive", () => {
+    const a = typed("A", "a");
+    const b = typed("B", "b");
+    const original = part(a, b);
+    const baseline = readCodexConversation([original]);
+    expect(readCodexConversation([original, part(a)])).toEqual(baseline);
+    expect(readCodexConversation([original, part(a, b)])).toEqual(baseline);
+    const revised = readCodexConversation([original, part(a, typed("New B", "b"))]);
+    expect(revised.lines).toHaveLength(3);
+    expect(revised.lines.slice(0, 2)).toEqual(baseline.lines);
+  });
+
+  test("retains a subagent source when the next header only repeats its identity", () => {
+    const { lines } = readCodexConversation([
+      { records: [start(CHAT, { subagent: {} }), typed("First")] },
+      { records: [{ type: "session_meta", payload: { id: CHAT } }, typed("Second")] },
+    ]);
+    expect(lines.map(classifyUserLineOrigin)).toEqual(["subagent", "subagent"]);
+  });
+
+  test("drops peer routing data and image metadata while retaining visible input", () => {
+    const peer = (output: string) => item({ type: TOOL_OUTPUT, name: SEND_TO_THREAD, output });
+    const { lines } = readCodexConversation([
+      part(
+        peer("<codex_delegation><input>Hello</input></codex_delegation>"),
+        peer(JSON.stringify({ control: "omit" })),
+        item({
+          type: "message",
+          role: "user",
+          content: [{ type: "input_image", text: "omit" }],
+          internal_chat_message_metadata_passthrough: writtenBy("user"),
+        })
+      ),
+    ]);
+    expect(lines.map((line) => line.message)).toEqual([
+      { content: "Hello" },
+      { content: [{ type: "image" }] },
+    ]);
+  });
+
+  test("resumes one chat, removes a repeated boundary and keeps stable ids on append", () => {
+    const first = part(typed(PAINT), typed("Now", "anchor"));
+    const resumed = part(typed("Now", "anchor"), typed(PAINT));
+    const before = readCodexConversation([first, resumed]);
+    const appended = readCodexConversation([
+      first,
+      { records: [...resumed.records, typed(PAINT)] },
+    ]);
+    expect<string>(before.conversationId).toBe(CHAT);
+    expect(before.lines).toHaveLength(3);
+    expect(readCodexConversation([first, resumed])).toEqual(before);
+    expect(appended.lines.slice(0, 3)).toEqual(before.lines);
+    expect(new Set(appended.lines.map((line) => line.uuid)).size).toBe(4);
+    expect(appended.lines.every((line) => line.uuid)).toBe(true);
+    const other = readCodexConversation([{ records: [start("chat-b"), typed(PAINT)] }]);
+    expect(other.lines[0]?.uuid).not.toBe(before.lines[0]?.uuid);
+  });
+
+  test("identical idless messages across parts need explicit overlap evidence", () => {
+    const original = part(typed(PAINT), typed(PAINT));
+    const copy = part(typed(PAINT), typed("Next"));
+    expect(readCodexConversation([original, copy]).lines).toHaveLength(4);
+    expect(readCodexConversation([original, { ...copy, overlap: 1 }]).lines).toHaveLength(3);
+    expect(() => readCodexConversation([original, { ...copy, overlap: 2 }])).toThrow(/overlap/);
+  });
+
+  test("rejects missing and conflicting conversation identities, including a mid-part change", () => {
+    expect(() => readCodexConversation([])).toThrow(/identity/);
+    expect(() => readCodexConversation([{ records: [session()] }])).toThrow(/identity/);
+    expect(() => readCodexConversation([part(), { records: [start("chat-b")] }])).toThrow(
+      /identity/
+    );
+    expect(() => readCodexConversation([part(start("chat-b"))])).toThrow(/identity/);
+  });
+
+  test("preserves peer, app question, human answer and steering with their original times", () => {
+    const question = item({
+      type: "function_call",
+      name: "request_user_input_async",
+      arguments: JSON.stringify({
+        questions: [{ title: "Which colour?", options: ["Blue"], internal: "omit" }],
+        private: "omit",
+      }),
+    });
+    const records = [
+      outputOf(SEND_TO_THREAD),
+      question,
+      typed("Blue"),
+      typed("Also the gate."),
+    ].map((record, index) => ({ ...record, timestamp: `2026-12-01T09:00:0${index}.000Z` }));
+    const { lines } = readCodexConversation([part(...records)]);
+    expect(lines.map((line) => line.timestamp)).toEqual(records.map((record) => record.timestamp));
+    expect(lines.map((line) => line.type)).toEqual(["user", "assistant", "user", "user"]);
+    expect(classifyUserLineOrigin(lines[0])).toBe("peer");
+    expect(classifyUserLineOrigin(lines[2])).toBe(OPERATOR_ORIGIN);
+    expect(lines[1]?.message).toMatchObject({
+      content: [
+        {
+          type: "tool_use",
+          name: "AskUserQuestion",
+          input: { questions: [{ title: "Which colour?", options: ["Blue"] }] },
+        },
+      ],
+    });
+    expect(JSON.stringify(lines)).not.toContain("omit");
+  });
+
+  test("keeps subagent and missing provenance distinct from an explicit human mark", () => {
+    const { lines } = readCodexConversation([
+      { records: [start(CHAT, { subagent: {} }), typed("Build it")] },
+      part(user(PAINT), typed("Next")),
+    ]);
+    expect(lines.map(classifyUserLineOrigin)).toEqual(["subagent", "unknown", OPERATOR_ORIGIN]);
+  });
+
+  test("omits injected instructions, private blocks and internal events from storage", () => {
+    const assistant = item({
+      type: "message",
+      role: "assistant",
+      phase: "final_answer",
+      content: [
+        { type: "output_text", text: "Done" },
+        { type: "reasoning", text: "omit" },
+      ],
+    });
+    const { lines } = readCodexConversation([
+      part(
+        user("omit", writtenBy("harness")),
+        item({ type: "reasoning", text: "omit" }),
+        item({ type: "message", role: "developer", content: "omit" }),
+        item({
+          type: "message",
+          role: "user",
+          content: [{ type: INPUT_TEXT, text: { control: "omit" } }],
+        }),
+        item({
+          type: "message",
+          role: "assistant",
+          phase: "final_answer",
+          content: [{ type: "output_text", text: { control: "omit" } }],
+        }),
+        item({ type: TOOL_OUTPUT, name: "create_thread", output: { internal: "omit" } }),
+        item({ type: "message", role: "assistant", phase: "internal", content: "omit" }),
+        { type: "event_msg", payload: { text: "omit" } },
+        null,
+        assistant
+      ),
+    ]);
+    expect(lines).toHaveLength(1);
+    expect(JSON.stringify(lines)).toContain("Done");
+    expect(JSON.stringify(lines)).not.toContain("omit");
+  });
 });
