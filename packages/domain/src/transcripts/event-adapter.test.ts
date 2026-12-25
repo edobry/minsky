@@ -9,12 +9,19 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { MCP_COMMAND_EFFECTS } from "@minsky/shared/tool-effect";
+import {
+  ambiguityReason,
+  classifyTool,
+  MCP_COMMAND_EFFECTS,
+  type ToolEffect,
+} from "@minsky/shared/tool-effect";
 import {
   adaptTranscriptToEvents,
   computeAdapterCoverage,
+  listExplicitFilmToolVerbs,
   type AdapterContext,
 } from "./event-adapter";
+import type { EventVerb } from "./event-schema";
 import { turnLineToBlock } from "./session-context-snapshot";
 import type { TranscriptMessage } from "../provenance/transcript-service";
 
@@ -35,18 +42,111 @@ function userMsg(content: unknown, timestamp: string, uuid?: string): Transcript
   return { type: "user", role: "user", content, timestamp, uuid };
 }
 
+function adaptToolCall(name: string, input: Record<string, string> = {}) {
+  const call = { type: "tool_use", id: "synthetic-call", name, input };
+  const transcript = [assistantMsg([call], "2026-12-25T10:00:00.000Z")];
+  const [event] = adaptTranscriptToEvents(transcript, PRINCIPAL_CONTEXT);
+  return event;
+}
+
+describe("film verbs and state effects", () => {
+  const effectForVerb: Partial<Record<EventVerb, Exclude<ToolEffect, "unclassified">>> = {
+    read: "reads",
+    search: "reads",
+    wait: "reads",
+    write: "mutates",
+    delete: "mutates",
+    create: "mutates",
+    clone: "mutates",
+    ask: "mutates",
+    respond: "mutates",
+  };
+
+  // Each entry explains why the film verb can coexist with an unknown effect.
+  // The final flag says whether ToolEffect itself records an ambiguity reason.
+  const expectedUnclassified = [
+    ["Bash", "execute", true, "Arbitrary shell commands can read or write."],
+    ["session_exec", "execute", true, "Arbitrary workspace commands can read or write."],
+    ["Agent", "spawn", true, "A delegated agent can read or write."],
+    ["Skill", "execute", false, "The selected skill determines what work follows."],
+    ["SendMessage", "write", false, "Sending a message is recorded only in the film inventory."],
+    ["TaskStop", "delete", false, "Stopping work is recorded only in the film inventory."],
+    ["Monitor", "read", false, "Monitoring is recorded only in the film inventory."],
+    ["EnterWorktree", "write", false, "Worktree entry is recorded only in the film inventory."],
+    ["ExitWorktree", "write", false, "Worktree exit is recorded only in the film inventory."],
+    ["ExitPlanMode", "write", false, "Leaving plan mode is recorded only in the film inventory."],
+  ] as const satisfies readonly (readonly [string, EventVerb, boolean, string])[];
+
+  test("every explicit film entry agrees with ToolEffect or has a documented exception", () => {
+    const disagreements = listExplicitFilmToolVerbs()
+      .flatMap(({ name, verb }) => {
+        const effect = classifyTool(name);
+        if (effectForVerb[verb] === effect) return [];
+        return [{ name, verb, effect, hasReason: ambiguityReason(name) !== undefined }];
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    const exceptions = expectedUnclassified
+      .map(([name, verb, hasReason, reason]) => {
+        expect(reason.trim()).not.toBe("");
+        return { name, verb, effect: "unclassified" as const, hasReason };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    expect(disagreements).toEqual(exceptions);
+  });
+
+  test("the adapter emits the declared film verb for every explicit entry", () => {
+    const declared = listExplicitFilmToolVerbs().map((mapping) => ({
+      ...mapping,
+      unmapped: false,
+    }));
+
+    const emitted = declared.map(({ name }) => {
+      const event = adaptToolCall(name);
+      return { name, verb: event?.verb, unmapped: event?.unmapped };
+    });
+
+    expect(emitted).toEqual(declared);
+  });
+
+  test("Bash executes in the film and has an argument-dependent state effect", () => {
+    expect(adaptToolCall("Bash", { command: "pwd" })).toMatchObject({
+      verb: "execute",
+      unmapped: false,
+    });
+    expect(classifyTool("Bash")).toBe("unclassified");
+    expect(ambiguityReason("Bash")).toContain("arbitrary shell command");
+  });
+
+  test.each([
+    ["synthetic_opaque", "execute", true],
+    ["synthetic_delete_record", "delete", false],
+    ["mcp__minsky__synthetic_delete_record", "delete", false],
+    ["synthetic.delete_record", "delete", false],
+  ] as const)(
+    "a film fallback for unknown %s leaves the state effect unknown",
+    (name, verb, unmapped) => {
+      expect(listExplicitFilmToolVerbs().map((entry) => entry.name)).not.toContain(name);
+      expect(adaptToolCall(name)).toMatchObject({ verb, unmapped });
+      expect(classifyTool(name)).toBe("unclassified");
+      expect(ambiguityReason(name)).toBeUndefined();
+    }
+  );
+
+  test("the prefixed workspace shell alias keeps the same deliberate split", () => {
+    const alias = "mcp__minsky__session_exec";
+    expect(adaptToolCall(alias)).toMatchObject({ verb: "execute", unmapped: false });
+    expect(classifyTool(alias)).toBe("unclassified");
+    expect(ambiguityReason(alias)).toContain("arbitrary shell command");
+  });
+});
+
 describe("Minsky edit tool mapping", () => {
   const path = "src/x.ts";
   const taskId = "mt#1";
   const fileTarget = { realm: "repo", id: `file:workspace:${path}` };
   const taskTarget = { realm: MINSKY_REALM, id: `minsky:task:${taskId}` };
-
-  function adaptToolCall(name: string, input: Record<string, string>) {
-    const call = { type: "tool_use", id: "synthetic-call", name, input };
-    const transcript = [assistantMsg([call], "2026-12-25T10:00:00.000Z")];
-    const [event] = adaptTranscriptToEvents(transcript, PRINCIPAL_CONTEXT);
-    return event;
-  }
 
   test("session_search_replace writes to the edited workspace file", () => {
     const event = adaptToolCall("mcp__minsky__session_search_replace", { path });

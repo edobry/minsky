@@ -222,6 +222,14 @@ A reader who doubts any row runs its check rather than re-deriving the argument.
 - **Embedding and FTS granularity.** Owned by the embedding-granularity task, whose urgency
   argument predates a later write-amplification fix.
 
+## Implementation note (2026-12-25) — explicitly supplied Codex parts
+
+The raw-line recovery contract above applies to Claude Code. For explicitly supplied Codex
+parts, `ingestCodexConversation` stores only the scrubbed public messages projected by
+`readCodexConversation` in `transcript_lines`. Each ordinal is a position in that projection.
+Hidden reasoning, control records and the original rollout structure cannot be recovered
+from these rows. The entry accepts parsed input and does not discover files.
+
 ## Cross-references
 
 **Supersedes:** ADR-025 (mechanism only; its context, its `## Corrections`, and its promoted-column
