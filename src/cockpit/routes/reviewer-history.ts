@@ -12,24 +12,27 @@ const repository = z
   .regex(/^[\w.-]+\/[\w.-]+$/);
 const label = z.string().min(1).max(256);
 const integer = z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().nonnegative());
-const filters = z.object({
-  project: z.union([z.literal(ALL_PROJECTS_PARAM), repository]).optional(),
-  repository: repository.optional(),
-  pr: integer.pipe(z.number().positive().max(2147483647)).optional(),
-  sha: z
-    .string()
-    .regex(/^[0-9a-f]{40}$/)
-    .optional(),
-  period: z.enum(["24h", "7d", "30d"]).default("7d"),
-  until: z.iso.datetime().optional(),
-  offset: integer.default(0),
-  limit: integer.pipe(z.number().positive().max(100)).default(50),
-  provider: label.optional(),
-  model: label.optional(),
-  outcome: z
-    .enum(["approve", "request_changes", "comment", "unknown", "skipped", "failure"])
-    .optional(),
-});
+const filters = z
+  .object({
+    project: z.union([z.literal(ALL_PROJECTS_PARAM), repository]).optional(),
+    repository: repository.optional(),
+    pr: integer.pipe(z.number().positive().max(2147483647)).optional(),
+    sha: z
+      .string()
+      .regex(/^[0-9a-f]{40}$/)
+      .optional(),
+    period: z.enum(["24h", "7d", "30d"]).default("7d"),
+    until: z.iso.datetime().optional(),
+    offset: integer.default(0),
+    snapshot: z.string().length(64).optional(),
+    limit: integer.pipe(z.number().positive().max(100)).default(50),
+    provider: label.optional(),
+    model: label.optional(),
+    outcome: z
+      .enum(["approve", "request_changes", "comment", "unknown", "skipped", "failure"])
+      .optional(),
+  })
+  .refine((f) => !f.offset || Boolean(f.until && f.snapshot), "Paging requires until and snapshot");
 const hour = 3600000;
 const day = 24 * hour;
 const periods = { "24h": day, "7d": 7 * day, "30d": 30 * day };
@@ -54,6 +57,7 @@ export async function readReviewerHistory(input: unknown, query: QueryRowsFn, no
     .map(([name]) => name);
   if (!evidence.attempts) {
     return {
+      snapshot: null,
       status: "unavailable" as const,
       from,
       until,
@@ -64,7 +68,13 @@ export async function readReviewerHistory(input: unknown, query: QueryRowsFn, no
       buckets: [],
     };
   }
-  const rows = historyRows(evidence.attempts, evidence.findings ?? [], evidence.failures ?? [])
+  const rows = historyRows(
+    evidence.attempts,
+    evidence.findings ?? [],
+    evidence.failures ?? [],
+    from,
+    until
+  )
     .filter(
       (r) =>
         r.at >= from &&
@@ -78,9 +88,34 @@ export async function readReviewerHistory(input: unknown, query: QueryRowsFn, no
         (!f.outcome || r.outcome === f.outcome)
     )
     .sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
+  const snapshot = new Bun.CryptoHasher("sha256")
+    .update(
+      JSON.stringify([
+        from,
+        until,
+        project,
+        f.repository,
+        f.pr,
+        f.sha,
+        f.model,
+        f.provider,
+        f.outcome,
+        unavailable,
+        rows,
+      ])
+    )
+    .digest("hex");
+  if (f.snapshot && f.snapshot !== snapshot) throw new HistoryChangedError("History changed");
   const width = f.period === "24h" ? hour : day;
-  const groups = Array.from({ length: (end - start) / width }, (): HistoryRow[] => []);
-  for (const r of rows) groups[Math.floor((Date.parse(r.at) - start) / width)]?.push(r);
+  const groups = Array.from({ length: (end - start) / width }, () => ({
+    events: [] as HistoryRow[],
+    timings: [] as HistoryRow[],
+  }));
+  const timings = rows.filter((r) => r.timingAt !== null);
+  for (const r of rows) {
+    groups[Math.floor((Date.parse(r.at) - start) / width)]?.events.push(r);
+    if (r.timingAt) groups[Math.floor((Date.parse(r.timingAt) - start) / width)]?.timings.push(r);
+  }
   const known =
     evidence.failures !== null &&
     !f.model &&
@@ -88,7 +123,7 @@ export async function readReviewerHistory(input: unknown, query: QueryRowsFn, no
     (!f.outcome || f.outcome === "failure");
   const buckets = groups.map((group, i) => ({
     from: new Date(start + i * width).toISOString(),
-    ...summarize(group, known),
+    ...summarize(group.events, known, group.timings),
   }));
   return {
     status: unavailable.length ? ("partial" as const) : ("available" as const),
@@ -97,11 +132,42 @@ export async function readReviewerHistory(input: unknown, query: QueryRowsFn, no
     unavailable,
     total: rows.length,
     rows: rows.slice(f.offset, f.offset + f.limit),
-    totals: summarize(rows, known),
+    snapshot,
+    totals: summarize(rows, known, timings),
     buckets,
   };
 }
 export type ReviewerHistory = Awaited<ReturnType<typeof readReviewerHistory>>;
+
+class HistoryChangedError extends Error {}
+
+// Match the status widget's DB deadline. One history request adds at most three
+// reads alongside the widget's four, leaving room in the 15-connection pool.
+function deadline() {
+  const elapsed = Promise.withResolvers<void>();
+  const timer = setTimeout(() => elapsed.resolve(), 15_000);
+  return { elapsed: elapsed.promise, clear: () => clearTimeout(timer) };
+}
+export function createHistoryGate(start = deadline) {
+  let busy = false;
+  return async function run<T>(read: () => Promise<T>) {
+    if (busy) return null;
+    busy = true;
+    const timer = start();
+    // A caller timing out does not cancel SQL. Hold the slot until the work settles.
+    const work = Promise.resolve()
+      .then(read)
+      .finally(() => {
+        busy = false;
+      });
+    try {
+      return await Promise.race([work, timer.elapsed.then(() => null)]);
+    } finally {
+      timer.clear();
+    }
+  };
+}
+const runHistory = createHistoryGate();
 
 export function mountReviewerHistoryRoutes(
   app: express.Express,
@@ -126,8 +192,22 @@ export function mountReviewerHistoryRoutes(
     }
     try {
       // Use the production clock for the upper bound unless paging with an earlier until.
-      res.json(await readReviewerHistory(req.query, await load(), clock()));
-    } catch {
+      const result = await runHistory(async () =>
+        readReviewerHistory(req.query, await load(), clock())
+      );
+      if (!result) {
+        res.status(503).json({ error: "Reviewer history busy or timed out" });
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      if (err instanceof HistoryChangedError) {
+        res.status(409).json({
+          code: "history_changed",
+          error: "History changed. Restart from the first page.",
+        });
+        return;
+      }
       // intentional-swallow: never forward provider or database details to the browser.
       res.status(503).json({ error: "Reviewer history unavailable" });
     }

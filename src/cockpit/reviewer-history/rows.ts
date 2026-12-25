@@ -1,6 +1,6 @@
 type Raw = Record<string, unknown>;
 type Join = "matched" | "ambiguous" | "unmatched" | "head-only";
-export type Verdict = "approve" | "request_changes" | "comment";
+type Verdict = "approve" | "request_changes" | "comment";
 type Outcome = Verdict | "failure" | "skipped" | "unknown";
 function verdict(value: unknown): Outcome {
   return value === "approve" || value === "request_changes" || value === "comment"
@@ -13,6 +13,9 @@ function key(r: Raw) {
 function optional(value: unknown) {
   return value == null ? null : Number(value);
 }
+function timestamp(raw: Raw) {
+  return (raw.at instanceof Date ? raw.at : new Date(String(raw.at))).toISOString();
+}
 function row(r: Raw, join: Join, outcome: Outcome, timing?: Raw, findings?: number) {
   return {
     id: String(r.id),
@@ -20,7 +23,8 @@ function row(r: Raw, join: Join, outcome: Outcome, timing?: Raw, findings?: numb
     pr: Number(r.pr),
     sha: String(r.sha),
     iteration: join === "head-only" ? null : optional(r.iteration),
-    at: new Date(String(r.at instanceof Date ? r.at.toISOString() : r.at)).toISOString(),
+    at: timestamp(r),
+    timingAt: timing ? timestamp(timing) : null,
     join,
     outcome,
     source: join === "head-only" ? "failure" : r.source === "post" ? "post" : "timing",
@@ -39,7 +43,13 @@ export type HistoryRow = ReturnType<typeof row>;
 
 // Keep the two streams separate when the same iteration has multiple candidates.
 // Rows are evidence records, not a count of distinct runs.
-export function historyRows(records: Raw[], counts: Raw[], failures: Raw[]) {
+export function historyRows(
+  records: Raw[],
+  counts: Raw[],
+  failures: Raw[],
+  from: string,
+  until: string
+) {
   const groups = new Map<string, { posts: Raw[]; timings: Raw[] }>();
   for (const r of records) {
     const id = key(r);
@@ -54,12 +64,20 @@ export function historyRows(records: Raw[], counts: Raw[], failures: Raw[]) {
     const matched = posts.length === 1 && timings.length === 1 && Number(posts[0]?.iteration) > 0;
     const ambiguous = posts.length > 1 || timings.length > 1;
     for (const post of posts) {
+      const timing = matched ? timings[0] : undefined;
+      const postAt = timestamp(post);
+      if (timing && (postAt < from || postAt >= until)) {
+        rows.push(row(timing, "matched", verdict(post.verdict), timing));
+        continue;
+      }
+      const timingAt = timing ? timestamp(timing) : null;
+      const included = timingAt !== null && timingAt >= from && timingAt < until;
       rows.push(
         row(
           post,
           matched ? "matched" : ambiguous ? "ambiguous" : "unmatched",
           verdict(post.verdict),
-          matched ? timings[0] : undefined,
+          included ? timing : undefined,
           posts.length === 1 ? findings.get(id) : undefined
         )
       );
@@ -102,8 +120,16 @@ function execution(rows: HistoryRow[]) {
   return { samples: values.length, median: percentile(0.5), p95: percentile(0.95) };
 }
 
-export function summarize(rows: HistoryRow[], failuresAvailable: boolean) {
-  const count = (outcome: Outcome) => rows.filter((r) => r.outcome === outcome).length;
+export function summarize(rows: HistoryRow[], failuresAvailable: boolean, timings: HistoryRow[]) {
+  const count = (outcome: Outcome) =>
+    rows.filter(
+      (r) =>
+        r.outcome === outcome &&
+        (r.source === "post" ||
+          outcome === "failure" ||
+          outcome === "skipped" ||
+          outcome === "unknown")
+    ).length;
   const approve = count("approve"),
     requestChanges = count("request_changes"),
     comment = count("comment");
@@ -111,7 +137,7 @@ export function summarize(rows: HistoryRow[], failuresAvailable: boolean) {
     string,
     { provider: string | null; model: string | null; samples: number }
   >();
-  for (const { provider, model } of rows) {
+  for (const { provider, model } of timings) {
     if (!model && !provider) continue;
     const id = JSON.stringify([provider, model]);
     models.set(id, { provider, model, samples: (models.get(id)?.samples ?? 0) + 1 });
@@ -125,15 +151,15 @@ export function summarize(rows: HistoryRow[], failuresAvailable: boolean) {
     skipped: count("skipped"),
     retainedFailures: failuresAvailable ? count("failure") : null,
     historicalFailures: null,
-    executionMs: execution(rows),
+    executionMs: execution(timings),
     requestToPostMs: null,
     findings: sum(rows.map((r) => r.findings)),
     models: [...models.values()],
-    inputTokens: sum(rows.map((r) => r.inputTokens)),
-    outputTokens: sum(rows.map((r) => r.outputTokens)),
-    cachedTokens: sum(rows.map((r) => r.cachedTokens)),
-    reasoningTokens: sum(rows.map((r) => r.reasoningTokens)),
-    estimatedUsd: sum(rows.map((r) => r.estimatedUsd)),
+    inputTokens: sum(timings.map((r) => r.inputTokens)),
+    outputTokens: sum(timings.map((r) => r.outputTokens)),
+    cachedTokens: sum(timings.map((r) => r.cachedTokens)),
+    reasoningTokens: sum(timings.map((r) => r.reasoningTokens)),
+    estimatedUsd: sum(timings.map((r) => r.estimatedUsd)),
     billedUsd: null,
   };
 }

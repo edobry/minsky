@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import express from "express";
-import { mountReviewerHistoryRoutes, readReviewerHistory } from "./reviewer-history";
+import {
+  createHistoryGate,
+  mountReviewerHistoryRoutes,
+  readReviewerHistory,
+} from "./reviewer-history";
 import type { QueryRowsFn } from "../widgets/reviewer-bot-status";
 
 const now = Date.parse("2026-12-25T00:00:00Z");
@@ -34,6 +38,54 @@ function reader(records: Row[], findings: Row[] = [], failures: Row[] = []) {
 }
 
 describe("Reviewer history", () => {
+  test("counts each source only in its own window and bucket", async () => {
+    const before = new Date(now - day - 1);
+    const outside = new Date(now);
+    const query = reader([
+      timing,
+      { ...post, at: before },
+      { ...timing, id: "t2", iteration: 2, at: outside },
+      { ...post, id: "v2", iteration: 2 },
+      { ...timing, id: "t3", iteration: 3, at: new Date(now - 1) },
+      { ...post, id: "v3", iteration: 3 },
+    ]).query;
+    const result = await readReviewerHistory(options, query, now);
+    expect(result.total).toBe(3);
+    expect(result.totals).toMatchObject({ posted: 2, executionMs: { samples: 2 } });
+    expect(result.buckets[0]).toMatchObject({ posted: 2, inputTokens: { total: 12 } });
+    expect(result.buckets[23]).toMatchObject({ posted: 0, inputTokens: { total: 12 } });
+  });
+
+  test("rejects a shifted page after a recovered head disappears", async () => {
+    const failures: Row[] = [{ ...base, id: "failure", at: new Date(now - 1) }];
+    const records = [post];
+    const { query } = reader(records, [], failures);
+    const first = await readReviewerHistory({ ...options, limit: "1" }, query, now);
+
+    const page = { ...options, until: first.until, offset: "1" };
+    records.push({ ...post, id: "later", iteration: 2, at: new Date(now + 1) });
+    const next = await readReviewerHistory({ ...page, snapshot: first.snapshot }, query, now + day);
+    expect(next.rows.map((row) => row.id)).toEqual([post.id]);
+    failures.pop();
+    await expect(
+      readReviewerHistory({ ...page, snapshot: first.snapshot }, query, now)
+    ).rejects.toThrow("History changed");
+    await expect(readReviewerHistory(page, query, now)).rejects.toThrow();
+  });
+
+  test("limits concurrent requests even after a deadline until the database releases the read", async () => {
+    const deadline = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<number>();
+    const gate = createHistoryGate(() => ({ elapsed: deadline.promise, clear: () => {} }));
+    const current = gate(() => pending.promise);
+    expect(await gate(async () => 2)).toBeNull();
+    deadline.resolve();
+    expect(await current).toBeNull();
+    expect(await gate(async () => 3)).toBeNull();
+    pending.resolve(1);
+    await pending.promise;
+  });
+
   test("an unresolved project never expands to the global history", async () => {
     const app = express();
     const { query, calls } = reader([post]);
@@ -54,6 +106,11 @@ describe("Reviewer history", () => {
       const all = await fetch(`${url}?project=all&until=${new Date(now).toISOString()}`);
       expect(all.status).toBe(200);
       expect(await all.json()).toMatchObject({ total: 1 });
+      const stale = await fetch(
+        `${url}?offset=1&until=${new Date(now).toISOString()}&snapshot=${"0".repeat(64)}`
+      );
+      expect(stale.status).toBe(409);
+      expect(await stale.json()).toMatchObject({ code: "history_changed" });
     } finally {
       server.close();
     }
@@ -91,7 +148,7 @@ describe("Reviewer history", () => {
     expect(result.buckets[0]).toMatchObject({ posted: 1, unknown: 1 });
     expect(JSON.stringify(result)).not.toContain("private");
     const page = await readReviewerHistory(
-      { ...options, limit: "1", offset: "1", until: result.until },
+      { ...options, limit: "1", offset: "1", until: result.until, snapshot: result.snapshot },
       query,
       now + day
     );
