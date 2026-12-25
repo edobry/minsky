@@ -10,7 +10,7 @@
  * It is deliberately NOT run in pre-commit: a ~4.3-min per-commit gate is the
  * well-documented "slow hook → developers --no-verify it → worse than no hook"
  * anti-pattern, so it runs at push time, where it selects tests from the branch's
- * diff (see `planRun`) and adds the tests that look at whole folders (see
+ * diff (see `planRun`) and adds tests that name paths or scan folders (see
  * `folderTestsFor`). CI runs the whole list and is authoritative. Pre-commit
  * keeps only fast static checks and related tests.
  *
@@ -20,7 +20,7 @@
 
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { runsAlways } from "./merge-combination/selection";
 import { discoverTestFiles, toBunTestArgs } from "./run-tests-main";
@@ -330,12 +330,10 @@ export function changedFilesSince(
   runGit: (args: string[]) => string = defaultRunGit
 ): string[] | null {
   try {
-    const committed = runGit(["diff", "--name-only", base]);
-    const untracked = runGit(["ls-files", "--others", "--exclude-standard"]);
-    return `${committed}\n${untracked}`
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l.length > 0);
+    // Keep both sides of a rename. NUL separators preserve spaces and embedded newlines.
+    const committed = runGit(["diff", "--name-only", "--no-renames", "-z", base]);
+    const untracked = runGit(["ls-files", "--others", "--exclude-standard", "-z"]);
+    return [...committed.split("\0"), ...untracked.split("\0")].filter(Boolean);
   } catch {
     return null;
   }
@@ -412,13 +410,15 @@ export function selectedNothing(output: string): boolean {
   return EMPTY_SELECTION_OUTPUT.test(stripAnsi(output));
 }
 
+// Do not consume the closing quote. It might really open the next string when a match
+// starts at the end of the preceding one. A slash also starts a literal final component.
+const QUOTED_FILENAME = /["'`/]([^"'`/\r\n]+)(?=["'`])/g;
+
 /**
- * The tests that a push must run although bun does not select them: they look at whole folders,
- * so they have to hold for files that they never heard of, and bun follows imports only.
- *
- * All of them for any change, by the rule of the quick check for pushes (`runsAlways`), and not
- * those whose folder holds a changed file: many list files through a helper or walk the whole
- * repository, so their text does not say which folder that is.
+ * Keep every whole-folder check for any change. Also include tests naming a changed file:
+ * Bun follows imports but not files read or executed by path. Compare the final filename so
+ * that a path assembled from parts still counts, even if a parent directory is computed.
+ * A different directory with the same name can cost an extra test. No target has to exist.
  *
  * @param tests The main list. A folder test outside it stays with CI, like its neighbours.
  */
@@ -428,7 +428,15 @@ export function folderTestsFor(
   read: (file: string) => string
 ): string[] {
   if (changedFiles.length === 0) return [];
-  return tests.filter((file) => runsAlways(file, read(file)));
+  const changed = new Set(changedFiles.map((path) => basename(path)));
+  return tests.filter((file) => {
+    const text = read(file);
+    if (runsAlways(file, text)) return true;
+    for (const [, name] of text.matchAll(QUOTED_FILENAME)) {
+      if (name !== undefined && changed.has(name)) return true;
+    }
+    return false;
+  });
 }
 
 export interface GateRun {
@@ -466,7 +474,7 @@ export async function runGate({
       // Said, so that a second fault found only on the next push is no surprise.
       if (files.length > 0) {
         say(
-          "→ The tests that look at whole folders were not run, because the main step failed. " +
+          "→ The additional folder and path tests were not run, because the main step failed. " +
             "They can still fail after you repair it."
         );
       }
@@ -474,9 +482,9 @@ export async function runGate({
     }
   }
   if (files.length === 0) return undefined;
-  say(`→ ${files.length} more test file(s) that look at whole folders, for any change...`);
+  say(`→ ${files.length} additional folder and path test file(s)...`);
   const verdict = evaluateReportedRun({ ...(await runFiles(files)), files });
-  return verdict.ok ? undefined : `folder tests FAILED (fail-closed): ${verdict.reason}`;
+  return verdict.ok ? undefined : `folder and path tests FAILED (fail-closed): ${verdict.reason}`;
 }
 
 if (import.meta.main) {
@@ -507,7 +515,7 @@ if (import.meta.main) {
       ),
     runFiles: (files) =>
       runStep(
-        "the folder tests",
+        "the folder and path tests",
         [
           "test",
           "--preload",
