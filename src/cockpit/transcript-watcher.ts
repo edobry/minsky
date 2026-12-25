@@ -75,6 +75,37 @@ const DEFAULT_DEBOUNCE_MS = 400;
 const STARTUP_WINDOW_MS = 60_000;
 const STARTUP_CHECK_MS = 1_500;
 
+/** Find the last complete record before the startup snapshot, even for a large partial line. */
+export async function completeSeedOffset(
+  size: number,
+  read: (start: number, length: number) => Promise<Uint8Array>
+): Promise<number> {
+  const blockBytes = 8_192;
+  for (let end = size; end > 0; ) {
+    const start = Math.max(0, end - blockBytes);
+    const bytes = await read(start, end - start);
+    const newline = bytes.lastIndexOf(10);
+    if (newline >= 0) return start + newline + 1;
+    end = start;
+  }
+  return 0;
+}
+
+async function seedBoundary(path: string, size: number): Promise<number> {
+  const file = await fsp.open(path, "r");
+  try {
+    // Leave a truncation for the tailer's reset path.
+    if ((await file.stat()).size < size) return size;
+    return await completeSeedOffset(size, async (start, length) => {
+      const bytes = new Uint8Array(length);
+      const { bytesRead } = await file.read(bytes, 0, length, start);
+      return bytes.subarray(0, bytesRead);
+    });
+  } finally {
+    await file.close();
+  }
+}
+
 /** A missing watch callback must not strand a first append until the next sweep. */
 export function checkStartupAppends(
   seeded: Map<string, number>,
@@ -101,7 +132,7 @@ export function checkStartupAppends(
     if (stopped || started > end + STARTUP_CHECK_MS) return finish();
     for (const [path, initial] of seeded) {
       if (stopped) return;
-      if (deps.offset(path) !== initial) {
+      if (deps.offset(path) > initial) {
         seeded.delete(path);
         continue;
       }
@@ -110,7 +141,7 @@ export function checkStartupAppends(
       if (
         size === undefined ||
         size <= (observed.get(path) ?? initial) ||
-        deps.offset(path) !== initial
+        deps.offset(path) > initial
       )
         continue;
       // Keep looking if only a partial line arrived. processFile already
@@ -353,6 +384,7 @@ export class TranscriptWatcher {
   private readonly tailer = new JsonlTailer();
   private cancelStartupCheck?: () => void;
   private readonly changedDuringSeed = new Set<string>();
+  private readonly uncheckedSeeds = new Set<string>();
   private readonly getDb: DbGetter;
   private readonly ingestFileImpl: (jsonlPath: string, onlyNewLines: boolean) => Promise<number>;
   private readonly inFlight = new Set<string>();
@@ -448,6 +480,7 @@ export class TranscriptWatcher {
         if (this.stopped) return count;
         if (!this.inFlight.has(abs) && this.tailer.getOffset(abs) === 0) {
           this.tailer.setOffset(abs, stat.size);
+          this.uncheckedSeeds.add(abs);
           if (checkFirstAppends) {
             seeded.set(abs, stat.size);
             // The sweep may already have visited this file. The EOF we
@@ -535,6 +568,8 @@ export class TranscriptWatcher {
   private async processOnce(jsonlPath: string, sessionId: string): Promise<void> {
     if (!(await fileExists(jsonlPath))) {
       this.tracker.removeSession(sessionId);
+      this.uncheckedSeeds.delete(jsonlPath);
+      this.changedDuringSeed.delete(jsonlPath);
       this.tailer.forget(jsonlPath);
       this.tracker.setFilesWatched(this.tracker.trackedSessionCount);
       return;
@@ -571,6 +606,13 @@ export class TranscriptWatcher {
 
       // Everything written until here is covered by the read below.
       this.changedAgain.delete(jsonlPath);
+      // EOF may split a JSON line. Resolve the actual boundary only for
+      // files we process, avoiding a read of every historical chat at boot.
+      if (this.uncheckedSeeds.has(jsonlPath)) {
+        const boundary = await seedBoundary(jsonlPath, this.tailer.getOffset(jsonlPath));
+        this.tailer.setOffset(jsonlPath, boundary);
+        this.uncheckedSeeds.delete(jsonlPath);
+      }
       const offsetBefore = this.tailer.getOffset(jsonlPath);
       // A retry for a write already included in the seeded offset still has
       // no unread bytes. Keep the signal until the ingest has settled.

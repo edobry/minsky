@@ -20,7 +20,23 @@ import {
   RetryIngestLaterError,
   TranscriptWatcher,
   checkStartupAppends,
+  completeSeedOffset,
 } from "./transcript-watcher";
+
+test("the first append may straddle seeding even when its prefix spans several reads", async () => {
+  const history = '{"previous":"é"}\n';
+  const prefix = `{"text":"${"x".repeat(16_384)}`;
+  const suffix = '"}\n';
+  const encode = (text: string) => new TextEncoder().encode(text);
+  const bytes = encode(history + prefix + suffix);
+  const offset = await completeSeedOffset(encode(history + prefix).length, async (start, length) =>
+    bytes.subarray(start, start + length)
+  );
+  expect(offset).toBe(encode(history).length);
+  expect(JSON.parse(new TextDecoder().decode(bytes.subarray(offset)))).toEqual({
+    text: "x".repeat(16_384),
+  });
+});
 
 describe("first appends without a file notification", () => {
   test.each(["cancel", "expire", "consume"])(
@@ -52,7 +68,7 @@ describe("first appends without a file notification", () => {
         process: async (path) => {
           seen.push(path);
           // The first growth was only part of a line.
-          if (seen.length === 2) offsets.set(path, 12);
+          offsets.set(path, seen.length === 1 ? 8 : 12);
         },
       });
       await tick();
