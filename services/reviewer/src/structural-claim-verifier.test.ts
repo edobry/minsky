@@ -11,6 +11,7 @@ import {
   matchPathsForFileRef,
   applyStructuralClaimVerification,
   fetchAndApplyStructuralClaimVerification,
+  runStructuralClaimVerification,
 } from "./structural-claim-verifier";
 import type {
   StructuralClaimDowngradeAuditEntry,
@@ -384,6 +385,71 @@ describe("applyStructuralClaimVerification", () => {
 function detailsExcerpt(): string {
   return `The file defines \`const ${ID_1} = "## Does NOT cover";\` twice, a duplicate-identifier error.`;
 }
+
+describe("runStructuralClaimVerification", () => {
+  const event = "reviewer.structural_claim_verification";
+
+  it("reports a completed pass once even without structural claims", async () => {
+    const calls = [blockingFinding(TEST_FILE, "Off-by-one error", "Bounds check missing.")];
+    const events: unknown[] = [];
+    const result = await runStructuralClaimVerification(
+      true,
+      calls,
+      (entry) => events.push(entry),
+      async () => null
+    );
+
+    expect(result).toEqual(calls);
+    expect(events).toEqual([{ event, candidateCount: 0, downgradeCount: 0, downgrades: [] }]);
+  });
+
+  it("reports only disabled and skips fetching even for a matching claim", async () => {
+    const calls = [
+      blockingFinding(TEST_FILE, DUPLICATE_IDENTIFIER_ERROR_SUMMARY, detailsExcerpt()),
+    ];
+    const events: unknown[] = [];
+    const fetched: string[] = [];
+    const result = await runStructuralClaimVerification(
+      false,
+      calls,
+      (entry) => events.push(entry),
+      async (path) => {
+        fetched.push(path);
+        return null;
+      }
+    );
+
+    expect(result).toBe(calls);
+    expect(fetched).toEqual([]);
+    expect(events).toEqual([{ event: `${event}_disabled` }]);
+  });
+
+  it("counts findings sharing a file separately and retains each downgrade in one event", async () => {
+    const finding = blockingFinding(
+      TEST_FILE,
+      DUPLICATE_IDENTIFIER_ERROR_SUMMARY,
+      detailsExcerpt()
+    );
+    const events: unknown[] = [];
+    const result = await runStructuralClaimVerification(
+      true,
+      [finding, finding],
+      (entry) => events.push(entry),
+      async () => `const ${ID_1} = 1;`
+    );
+
+    const detail = expect.objectContaining({
+      file: TEST_FILE,
+      identifier: ID_1,
+      declarationCount: 1,
+      reason: expect.any(String),
+    });
+    expect(events).toEqual([
+      { event, candidateCount: 2, downgradeCount: 2, downgrades: [detail, detail] },
+    ]);
+    expect(result[0]).toMatchObject({ args: { severity: "NON-BLOCKING" } });
+  });
+});
 
 describe("fetchAndApplyStructuralClaimVerification", () => {
   it("never calls the fetcher when no finding makes a duplicate-declaration claim", async () => {
