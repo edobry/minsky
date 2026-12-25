@@ -60,52 +60,31 @@ Evaluate the returned status:
 
 ### 0a. Late parallel-work spot-check
 
-The PLANNING → READY gate already ran the full parallel-work check (\`/plan-task\` gate
-criterion g). But READY → IN-PROGRESS may happen hours or days later, and new PRs may
-have landed in the gap. Re-run an abbreviated check before \`session_start\`.
+Before \`session_start\`, get the spec's \`In scope\` file list. If needed, fetch the spec with
+\`mcp__minsky__tasks_spec_get\` and reuse it in §2. Reuse the file search only if you just
+completed \`/plan-task\` gate (g) in this conversation for this task and went straight to
+implementation with unchanged scope. Always run the separate ownership probe in
+\`user-preferences\`. If another actor holds this task, stop and surface it to the principal.
+The \`session_start\` guard remains independent.
 
-**Step ordering note:** §0a needs the spec's \`## Scope\` → \`In scope\` file list to know
-what to check against. If the spec has not yet been loaded into context, fetch it now via
-\`mcp__minsky__tasks_spec_get\` (the same call §2 makes) so §0a has the file list to work
-with. §2 will simply re-use the loaded spec when it runs.
+For a later start, another conversation, changed scope or any other case without that check,
+run both searches for the current scope:
 
-Then run both sweeps:
+1. Call \`mcp__minsky__changeset_list\` with \`status: "open"\`, \`summary: true\`. **Stop and report
+   an incomplete search if \`truncated: true\`.** Use titles and branches only to find candidates.
+   Read each candidate's files with \`mcp__github__pull_request_read\` method \`get_files\`
+   (\`get_diff\` for hunks).
+2. Check merges in the past 24 hours with \`mcp__minsky__git_log\`, one \`path\` per call.
+   For empty results, check \`pathMatched\`. True clears the path. False clears only a new file,
+   otherwise correct the path and retry. An absent field leaves the check unresolved.
 
-1. **Open-PR sweep** — \`mcp__minsky__changeset_list\` with \`status: "open"\` and
-   \`summary: true\`. **If the result has \`truncated: true\`, STOP: the sweep is incomplete.**
-   Do not pass this check on it; report that the open-PR sweep could not be completed. Scan titles
-   and branches for any PR whose scope plausibly overlaps the spec's \`## Scope\` → \`In scope\`
-   files. Titles and branches are a CANDIDATE FILTER, not evidence about files: for any
-   candidate you would act on, read its actual changed-file list with
-   \`mcp__github__pull_request_read\` method \`get_files\` before recording a collision.
+Cite the changed files from the PR or path history for any collision. Without a PR for work
+in flight, record "task-level adjacency, files unknown". That alone need not stop work.
 
-   **A file-level collision claim must cite an observed changed-file list (mt#3806).** The
-   evidence is \`get_files\`/\`get_diff\` for an open PR, or \`mcp__minsky__git_log\` with the file
-   path filter (\`git_log --path\`) for work that already merged — both sweeps below, and both
-   are file-level reads. A task's title, its \`## Scope\` section, or an inference about where
-   that kind of code lives is not evidence about which files were touched. \`get_files\` is the
-   cheap default — it returns a filename list, which is the whole question here; reserve
-   \`get_diff\` for when the hunks actually matter.
-
-   **When the other work has no PR yet, a file-level claim is UNAVAILABLE.** Do not substitute
-   prose for the missing list. Record "task-level adjacency, files unknown" and decide on that
-   basis — which is a weaker finding than a collision and should not, on its own, halt work.
-
-   Origin (mem#892, 2026-08-05): this step halted on a claimed \`SessionFilmStage.tsx\` collision
-   with mt#3792. That PR changed \`PanZoomSVG.tsx\`, its test, and a verify script — the stage was
-   never in it. The filename came from mt#3792's title plus an inference about where camera code
-   lives. One \`get_files\` call falsified it, and was made only after the principal prompted to
-   resume, by which point a turn was spent and a false blocking gap was written into the spec.
-2. **Recently-merged sweep** — \`mcp__minsky__git_log\` for the last 24 hours; check for any
-   merge that touched files this task plans to modify. A fix that landed overnight is just
-   as bad as one in flight.
-
-If either sweep hits, **halt before \`session_start\`** and surface the finding to the user
-(task ID or PR number, file overlap, recommendation: wait / coordinate / reframe / proceed
-with explicit acknowledgment).
-
-This is the last-line enforcement.
-The full gate ran at PLANNING; this is the spot-check before the session is created.
+Settle hits before starting as in \`/plan-task\` gate (g), "No parallel work in flight".
+Record IDs, overlap and clear files in the spec. Coordinate who goes first or narrow scope
+to clear files and record where the rest goes. If waiting, keep the gap open until the other
+work lands. Ask only for reserved decisions.
 
 ### 0b. Load the lifecycle toolset bundle (mt#2822)
 
@@ -276,6 +255,8 @@ Before writing any code:
 
 ### 7. Verify implementation
 
+Start with item 7 below so you know what evidence to capture before running checks.
+
 Before declaring complete:
 
 - **Verify outcomes, not actions.** Never treat a command succeeding (exit 0, API 200) as proof the desired effect occurred. Read back the result: query the setting you changed, count rows after a migration, call the tool you registered.
@@ -319,36 +300,10 @@ Adding an item to this checklist: tag its enforcement tier per \`/retrospective\
 
 6. **Architectural-pattern community-practice check (mt#2503).** Before committing a significant architectural pattern — a new workspace package, a module/package-boundary restructure, a re-export / proxy / barrel pattern, or a choice between competing structural approaches where the cheaper one is unvalidated — run ONE web search for community practice on the pattern and cite it (one line) before committing the approach. Evaluate the cheaper-effort path for CORRECTNESS, not just scope. This is the implement-execution-time sibling of \`/plan-task\` gate (l) (mt#2445), which covers plan/recommendation time.
 
-7. **Added a new test file? (mt#2530)** Two already-shipped gates fire at MERGE when a PR adds a NEW test file. Front-load BOTH in the PR body BEFORE \`session_pr_create\`, or they surface reactively as sequential merge blocks — each costing a full round:
-
-   - **(a) No placeholder assertions** in your tests. The Prevent-Placeholder-Tests CI check (mt#1938, \`.github/workflows/test-quality.yml\`) greps the repo for \`expect(true).toBe(true)\` and comment-marked placeholders — so it fires on ANY test file you ADD OR MODIFY (broader scope than (b)); also avoid \`.skip\`, \`.todo\`, and empty test bodies. For a compile-time-only test (e.g. a \`// @ts-expect-error\` type-guard assertion), PAIR the directive with a REAL runtime assertion so the test still exercises executable behavior.
-   - **(b) An \`Execution evidence:\` block in the PR body** — in one of the accepted forms below. Put it near the PR body's Testing / Test Plan section (mirrors \`/prepare-pr\` §1b) and paste the ACTUAL test-run output for the new test files (\`bun test ... <files>\` — pass/fail counts + file names), not a promise to run them. **Accepted marker forms (case-insensitive; mt#2648, widened mt#3968):** a Markdown heading of any level with an optional trailing colon, or the plain label with a REQUIRED colon — which may also be \`**bold**\` (\`**Execution evidence:**\` or \`**Execution evidence**:\`) and/or preceded by a leading Markdown bullet (\`-\`, \`*\`, or \`+\`); the colon requirement is unchanged by the bold/bullet widening. The mt#1459 gate BLOCKS on **newly ADDED** test files only — a renamed/copied non-test→test conversion counts; MODIFYING an existing test does not reach the blocking floor (this matches \`/prepare-pr\` §1b's "newly created, not just modified" scope). **But as of mt#3244 a modified test file is no longer invisible**: if the PR is bugfix-shaped (a \`fix(\` title type, or a bound task whose spec describes a defect), a separate log-only surface asks for a NEGATIVE CONTROL — see (e) below. If you genuinely cannot run them, use the \`[unverified-tests]\` title-tag escape hatch (\`/prepare-pr\` §1b) with a documented reason instead.
-   - **(c) Per-AT coverage (mt#3033, calibration-first).** Independent of (a)/(b)'s file-pattern trigger, the gate additionally cross-references the bound task's \`## Acceptance Tests\`: for each AT it classifies as executable (skipping \`state-ops\`-kind tasks and findings-shaped ATs like "audit produces…" / "decision recorded…"), the \`Execution evidence:\` block should reference that AT by number (\`AT3\`, \`AT#3\`, \`acceptance test 3\`) or a distinctive keyword from its text — or the PR body should carry a \`[atN-deferred: mt#NNNN]\` marker naming a tracked follow-up task for that specific AT. As of mt#3033 this check is **log-only** (per the mt#2263 calibration ladder): an unaddressed AT logs a calibration record and surfaces a WARN in \`additionalContext\`, it does NOT block merge. Address it anyway — the point is real per-AT evidence (or an explicit, tracked deferral) instead of a proxy that silently skips the literal acceptance test, which is exactly the mt#2542 incident this addition exists to catch. Override (should not normally be needed): \`MINSKY_SKIP_AT_COVERAGE=1\`.
-
-     **Three authoring requirements the gate depends on (mt#3200).** The check above can only match evidence written a particular way, and that convention was never stated — so it emitted unmatchable warnings, which trains readers to discount its true positives:
-
-     1. **Use the bound task spec's OWN AT numbering.** Do not renumber in the PR body. A PR that writes its own 1..N list cannot line up with the spec's numbering, so no AT can ever match.
-     2. **Put the references, and their evidence, INSIDE the \`Execution evidence:\` block.** The gate scans that block and any section with "acceptance tests" in its heading. Evidence living in a \`## Live verification\` (or any other) section is invisible to it — if it must live elsewhere, cross-reference it from inside the block.
-     3. **If an AT genuinely cannot run pre-merge, use the \`[atN-deferred: mt#NNNN]\` marker**, not prose. Prose explaining why an AT was skipped reads as coverage to a human and as nothing to the gate.
-
-     Counter-example — mt#3189 / PR #2282 (2026-07-24) violated (1) and (2) simultaneously: its body carried an "Acceptance tests by number" list using an independent 1–7 numbering, and put real live-verification output under \`## Live verification\`. The gate reported 5 of 6 ATs unaddressed; one was genuinely untested, the rest were unmatchable by construction. Same session, PR #2264 produced a pure false positive the same way. See mem#719 for why that noise is costly: a detector emitting unmatchable output erodes trust in its correct output.
-
-   - **(d) Per-criterion coverage of \`## Success Criteria\` (mt#3350, calibration-first).** The same gate ALSO cross-references the bound task's \`## Success Criteria\` — a different section from (c)'s, and one that until mt#3350 was read by nothing at all. Only the mechanically-EXECUTABLE criteria count: a criterion that names a runnable check plus an expected result (a backticked \`grep\`/\`rg\`/\`wc\`/\`find\`, a \`$ <cmd>\` line, "returns zero hits", "the count is N"). Judgment-shaped criteria are classified and left alone — the classifier's default is NON-executable, the inverse of (c)'s, because a criteria list is mostly prose. For each executable criterion, the \`Execution evidence:\` block should carry that command's ACTUAL output, or reference it by number (\`SC3\`), or the body should carry a dedicated \`## SC3\` section — or an explicit \`[scN-deferred: mt#NNNN]\` marker for that specific criterion. The marker is per-criterion and NUMBERED: \`[sc1-deferred: ...]\` does not excuse criterion 2. Log-only per the mt#2263 ladder. Override: \`MINSKY_SKIP_SC_COVERAGE=1\`.
-
-       **A criterion that names a command IS its own check — run it.** (mt#3347.) Per mem#736, self-authorship is an AGGRAVATING factor, not a mitigating one — weight this check UP when you wrote the spec yourself this session, because what you retain is the intent and the divergence lives in the specifics.
-
-   - **(e) Negative control on a bugfix (mt#3244, calibration-first).** If the PR is **bugfix-shaped** — a \`fix(\` conventional-commit type on the title, or a bound task whose spec describes a defect — and it **modifies an existing test file**, the \`Execution evidence:\` block should also record a **negative control**: the changed test run against the UN-FIXED tree, observed FAILING. Revert the fix (or stub the condition), run the test, paste the failure alongside the passing run. **Where the label goes (mt#3511, corrected mt#3584):** on its OWN line, NOT inside a code fence. That is the ONLY placement rule — the label is matched anywhere in the PR body, so it need not sit inside the \`Execution evidence:\` block (beside the run output just reads best). A fenced marker is treated as quoted text and will not match, which is the trap the original wording ("inside the evidence block") set. Accepted forms (case-insensitive): \`Negative control: <what you reverted and what failed>\`, \`Negative control — <subject>\` (em or en dash — use this when the PR has several, each with its own subject), \`Failing-first:\` in either form, or a Markdown heading naming either. A leading \`-\` bullet and surrounding \`**bold**\` are fine — and so is a CRITERION PREFIX (\`sc3 — negative control:\`, \`AT4: negative control — <subject>\`, or \`sc3 — negative control.\` with the run on the lines beneath). Prefixing is what writers do when tying each control to its criterion, and the matcher rejected every such form until mt#3778: the gate had logged 42 consecutive fires with ZERO passes, a quarter of the classifiable ones being real controls it could not see. The failing run itself MAY be fenced beneath the label. If it genuinely cannot be run pre-merge, use \`[negative-control-deferred: mt#NNNN]\` naming a tracking task — prose does not count. Log-only per the mt#2263 ladder. Override: \`MINSKY_SKIP_TEST_FIRST_EVIDENCE=1\`.
-
-     **What a negative control does NOT buy you.** It proves the probe CAN fail. That is worth having, and it is narrower than it feels. Three things it does not establish, each with its own incident:
-
-     - **Right system (mt#3574).** It does not prove the probe is observing the RIGHT SYSTEM — a control run in a substitute runtime is just as blind to a substrate mismatch as the passing run beside it. See item 8's **Substrate direction**.
-     - **Right inputs (mt#3579) [tier: prose].** Prose is not the fallback here: whether a test covers a defect CLASS is not statically decidable, so no matcher can answer it and no deterministic mechanism is being deferred. The value is the question being asked beside the artifact it qualifies. It proves the test can fail for the ONE case you reverted. It establishes nothing about coverage of the defect CLASS. Before moving on, name the class in one line and ask which other members of it your tests actually reach — this is the PREVENTIVE form of item 10's class-not-instance scan, applied where it is cheapest and most likely to be skipped, because a red-to-green transition feels like completion. (mt#3539)
-
-     - **Right revert (mt#4512) [tier: prose].** Same reason as the bullet above — whether a revert restored the full pre-fix state depends on which lines constitute "the fix," which only the author knows, so no matcher can answer it. **The CONTROL is itself an artifact, and it can be built wrong exactly the way the test can.** A control that does NOT fire is two hypotheses, not one: the test is inert, or the control is unfaithful — and the passing run cannot tell them apart. Reverting only the line you believe is load-bearing leaves a system that is neither pre-fix nor post-fix, and another code path may independently produce the correct behaviour. **Restore the FULL pre-fix state before concluding the test is at fault.** (mt#4502)
-
-     The three are independent. Check each on its own.
-
-     **Why this is not redundant with (b).** (b) asks whether the test RAN; this asks whether it could have FAILED. A test written after the fix and shaped to it passes either way, so a passing run is compatible with the test having been incapable of failing (mem#704: a probe that returns the same result when the system is broken is not verification).
+7. **Execution evidence (mt#2530).** Before starting Step 7 verification, read and follow
+   \`/prepare-pr\` §1b in \`.minsky/skills/prepare-pr/SKILL.md\` even when working from this
+   skill alone. Apply the blocking checks and warnings on every PR. Capture results
+   as you go and prepare the evidence before \`session_pr_create\`.
 
 8. **Production-wiring + real-binding verification (mt#2508, third direction mt#3574).** Three directions, all required whenever the PR's success criteria include "every X has Y" / "writers set Z on insert" / "mechanism M is wired" claims, OR the diff adds/modifies a testable-factory module (injectable IO deps + a real-wired export):
 
@@ -366,7 +321,7 @@ Adding an item to this checklist: tag its enforcement tier per \`/retrospective\
 
 10. **Class-not-instance.** When the reviewer flags one specific site (e.g., "\`glob\` is unwrapped"), scan the implementation for other sites of the _same class_ (e.g., other unwrapped I/O like \`fs.readFile\`) and patch them all in one round. The reviewer-bot does cross-cutting audits; matching the comprehensive scan up-front is what converges iteration.
 
-    The PREVENTIVE form of this scan is item 7(e)'s **Right inputs** bullet: asking the class question while authoring a negative control is cheaper than being handed one site by the reviewer and discovering the rest yourself. This item is the reactive half; that one is where the same question costs nothing.
+    The PREVENTIVE form of this scan is the **Right inputs** check in \`/prepare-pr\` §1b (item 7 above): asking the class question while authoring a negative control is cheaper than being handed one site by the reviewer and discovering the rest yourself. This item is the reactive half; that one is where the same question costs nothing.
 
 ### 7a. Ship verification artifact for structural changes (when in scope)
 

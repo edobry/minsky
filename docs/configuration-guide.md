@@ -186,9 +186,6 @@ In a checkout of Minsky's own source, a check that reads a generated file genera
 - **The size budget.** A compile that writes never fails on size: it prints a warning. Only
   `compile --check` fails when `CLAUDE.md` or `AGENTS.md` is over its budget, or one always-loaded
   rule is over the per-rule ceiling. The `static-checks` job runs it once, right after its install.
-- **The check of a pushed commit** (`scripts/push-check`) keeps one work tree and its packages
-  between checks, and git leaves ignored files alone on a checkout. It therefore compiles before
-  every check, whether or not it had to install.
 - **The check before a merge** (`scripts/merge-combination`) compiles in the combined tree, and in
   the tree of the base branch after installing there.
 - **The builds.** `bun run build` and the native build (`bun run build:aot`, the release packages
@@ -881,7 +878,7 @@ The backend cannot tell from headers which Serve listener delivered a request: `
 through and `X-Forwarded-Proto` is not stripped on plain-HTTP listeners. The dedicated port is what
 proves the request came through the HTTPS listener.
 
-The verified owner can use exactly three POST routes.
+The verified owner can use these five POST routes.
 
 - `POST /api/asks/<id>/resolve` answers an ask.
 - `POST /api/conductor/claude-reading` is read-only and returns the host's current Claude limits
@@ -902,8 +899,15 @@ The verified owner can use exactly three POST routes.
   local sampler for the host's file-backed ChatGPT sign-in. The server checks the private
   Codex account file before and after a read-only query to local Postgres. It returns
   percentages, window durations and times. The same listener and owner checks apply as for
-  Claude. Disabling owner access withdraws both remote reads. Direct loopback access still
-  requires the local Cockpit credential. The page makes no requests to OpenAI.
+  Claude. This read makes no request to OpenAI.
+- `POST /api/conductor/antigravity-reading` runs the host's fixed `agy usage --json` command.
+  This contacts Google for limits. The response contains the read time and separate Gemini
+  and Claude/GPT groups, with weekly and five-hour windows. Concurrent authorized requests
+  share one check. The server retains no completed result for the next request.
+- `POST /api/conductor/pace` returns the pace plan and forecast.
+
+Disabling owner access withdraws all four remote Conductor reads. Direct loopback access still
+requires the local Cockpit credential.
 
 A request is accepted only when ALL of these hold:
 
@@ -935,7 +939,7 @@ What it relies on, verified in Tailscale's Serve source (`addTailscaleIdentityHe
   reach it too, but they can already get full access through the loopback cookie, so this adds
   nothing for them.
 - Anyone signed in as `ownerLogin` on any device in the tailnet can answer asks and read the
-  host's Claude limits. Keep that account and its devices protected.
+  host's Conductor readings. Keep that account and its devices protected.
 
 Revoke by removing the `tailscaleIdentityApproval` block and restarting the daemon. This also closes
 the dedicated listener. To cut off one device, remove it from the tailnet or log it out. `tailscale

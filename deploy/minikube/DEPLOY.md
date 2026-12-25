@@ -44,11 +44,34 @@ bun deploy.ts --home ~/.local/share/minsky/cluster --profile local-minsky \
    minute, and fetches the `claude` program if it is not there in the wanted version: 350 MB, for
    at most 5 minutes. Then the new version starts what was recorded.
 4. **Way back.** If the new version ends three times, or does not answer within three minutes after
-   `prepare` has ended, the version from before the swap starts again. `prepare` may take 20
-   minutes. A migration that is applied stays applied.
+   `prepare` has ended, the command tries to restore the last verified pod template. This can
+   skip an interrupted version. `prepare` may take 20 minutes. Applied migrations stay in place.
 
-The command ends with 0 only when the new version runs, and names its commit. If it was cut off,
-repeat it: it wrote down what it replaced, in `deploy-<service>.json` in the cluster's folder.
+The command ends with 0 only when the new version runs, and names its commit. If interrupted,
+it records the way back in `deploy-<service>.json` in the cluster's folder. Retrying the same
+version checks its health again. A healthy retry clears the note even if it lacks a usable
+rollback revision.
+
+Run only one deployment per service at a time. Two runs for the same service share trial pods,
+migration Jobs and network policies. One run can remove resources the other is using.
+
+After the trial and again after migration, the command stops if the Deployment changed, the
+controller has not observed its current generation, or the rollback revision is unclear. A concurrent change
+can also make Kubernetes reject the replacement. Wait for the rollout to settle and compare
+the Deployment's image, generation and observed generation with its rollout history. After
+a manual undo, the restored version has a new revision. Preview the change again before retrying.
+
+Before every swap and again before undo, the command looks for one matching ReplicaSet owned
+by this Deployment. It needs read access to ReplicaSets. It also checks the rollout identity
+before reusing a saved target. A missing or ambiguous match stops recovery. An older note without a
+rollout identity can finish a healthy retry, but cannot authorize a replacement or an undo.
+Rollback requires permission to patch the Deployment. It restores the verified pod template
+only if the Deployment still has the identity and resource version that the command checked.
+If another write wins the race, the command leaves the note and stops. Check which version
+is running before retrying, especially if someone restored a version by hand.
+If the command cannot determine a safe rollback revision, it will not guess one for an undo.
+Check the note's image and revision against the available history. If the last working version
+cannot be identified, leave the note intact and stop for operator review.
 Afterwards the cluster keeps this image and the one before it. The cluster can also
 [remove old images by itself](INSTALL.md#old-images-in-the-cluster), after a day without a pod. Then
 the image before this one is fetched again when it is needed.
@@ -122,10 +145,12 @@ bun service.ts --service reviewer --image IMAGE             # then: the Deployme
 - All pending changes of an image go in together or not at all. Two Jobs, or a Job and a migrate
   command by hand, may start at the same moment: the second waits for the first.
 - The Job ends after 22 minutes at the latest, waiting included. Kubernetes then removes its pod, so
-  there may be no last lines. A run that was cut short leaves nothing changed. A change whose yes allows a longer run
-  (`maxSeconds`) goes in by hand first, with the migrate command.
-- When `deploy.ts` is cut off, its Job goes on by itself, or is left behind finished. The next
-  `deploy.ts` for that service removes it and starts its own.
+  there may be no last lines. An interrupted transaction rolls back. A committed change stays
+  applied even if the command loses contact. Apply a change approved for a longer run
+  (`maxSeconds`) by hand first, with the migrate command.
+- If `deploy.ts` stops, its Job can continue. Check the Job and its logs before retrying.
+  The next run that reaches migration for that service removes leftover Jobs and starts its own.
+  An unchanged deployment can skip that step.
 - An image that `deploy.ts` brought in before the Job existed still has its own container for
   this, `migrate`. A way back to it works, as long as the two Secrets stay in the cluster.
 

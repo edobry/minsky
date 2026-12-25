@@ -143,19 +143,27 @@ Full model — the three axes, the four amendments the codebase audit forced, th
 
 ## Operator dev loop
 
-**A merged/pulled change is usually ALREADY LIVE — don't reflexively rebuild/restart (mt#2970).**
-Under a tray-supervised cockpit (`Minsky Cockpit.app`), the tray watches the source tree and
-self-updates: `cockpit-tray/src-tauri/src/watcher_web.rs` (mt#2297) auto-rebuilds the web bundle on
-`src/cockpit/web` changes, and `cockpit-tray/src-tauri/src/watcher_backend.rs` (mt#2299)
-auto-restarts the daemon on any other module change under `src/**` or `packages/*/src` (mt#4230,
-mt#5060). The daemon spawns from SOURCE (`bun run src/cli.ts`), so a restart picks up backend TS
-with no build step. Net effect: when `main` fast-forwards to a merge touching the daemon's import
-closure, the running cockpit reflects it within seconds — no manual `cockpit:build` or restart
-needed.
+**Check the running daemon before claiming a merge is live or a restart is needed.**
+The tray rebuilds the web bundle on `src/cockpit/web` changes (`watcher_web.rs`, mt#2297).
+For backend changes, `watcher_backend.rs` asks the supervisor to restart from source
+(`bun run src/cli.ts`). A checkout update alone proves neither delivery nor a restart.
 
-- **PROBE before claiming the running cockpit is stale, or telling the operator to rebuild/restart.**
-  "It's merged, so the running cockpit must be old" is an UNVERIFIED premise — the tray has very
-  likely already applied it. Check the live daemon first: `curl http://127.0.0.1:<port>/api/tasks/<id>`
+The revision check requires a tray rebuilt and installed with mt#3589 (see mt#2962).
+With a healthy Git checkout the watcher checks HEAD every five seconds while idle and
+waits two seconds before reporting eligible committed changes missed by native notifications.
+For a single isolated fast-forward on an awake host, budget up to 80 seconds before
+stop and startup, plus scheduling and file processing. Polling, two successful Git reads
+and debounce take up to 11 seconds. During normal mid-turn work, the active-turn gate
+(mt#3048) dominates that budget with a 60-second grace, a final five-second polling
+interval and up to two seconds each for the first and last probes. This assumes a healthy
+watcher with no queued work. Read failures retry from the last known revision. A missed notification
+for an uncommitted edit in a Git checkout can still leave the daemon stale. Older trays can
+miss even a fast-forward for more than five minutes. Source installs without Git compare
+file metadata instead. If that check fails or exceeds 8,830 entries, the native watcher
+remains active and the tray discards the incomplete scan.
+
+- **Probe before intervening.** Check `/api/health` for the running revision and uptime,
+  then probe the changed behavior, for example `curl http://127.0.0.1:<port>/api/tasks/<id>`
   and confirm the changed field is present/absent. Killing a healthy daemon before reading its served
   state destroys the evidence of whether the restart was even needed. (Premise-verification family:
   memory `da2b73ea`; merged≠usable altitude: `427cdf15`.)

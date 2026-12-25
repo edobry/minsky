@@ -17,7 +17,7 @@ import {
   type TypeChecker,
 } from "../merge-combination/checks";
 import { compareWithBase, joinOutcomes, runJobs } from "../merge-combination/compare";
-import { Dependencies } from "../merge-combination/dependencies";
+import { Dependencies, withRemoved } from "../merge-combination/dependencies";
 import type { Exec, Finding, Outcome } from "../merge-combination/install";
 import { lookInBase, repeatAlone } from "../merge-combination/run";
 import { runsAlways, selectForFormat, selectForLint } from "../merge-combination/selection";
@@ -262,16 +262,6 @@ class Stopwatch {
       }
     });
   }
-}
-
-/** A deleted file still counts as there, so that what imports it is found and fails. */
-function withRemoved(root: string, removed: readonly string[], fs: FsLike): FsLike {
-  const gone = new Set(removed.map((file) => `${root}/${file}`));
-  return {
-    ...fs,
-    statSync: (path) =>
-      gone.has(path) ? { isFile: () => true, isDirectory: () => false } : fs.statSync(path),
-  };
 }
 
 export function readDependencies(

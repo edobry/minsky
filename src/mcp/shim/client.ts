@@ -28,7 +28,7 @@
 
 import { SseEventReader } from "./sse";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
-import type { JsonRpcMessage } from "./protocol";
+import { deploymentWaitMs, type JsonRpcMessage } from "./protocol";
 
 /**
  * Total wall-clock budget for one logical send() call, including any
@@ -105,13 +105,11 @@ export const REQUEST_TIMEOUT_MARGIN_SECONDS = 120;
  * has one (`MCP_TOOL_TIMEOUT`, about 28 hours unless it is set).
  *
  * ## Known residue
- *
- * A call that reports no progress is still cut at this bound. That covers any
- * call whose client did not ask for progress, and `session_pr_drive` in its
- * `postMerge` mode, which waits for one service after another and reports
- * nothing. The other waits that accept more than this (`session_pr_checks`,
- * `session_pr_drive`, `deployment_wait-for-latest`) report on every poll.
- *
+ * A sequential post-merge watch gets one window per resolved service, even with no
+ * caller token. Only a matching service start resets it. Each window allows at least
+ * 1800s plus 120s for transport, versus 60s on the daemon. Longer declared per-service
+ * waits use chunks of at most 2^31-1 ms. Independent client timeouts (including Codex)
+ * can still end the call earlier. Other calls without progress remain limited to 1920s.
  * This is a backstop, NOT the fix for the mt#4450 deadlock — that is the
  * capability narrowing in `capabilities.ts`. A backstop that fires is still a
  * defect worth chasing; it just fails in a way that names itself.
@@ -262,17 +260,30 @@ function isRequestTimeout(err: unknown): boolean {
 /** A signal that aborts once `ms` pass without a `restart()`. */
 function startSilenceLimit(ms: number) {
   const controller = new AbortController();
-  const timer = setTimeout(
-    () => controller.abort(new DOMException("The daemon sent no message in time.", "TimeoutError")),
-    ms
-  );
+  const maxDelayMs = 2_147_483_647;
+  let timer: ReturnType<typeof setTimeout>;
+  function arm(remaining: number) {
+    const delay = Math.min(maxDelayMs, remaining);
+    timer = setTimeout(() => {
+      if (remaining > delay) arm(remaining - delay);
+      else
+        controller.abort(new DOMException("The daemon sent no message in time.", "TimeoutError"));
+    }, delay);
+  }
+  arm(ms);
   return {
     signal: controller.signal,
-    restart: () => void timer.refresh(),
+    get durationMs() {
+      return ms;
+    },
+    restart: (duration = ms) => {
+      clearTimeout(timer);
+      ms = duration;
+      arm(ms);
+    },
     stop: () => clearTimeout(timer),
   };
 }
-
 type SilenceLimit = ReturnType<typeof startSilenceLimit>;
 
 export interface DaemonClientOptions {
@@ -522,12 +533,29 @@ export class DaemonClient {
     if (this.mcpSessionId) headers["mcp-session-id"] = this.mcpSessionId;
     if (this.protocolVersion) headers["mcp-protocol-version"] = this.protocolVersion;
 
+    // Request a boundary signal on this POST only. Keep the original frame for
+    // retries and never expose a shim-owned token to the caller.
+    const params = msg.params;
+    const waitMs =
+      msg.method === "tools/call" ? deploymentWaitMs(params?.name, params?.arguments) : undefined;
+    const meta = params?._meta as Record<string, unknown> | undefined;
+    const privateToken =
+      waitMs !== undefined && meta?.progressToken === undefined ? crypto.randomUUID() : undefined;
+    const token = privateToken ?? meta?.progressToken;
+    const wire =
+      privateToken === undefined
+        ? msg
+        : {
+            ...msg,
+            params: { ...params, _meta: { ...meta, progressToken: privateToken } },
+          };
+
     let response: Response;
     try {
       response = await this.fetchImpl(this.opts.url, {
         method: "POST",
         headers,
-        body: JSON.stringify(msg),
+        body: JSON.stringify(wire),
         signal: silence.signal,
       });
     } catch (err) {
@@ -546,7 +574,7 @@ export class DaemonClient {
       // daemon accepted and held for ten minutes. Two opposite conditions
       // under one message is exactly the diagnosis cost this task was filed
       // over, so the timeout keeps its own error and says what it means.
-      if (isRequestTimeout(err)) throw this.silenceError();
+      if (isRequestTimeout(err)) throw this.silenceError(silence.durationMs);
       if (!this.isConnectionRefused(err)) {
         throw new DaemonRequestError(`daemon request failed: ${errorMessage(err)}`, "unknown");
       }
@@ -590,7 +618,18 @@ export class DaemonClient {
     let replied = false;
     try {
       for await (const message of readMessages(response)) {
-        silence.restart();
+        if (waitMs === undefined) silence.restart();
+        else if (
+          message.method === "notifications/progress" &&
+          message.params?.progressToken === token &&
+          message.id === undefined
+        ) {
+          silence.restart(
+            this.opts.requestTimeoutMs ??
+              Math.max(REQUEST_TIMEOUT_MS, waitMs + REQUEST_TIMEOUT_MARGIN_SECONDS * 1000)
+          );
+          if (privateToken !== undefined) continue;
+        }
         replied ||= isReply(message);
         yield message;
       }
@@ -599,7 +638,7 @@ export class DaemonClient {
         this.log(`[shim] response stream failed after the reply (ignored): ${errorMessage(err)}`);
         return;
       }
-      if (isRequestTimeout(err)) throw this.silenceError();
+      if (isRequestTimeout(err)) throw this.silenceError(silence.durationMs);
       if (err instanceof SyntaxError) throw err;
       // NOT retried, deliberately — this is the one place where retrying would
       // be unsafe rather than merely wasteful. A pre-headers failure is safe to
@@ -634,9 +673,9 @@ export class DaemonClient {
     }
   }
 
-  private silenceError(): DaemonRequestError {
+  private silenceError(durationMs: number): DaemonRequestError {
     return new DaemonRequestError(
-      `daemon sent no message for ${this.requestTimeoutMs}ms (request was accepted, then never ` +
+      `daemon sent no message for ${durationMs}ms (request was accepted, then never ` +
         `answered — not a connection failure; it may have taken effect)`,
       "timeout"
     );

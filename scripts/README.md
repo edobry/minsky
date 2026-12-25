@@ -11,6 +11,24 @@ database of this machine; `freePort()` in the same file finds it a port. The lin
 `custom/require-isolated-service-start` checks this. A script that needs the real configuration
 disables the rule for that line and says why.
 
+## Recovering a stopped build
+
+If a build reports invalid publication state in `dist.new.json`, it has preserved the
+served files and recorded when it detected the damage. Builds already in progress also
+fail so older work cannot replace those files. Leave the record and lock in place.
+An interrupted newer publication also requires a fresh build. Older builds can
+restore a missing first publication, but cannot confirm a pending update just because
+the previous page is present. Other targets may still publish independently.
+A build already running older code can see the reserved timestamp and skip that
+target. Its success alone does not establish that the interrupted update finished.
+Start a fresh `bun run build` from the checkout root to publish both the bundle and
+Cockpit page, or `bun run cockpit:build` for a page-only build.
+
+For a background build after a merge, read `dist.new.last.json` locally for the
+commit, timing and failure reason, and `dist.new.log` for build output. For a manual
+build, check its terminal output. The public `/api/health` field `page.buildProblem`
+can indicate a failed or interrupted background build, but never includes its diagnostics.
+
 ## Operator tools (invoked directly, part of the normal dev/build/deploy flow)
 
 | Script                           | Description                                                                                                                                                                                                                                                                                                                                                                |
@@ -278,6 +296,19 @@ reproducibility if the same class of drift recurs — not part of any ongoing pi
 | `audit-unknown-harness-tags.ts`             | Reports harness markup tags absent from `HARNESS_MARKUP_TAGS`, over the local transcript corpus. Report-only; `--json`, `--fail-on-unknown`. Exits 0 with a `SKIP:` line when no corpus is present. Always prints the corpus size — see the script header for why a clean report is ambiguous without it. |
 | `report-claude-cost.ts`                     | Points of the weekly allowances per million weighted tokens, from the signed-in Claude account's stored readings and this machine's transcripts. Read-only. See `docs/conductor-demand.md`.                                                                                                               |
 | `mcp-start-cold-start-results.json`         | Output data from `measure-mcp-start-cold-start.ts` (not a script).                                                                                                                                                                                                                                        |
+
+### Preview missing transcript lines
+
+Obtain separate authorization for the live database before running this read-only report.
+Check `bun --no-env-file scripts/preview-transcript-restore.ts --help` without opening a connection.
+
+After authorization, run `bun --no-env-file scripts/preview-transcript-restore.ts --use-configured-database`.
+The script uses the configured Postgres connection and rejects connection arguments and
+`--execute`. It prints aggregate JSON only. `candidates` estimates the ordinary restore work,
+including incremental embedding tokens under the reported model assumption. `workers`
+estimates worker conversations separately and does not authorize their restoration.
+`excluded` counts unsupported harnesses, pending appends, missing data and unsafe records.
+The command makes no repairs.
 
 ## Historical research (not code)
 

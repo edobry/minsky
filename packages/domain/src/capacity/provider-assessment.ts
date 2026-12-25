@@ -136,7 +136,15 @@ export interface ObservationSummary {
   readonly gaps: readonly GapReason[];
 }
 
+/** Only the fixed failure code crosses the local client boundary. */
+export class ClaudeVersionProbeError extends Error {
+  constructor(readonly reason: "version-timeout" | "version-interrupted") {
+    super(reason);
+  }
+}
+
 export type AssessmentUnknownReason =
+  | ClaudeVersionProbeError["reason"]
   | "untrusted-caller"
   | "identity-unavailable"
   | "invalid-request"
@@ -195,6 +203,9 @@ export type ProviderAssessment =
 const UNKNOWN_TEXT: Readonly<Record<AssessmentUnknownReason, string>> = {
   "untrusted-caller":
     "Capacity is only assessed for a local CLI or a local stdio MCP caller; this caller is not one.",
+  "version-timeout": "The Claude Code version check timed out before capacity could be read.",
+  "version-interrupted":
+    "The Claude Code version check was interrupted before capacity could be read.",
   "identity-unavailable":
     "No signed-in local client could be identified (Codex: no session in the environment; " +
     "Claude: version unreadable).",
@@ -304,7 +315,9 @@ export async function collectForCaller(
   let version: string | null;
   try {
     version = await deps.claudeVersion();
-  } catch {
+  } catch (error) {
+    // Recommendations treat probe failure as provider unavailability, not a missing client.
+    if (error instanceof ClaudeVersionProbeError) throw error;
     return null;
   }
   return version === null ? null : collect({ provider, claudeVersion: version });
@@ -385,7 +398,8 @@ export async function assessProviderCapacity(
   let collectionResult;
   try {
     collectionResult = await collectForCaller(provider, deps.caller, deps);
-  } catch {
+  } catch (error) {
+    if (error instanceof ClaudeVersionProbeError) return unknown(error.reason);
     return unknown("collector-failed");
   }
   if (collectionResult === "conflict") return unknown("identity-conflict");

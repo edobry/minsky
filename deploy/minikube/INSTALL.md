@@ -123,17 +123,24 @@ here. A second copy in the cluster is refused by a lock.
 - `start ops` and `stop ops` also write down who runs the job, in `local-service-ownership.json`.
   The menu bar app reads that file when it starts.
 - `start reviewer` needs a `sign-in` and the secrets. The Reviewer does not start on a database that
-  lacks one of its changes, and its log then says "pending". Apply them as shown below, and start it
-  when the last command says that the condition is met. After a refusal, get
-  [the yes](../../docs/local-migration-workflow.md) and repeat all three:
+  lacks one of its changes, and its log then says "pending". Use the Reviewer Deployment's image
+  for `IMAGE`. Before applying, check for an existing Reviewer migration and wait for any active
+  run to finish. Replace `JOB` with the exact Job name printed by the apply command.
 
   ```bash
   K=(kubectl --kubeconfig "$HOME/.local/share/minsky/cluster/kubeconfig" --context local-minsky \
     --namespace local-minsky)
-  "${K[@]}" delete jobs --selector=minsky.dev/migration=reviewer
+  "${K[@]}" get jobs --selector=minsky.dev/migration=reviewer
   bun service.ts --service reviewer --image IMAGE --migrate | "${K[@]}" apply -f -
-  "${K[@]}" wait --for=condition=Complete job --selector=minsky.dev/migration=reviewer --timeout=300s
+  "${K[@]}" wait --for=condition=Complete job/JOB --timeout=23m
   ```
+
+  Start the Reviewer only after the Job completes. The Job has 22 minutes and the wait allows
+  another minute for Kubernetes to report its result. On timeout, check the named Job and its
+  logs. Keep waiting if it is running. If it failed because a migration needs
+  [approval](../../docs/local-migration-workflow.md), obtain that approval first. Confirm the
+  failed Job belongs to this run, remove just that Job with
+  `"${K[@]}" delete job/JOB --cascade=foreground --wait=true`, then repeat the apply and wait.
 
 - `stop reviewer` lets running reviews finish, for up to 35 minutes.
 - `stop ops --record NEW-FILE` writes the latest schedule for the Mac.

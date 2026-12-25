@@ -43,6 +43,9 @@ const MessagesPage = lazy(() =>
 const SettingsPage = lazy(() =>
   import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
 );
+const ReviewerPage = lazy(() =>
+  import("./pages/ReviewerPage").then((m) => ({ default: m.ReviewerPage }))
+);
 const ServicesPage = lazy(() =>
   import("./pages/ServicesPage").then((m) => ({ default: m.ServicesPage }))
 );
@@ -635,6 +638,14 @@ export function App() {
             element={
               <ErrorBoundary id="settings-page">
                 <SettingsPage />
+              </ErrorBoundary>
+            }
+          />
+          <Route
+            path="/reviewer"
+            element={
+              <ErrorBoundary id="reviewer-page">
+                <ReviewerPage />
               </ErrorBoundary>
             }
           />

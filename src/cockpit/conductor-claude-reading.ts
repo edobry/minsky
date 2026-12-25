@@ -112,10 +112,12 @@ export const CONDUCTOR_CLAUDE_READING_PATH = "/api/conductor/claude-reading";
 
 export const CONDUCTOR_CODEX_READING_PATH = "/api/conductor/codex-reading";
 /** The pace plan and forecast (mt#6285); `conductor-pace.ts` serves it under this same rule. */
+export const ANTIGRAVITY_READING_PATH = "/api/conductor/antigravity-reading";
 export const CONDUCTOR_PACE_PATH = "/api/conductor/pace";
 type ReadingPath =
   | typeof CONDUCTOR_CLAUDE_READING_PATH
   | typeof CONDUCTOR_CODEX_READING_PATH
+  | typeof ANTIGRAVITY_READING_PATH
   | typeof CONDUCTOR_PACE_PATH;
 
 const KNOWN_GAPS: ReadonlySet<string> = new Set([
@@ -442,8 +444,37 @@ async function withResetOffers(
   return { ...result, resetOffers };
 }
 
+/** Internal diagnostics only. Never forward a free-form reason, error or account. */
+function failureStage(assessment: ProviderAssessment) {
+  if (assessment.kind !== "unknown" || assessment.provider !== "anthropic") return "assessment";
+  switch (assessment.reason) {
+    case "version-timeout":
+    case "version-interrupted":
+    case "unsupported-version":
+    case "store-unavailable":
+    case "collector-failed":
+      return assessment.reason;
+    case "timeout":
+      return "collection-timeout";
+    case "malformed":
+    case "unavailable":
+    case "interrupted":
+    case "too-large":
+      return "local-source";
+    default:
+      return "assessment";
+  }
+}
+
+type ClaudeReadingFailure = { stage: ReturnType<typeof failureStage> | "unexpected" };
+
+function warnReadingFailure(event: ClaudeReadingFailure): void {
+  log.warn("[cockpit] conductor Claude reading failed", event);
+}
+
 export interface ConductorClaudeReadingDeps extends ConductorAccessContext {
   readonly assess: () => Promise<ProviderAssessment>;
+  readonly onFailure?: (event: ClaudeReadingFailure) => void;
   /** The stored readings of unused limit resets. Absent = none is reported. */
   readonly resetOffers?: ResetOfferLookup;
   /** What to raise for the assessed account. Absent = no notice is looked for. */
@@ -478,6 +509,7 @@ export function liveClaudeAssessment(): Promise<ProviderAssessment> {
 }
 
 export function createConductorClaudeReadingHandler(deps: ConductorClaudeReadingDeps) {
+  const report = deps.onFailure ?? warnReadingFailure;
   return async (req: ConductorAccessRequest, res: ResponseLike): Promise<void> => {
     res.setHeader("Cache-Control", "no-store");
     const access = evaluateConductorAccess(req, deps);
@@ -490,12 +522,13 @@ export function createConductorClaudeReadingHandler(deps: ConductorClaudeReading
       const assessment = await deps.assess();
       const noticed = await withNotice(projectClaudeReading(assessment), assessment, deps);
       const result = await withResetOffers(noticed, assessment, deps.resetOffers);
+      if (result.status === "unavailable" && result.reason === "unavailable") {
+        report({ stage: failureStage(assessment) });
+      }
       res.status(result.status === "ok" ? 200 : 503);
       res.json(result);
-    } catch (err) {
-      log.warn("[cockpit] conductor Claude reading failed", {
-        errorName: err instanceof Error ? err.name : "unknown",
-      });
+    } catch {
+      report({ stage: "unexpected" });
       res.status(500);
       res.json(UNAVAILABLE);
     }

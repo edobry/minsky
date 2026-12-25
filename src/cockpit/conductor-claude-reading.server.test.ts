@@ -6,12 +6,13 @@
  * denial asserts it never reached that injected function.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { request as httpRequest } from "http";
+import { request as httpRequest, type Server } from "http";
 import type { ProviderAssessment } from "@minsky/domain/capacity/provider-assessment";
 import { createCockpitServer } from "./server";
 import { CONDUCTOR_CLAUDE_READING_PATH } from "./conductor-claude-reading";
 import { startIdentityListeners } from "./tailscale-identity-listeners.test-helpers";
 
+const OTHER_LOGIN = "other@example.com";
 const TOKEN = "mt5628-test-token";
 const NODE = "node.example.ts.net";
 const ORIGIN = `https://${NODE}:9443`;
@@ -60,6 +61,7 @@ function assessment(): ProviderAssessment {
 }
 
 interface Started {
+  identityServer: Server | null;
   port: number;
   identityPort: number;
   calls: () => number;
@@ -67,7 +69,7 @@ interface Started {
 
 async function start(extra: Record<string, unknown> = {}): Promise<Started> {
   let calls = 0;
-  const { port, identityPort, close } = await startIdentityListeners({
+  const { port, identityPort, identityServer, close } = await startIdentityListeners({
     buildApp: (backendPort) =>
       createCockpitServer({
         overrideToken: TOKEN,
@@ -82,7 +84,7 @@ async function start(extra: Record<string, unknown> = {}): Promise<Started> {
       }),
   });
   closers.push(close);
-  return { port, identityPort, calls: () => calls };
+  return { port, identityPort, identityServer, calls: () => calls };
 }
 
 function send(
@@ -90,7 +92,7 @@ function send(
   method: string,
   path: string,
   headers: Record<string, string>
-): Promise<{ status: number; body: string; setCookie: string[] }> {
+): Promise<{ status: number; body: string; setCookie: string[]; caching: string | undefined }> {
   return new Promise((resolve, reject) => {
     const req = httpRequest({ host: "127.0.0.1", port, path, method, headers }, (res) => {
       let data = "";
@@ -100,6 +102,7 @@ function send(
           status: res.statusCode ?? 0,
           body: data,
           setCookie: res.headers["set-cookie"] ?? [],
+          caching: res.headers["cache-control"],
         })
       );
     });
@@ -186,7 +189,7 @@ describe("Conductor Claude reading through the assembled server", () => {
   test("a non-owner is denied on the identity listener, with or without a valid token", async () => {
     const s = await start();
     for (const overrides of [
-      { [LOGIN]: "other@example.com" },
+      { [LOGIN]: OTHER_LOGIN },
       { [LOGIN]: undefined },
       { "Tailscale-Funnel-Request": "?1" },
     ]) {
@@ -297,12 +300,160 @@ describe("Conductor Codex reading through the assembled server", () => {
       [s.port, path, localHeaders(s.port)],
       [s.port, path, localHeaders(s.port, { ...auth, Origin: "http://localhost:9" })],
       [s.port, path, serveHeaders(auth)],
-      [s.identityPort, path, serveHeaders({ ...auth, [LOGIN]: "other@example.com" })],
+      [s.identityPort, path, serveHeaders({ ...auth, [LOGIN]: OTHER_LOGIN })],
       [s.identityPort, `${path}?account=another`, serveHeaders(auth)],
       [s.port, `${path}/`, localHeaders(s.port, auth)],
       [pub.port, path, localHeaders(pub.port, auth)],
     ] as const)
       expect((await send(port, "POST", url, headers)).status).toBeGreaterThanOrEqual(400);
     expect(calls).toBe(0);
+  });
+});
+
+describe("Antigravity quota on the private Conductor page", () => {
+  const path = "/api/conductor/antigravity-reading";
+  const auth = { Authorization: `Bearer ${TOKEN}` };
+  async function checkDenials(s: Started, pub: Started) {
+    for (const [port, url, headers] of [
+      [s.port, path, localHeaders(s.port)],
+      [s.port, path, localHeaders(s.port, { ...auth, Origin: "http://localhost:9" })],
+      [s.identityPort, path, serveHeaders({ [LOGIN]: OTHER_LOGIN })],
+      [s.identityPort, `${path}?account=other`, serveHeaders()],
+      [s.port, `${path}/`, localHeaders(s.port, auth)],
+      [pub.port, path, localHeaders(pub.port, auth)],
+    ] as const) {
+      const denied = await send(port, "POST", url, headers);
+      expect(denied.status).toBeGreaterThanOrEqual(400);
+      expect(denied.body).not.toContain("remainingFraction");
+      expect(denied.body).not.toContain('"groups"');
+    }
+  }
+
+  test("denies public, unsigned, wrong owner, cross-origin and parameterized reads before collecting", async () => {
+    let calls = 0;
+    const overrideConductorUsage = async () => {
+      calls++;
+      return null;
+    };
+    const s = await start({ overrideConductorUsage });
+    const pub = await start({ overrideConductorUsage, isPublicDeployment: true });
+    await checkDenials(s, pub);
+    expect(calls).toBe(0);
+  });
+
+  function quota(left: number) {
+    const buckets = [{ id: "gemini-weekly", window: "weekly", remaining_fraction: left }];
+    return JSON.stringify({
+      status: "SUCCESS",
+      command: { name: "usage", data: { groups: [{ buckets }] } },
+    });
+  }
+
+  // Visiting Conductor on the phone while the desktop is reading
+  // must not spawn a second client. A later visit needs a fresh result.
+  test("shares a pending local read with the phone owner and releases it after success", async () => {
+    const started = Promise.withResolvers<void>();
+    const first = Promise.withResolvers<string>();
+    let calls = 0;
+    const overrideConductorUsage = async () => {
+      calls++;
+      started.resolve();
+      return calls === 1 ? first.promise : quota(0.2);
+    };
+    const s = await start({ overrideConductorUsage });
+    const pub = await start({ overrideConductorUsage, isPublicDeployment: true });
+    if (!s.identityServer) throw new Error("missing identity listener for test");
+    const desktop = send(s.port, "POST", path, localHeaders(s.port, auth));
+    await started.promise;
+    // The JSON request has reached the phone listener before we send the
+    // independent denials. No sleep or assumed network round-trip time.
+    const arrived = Promise.withResolvers<void>();
+    s.identityServer.once("request", (request) => request.once("end", () => arrived.resolve()));
+    const phone = send(s.identityPort, "POST", path, serveHeaders());
+    await arrived.promise;
+    try {
+      await checkDenials(s, pub);
+      expect(calls).toBe(1);
+    } finally {
+      first.resolve(quota(0.8));
+    }
+    const [a, b] = await Promise.all([desktop, phone]);
+
+    expect([a.status, b.status]).toEqual([200, 200]);
+    for (const response of [a, b]) expect(response.caching).toBe("no-store");
+    expect(calls).toBe(1);
+    expect(JSON.parse(b.body)).toEqual(JSON.parse(a.body));
+    expect(JSON.parse(b.body).groups[0].weekly.remainingFraction).toBe(0.8);
+
+    const next = await send(s.identityPort, "POST", path, serveHeaders());
+    expect(calls).toBe(2);
+    expect(JSON.parse(next.body).groups[0].weekly.remainingFraction).toBe(0.2);
+  });
+
+  test("discards failures and empty results without revealing any source error", async () => {
+    let calls = 0;
+    const s = await start({
+      overrideConductorUsage: async () => {
+        calls++;
+        if (calls === 1) throw new Error("private diagnostic");
+        return calls === 2 ? null : quota(0.9);
+      },
+    });
+    for (const attempt of [1, 2]) {
+      const answer = await send(s.identityPort, "POST", path, serveHeaders());
+      expect(calls).toBe(attempt);
+      expect(answer.status).toBe(503);
+      expect(answer.caching).toBe("no-store");
+      expect(JSON.parse(answer.body)).toEqual({ status: "unavailable" });
+    }
+    const after = await send(s.identityPort, "POST", path, serveHeaders());
+    expect(after.status).toBe(200);
+    expect(JSON.parse(after.body).groups[0].weekly.remainingFraction).toBe(0.9);
+  });
+
+  test("returns only sanitized groups and read time to both owner paths", async () => {
+    const buckets = [
+      { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.35 },
+      {
+        id: "gemini-5h",
+        window: "5h",
+        remaining_fraction: 0.2,
+        reset_time: "2000-01-01T00:00:00Z",
+      },
+    ];
+    const s = await start({
+      overrideConductorUsage: async () =>
+        JSON.stringify({
+          status: "SUCCESS",
+          account: "private",
+          command: { name: "usage", data: { groups: [{ buckets }] } },
+        }),
+    });
+    for (const [port, headers] of [
+      [s.port, localHeaders(s.port, auth)],
+      [s.identityPort, serveHeaders()],
+    ] as const) {
+      const result = await send(port, "POST", path, headers);
+      expect(result.status).toBe(200);
+      expect(JSON.parse(result.body)).toEqual({
+        observedAt: expect.any(Number),
+        groups: [
+          {
+            models: "Gemini",
+            expired: ["fiveHour"],
+            weekly: { remainingFraction: 0.35, resetsAt: null },
+            fiveHour: null,
+            availability: "unknown",
+          },
+          {
+            models: "Claude and GPT",
+            expired: [],
+            weekly: null,
+            fiveHour: null,
+            availability: "unknown",
+          },
+        ],
+      });
+    }
   });
 });

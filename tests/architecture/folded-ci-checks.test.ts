@@ -75,7 +75,9 @@ function runScript(script: string | undefined, env: Record<string, string>) {
 
 const BUNDLE = "bundle-boot-smoke.yml";
 const MIGRATE_CHECK = "cold-start-migrate";
+const START_POSTGRES = "Start Postgres with two empty databases";
 const BUNDLE_CHECKS = [
+  START_POSTGRES,
   BUNDLE_BOOT_SMOKE_CHECK_NAME,
   "cold-start-hooks",
   "cold-start-cockpit-web",
@@ -114,11 +116,85 @@ describe("check names that a merge depends on", () => {
   });
 });
 
+describe("bundle Postgres startup", () => {
+  const job = jobNamed(BUNDLE, BUNDLE_BOOT_SMOKE_CHECK_NAME);
+  const startup = stepsNamed(job, START_POSTGRES)[0];
+
+  // Descriptor 3 records only the fixture's operation counts. Make both
+  // Docker streams noisy so leaking either one fails the test.
+  const stubs = `
+    exec 3>&1 2>&1
+    PATH=/usr/bin:/bin
+    probes=0 sleeps=0 creates=0
+    trap 'printf "counts=%s,%s,%s\\n" "$probes" "$sleeps" "$creates" >&3' EXIT
+    sleep() {
+      [[ "$1" == 1 ]] || return 91
+      sleeps=$((sleeps + 1))
+    }
+    docker() {
+      printf '%s\\n' "$NOISE"
+      printf '%s\\n' "$NOISE" >&2
+      case "$1" in
+        run)
+          [[ " $* " == *" POSTGRES_DB=minsky_cold_start "* ]] || return 92
+          printf 'started\\n' >&3
+          if [[ "$FAULT" == transfer ]]; then
+            printf 'failed to copy: https://example.invalid/layer?signature=%s: EOF\\n' "$NOISE" >&2
+            return 125
+          fi
+          if [[ "$FAULT" == launch ]]; then
+            printf 'unexpected EOF: %s\\n' "$NOISE" >&2
+            return 125
+          fi
+          ;;
+        exec)
+          [[ "$2" == smoke-postgres ]] || return 93
+          case "$3" in
+            pg_isready)
+              [[ " $* " == *" -h 127.0.0.1 "* ]] || return 94
+              probes=$((probes + 1))
+              if [[ "$FAULT" == readiness || "$probes" == 1 ]]; then return 2; fi
+              ;;
+            createdb)
+              [[ "$6" == minsky_pack_smoke && "$probes" == 2 ]] || return 95
+              creates=$((creates + 1))
+              if [[ "$FAULT" == creation ]]; then return 17; fi
+              ;;
+            *) return 96 ;;
+          esac
+          ;;
+        *) return 97 ;;
+      esac
+      return 0
+    }
+  `;
+
+  test.each([
+    ["transfer", 125, "0,0,0", "Postgres image transfer interrupted (Docker exit 125)"],
+    ["launch", 125, "0,0,0", "Docker could not pull the image or start Postgres (exit 125)"],
+    ["readiness", 1, "60,60,0", "Postgres did not become ready within 60s"],
+    ["creation", 17, "2,1,1", "Could not create the second smoke database"],
+    ["success", 0, "2,1,1", ""],
+  ] as const)("reports %s without exposing Docker output", (fault, status, counts, reason) => {
+    if (!startup?.run) throw new Error("missing Postgres startup script");
+    const run = runScript(stubs + startup.run, {
+      FAULT: fault,
+      NOISE: "fixture-output",
+      SMOKE_PG_USER: "fixture-user",
+      SMOKE_PG_PASSWORD: "fixture-only",
+    });
+
+    expect(run.exitCode).toBe(status);
+    const expected = reason ? [`::error::${reason}`] : [];
+    expect(run.output.trim().split("\n")).toEqual(["started", ...expected, `counts=${counts}`]);
+  });
+});
+
 describe("the bundle checks", () => {
   const job = jobNamed(BUNDLE, BUNDLE_BOOT_SMOKE_CHECK_NAME);
   const checks = BUNDLE_CHECKS.flatMap((name) => stepsNamed(job, name));
 
-  test("each of the five checks has a step under its own name", () => {
+  test("startup and each bundle check have a step under their own names", () => {
     for (const name of BUNDLE_CHECKS) expect(stepsNamed(job, name).length).toBeGreaterThan(0);
   });
 

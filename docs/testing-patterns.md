@@ -507,6 +507,31 @@ The pre-push gate keeps Bun's `--changed` selection. For any change it also runs
 whole folders and tests in the main list that quote a changed filename. It skips files already
 in Bun's report. An unreadable diff or missing merge base still selects the full list.
 
+The staged check also selects the tests that enumerate workflow files. For a direct
+child of `.github/workflows`, `bundle-reflect-polyfill.test.ts` and
+`main-watch-workflows.test.ts` check both `.yaml` and `.yml`. Only `.yml` enters
+`folded-ci-checks.test.ts`. None of these scans includes nested files.
+In a sample of 50 commits the two workflow changes already selected the bundle and
+folded checks. Adding the main watcher check twice cost an estimated 0.05 seconds
+based on its measured test time. A new workflow can now select the checks even when
+nothing imports or names it.
+The hook suite remains separate. Its nine whole-folder tests took 31.57 seconds in one
+local run, while the 81 whole-folder tests on the main list alone exhausted the 60-second
+staged partition in another.
+
+When workspace source changes, the gate also follows imports through package exports and
+relative re-exports. For example, changing a helper behind `@minsky/domain/ask/blocking-wait`
+selects tests that import the public entry point, even when Bun misses the package boundary.
+The gate uses the merge check's dependency reader and runs only tests on the main list.
+It does not run lint or type checks a second time. Computed module names that cannot be
+resolved statically can still escape this scan.
+
+On a checkout with 1,752 main test files, changing `packages/domain/src/ask/receipt-digest.ts`
+selected 81 folder and path candidates in 395 ms. Including workspace imports selected 302
+candidates in 2,491 ms, including `src/adapters/shared/commands/asks.get-may-act.test.ts`.
+These are single local measurements before subtracting files in Bun's report, excluding test
+execution. If reading an importer fails, the gate runs the full main list.
+
 For example, changing `scripts/tab-watcher/tab-watcher.sh` selects a test containing either
 `"scripts/tab-watcher/tab-watcher.sh"` or `join(import.meta.dir, "tab-watcher.sh")`. Only the
 last component needs to be literal. The gate reads both names of a rename and matches deletions
@@ -568,6 +593,21 @@ two-stage kill.
 
 ### Default budgets
 
+The normal local gate shares 875 seconds across selection, the main run and any additional
+tests. The pre-push hook calls the same command as `bun run test:all`. A fallback to the
+full list still spends this budget. The main runner gets the remaining time, with its
+nested test watchdog set 10 seconds earlier for cleanup. The additional step gets only
+what remains when the main runner finishes. Either step fails the gate if time runs out.
+
+The default push allows 900 seconds. The gate leaves 10 seconds for the two 5-second
+watchdog waits (child, then descendants) and 15 seconds for Git, using the remote verification
+timeout as an allowance for one remote operation. This is headroom, not a guarantee of
+transfer time. The gate cannot see time spent before it starts, a shorter caller deadline,
+or a blocked synchronous operation until it returns.
+
+CI and explicitly full runs (`MINSKY_PREPUSH_FULL_SUITE=1`) keep the independent limits below.
+The normal gate also caps these limits and any override at its remaining time.
+
 | Runner                                    | Budget | Observed normal runtime |
 | ----------------------------------------- | ------ | ----------------------- |
 | `run-tests-gated.ts` -> one runner script | 20 min | — (outermost)           |
@@ -582,7 +622,7 @@ is asserted by a test, not just by this table.
 ### Overriding the budget
 
 ```bash
-MINSKY_TEST_WATCHDOG_MS=1800000 bun scripts/run-tests-gated.ts   # 30 min
+MINSKY_TEST_WATCHDOG_MS=1800000 bun scripts/run-tests-main.ts   # 30 min
 ```
 
 Applies to whichever runner reads it. Non-numeric, zero, and negative values are **ignored** in

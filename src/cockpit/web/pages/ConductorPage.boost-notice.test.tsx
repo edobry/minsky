@@ -3,7 +3,7 @@
  * Every reading and notice is made up, and the clock is injected.
  */
 import { afterEach, expect, test } from "bun:test";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ComponentProps } from "react";
 import { ConductorPage } from "./ConductorPage";
@@ -53,7 +53,13 @@ function open(props: ComponentProps<typeof ConductorPage>) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
-      <ConductorPage loadCodex={null} loadPlan={null} now={() => NOW} {...props} />
+      <ConductorPage
+        loadAntigravity={null}
+        loadCodex={null}
+        loadPlan={null}
+        now={() => NOW}
+        {...props}
+      />
     </QueryClientProvider>
   );
 }
@@ -99,23 +105,26 @@ test("wording alone is quoted as plain text, without a request, markup or link",
   expect(line.outerHTML).not.toContain("warn");
 });
 
-test("a reading without a notice, an imported reading and the example show neither", async () => {
+test("only the host supplies a notice even when the reading embeds a different offer", async () => {
   open({ loadClaude: answering() });
   await screen.findByText(STAMP);
   expect(screen.queryByText(ANY_NOTICE)).toBeNull();
   cleanup();
 
-  open({ loadClaude: answering(DATED) });
-  await screen.findByText(ANY_NOTICE);
-  fireEvent.paste(screen.getByLabelText("Paste local reading"), {
-    clipboardData: { getData: () => readingText({ notice: DATED }) },
+  open({
+    loadClaude: async () => ({
+      status: "ok",
+      notice: DATED,
+      text: readingText({ notice: { kind: "wording", text: "fake offer" } }),
+    }),
   });
-  await screen.findByText(/Claude: last observed.*Imported/);
-  expect(screen.queryByText(ANY_NOTICE)).toBeNull();
+  await screen.findByText(ANY_NOTICE);
+  expect(screen.getByText(ANY_NOTICE).textContent).toContain("2x");
+  expect(screen.queryByText(/fake offer/)).toBeNull();
   cleanup();
 
   open({ loadClaude: null });
-  expect(screen.getByText("Example only")).toBeDefined();
+  expect(screen.getByText("No automatic readings available")).toBeDefined();
   expect(screen.queryByText(ANY_NOTICE)).toBeNull();
 });
 

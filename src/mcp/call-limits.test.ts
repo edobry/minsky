@@ -33,6 +33,17 @@ describe("callLimitMs", () => {
     expect(callLimitMs(drive, { reviewTimeoutSeconds: 1800 })).toBe((1800 + 600 + 60) * SECOND);
   });
 
+  test("review mode excludes the unused deployment budget", () => {
+    const drive = schemaWith({
+      reviewTimeoutSeconds: { default: 600 },
+      checksTimeoutSeconds: { default: 600 },
+      deployTimeoutSeconds: { default: 600 },
+    });
+    expect(callLimitMs(drive, { reviewTimeoutSeconds: 1800, deployTimeoutSeconds: 5000 })).toBe(
+      (1800 + 600 + 60) * SECOND
+    );
+  });
+
   test("milliseconds count as milliseconds", () => {
     const commit = schemaWith({ commitTimeoutMs: {}, pushTimeoutMs: {} });
     expect(callLimitMs(commit, { commitTimeoutMs: 1_800_000, pushTimeoutMs: 300_000 })).toBe(

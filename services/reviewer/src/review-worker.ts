@@ -60,6 +60,7 @@ import {
   readFileAtRef,
   submitReview,
   type ReviewThread,
+  type BlockingSummary,
   type SubmittedReview,
 } from "./github-client";
 import type { ReviewerDb } from "./db/client";
@@ -140,6 +141,7 @@ import {
   callReviewerWithRetry,
   type ReviewAttemptTrace,
 } from "./review-output-validation";
+import type { ReviewToolCall } from "./output-tools";
 import { applyRecoveryAndCompose, fetchPriorBlockingCountsFromDb } from "./recovery-compose";
 import {
   decidePostSanitizeOutcome,
@@ -211,6 +213,17 @@ export {
 // finalize stages that call it); re-exported here so consumers/tests importing
 // it from "./review-worker" keep working.
 export { persistConvergenceMetric } from "./review-finalize";
+
+/** Keep the final blocker fields separate from rationale, including literal Markdown examples. */
+export function projectBlockingSummaries(calls: readonly ReviewToolCall[]): BlockingSummary[] {
+  const summaries: BlockingSummary[] = [];
+  for (const call of calls) {
+    if (call.name !== "submit_finding" || call.args.severity !== "BLOCKING") continue;
+    const { file, line, lineEnd, side, summary } = call.args;
+    summaries.push({ file, line, lineEnd, side, summary });
+  }
+  return summaries;
+}
 
 /** Result of prior-review ingestion. Logged per review for convergence observability. */
 export interface PriorReviewIngestionResult {
@@ -1778,6 +1791,7 @@ async function runReviewBody(
       prNumber,
       event,
       body: annotatedBody,
+      blockingSummaries: projectBlockingSummaries(recoveryResult.toolCalls),
       composedInlineComments: composed.inlineComments,
       diff: pr.diff,
       headSha: pr.headSha,

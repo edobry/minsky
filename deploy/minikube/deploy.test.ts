@@ -13,11 +13,21 @@ const [OLDER, OLD, NEW] = [0, 1, 2].map(image);
 const imageOf = (spec: PodSpec) => spec.containers[0].image;
 
 /** A cluster that runs one Reviewer, as far as the deploy command can see it. */
-function cluster(options: { replicas?: number } = {}) {
+function cluster(options: { replicas?: number; revision?: string } = {}) {
   const s = {
     time: 0,
     live: renderService("reviewer", OLD),
     generation: 1,
+    revision: 1,
+    uid: "original",
+    history: "normal" as "normal" | "foreign" | "missing" | "duplicate" | "wrong image",
+    onHistory: undefined as (() => void) | undefined,
+    restoredRevision: undefined as number | undefined,
+    afterReplace: undefined as (() => void) | undefined,
+    observed: undefined as number | undefined,
+    version: "v1",
+    onTrial: undefined as (() => void) | undefined,
+    onMigration: undefined as (() => void) | undefined,
     /** When the old pod is gone. */
     oldGone: 0,
     reviewEnds: 0,
@@ -50,14 +60,21 @@ function cluster(options: { replicas?: number } = {}) {
     commands: [] as string[],
   };
   s.live.spec.replicas = options.replicas ?? 1;
-  /** Every version that was in use. Its place is the revision, as Kubernetes counts it. */
-  const revisions: Deployment[] = [s.live];
+  const revisions = new Map([[s.revision, s.live]]);
   const swap = (next: Deployment) => {
-    revisions.push(next);
+    s.revision++;
+    revisions.set(s.revision, next);
     s.live = next;
     s.generation++;
     s.oldGone = Math.max(s.time + 1000, s.reviewEnds);
     s.swaps.push(imageOf(next.spec.template.spec));
+  };
+  // Kubernetes assigns a fresh revision to the ReplicaSet it restores.
+  const undo = (revision: number) => {
+    const previous = revisions.get(revision);
+    if (!previous) throw new Error(`Unknown revision ${revision}`);
+    revisions.delete(revision);
+    swap(previous);
   };
   const runs = () => s.time >= s.oldGone;
   const isNewVersion = () => imageOf(s.live.spec.template.spec) === NEW;
@@ -86,11 +103,19 @@ function cluster(options: { replicas?: number } = {}) {
         return ok({
           ...s.live,
           metadata: {
-            ...{ name: "reviewer", generation: s.generation },
-            annotations: { "deployment.kubernetes.io/revision": String(revisions.length) },
+            ...{
+              name: "reviewer",
+              uid: s.uid,
+              generation: s.generation,
+              resourceVersion: `${s.version}-${s.generation}`,
+            },
+            annotations: {
+              "deployment.kubernetes.io/revision":
+                options.revision ?? String(s.observed ?? s.revision),
+            },
           },
           status: {
-            observedGeneration: s.generation,
+            observedGeneration: s.observed ?? s.generation,
             updatedReplicas: runs() ? 1 : 0,
             readyReplicas: works() ? 1 : 0,
           },
@@ -106,6 +131,26 @@ function cluster(options: { replicas?: number } = {}) {
         return ok({ items: [{ status: { containerStatuses: [{ state }] } }] });
       }
       if (verb === "delete" && kind === "jobs") s.jobs = {};
+      if (verb === "get" && kind === "replicasets") {
+        const items = [...revisions].flatMap(([revision, deployment]) => {
+          const fault = revision === 1 ? s.history : "normal";
+          if (fault === "missing") return [];
+          const uid = fault === "foreign" ? "other" : s.uid;
+          const { template } = fault === "wrong image" ? s.live.spec : deployment.spec;
+          const metadata = template.metadata as { labels: Record<string, string> };
+          const labels = { ...metadata.labels, "pod-template-hash": "controller" };
+          const replicaSet = {
+            metadata: {
+              ownerReferences: [{ controller: true, uid, kind: "Deployment", name: "reviewer" }],
+              annotations: { "deployment.kubernetes.io/revision": String(revision) },
+            },
+            spec: { template: { ...template, metadata: { ...metadata, labels } } },
+          };
+          return fault === "duplicate" ? [replicaSet, replicaSet] : [replicaSet];
+        });
+        s.onHistory?.();
+        return ok({ items });
+      }
       if (verb === "get" && kind === "pods") {
         const failed = s.prepareFails && isNewVersion() ? 3 : 0;
         const initialized = s.time >= s.preparedAt ? "True" : "False";
@@ -124,18 +169,51 @@ function cluster(options: { replicas?: number } = {}) {
         return ok({ status: { phase, containerStatuses: [{ state }] } });
       }
       if (verb === "replace" && line.includes("--dry-run")) return ok(input);
-      if (verb === "replace") swap(JSON.parse(input));
-      if (verb === "rollout") swap(revisions[Number(argv.at(-1)?.split("=")[1]) - 1]);
+      if (verb === "replace") {
+        const next = JSON.parse(input);
+        if (next.metadata.resourceVersion !== `${s.version}-${s.generation}`) return bad;
+        swap(next);
+        s.afterReplace?.();
+      }
+      if (verb === "rollout") {
+        s.restoredRevision = Number(argv.at(-1)?.split("=")[1]);
+        undo(s.restoredRevision);
+      }
+      if (verb === "patch") {
+        if (!argv.includes("--type=json") || !argv.includes("--patch-file=/dev/stdin")) return bad;
+        const [uid, version, template] = JSON.parse(input);
+        if (
+          uid.op !== "test" ||
+          uid.path !== "/metadata/uid" ||
+          uid.value !== s.uid ||
+          version.op !== "test" ||
+          version.path !== "/metadata/resourceVersion" ||
+          version.value !== `${s.version}-${s.generation}` ||
+          template.op !== "replace" ||
+          template.path !== "/spec/template"
+        )
+          return { ...bad, err: `conflict ${input}` };
+        const restored = [...revisions].find(([, prior]) =>
+          Bun.deepEquals(prior.spec.template, template.value)
+        );
+        if (!restored) return bad;
+        s.restoredRevision = restored[0];
+        revisions.delete(restored[0]);
+        swap({ ...s.live, spec: { ...s.live.spec, template: template.value } });
+      }
       if (verb === "logs" && line.includes(MIGRATION_LABEL)) return ok("needs the operator's yes");
       if (verb === "create") {
         const made = JSON.parse(input);
-        if (made.kind === "Pod") s.trialStarted = true;
-        else {
+        if (made.kind === "Pod") {
+          s.trialStarted = true;
+          s.onTrial?.();
+        } else {
           // As Kubernetes does: a Job of that name must be gone first.
           if (made.metadata.name in s.jobs) return bad;
           s.jobs[made.metadata.name] = s.time + s.jobTakes;
           const inUse = imageOf(s.live.spec.template.spec);
           s.migrated.push({ image: imageOf(made.spec.template.spec), inUse });
+          s.onMigration?.();
         }
       }
       if (verb === "exec") {
@@ -154,7 +232,7 @@ function cluster(options: { replicas?: number } = {}) {
     new Deploy(world, { home: "/lab", profile: "lab", service: "reviewer", image: to }).once(
       execute
     );
-  return Object.assign(s, { deploy });
+  return Object.assign(s, { deploy, undo, swap });
 }
 
 test("an image that starts is swapped in, and the images before the last one are removed", async () => {
@@ -270,13 +348,301 @@ test("a version in use that does not answer is reported, and nothing is swapped"
   expect(lab.said.at(-1)).toBe("It is in use, but does not answer.");
 });
 
-test("a second version after an unfinished one goes back to the last that worked", async () => {
+async function interruptedSwap(to: string) {
   const lab = cluster();
   lab.cutOffAt = "exec deployment/reviewer";
-  await expect(lab.deploy(true, OLDER)).rejects.toThrow("cut off");
-  Object.assign(lab, { cutOffAt: "", crashesLater: true });
+  await expect(lab.deploy(true, to)).rejects.toThrow("cut off");
+  lab.cutOffAt = "";
+  return lab;
+}
+
+test("a refused migration preserves an interrupted rollout and its original way back", async () => {
+  const lab = await interruptedSwap(NEW);
+  const note = structuredClone(lab.note);
+  lab.jobEnds = "Failed";
+
+  expect(await lab.deploy(true, OLDER)).toBe(false);
+  expect(lab.note).toEqual(note);
+  expect(lab.swaps).toEqual([NEW]);
+
+  lab.crashesLater = true;
+  expect(await lab.deploy()).toBe(false);
+  expect(lab.swaps).toEqual([NEW, OLD]);
+  expect(lab.migrated).toEqual([
+    { image: NEW, inUse: OLD },
+    { image: OLDER, inUse: NEW },
+  ]);
+});
+
+test("a second version after an unfinished one goes back to the last that worked", async () => {
+  const lab = await interruptedSwap(OLDER);
+  lab.crashesLater = true;
   expect(await lab.deploy()).toBe(false);
   expect(lab.swaps).toEqual([OLDER, NEW, OLD]);
+});
+
+test("after a manual undo the next failure restores the renumbered revision", async () => {
+  const lab = await interruptedSwap(OLDER);
+  lab.undo(1);
+  lab.time = lab.oldGone;
+  lab.crashesLater = true;
+
+  expect(await lab.deploy()).toBe(false);
+  expect(lab.restoredRevision).toBe(3);
+  expect(imageOf(lab.live.spec.template.spec)).toBe(OLD);
+  expect(lab.note).toBeUndefined();
+});
+
+test("undoing twice restores the pending image as a new rollback target", async () => {
+  const lab = await interruptedSwap(OLDER);
+  lab.undo(1);
+  lab.undo(2);
+  lab.crashesLater = true;
+
+  expect(await lab.deploy()).toBe(false);
+  expect(lab.restoredRevision).toBe(4);
+  expect(imageOf(lab.live.spec.template.spec)).toBe(OLDER);
+  expect(lab.note).toBeUndefined();
+});
+
+test("a recreated Deployment cannot inherit a pending note at the same generation", async () => {
+  const lab = await interruptedSwap(OLDER);
+  lab.uid = "replacement";
+  lab.crashesLater = true;
+
+  expect(await lab.deploy()).toBe(false);
+  expect(lab.swaps).toEqual([OLDER, NEW, OLDER]);
+});
+
+const ROLLBACK_ERROR = "rollback revision";
+
+test("a fresh swap checks the selected revision before changing anything", async () => {
+  const lab = cluster();
+  lab.history = "missing";
+
+  await expect(lab.deploy()).rejects.toThrow(ROLLBACK_ERROR);
+  expect(lab.migrated).toEqual([]);
+  expect(lab.swaps).toEqual([]);
+  expect(lab.note).toBeUndefined();
+});
+
+test.each(["foreign", "missing", "duplicate", "wrong image"] as const)(
+  "a %s predecessor prevents replacing an unverified version",
+  async (history) => {
+    const lab = await interruptedSwap(OLDER);
+    const note = lab.note;
+    lab.history = history;
+
+    await expect(lab.deploy()).rejects.toThrow(ROLLBACK_ERROR);
+    expect(lab.swaps).toEqual([OLDER]);
+    expect(lab.note).toEqual(note);
+  }
+);
+
+test("losing the predecessor after replace stops the undo and retains the note", async () => {
+  const lab = cluster();
+  lab.crashesLater = true;
+  lab.afterReplace = () => {
+    lab.history = "foreign";
+  };
+
+  await expect(lab.deploy()).rejects.toThrow(ROLLBACK_ERROR);
+  expect(lab.commands.some((line) => / rollout undo | patch /.test(line))).toBe(false);
+  expect(lab.note?.before).toBe(OLD);
+});
+
+test("an operator restore during rollback verification wins and leaves the note intact", async () => {
+  const lab = await interruptedSwap(OLDER);
+  lab.crashesLater = true;
+  let saved: Swap | undefined;
+  lab.afterReplace = () => {
+    saved = lab.note;
+    lab.onHistory = () => lab.undo(2);
+  };
+
+  await expect(lab.deploy()).rejects.toThrow(/^Rollback of reviewer failed$/);
+  expect(lab.swaps).toEqual([OLDER, NEW, OLDER]);
+  expect(lab.note).toEqual(saved);
+  expect(lab.note?.before).toBe(OLD);
+});
+
+test("rollback restores the full prior template without putting it in arguments or messages", async () => {
+  const lab = cluster();
+  const marker = "synthetic-prior-setting";
+  const prior = lab.live.spec.template;
+  prior.spec.containers[0].env.push({ name: "TEST_SETTING", value: marker });
+  lab.crashesLater = true;
+
+  expect(await lab.deploy()).toBe(false);
+  expect(lab.live.spec.template).toEqual(prior);
+  expect(lab.restoredRevision).toBe(1);
+  expect([...lab.commands, ...lab.said].join("\n")).not.toContain(marker);
+});
+
+test("a controller generation bump keeps the same pending revision", async () => {
+  const lab = await interruptedSwap(OLDER);
+  lab.generation++;
+  lab.crashesLater = true;
+
+  expect(await lab.deploy()).toBe(false);
+  expect(lab.swaps).toEqual([OLDER, NEW, OLD]);
+});
+
+test("a different Deployment selected after replace is never undone", async () => {
+  const lab = cluster();
+  lab.crashesLater = true;
+  lab.afterReplace = () => {
+    lab.uid = "recreated";
+  };
+
+  await expect(lab.deploy()).rejects.toThrow("failed rollout");
+  expect(lab.commands.some((line) => / rollout undo | patch /.test(line))).toBe(false);
+  expect(lab.note?.before).toBe(OLD);
+});
+
+test("cleanup preserves the version installed independently after an interrupted swap", async () => {
+  const lab = await interruptedSwap(NEW);
+  lab.swap(renderService("reviewer", OLDER));
+  lab.time = lab.oldGone;
+
+  expect(await lab.deploy()).toBe(true);
+  expect(lab.images).toContain(OLDER);
+  expect(lab.images).not.toContain(OLD);
+  expect(lab.note).toBeUndefined();
+});
+
+test.each(["", "0", "invalid"])("refuses to swap with rollback revision %j", async (revision) => {
+  const lab = cluster({ revision });
+
+  await expect(lab.deploy()).rejects.toThrow(ROLLBACK_ERROR);
+  expect(lab.swaps).toEqual([]);
+  expect(lab.note).toBeUndefined();
+});
+
+test.each([true, false])(
+  "cutting off the next replace preserves the verified baseline (crashes: %s)",
+  async (crashesLater) => {
+    const lab = await interruptedSwap(OLDER);
+    lab.cutOffAt = "replace -f";
+    await expect(lab.deploy()).rejects.toThrow("cut off");
+    expect(lab.swaps).toEqual([OLDER]);
+    Object.assign(lab, { cutOffAt: "", crashesLater });
+
+    expect(await lab.deploy()).toBe(!crashesLater);
+    if (crashesLater) expect(lab.swaps).toEqual([OLDER, NEW, OLD]);
+    else {
+      expect(lab.images).toContain(OLD);
+      expect(lab.images).not.toContain(OLDER);
+    }
+    expect(lab.note).toBeUndefined();
+  }
+);
+
+test("a later manual restore of the replaced image uses its new generation", async () => {
+  const lab = await interruptedSwap(OLDER);
+  lab.cutOffAt = "exec deployment/reviewer";
+  await expect(lab.deploy()).rejects.toThrow("cut off");
+  lab.undo(2);
+  Object.assign(lab, { cutOffAt: "", crashesLater: true });
+
+  expect(await lab.deploy()).toBe(false);
+  expect(lab.swaps).toEqual([OLDER, NEW, OLDER, NEW, OLDER]);
+  expect(lab.note).toBeUndefined();
+});
+
+test("an undo not yet observed by the controller prevents replacement", async () => {
+  const lab = await interruptedSwap(OLDER);
+  lab.observed = lab.generation;
+  lab.undo(1);
+  const note = lab.note;
+
+  await expect(lab.deploy()).rejects.toThrow("generation");
+  expect(lab.swaps).toEqual([OLDER, OLD]);
+  expect(lab.note).toEqual(note);
+});
+
+test("an undo reconciled during the trial supplies the new rollback revision", async () => {
+  const lab = await interruptedSwap(OLDER);
+  lab.observed = lab.generation;
+  lab.undo(1);
+  lab.onTrial = () => {
+    lab.observed = undefined;
+  };
+  lab.crashesLater = true;
+
+  expect(await lab.deploy()).toBe(false);
+  expect(lab.swaps).toEqual([OLDER, OLD, NEW, OLD]);
+  expect(lab.note).toBeUndefined();
+});
+
+test("a status update during the trial binds the swap to the latest resource version", async () => {
+  const lab = cluster();
+  lab.onTrial = () => {
+    lab.version = "v2";
+  };
+
+  expect(await lab.deploy()).toBe(true);
+  expect(lab.swaps).toEqual([NEW]);
+});
+
+test("losing rollback history during migration stops the swap", async () => {
+  const lab = cluster();
+  lab.onMigration = () => {
+    lab.history = "missing";
+  };
+
+  await expect(lab.deploy()).rejects.toThrow(ROLLBACK_ERROR);
+  expect(lab.swaps).toEqual([]);
+  expect(lab.note).toBeUndefined();
+});
+
+test("a status update during migration uses the latest resource version", async () => {
+  const lab = cluster();
+  lab.onMigration = () => {
+    lab.version = "v2";
+  };
+
+  expect(await lab.deploy()).toBe(true);
+  expect(lab.swaps).toEqual([NEW]);
+});
+
+test("a change during migration stops the swap without recording a rollback", async () => {
+  const lab = cluster();
+  lab.onMigration = () => lab.swap(renderService("reviewer", OLDER));
+
+  await expect(lab.deploy()).rejects.toThrow("generation");
+  expect(lab.migrated).toEqual([{ image: NEW, inUse: OLD }]);
+  expect(lab.swaps).toEqual([OLDER]);
+  expect(lab.note).toBeUndefined();
+});
+
+test("a change during the trial stops the swap", async () => {
+  const lab = cluster();
+  lab.onTrial = () => lab.swap(renderService("reviewer", OLDER));
+
+  await expect(lab.deploy()).rejects.toThrow("generation");
+  expect(lab.migrated).toEqual([]);
+  expect(lab.swaps).toEqual([OLDER]);
+  expect(lab.note).toBeUndefined();
+});
+
+test("a healthy retry clears a legacy note without needing its rollback revision", async () => {
+  const lab = await interruptedSwap(NEW);
+  lab.note = { image: NEW, before: OLD, revision: "0" };
+
+  expect(await lab.deploy()).toBe(true);
+  expect(lab.swaps).toEqual([NEW]);
+  expect(lab.note).toBeUndefined();
+});
+
+test("a retry refuses an unspecified rollback target from an old note", async () => {
+  const lab = await interruptedSwap(NEW);
+  lab.note = { image: NEW, before: OLD, revision: "0" };
+  lab.crashesLater = true;
+
+  await expect(lab.deploy()).rejects.toThrow(ROLLBACK_ERROR);
+  expect(lab.commands.some((line) => / rollout undo | patch /.test(line))).toBe(false);
+  expect(lab.note).toEqual({ image: NEW, before: OLD, revision: "0" });
 });
 
 test("a deploy still counts when old images cannot be removed", async () => {
@@ -295,10 +661,8 @@ test("a review of 30 minutes may finish, and that is not taken for a failure", a
 });
 
 test("a deploy that was cut off after the swap is finished by repeating it", async () => {
-  const lab = cluster();
-  lab.cutOffAt = "exec deployment/reviewer";
-  await expect(lab.deploy()).rejects.toThrow("cut off");
-  Object.assign(lab, { cutOffAt: "", crashesLater: true, trialStarted: false });
+  const lab = await interruptedSwap(NEW);
+  Object.assign(lab, { crashesLater: true, trialStarted: false });
   expect(await lab.deploy()).toBe(false);
   expect(lab.trialStarted).toBe(false);
   expect(lab.swaps).toEqual([NEW, OLD]);

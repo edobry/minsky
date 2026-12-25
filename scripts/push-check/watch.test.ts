@@ -1,5 +1,6 @@
 /** The watcher of the trial, with a clock, branches and checks that the test moves by hand. */
 import { beforeEach, describe, expect, test } from "bun:test";
+import { reportState } from "../push-check-lookback";
 import { readSettings } from "../push-check-watch";
 import type { CommitCheck } from "./commit";
 import { readBranches } from "./tree";
@@ -475,5 +476,57 @@ describe("the settings of a trial", () => {
 
   test("another type checker than the two is refused", () => {
     expect(() => readSettings({ ...given, types: "tsc" })).toThrow("--types is tsgo");
+  });
+});
+
+// Only a Bun executable is available. A non-directory state root cannot hold a checkout,
+// a watcher log, or saved results. No credentials or live state paths reach the child.
+describe("retired quick-check commands", () => {
+  const check = "scripts/check-push.ts";
+  const watchCommand = "scripts/push-check-watch.ts";
+  const lookback = "scripts/push-check-lookback.ts";
+  const unavailable = "/dev/null";
+
+  function invoke(args: string[]) {
+    return Bun.spawnSync([process.execPath, "--no-env-file", ...args], {
+      env: { PATH: unavailable, HOME: unavailable, XDG_STATE_HOME: unavailable },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 5000,
+    });
+  }
+
+  test.each([
+    [check],
+    [check, "--head", A, "--against", B],
+    [check, "--first-only"],
+    [watchCommand, "start", "--until", "2099-01-01"],
+    [watchCommand, "run", "--until", "2099-01-01"],
+    [watchCommand, "stop"],
+    [watchCommand, "status"],
+    [lookback, "times"],
+    [lookback, "report", "times"],
+    [lookback, "collect", "--help"],
+    [lookback, "step-one"],
+    [lookback, "collect", "--logs", unavailable],
+    [lookback, "failures", "--from", unavailable],
+  ])("refuses %s %s without producing a result", (...args) => {
+    const child = invoke(args);
+    expect(child.exitCode).toBe(2);
+    expect(child.stdout.length).toBe(0);
+    expect(child.stderr.length).toBeGreaterThan(0);
+  });
+
+  test("reads the timing report without creating a state directory", () => {
+    const child = invoke([lookback, "report", "--state", unavailable]);
+    expect(child.exitCode).toBe(0);
+    expect(child.stdout.length).toBeGreaterThan(0);
+    expect(child.stderr.length).toBe(0);
+  });
+
+  test("accepts the archive option on either side of the report command", () => {
+    expect(reportState(["--state", unavailable, "report"])).toBe(unavailable);
+    expect(reportState(["report", `--state=${unavailable}`])).toBe(unavailable);
   });
 });

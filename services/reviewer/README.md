@@ -507,8 +507,12 @@ When the tray runs it, it is the cockpit tray app's **Reviewer daemon** entry. T
   to turn this off, for example for a hand-run instance that nothing would respawn. An instance that
   did not start from a git checkout never does it.
 - **Reviews asked for while it waits** are left to the next process, which starts them together.
-  Webhooks are still answered and recorded, and a `/review` comment or a call of `/retrigger` is
-  recorded too (`review_left_to_next_process`). The wait ends with the last running review, after 30
+  After verifying the signature and admitting a webhook, the Reviewer checks for comments on
+  ordinary issues. If it recognizes one, it returns HTTP 200 and logs `webhook_skipped_issue_comment`
+  without storing a receipt. Other admitted deliveries, including PR comments, still go through
+  the usual receipt process when the database is configured.
+  When it saves a `/review` request on a PR or a call to `/retrigger` for the next process,
+  it logs `review_left_to_next_process`. The wait ends with the last running review, after 30
   minutes at the latest, which is as long as one Claude run may take. Then the usual drain follows.
 - **Restart by hand**, when you want one anyway: tray menu →
   **Reviewer daemon → Restart**. Stop and Restart wait until no review is in flight (`inflightCount`
@@ -616,8 +620,8 @@ Both tools use the `contents: read` permission the App already holds.
 
 **Tool result envelope:** Every tool call returns a JSON envelope so the model can disambiguate success/failure and parse structured metadata:
 
-- `read_file` on a text file → `{"ok": true, "content": string, "truncated": boolean}`. `truncated: true` means GitHub's Contents API returned only a partial snippet (files above ~1MB); the prompt tells the model to mark any claim about the full contents as `NEEDS VERIFICATION`.
-- `read_file` on a binary file → `{"ok": true, "content": "[BINARY FILE: N bytes, not decoded]", "truncated": boolean, "binary": true, "size": N}`. Binary files are detected by a NUL byte in the first 8KB (the `file(1)` heuristic); they are not decoded as UTF-8 because doing so would burn context on gibberish. `size` is the authoritative repository-stored file size reported by the GitHub Contents API (not the bytes fetched). `truncated: true` indicates the binary exceeded the API's ~1MB threshold (rare in practice since we never decode the snippet anyway, but surfaced for completeness).
+- `read_file` on a text file → `{"ok": true, "content": string, "truncated": boolean}`. If GitHub's Contents API omits the bytes of a nonempty file, the Reviewer fetches the Git blob by SHA. If that lookup fails or returns incomplete bytes, the read fails. A missing blob does not mean the path was missing or the file was empty. A complete blob has `truncated: false`, even when the model sees only a window of the text. A partial snippet marked `truncated: true` requires `NEEDS VERIFICATION` for claims about the full file.
+- `read_file` on a binary file → `{"ok": true, "content": "[BINARY FILE: N bytes, not decoded]", "truncated": boolean, "binary": true, "size": N}`. A NUL byte in the first 8 KB identifies binary content. The Reviewer reports the stored file size without decoding the bytes as text. A complete blob has `truncated: false` regardless of size. A partial snippet retains GitHub's `truncated: true` flag.
 - `read_file` on a missing file → `{"ok": false, "error": "not_found"}`.
 - `list_directory` on a directory → `{"ok": true, "entries": [{"name", "type"}, …]}` where `type` is one of `file`, `dir`, `symlink`, or `submodule`. The four types are passed through so the model can see symlinked configs and submodule references accurately.
 - Unexpected errors on either tool → `{"ok": false, "error": "<message>"}`.
@@ -1122,6 +1126,13 @@ The service keeps no state on local disk that it needs back in API-key mode (the
 A change with more than 20 files, more than 2000 lines of diff, more than 300,000 characters of diff,
 or one file with more than 150,000 of them, is split into parts of up to 20 files. Each part is one model call that sees only its own files.
 The results are combined into one review, in the order of the parts.
+
+If the final review exceeds GitHub’s limit of 65,536 characters, the reviewer posts a shorter
+version and says so. It keeps the verdict, reviewer and commit markers, blocking locations and
+summaries, and summaries of comments it could not attach to a line. It omits detailed explanations
+and may shorten the evidence in the review metadata. There is no guaranteed public copy of the
+full text. If the required findings and metadata still exceed the limit, the reviewer reports a
+submission error before posting so that no blocker silently disappears.
 
 - `REVIEWER_CHUNK_CONCURRENCY=3` — how many parts of one review run at the same time. A split review
   then takes about as long as its slowest part, as long as it has no more parts than this. `1` reviews

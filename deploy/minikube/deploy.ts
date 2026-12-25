@@ -52,10 +52,28 @@ export interface Result {
 /** A swap that began and has not been judged yet. */
 export interface Swap {
   image: string;
+  /** Older notes have no rollout identity. They can still finish a healthy retry. */
+  rollout?: { uid: string; generation: number; revision: string };
+  /** The unverified image still selected if the next replace never reached Kubernetes. */
+  replacing?: { image: string; generation: number };
   /** What ran before: its image, and the revision of the Deployment to go back to. */
   before: string;
   revision: string;
 }
+interface ReplicaSet {
+  metadata: {
+    annotations?: Record<string, string>;
+    ownerReferences?: { uid: string; controller?: boolean }[];
+    deletionTimestamp?: string;
+  };
+  spec: {
+    template: {
+      metadata?: { labels?: Record<string, string> };
+      spec: PodSpec;
+    };
+  };
+}
+
 export interface World {
   shell(argv: string[], input?: string): Promise<Result>;
   /** The swap of this service that an earlier run did not finish. */
@@ -93,6 +111,21 @@ const REVISION = "deployment.kubernetes.io/revision";
 const RESTARTS = 3;
 
 const imageOf = (spec: PodSpec) => spec.containers[0].image;
+
+function stillPending(note: Swap, live: Deployment): boolean {
+  const { uid, generation, annotations } = live.metadata;
+  const running = imageOf(live.spec.template.spec);
+  const { rollout, replacing } = note;
+  if (!rollout) return note.image === running;
+  if (uid !== rollout.uid || !generation) return false;
+  if (replacing?.image === running && replacing.generation === generation) return true;
+  // A controller write of the revision annotation can advance generation again.
+  return (
+    note.image === running &&
+    (generation === rollout.generation ||
+      (generation === rollout.generation + 1 && annotations?.[REVISION] === rollout.revision))
+  );
+}
 
 /** Where two manifests differ, by path. Lists of settings are compared by name. */
 export function differences(live: unknown, next: unknown, path = ""): string[] {
@@ -294,6 +327,26 @@ export class Deploy {
         await this.world.shell(minikube("image", "rm", repoTags[0]));
   }
 
+  /** A revision number alone is not enough. An undo can renumber a ReplicaSet. */
+  private async verifyPredecessor(uid: string, revision: string, before: string) {
+    const history = await this.read<{ items: ReplicaSet[] }>("replicasets");
+    const matches = history?.items.filter(
+      ({ metadata }) =>
+        metadata.annotations?.[REVISION] === revision &&
+        metadata.ownerReferences?.some((owner) => owner.controller && owner.uid === uid)
+    );
+    if (
+      matches?.length !== 1 ||
+      matches[0].metadata.deletionTimestamp ||
+      imageOf(matches[0].spec.template.spec) !== before
+    )
+      throw new Error(`Cannot verify rollback revision ${revision} for ${this.target.service}`);
+    const { template } = matches[0].spec;
+    // The ReplicaSet controller adds this label. The Deployment template must not inherit it.
+    delete template.metadata?.labels?.["pod-template-hash"];
+    return template;
+  }
+
   async once(execute: boolean): Promise<boolean> {
     const { world, target } = this;
     const { service, image } = target;
@@ -318,6 +371,22 @@ export class Deploy {
       world.say(changes.length ? "Nothing was changed. Add --execute." : "Nothing to change.");
       return true;
     }
+    // An unfinished image has not proved itself. If someone restored another image
+    // instead, its ReplicaSet now has a new revision and the old note is stale.
+    const pending = unfinished && stillPending(unfinished, live) ? unfinished : undefined;
+    if (!changes.length && !pending) {
+      const answer = await this.answers(`deployment/${service}`);
+      world.say(answer ? `It runs already.` : `It is in use, but does not answer.`);
+      return Boolean(answer);
+    }
+    const before = pending ? pending.before : running;
+    let active = pending;
+    // Zero asks kubectl to choose a previous version, possibly an untested one.
+    const rollbackRevision = (revision: string | undefined) => {
+      if (!revision || !/^[1-9]\d*$/.test(revision) || !Number.isSafeInteger(Number(revision)))
+        throw new Error(`Cannot determine a safe rollback revision for ${service}`);
+      return revision;
+    };
     const began = world.now();
     const seconds = (from: number) => Math.round((world.now() - from) / SECOND);
     if (changes.length > 0) {
@@ -327,23 +396,53 @@ export class Deploy {
         return false;
       }
       world.say(`The trial start worked after ${seconds(began)} s.`);
+      // A migration can commit even if the swap is refused. Check both boundaries.
+      const verifySwap = async () => {
+        const current = await this.read<Deployment>("deployment", service);
+        const uid = current?.metadata.uid;
+        const generation = current?.metadata.generation;
+        const resourceVersion = current?.metadata.resourceVersion;
+        if (
+          !current ||
+          typeof uid !== "string" ||
+          !uid ||
+          uid !== live.metadata.uid ||
+          !generation ||
+          generation !== live.metadata.generation ||
+          current.status?.observedGeneration !== generation ||
+          !Bun.deepEquals(current.spec, live.spec) ||
+          typeof resourceVersion !== "string" ||
+          !resourceVersion
+        )
+          throw new Error(`Cannot confirm the current generation of ${service} after the trial`);
+        const selected = rollbackRevision(current.metadata.annotations?.[REVISION]);
+        const back = pending ? rollbackRevision(pending.revision) : selected;
+        if (pending && !pending.rollout)
+          throw new Error("Cannot verify a legacy rollback revision");
+        await this.verifyPredecessor(uid, back, before);
+        return { uid, generation, resourceVersion, selected, back };
+      };
+      await verifySwap();
       const migrating = world.now();
       const refused = await this.migrate(manifest);
       if (refused) {
         world.say(`Not deployed: ${refused}. ${running} stays in use.`);
         return false;
       }
-      world.say(`The database is ready for it after ${seconds(migrating)} s. Swapping now.`);
-      // An unfinished version was never seen to work, so the way back leads past it.
-      const revision = live.metadata.annotations?.[REVISION] ?? "0";
-      world.remember({ before: running, revision, ...unfinished, image });
-      await this.run(this.kubectl("replace", "-f", "-"), text);
-    } else if (unfinished?.image !== image) {
-      const answer = await this.answers(`deployment/${service}`);
-      world.say(answer ? `It runs already.` : `It is in use, but does not answer.`);
-      return Boolean(answer);
+      world.say(`The database is ready for it after ${seconds(migrating)} s.`);
+      const { uid, generation, resourceVersion, selected, back } = await verifySwap();
+      active = {
+        before,
+        revision: back,
+        image,
+        rollout: { uid, generation: generation + 1, revision: String(Number(selected) + 1) },
+      };
+      // Bind replace to the object just checked. Until it succeeds either image can be live.
+      manifest.metadata.resourceVersion = resourceVersion;
+      world.say(`Swapping now.`);
+      world.remember(pending ? { ...active, replacing: { image: running, generation } } : active);
+      await this.run(this.kubectl("replace", "-f", "-"), JSON.stringify(manifest));
     }
-    const swap = world.unfinished();
     const swapped = world.now();
     const grace = live.spec.template.spec.terminationGracePeriodSeconds ?? 30;
     const answer = await this.arrives(grace);
@@ -353,15 +452,43 @@ export class Deploy {
         `${service} runs ${image} (commit ${answer.commit ?? "unknown"}) after ` +
           `${seconds(began)} s, ${seconds(swapped)} s of them for the swap.`
       );
-      await this.removeOldImages([swap?.before ?? running, image]).catch((error: Error) =>
+      await this.removeOldImages([before, image]).catch((error: Error) =>
         world.say(`Older images could not be removed: ${error.message}`)
       );
       return true;
     }
     await this.sayLastLines(`deployment/${service}`);
-    world.say(`${image} does not answer. Going back to ${swap?.before}.`);
-    const back = ["rollout", "undo", `deployment/${service}`, `--to-revision=${swap?.revision}`];
-    await this.run(this.kubectl(...back));
+    const targetRevision = rollbackRevision(active?.revision);
+    const failed = await this.read<Deployment>("deployment", service);
+    const failedVersion = failed?.metadata.resourceVersion;
+    if (
+      typeof failedVersion !== "string" ||
+      !failedVersion ||
+      !active?.rollout ||
+      !failed ||
+      imageOf(failed.spec.template.spec) !== image ||
+      !stillPending(active, failed) ||
+      failed.status?.observedGeneration !== failed.metadata.generation
+    )
+      throw new Error(`Cannot verify the failed rollout of ${service} before undo`);
+    const failedUid = active.rollout.uid;
+    const template = await this.verifyPredecessor(failedUid, targetRevision, before);
+    world.say(`${image} does not answer. Going back to ${before}.`);
+    // The API server tests both fields in the same operation that restores the template.
+    const patch = [
+      { op: "test", path: "/metadata/uid", value: failedUid },
+      { op: "test", path: "/metadata/resourceVersion", value: failedVersion },
+      { op: "replace", path: "/spec/template", value: template },
+    ];
+    const command = this.kubectl(
+      "patch",
+      `deployment/${service}`,
+      "--type=json",
+      "--patch-file=/dev/stdin"
+    );
+    // kubectl errors can echo the patch. Keep the template out of argv and diagnostics.
+    const result = await world.shell(command, JSON.stringify(patch));
+    if (result.code !== 0) throw new Error(`Rollback of ${service} failed`);
     world.remember(undefined);
     const stop = manifest.spec.template.spec.terminationGracePeriodSeconds ?? 30;
     const returned = await this.arrives(stop);
