@@ -18,6 +18,7 @@ import { simulateMergeImpl } from "./merge-simulation";
 import {
   analyzeConflictSeverity,
   autoResolveDeleteConflicts,
+  checkIgnoredMergePaths,
   generateRecoveryCommands,
 } from "./conflict-analysis-operations";
 import {
@@ -261,22 +262,38 @@ export class ConflictDetectionService {
   /** Check the same environment and index as the merge, including caller overrides. */
   private async requireCleanMergeTarget(
     repoPath: string,
+    sourceBranch: string,
     env?: Record<string, string>
   ): Promise<void> {
     const { execAsync: run } = this.deps;
+    const options = { cwd: repoPath, env: { ...process.env, ...env }, timeout: 30_000 };
     const { stdout } = await run(
       "git status --porcelain -z --untracked-files=all --ignore-submodules=none",
-      { cwd: repoPath, env: { ...process.env, ...env }, timeout: 30_000 }
+      options
     );
     if (stdout !== "") {
       throw new Error(
         "Automatic deletion resolution requires a clean index and working tree. Commit or stash your changes first."
       );
     }
+    await checkIgnoredMergePaths(sourceBranch, run, options);
   }
 
-  /** Runs a merge command, with variables added for it and for the git hooks it runs. */
-  private async runMerge(command: string, env: Record<string, string> | undefined): Promise<void> {
+  /** Protect ignored files independently of the predicted conflict type. */
+  private async runMerge(
+    repoPath: string,
+    sourceBranch: string,
+    options: {
+      autoResolve?: boolean;
+      fastForwardOnly?: boolean;
+      env?: Record<string, string>;
+    }
+  ): Promise<void> {
+    const { autoResolve, fastForwardOnly, env } = options;
+    const protect = autoResolve ? "--no-overwrite-ignore " : "";
+    const mode = fastForwardOnly ? "--ff-only " : "-- ";
+    const merge = `git -C ${safeShellQuote(repoPath)} merge`;
+    const command = `${merge} ${protect}${mode}${safeShellQuote(sourceBranch)}`;
     if (env) await this.deps.execAsync(command, { env: { ...process.env, ...env } });
     else await this.deps.execAsync(command);
   }
@@ -324,18 +341,17 @@ export class ConflictDetectionService {
           prediction?.hasConflicts &&
           prediction.conflictType === ConflictType.DELETE_MODIFY;
         if (options?.autoResolveDeleteConflicts) {
-          await this.requireCleanMergeTarget(repoPath, options.env);
+          await this.requireCleanMergeTarget(repoPath, sourceBranch, options.env);
         }
         const qRepoPath = safeShellQuote(repoPath);
         const beforeHashResult = await this.deps.execAsync(`git -C ${qRepoPath} rev-parse HEAD`);
         const beforeHash = beforeHashResult?.stdout?.toString().trim() || "";
 
         try {
-          // mt#1829: sourceBranch is operator/PR-controlled; quote it.
-          await this.runMerge(
-            `git -C ${qRepoPath} merge ${resolveDeletes ? "--no-overwrite-ignore " : ""}-- ${safeShellQuote(sourceBranch)}`,
-            options?.env
-          );
+          await this.runMerge(repoPath, sourceBranch, {
+            autoResolve: options?.autoResolveDeleteConflicts,
+            env: options?.env,
+          });
 
           const afterHashResult = await this.deps.execAsync(`git -C ${qRepoPath} rev-parse HEAD`);
           const afterHash = afterHashResult?.stdout?.toString().trim() || "";
@@ -479,13 +495,11 @@ export class ConflictDetectionService {
 
       // Perform update based on divergence analysis
       if (divergence.recommendedAction === "fast_forward") {
-        // Base branch already fetched above; just fast-forward merge.
-        // mt#1829: remoteBranch is operator-controlled (e.g., "origin/main"
-        // but can be operator-passed); quote per mt#1742 pattern.
-        await this.runMerge(
-          `git -C ${safeShellQuote(repoPath)} merge --ff-only ${safeShellQuote(remoteBranch)}`,
-          options?.env
-        );
+        await this.runMerge(repoPath, remoteBranch, {
+          autoResolve: options?.autoResolveConflicts,
+          fastForwardOnly: true,
+          env: options?.env,
+        });
 
         return {
           workdir: repoPath,

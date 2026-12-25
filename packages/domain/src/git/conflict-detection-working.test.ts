@@ -32,6 +32,8 @@ describe("automatic deletion resolution", () => {
     clean = false,
     deletedHere = false,
     exitCode = 1,
+    ignored = "",
+    mergeTree = "a".repeat(40),
   } = {}) {
     const calls: string[] = [];
     class Predicted extends ConflictDetectionService {
@@ -68,6 +70,8 @@ describe("automatic deletion resolution", () => {
       calls.push(cmd);
       if (fail && cmd.includes(fail)) throw new Error(failureMessage);
       let stdout = "";
+      if (cmd.includes("ls-files")) stdout = ignored;
+      if (cmd.includes("merge-tree")) stdout = mergeTree;
       if (cmd.includes("status")) stdout = attempted ? actual : before;
       if (cmd.includes("rev-parse"))
         stdout = cmd.includes("MERGE_HEAD") ? "source" : attempted && clean ? "new" : "original";
@@ -121,6 +125,20 @@ describe("automatic deletion resolution", () => {
   test("a failed index check prevents the merge", async () => {
     const { calls, result } = scenario({ fail: "status" });
     await expect(result).rejects.toThrow(failureMessage);
+    expect(calls.some((cmd) => cmd.includes(" merge "))).toBe(false);
+  });
+
+  test("a failed ignored-file check stops before attempting a merge", async () => {
+    for (const fail of ["ls-files", "merge-tree", "diff --no-relative"]) {
+      const { calls, result } = scenario({ ignored: "private\0", fail });
+      await expect(result).rejects.toThrow(failureMessage);
+      expect(calls.some((cmd) => cmd.includes(" merge "))).toBe(false);
+    }
+  });
+
+  test("an invalid merge tree cannot authorize overwriting ignored work", async () => {
+    const { calls, result } = scenario({ ignored: "private\0", mergeTree: "not a tree" });
+    await expect(result).rejects.toThrow("Cannot verify the merge tree");
     expect(calls.some((cmd) => cmd.includes(" merge "))).toBe(false);
   });
 
