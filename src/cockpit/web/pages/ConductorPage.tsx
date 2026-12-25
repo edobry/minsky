@@ -3,9 +3,8 @@ import { ConductorBrief, NumberField } from "./ConductorBrief";
 import { ConductorWindows } from "./ConductorWindows";
 import { ConductorPlan } from "./ConductorPlan";
 import { fetchPaceRead } from "../lib/conductor-plan";
-import { planIsSet } from "../lib/conductor-plan-facts";
 import { useConductorPlan, type PlanLoader } from "../lib/use-conductor-plan";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useConductorReading } from "../lib/use-conductor-reading";
 import { LoadingState } from "../components/LoadingState";
 import {
@@ -16,17 +15,15 @@ import {
   type BoostNotice,
   type ReadingResult,
 } from "../lib/conductor-claude";
-import { ChevronDown, FileInput, RotateCcw } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import {
   ageOf,
   basis,
-  example,
+  compareReset,
   isAged,
   isOverdue,
   maxRuns,
-  parseAssessment,
   project,
   timesDiffer,
   type PlanRow,
@@ -57,7 +54,6 @@ const runs = (n: number) => (n === 1 ? "1 run" : n + " runs");
 const points = (n: number) =>
   (n !== 0 && Math.abs(n) < smallest ? "less than 0.00000001" : number(n)) +
   (n === 1 ? " point" : " points");
-const maxFileSize = 64 * 1024;
 
 function verdict({ rows, maximum }: Plan, count: number) {
   const unavailable = rows.find((row) => row.issue);
@@ -67,7 +63,7 @@ function verdict({ rows, maximum }: Plan, count: number) {
       unavailable.label +
         " · " +
         unavailable.issue +
-        ". Open a fresh assessment for the chosen model.",
+        ". Wait for a new reading for the chosen model.",
     ];
   const reviewShort = rows.find((row) => (row.balanceAt(0) ?? 0) < 0);
   if (reviewShort)
@@ -414,7 +410,6 @@ interface PlanInputs {
 function Planner({
   snapshot,
   time,
-  automatic,
   saved,
   onEdit,
 }: {
@@ -422,16 +417,11 @@ function Planner({
   onEdit: (draft: PlanInputs) => void;
   snapshot: Snapshot;
   time: number;
-  automatic: boolean;
 }) {
   // Persist only the user's inputs across live updates. Balances and deadlines
   // always come from the latest observation, even while the planner is open.
-  const [local, setLocal] = useState<PlanInputs>({
-    count: snapshot === example ? 3 : 1,
-    edits: {},
-  });
-  const { edits, count } = automatic && saved ? saved : local;
-  const save = automatic ? onEdit : setLocal;
+  const { edits, count } = saved ?? { edits: {}, count: 1 };
+  const save = onEdit;
   // Every control that picks a count goes through here.
   const setCount = (value: number) => {
     if (Number.isInteger(value) && value >= 0 && value <= maxRuns) save({ count: value, edits });
@@ -447,22 +437,40 @@ function Planner({
     });
   const [compare, setCompare] = useState(false);
   const plan = project(rows, count, false, time);
-  const comparison = compare ? project(rows, count, true, time) : undefined;
+  const reset =
+    snapshot.source === "Claude" &&
+    rows.every(
+      (r) =>
+        (r.durationMinutes === 10080 && (r.scope === "model:fable" || r.scope === "all")) ||
+        (r.durationMinutes === 300 && r.scope === "all")
+    )
+      ? compareReset(rows, 0, "unknown", time)?.first
+      : null;
+  const comparison =
+    compare && reset
+      ? project(
+          rows.map((r) => ({
+            ...r,
+            afterReset:
+              r.durationMinutes === 300
+                ? 100
+                : r.scope === "model:fable"
+                  ? reset.fable
+                  : reset.shared,
+          })),
+          count,
+          true,
+          time
+        )
+      : undefined;
   const [title, reason] = verdict(plan, count);
   const dated = basis(rows, time);
   return (
     <>
       <div className="mb-5 mt-6" role="status">
-        <div className={eyebrow}>
-          {snapshot.source} ·{" "}
-          {snapshot.assessedAt === undefined
-            ? "Example plan · illustrative estimates"
-            : "What if · based on your estimates"}
-        </div>
+        <div className={eyebrow}>{snapshot.source} · What if · based on your estimates</div>
         <h2 className="my-1.5 text-2xl font-semibold tracking-tight">
-          {snapshot !== example && plan.maximum !== null && plan.maximum >= count
-            ? "Reported limits only · "
-            : ""}
+          {plan.maximum !== null && plan.maximum >= count ? "Reported limits only · " : ""}
           {title}
         </h2>
         <p className="text-sm text-muted-foreground">{reason}</p>
@@ -470,11 +478,9 @@ function Planner({
       </div>
       {!plan.rows.every((row) => row.issue) && (
         <>
-          {snapshot !== example && (
-            <div className="mb-6">
-              <Estimates rows={rows} change={setRows} />
-            </div>
-          )}
+          <div className="mb-6">
+            <Estimates rows={rows} change={setRows} />
+          </div>
           <Chart plan={plan} alternative={comparison} count={count} time={time} select={setCount} />
           <div className={cn(small, "mt-3 flex flex-wrap items-center gap-x-5 gap-y-2")}>
             <span className="flex items-center gap-2">
@@ -497,7 +503,7 @@ function Planner({
             )}
             <span className="md:ml-auto">Shared capacity · Nothing reserved</span>
           </div>
-          {snapshot === example && (
+          {reset && (
             <div className="mt-5 border-y py-3">
               <label className="flex items-center gap-2 text-sm font-medium">
                 <Checkbox checked={compare} onCheckedChange={(v) => setCompare(v === true)} />
@@ -514,17 +520,12 @@ function Planner({
                         : runs(comparison.maximum) + " would fit"}
                     .
                   </span>{" "}
-                  In this example a reset restores 30 shared weekly points and refills Fable and the
-                  five-hour allowance. The weekly date stays fixed. Eligibility is unknown.
+                  This assumes an eligible reset restores the shared week to {number(reset.shared)}%
+                  and refills Fable and the five-hour allowance. The weekly date stays fixed.
+                  Eligibility is unknown.
                 </p>
               )}
             </div>
-          )}
-          {snapshot === example && <Estimates rows={rows} change={setRows} />}
-          {snapshot === example && (
-            <p className={cn(small, "mt-4")}>
-              This example uses December 19 Claude balances and illustrative costs.
-            </p>
           )}
         </>
       )}
@@ -537,11 +538,11 @@ const claudeSource = "Claude";
 // The cadence other cockpit pages use for local reads.
 const REREAD_MS = 30_000;
 const codexSource = "Codex";
-type Loader = ((signal?: AbortSignal) => Promise<ReadingResult>) | null;
+type Loader = ((signal?: AbortSignal, visit?: boolean) => Promise<ReadingResult>) | null;
 
 export function ConductorPage({
   now = Date.now,
-  loadClaude = (signal) => fetchClaudeReading(fetch, signal),
+  loadClaude = (signal, visit) => fetchClaudeReading(fetch, signal, undefined, visit),
   loadCodex = (signal) => fetchCodexReading(fetch, signal),
   loadAntigravity = checkGroups,
   loadPlan = (signal) => fetchPaceRead(fetch, signal),
@@ -554,30 +555,21 @@ export function ConductorPage({
   loadPlan?: PlanLoader;
   refreshMs?: number;
 }) {
-  const [imported, setImported] = useState<(Snapshot & { revision: number })[]>([]);
-  const revision = useRef(0);
   const claude = useConductorReading(claudeSource, loadClaude, now, refreshMs);
   const codex = useConductorReading(codexSource, loadCodex, now, refreshMs);
   const plan = useConductorPlan(loadPlan, now, refreshMs);
-  const noPlan = plan.reading?.state === "read" && !planIsSet(plan.reading.read);
   const loading = claude.loading || codex.loading;
-  // A manual reading overrides only its own source until the user clears it.
-  const snapshots = useMemo(() => {
-    const automatic = [claude.snapshot, codex.snapshot].flatMap((item) =>
-      item && !imported.some((manual) => manual.source === item.source) ? [item] : []
-    );
-    return [...automatic, ...imported];
-  }, [claude.snapshot, codex.snapshot, imported]);
-  const importId = useRef(0);
+  const snapshots = useMemo(
+    () => [claude.snapshot, codex.snapshot].flatMap((s) => (s ? [s] : [])),
+    [claude.snapshot, codex.snapshot]
+  );
   // Only user-entered estimates and run counts survive a missing automatic reading.
-  // Manual imports and examples own separate, revision-local drafts.
   const [plans, setPlans] = useState<Record<string, PlanInputs>>({});
   const [picked, setPicked] = useState<string | null>(null);
-  const snapshot = snapshots.find((item) => item.source === picked) ?? snapshots[0] ?? example;
+  const snapshot = snapshots.find((item) => item.source === picked) ?? snapshots[0];
   const [tick, setTick] = useState(now);
   const time = Math.max(tick, claude.at, codex.at, plan.at);
   useEffect(() => {
-    // The manual Antigravity reading also ages when both automatic readings are absent.
     const next = Math.min(
       time + 1000,
       ...snapshots.flatMap((data) =>
@@ -592,46 +584,16 @@ export function ConductorPage({
       document.removeEventListener("visibilitychange", refresh);
     };
   }, [snapshots, now, time]);
-  const importer = useRef<HTMLDetailsElement>(null);
-  const chooser = useRef<HTMLInputElement>(null);
-  const [error, setError] = useState(false);
-  const reason = imported.some((item) => item.source === claudeSource) ? null : claude.reason;
+  const reason = claude.reason;
+  const codexReason = codex.reason;
   const visibleStamp = claude.checksStopped || claude.notice ? claude.snapshot : null;
-  const codexReason = imported.some((item) => item.source === codexSource) ? null : codex.reason;
-  async function load(files: Blob[]) {
-    const request = ++importId.current;
-    try {
-      if (files.length > 2 || files.some((file) => file.size > maxFileSize))
-        throw new Error("Unsupported selection");
-      const contents = await Promise.all(files.map((file) => file.text()));
-      if (request !== importId.current) return;
-      const at = now();
-      const incoming = contents.map((text) => ({
-        ...parseAssessment(text, at),
-        revision: ++revision.current,
-      }));
-      const sources = new Set(incoming.map((item) => item.source));
-      const [selected] = incoming;
-      if (!selected || sources.size !== incoming.length)
-        throw new Error("Select one file per provider");
-      setTick(at);
-      setImported((previous) => [
-        ...previous.filter((item) => !sources.has(item.source)),
-        ...incoming,
-      ]);
-      setPicked(selected.source);
-      if (importer.current) importer.current.open = false;
-      setError(false);
-    } catch {
-      if (request !== importId.current) return;
-      if (importer.current) importer.current.open = true;
-      setError(true);
-    }
-  }
   return (
     <div className="mx-auto max-w-5xl p-4 pb-12 sm:p-6 lg:px-10">
       <ConductorAllowance
         snapshots={snapshots}
+        last={[claude.last, codex.last]}
+        plan={plan.reading}
+        refresh={claude.refresh}
         nowMs={time}
         load={loadAntigravity}
         refreshMs={refreshMs}
@@ -640,124 +602,28 @@ export function ConductorPage({
       />
       {visibleStamp && (
         <ReadingStamp
-          hostOnly={!snapshots.includes(visibleStamp)}
           item={visibleStamp}
           nowMs={time}
-          automatic
           checksStopped={claude.checksStopped}
           notice={claude.notice}
         />
       )}
       {loadPlan && (
-        <details className="border-b pb-3">
+        <details open className="border-b pb-3">
           <summary className="cursor-pointer text-sm font-medium hover:text-primary">
-            Forecast and pace
+            Claude usage forecast
           </summary>
           <div className="mt-4">
             <ConductorPlan reading={plan.reading} loading={plan.loading} nowMs={time} />
           </div>
         </details>
       )}
-      <header
-        className={cn(
-          "flex min-h-9 flex-wrap items-center justify-between gap-2",
-          loadPlan && "mt-4"
-        )}
-      >
-        <h2 className="text-lg font-semibold">
-          {noPlan ? "Work out a plan" : "Work out another plan"}
-        </h2>
-        <div className="flex flex-wrap gap-2">
-          {imported.length > 0 && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                importId.current++;
-                setImported([]);
-                setPicked(null);
-                setError(false);
-              }}
-            >
-              <RotateCcw className="mr-2 size-4" />
-              Clear imported readings
-            </Button>
-          )}
-        </div>
-      </header>
-      {/* Shares the title's row only while that row has no other button. */}
-      <details ref={importer} className={cn("mt-2", !imported.length && "sm:-mt-9")}>
-        <summary className="ml-auto flex w-fit cursor-pointer list-none items-center gap-2 rounded px-3 py-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground">
-          <FileInput className="size-4" />
-          {codex.snapshot || codex.loading ? "Import manually" : "Import limits from Codex"}
-          <ChevronDown className="size-3" />
-        </summary>
-        <section className="mt-3 space-y-3 rounded-md border bg-card p-4 text-sm">
-          <p>
-            Codex updates automatically from usage recorded on this Mac. To use a different reading
-            in this tab, run this command in a Codex conversation and paste the JSON.
-          </p>
-          <pre className="overflow-auto text-xs">
-            {"minsky observability capacity assess openai"}
-          </pre>
-          <div className="flex flex-wrap gap-3 items-center">
-            <input
-              aria-label="Paste local reading"
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              value=""
-              onChange={() => {}}
-              placeholder="Paste JSON here"
-              className="min-w-0 flex-1 rounded border bg-background px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-ring"
-              onPaste={(e) => {
-                e.preventDefault();
-                void load([new Blob([e.clipboardData.getData("text/plain")])]);
-              }}
-            />
-            <span className={small}>or choose a saved file</span>
-            <Button size="sm" variant="outline" onClick={() => chooser.current?.click()}>
-              Open assessment
-            </Button>
-          </div>
-          <p className={small}>
-            Imported readings override automatic updates for that provider until cleared. Plans use
-            the last balances you have and say how old they are.
-          </p>
-          <input
-            ref={chooser}
-            className="hidden"
-            type="file"
-            multiple
-            accept=".json,application/json"
-            aria-label="Local assessment"
-            onChange={(e) => {
-              const files = Array.from(e.currentTarget.files ?? []);
-              if (files.length) void load(files);
-              e.currentTarget.value = "";
-            }}
-          />
-          {error && (
-            <p className="text-warn-amber" role="alert">
-              Couldn’t read those limits. Use the JSON result from one of the commands above. The
-              readings below are unchanged.
-            </p>
-          )}
-        </section>
-      </details>
       {!snapshots.length && !loading && (
-        <div className="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-1 border-l-2 border-warn-amber bg-warn-amber/5 px-3 py-2 text-sm">
-          <strong className="text-warn-amber">Example only</strong>
-          <span>
-            December 19 Claude balances with illustrative timing.{" "}
-            {reason ? claudeReasonCopy[reason] : "No limits have been loaded."} You can import Codex
-            limits above.
-          </span>
-        </div>
+        <p className={small}>
+          <span>No automatic readings available</span> for Claude or Codex.
+        </p>
       )}
-      {snapshots.length > 0 && reason && (
-        <p className={cn(small, "mt-4")}>{claudeReasonCopy[reason]}</p>
-      )}
+      {reason && <p className={cn(small, "mt-4")}>{claudeReasonCopy[reason]}</p>}
       {codexReason && <p className={cn(small, "mt-4")}>{codexReasonCopy[codexReason]}</p>}
       {loading && !snapshots.length && (
         <LoadingState
@@ -765,67 +631,71 @@ export function ConductorPage({
           message={loadCodex ? "Reading subscription limits…" : "Reading your Claude limits…"}
         />
       )}
-      <div hidden={loading && !snapshots.length}>
-        <details className="py-3">
-          <summary className="cursor-pointer text-sm font-medium hover:text-primary">
-            Capacity details and scenarios
+      {snapshots.length > 0 && (
+        <details className="mt-4">
+          <summary className="cursor-pointer py-3 text-sm text-muted-foreground">
+            Estimate a workload
           </summary>
-          {snapshots
-            .filter((item) => item !== visibleStamp)
-            .map((item) => (
-              <ReadingStamp
-                key={item.source}
-                item={item}
-                nowMs={time}
-                automatic={"revision" in item && item.revision === 0}
-                checksStopped={item === claude.snapshot && claude.checksStopped}
-              />
-            ))}
-          <ConductorBrief snapshots={snapshots} nowMs={time} />
-        </details>
-        <details className="border-y py-3">
-          <summary className="cursor-pointer text-sm font-medium hover:text-primary">
-            Which limits renew in the next few hours?
-          </summary>
-          <ConductorWindows snapshots={snapshots} nowMs={time} />
-        </details>
-        <details className="border-b py-3">
-          <summary className="cursor-pointer text-sm font-medium hover:text-primary">
-            How many research runs fit alongside final review?
-          </summary>
-          {snapshots.length > 1 && (
-            <div className="mt-6 flex flex-wrap gap-2">
-              {snapshots.map((item) => (
-                <Button
+          <details className="py-3">
+            <summary className="cursor-pointer text-sm font-medium hover:text-primary">
+              Capacity details and scenarios
+            </summary>
+            {snapshots
+              .filter((item) => item !== visibleStamp)
+              .map((item) => (
+                <ReadingStamp
                   key={item.source}
-                  size="sm"
-                  variant="outline"
-                  className={cn(
-                    "transition-none",
-                    snapshot === item && "border-primary bg-primary/10 text-primary"
-                  )}
-                  aria-pressed={item === snapshot}
-                  onClick={() => setPicked(item.source)}
-                >
-                  Plan with {item.source}
-                </Button>
+                  item={item}
+                  nowMs={time}
+                  checksStopped={item === claude.snapshot && claude.checksStopped}
+                />
               ))}
-            </div>
-          )}
-          {(snapshots.length ? snapshots : [example]).map((item) => (
-            <div hidden={item !== snapshot} key={item.source}>
-              <Planner
-                key={"revision" in item ? String(item.revision) : "example"}
-                snapshot={item}
-                saved={plans[item.source]}
-                onEdit={(draft) => setPlans((previous) => ({ ...previous, [item.source]: draft }))}
-                time={time}
-                automatic={"revision" in item && item.revision === 0}
-              />
-            </div>
-          ))}
+            <ConductorBrief snapshots={snapshots} nowMs={time} />
+          </details>
+          <details className="border-y py-3">
+            <summary className="cursor-pointer text-sm font-medium hover:text-primary">
+              Which limits renew in the next few hours?
+            </summary>
+            <ConductorWindows snapshots={snapshots} nowMs={time} />
+          </details>
+          <details className="border-b py-3">
+            <summary className="cursor-pointer text-sm font-medium hover:text-primary">
+              How many research runs fit alongside final review?
+            </summary>
+            {snapshots.length > 1 && (
+              <div className="mt-6 flex flex-wrap gap-2">
+                {snapshots.map((item) => (
+                  <Button
+                    key={item.source}
+                    size="sm"
+                    variant="outline"
+                    className={cn(
+                      "transition-none",
+                      snapshot === item && "border-primary bg-primary/10 text-primary"
+                    )}
+                    aria-pressed={item === snapshot}
+                    onClick={() => setPicked(item.source)}
+                  >
+                    Plan with {item.source}
+                  </Button>
+                ))}
+              </div>
+            )}
+            {snapshots.map((item) => (
+              <div hidden={item !== snapshot} key={item.source}>
+                <Planner
+                  snapshot={item}
+                  saved={plans[item.source]}
+                  onEdit={(draft) =>
+                    setPlans((previous) => ({ ...previous, [item.source]: draft }))
+                  }
+                  time={time}
+                />
+              </div>
+            ))}
+          </details>
         </details>
-      </div>
+      )}
     </div>
   );
 }
@@ -871,32 +741,27 @@ function StoppedChecks() {
 function ReadingStamp({
   item,
   nowMs,
-  automatic,
   checksStopped,
-  hostOnly,
   notice,
 }: {
   item: Snapshot;
   nowMs: number;
-  automatic: boolean;
   checksStopped: boolean;
-  hostOnly?: boolean;
   notice?: BoostNotice | null;
 }) {
   const times = item.rows.flatMap((row) => (row.observedAt == null ? [] : [row.observedAt]));
   const observed = times.length ? Math.max(...times) : (item.assessedAt ?? null);
   const aged = item.rows.some((row) => isAged(row, nowMs));
-  const overdue = aged && !(automatic && item.source === codexSource) && isOverdue(observed, nowMs);
+  const overdue = aged && !(item.source === codexSource) && isOverdue(observed, nowMs);
   // Nothing resumes by itself while a row has a problem that waiting does not cure.
   const incomplete = item.rows.some((row) => row.issue);
-  const explainIncomplete = aged && automatic && item.source !== codexSource && incomplete;
+  const explainIncomplete = aged && item.source !== codexSource && incomplete;
   return (
     <p className={cn(small, "mt-2")}>
-      {hostOnly ? "Claude on this Mac" : item.source}:{" "}
+      {item.source}:{" "}
       {observed == null
         ? "time not reported"
         : `last observed ${stamp(observed)} · ${ageOf(nowMs - observed)}`}
-      {!automatic && " · Imported"}
       {overdue && ". No newer reading has arrived in over an hour."}
       {explainIncomplete && `${overdue ? " " : ". "}Some limits can’t be compared yet.`}
       {checksStopped && <StoppedChecks />}
@@ -904,11 +769,9 @@ function ReadingStamp({
       {aged && !checksStopped && (
         <>
           {overdue || explainIncomplete ? " " : ". "}
-          {automatic && item.source === codexSource
+          {item.source === codexSource
             ? "Codex records usage during activity on this Mac."
-            : automatic
-              ? "Saved readings are checked in the background."
-              : "Imported readings don’t update on their own. Clear the import to return to automatic readings."}
+            : "Saved readings are checked in the background."}
         </>
       )}
     </p>

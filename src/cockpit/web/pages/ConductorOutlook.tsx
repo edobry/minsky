@@ -1,0 +1,199 @@
+import { isAged, type PlanRow } from "../lib/conductor";
+import {
+  allowance,
+  FIVE_HOURS,
+  WEEK,
+  issueOf,
+  percent,
+  NEAR_EMPTY,
+} from "../lib/conductor-allowance";
+import type { PlanReading } from "../lib/conductor-plan";
+import type { Refresh } from "../lib/conductor-claude";
+import { cn } from "../lib/utils";
+
+export type Pool = { name: string; rows: PlanRow[]; pending?: boolean };
+const date = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+const claude = "Claude";
+const codex = "Codex";
+const muted = "text-xs text-muted-foreground";
+
+function summarize(pool: Pool, now: number) {
+  const shared = pool.rows.filter(
+    (row) => !row.scope || row.scope === "all" || row.scope === "none"
+  );
+  const usable = shared.filter((row) => !issueOf(row, now) && !isAged(row, now));
+  const known = usable.some((r) => r.durationMinutes === WEEK) && usable.length === shared.length;
+  const empty = usable.some((row) => row.left === 0);
+  const low = usable.some((row) => row.left !== null && row.left <= NEAR_EMPTY);
+  return { ...pool, shared, empty, low, room: known && !low, known };
+}
+
+function Cell({ row, now }: { row?: PlanRow; now: number }) {
+  if (!row) return <td className={muted}>—</td>;
+  const issue = issueOf(row, now);
+  if (issue || row.left === null)
+    return <td className={muted}>{issue === "Renewal passed" ? "Renewal passed" : "Unknown"}</td>;
+  const old = isAged(row, now);
+  const n = row.left;
+  const tone = old
+    ? "text-muted-foreground"
+    : n === 0
+      ? "text-warn-red"
+      : n <= NEAR_EMPTY
+        ? "text-warn-amber"
+        : "text-primary";
+  return (
+    <td className={cn("py-2 text-sm font-semibold tabular-nums", tone)}>
+      <span>
+        {old ? "Last " : ""}
+        {percent(n)}
+      </span>
+      <div className="mt-1 h-1.5 rounded-full bg-foreground/10" aria-hidden="true">
+        <div style={{ width: n + "%" }} className="h-full rounded-full bg-current" />
+      </div>
+      {old && row.observedAt != null ? (
+        <span className={cn(muted, "block mt-1 font-normal")}>
+          As of {date.format(row.observedAt)}
+        </span>
+      ) : (
+        !old && (
+          <span className={cn(muted, "block mt-1 font-normal")}>
+            {row.resetAt == null ? "Renewal unknown" : date.format(row.resetAt)}
+          </span>
+        )
+      )}
+    </td>
+  );
+}
+
+export function ConductorOutlook({
+  pools,
+  plan,
+  now,
+  refresh,
+}: {
+  pools: Pool[];
+  plan?: PlanReading | null;
+  now: number;
+  refresh?: Refresh;
+}) {
+  const services = pools.map((pool) => summarize(pool, now));
+  const a = services.find((s) => s.name === claude);
+  const b = services.find((s) => s.name === codex);
+  const read = plan?.state === "read" ? plan.read : null;
+  const active =
+    read?.plan.state === "active" &&
+    (!read.plan.validUntil.known || read.plan.validUntil.value > now);
+  const confirmed =
+    active &&
+    read.assembledAt !== null &&
+    read.assembledAt <= now &&
+    (read.verdict.value !== "paused-by-five-hour-window" || read.verdict.until > now) &&
+    read.verdict.value !== "unknown" &&
+    read.verdict.value !== "no-plan";
+  const stop =
+    confirmed &&
+    (read.verdict.value === "stopped-for-today" ||
+      read.verdict.value === "paused-by-five-hour-window");
+  const constrained = a?.empty
+    ? "Claude is out of quota."
+    : a?.low
+      ? "Claude is nearly out."
+      : stop
+        ? "The Claude budget calls for a pause."
+        : "";
+  const alternative = services.slice(2).find((s) => s.room);
+  const headline = b?.room
+    ? confirmed && constrained
+      ? "Work can continue on Codex"
+      : "Codex has room"
+    : a?.room && confirmed && !stop
+      ? "Claude has room"
+      : alternative
+        ? `Antigravity has room · ${alternative.name}`
+        : services.some((s) => s.pending)
+          ? "Checking available capacity"
+          : a?.room && stop
+            ? "Pause Claude work"
+            : a?.room
+              ? "Claude has quota, budget unconfirmed"
+              : "No confirmed spare capacity";
+  const advice =
+    b?.room && constrained
+      ? "Move only compatible work."
+      : a?.room && confirmed && !stop
+        ? "Claude is within its reported limits."
+        : b?.room
+          ? "Check model compatibility before moving work."
+          : alternative
+            ? "Check model compatibility before switching."
+            : "Check each limit before starting work.";
+  const fable = a && allowance(a.rows, now).note;
+  const room = services.filter((s) => s.room).length;
+  const missing = services.filter((s) => !s.known && !s.empty).length;
+  return (
+    <section aria-label="Work outlook" className="mb-5">
+      <h1 className="text-balance text-2xl font-semibold tracking-tight sm:text-3xl">{headline}</h1>
+      <p className="mt-1 text-sm leading-5">
+        {constrained && (
+          <strong className={a?.empty ? "text-warn-red" : "text-warn-amber"}>{constrained} </strong>
+        )}
+        {advice}
+      </p>
+      <p className={cn(muted, "mt-1")}>Conductor gives advice. It won’t move running work.</p>
+      <figure className="mt-4 rounded-xl border bg-card p-3 sm:p-5">
+        <figcaption className="text-sm font-medium">
+          {room} of {services.length} above {NEAR_EMPTY}% on reported limits
+          {missing > 0 ? ` · ${missing} unconfirmed` : ""}
+        </figcaption>
+        <table className="mt-2 w-full table-fixed text-left [&_td]:pl-3">
+          <thead className={muted}>
+            <tr>
+              <th className="w-[34%] font-normal">Left / renews</th>
+              <th className="pl-3 font-normal">Weekly</th>
+              <th className="pl-3 font-normal">5 hours</th>
+            </tr>
+          </thead>
+          <tbody>
+            {services.map((s, i) => (
+              <tr key={s.name} className="border-b border-foreground/5">
+                <th className="py-2 text-sm font-medium leading-tight">
+                  {i >= 2 && <span className={cn(muted, "block font-normal")}>Antigravity</span>}
+                  {s.name}
+                </th>
+                {[WEEK, FIVE_HOURS].map((duration) => (
+                  <Cell
+                    key={duration}
+                    now={now}
+                    row={s.shared.find((r) => r.durationMinutes === duration)}
+                  />
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {fable && <p className="mt-2 text-sm">{fable}. Fable draws on Claude’s limits.</p>}
+        <p className={cn(muted, "mt-2")}>
+          Bars show separate limits. — means unreported. The Other models group includes Claude on
+          Antigravity.
+        </p>
+        {refresh?.state === "updating" && <p className={muted}>Updating Claude…</p>}
+        {refresh?.state === "waiting" && (
+          <p className={muted}>
+            Waiting for Claude
+            {refresh.earliestAt !== null && refresh.earliestAt > now
+              ? " · Next check possible after " + date.format(refresh.earliestAt)
+              : ""}
+          </p>
+        )}
+        {refresh?.state === "unavailable" && <p className={muted}>Claude refresh unavailable</p>}
+      </figure>
+    </section>
+  );
+}
