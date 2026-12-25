@@ -203,15 +203,22 @@ keeps the daemon current:
   code — the tray restarts it before reporting ready. This catches a
   long-running daemon that missed merged feature PRs. A daemon
   the tray spawns fresh is trivially current, so no check is needed there.
-- **Runtime watcher.** While the daemon runs, a debounced (~2s — larger than the
-  web rebuild's 500ms, since a restart is more disruptive) filesystem watcher on the
-  same source restarts the daemon on any relevant backend module change
-  (`.ts`/`.mts`/`.cts`/`.json`). `web/**` is excluded (the bundle rebuild path owns
-  it), so a frontend edit rebuilds the bundle without bouncing the daemon, and a
-  backend edit restarts the daemon without a build. The debounce is per file, so one
-  merge can arrive as several groups. They make one restart: a group joins a restart
-  that is still waiting, and a group that did not change after the running daemon was
-  started is dropped.
+- **Runtime watcher.** The tray listens for changes to backend modules
+  (`.ts`/`.mts`/`.cts`/`.json`) and independently compares local Git revisions.
+  Both paths exclude `web/**`, tests and the directories listed above. The first
+  native batch for a new revision also checks the other files in that revision.
+  When notifications are missing, the comparison uses the first observation
+  of the revision as the change time. It cannot recover an uncommitted edit
+  that produced no notification. A source install without Git compares bounded
+  file metadata instead. Neither check pulls upstream changes.
+- **When to expect a restart.** A change joins a pending restart. The supervisor
+  drops a request if its managed child started after the change. An adopted
+  process has no precise spawn time. The tray logs comparison failures and
+  recovery to [the tray log](#tray-log) and retries from the last complete
+  baseline. Native notifications continue during comparison failures, but can
+  also be missed. A failed watcher startup leaves no runtime coverage.
+  See the [operator dev loop](../src/cockpit/CLAUDE.md#operator-dev-loop)
+  for timing, limits and how to verify the running code.
 - **Why the roots are trees, not a list.** The daemon is
   `bun run src/cli.ts`, so its import closure is `src/**` plus `packages/**`. The
   watcher therefore covers the whole `src/` tree and each package's
