@@ -488,7 +488,20 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
         if (mode === "interrupted") {
           await expect(start(source)).rejects.toThrow("discovery stopped");
           expect(await transcriptOf(id)).toEqual(previous);
-          await start(new ChatFiles());
+          const other = newChat();
+          await ingest(other, previous);
+          let beforeDrain: RawTurnLine[] = [];
+          class Recovery extends ChatFiles {
+            override async *discoverSessions() {
+              yield this.discovered(other);
+              beforeDrain = await transcriptOf(id);
+            }
+          }
+          const recovery = new Recovery();
+          recovery.lines.set(other, expected);
+          expect((await start(recovery)).totalIngested).toBe(1);
+          expect(beforeDrain).toEqual(previous);
+          expect(await storedOf(other)).toEqual(await storedInOnePass(expected));
         } else {
           expect((await start(source)).sessionsErrored).toBe(0);
         }

@@ -19,7 +19,62 @@ import {
   NeedsWholeChatError,
   RetryIngestLaterError,
   TranscriptWatcher,
+  checkStartupAppends,
 } from "./transcript-watcher";
+
+describe("first appends without a file notification", () => {
+  test.each(["cancel", "expire", "consume"])(
+    "stops after %s and ignores unchanged files",
+    async (mode) => {
+      const files = new Map([
+        ["chat", 10],
+        ["unchanged", 20],
+      ]);
+      const sizes = new Map(files);
+      const offsets = new Map(files);
+      const seen: string[] = [];
+      let now = 0;
+      const due = new Set<() => Promise<void>>();
+      const tick = async () => {
+        for (const run of [...due]) {
+          due.delete(run);
+          await run();
+        }
+      };
+      const cancel = checkStartupAppends(files, {
+        now: () => now,
+        startTimer: (run) => {
+          due.add(run);
+          return () => due.delete(run);
+        },
+        size: async (path) => sizes.get(path),
+        offset: (path) => offsets.get(path) ?? 0,
+        process: async (path) => {
+          seen.push(path);
+          // The first growth was only part of a line.
+          if (seen.length === 2) offsets.set(path, 12);
+        },
+      });
+      await tick();
+      expect(seen).toEqual([]);
+      sizes.set("chat", 11);
+      await tick();
+      // An incomplete line left alone is not a fresh liveness event.
+      await tick();
+      expect(seen).toEqual(["chat"]);
+      sizes.set("chat", 12);
+      await tick();
+      expect(seen).toEqual(["chat", "chat"]);
+      sizes.set("chat", 13);
+      if (mode === "cancel") cancel();
+      if (mode === "expire") now = 61_000;
+      await tick();
+      expect(seen).toEqual(["chat", "chat"]);
+      if (mode !== "consume") expect(due.size).toBe(0);
+      cancel();
+    }
+  );
+});
 import { TranscriptWatcherTracker } from "./transcript-watcher-tracker";
 
 const ONE_LINE = '{"type":"user"}\n';

@@ -1516,8 +1516,6 @@ export class AgentTranscriptIngestService {
 
     let capturedEnds = new Map<string, CapturedEnd>();
     try {
-      // Lines that a stopped process left waiting (mt#5974).
-      await appendAllWaitingLines(this.db);
       if (this.source.readLastLines) capturedEnds = await loadCapturedEnds(this.db);
     } catch (err) {
       log.warn("Could not read what is stored of all chats; every file is read whole", {
@@ -1612,6 +1610,18 @@ export class AgentTranscriptIngestService {
           aborted
         );
         break;
+      }
+    }
+
+    // A stopped process can leave many large chats waiting, even ones absent
+    // from discovery. Recover them after new captures, once the DB is healthy.
+    if (!aborted) {
+      try {
+        await appendAllWaitingLines(this.db);
+      } catch (err) {
+        log.warn("Could not recover waiting transcript lines", {
+          error: getLoggableErrorSummary(err),
+        });
       }
     }
 
