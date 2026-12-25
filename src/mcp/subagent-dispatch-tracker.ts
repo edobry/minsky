@@ -125,10 +125,11 @@ export type SubagentInvocationInput = SubagentInvocationInsert;
 /** The existing row an upsert updates, with the values an update may have to keep. */
 type UpsertTargetRow = Pick<
   SubagentInvocationRecord,
-  "id" | "agentType" | "taskId" | "parentAgentSessionId" | "parentToolUseId" | "endedAt"
+  "id" | "agentType" | "taskId" | "parentAgentSessionId" | "parentToolUseId" | "endedAt" | "outcome"
 >;
 
 const UPSERT_TARGET_COLUMNS = {
+  outcome: subagentInvocationsTable.outcome,
   id: subagentInvocationsTable.id,
   agentType: subagentInvocationsTable.agentType,
   taskId: subagentInvocationsTable.taskId,
@@ -360,8 +361,8 @@ export class SubagentDispatchTracker {
    *   - When neither `input.id` nor `input.subagentSessionId` resolves to an existing
    *     row: always INSERT a new row.
    *
-   * All fields present in `input` are written on INSERT. On UPDATE, `id` and
-   * `startedAt` are never overwritten (see `buildUpdateFields`).
+   * INSERT writes all fields. UPDATE keeps the id and replaces the preparation
+   * time with the first Agent launch time (see `_buildUpdateFields`).
    *
    * Errors are swallowed and logged — this matches the fail-safe contract of
    * `DisconnectTracker`'s I/O layer.
@@ -401,6 +402,11 @@ export class SubagentDispatchTracker {
               input.parentToolUseId
             )
           : undefined;
+
+      // Replaying a launch must not restart its clock or reopen a finished worker.
+      if (byParentKey && input.outcome === "pending" && input.endedAt == null) {
+        return byParentKey.id;
+      }
 
       // mt#6144: the parent key goes before the id. The id comes from the
       // workspace's marker file, which only `tasks.dispatch` and
@@ -457,7 +463,27 @@ export class SubagentDispatchTracker {
         resolvedTaskId = rt;
         const update = this.db.update(subagentInvocationsTable).set(updateFields);
         const sameRow = eq(subagentInvocationsTable.id, targetRow.id);
-        if (byParentKey && input.endedAt != null) {
+        if (updateFields.startedAt != null) {
+          // Only the first Agent call can replace a prompt's provisional timestamp.
+          // A second reporter can select the same preparation before this update.
+          const [attached] = await update
+            .where(
+              and(
+                sameRow,
+                isNull(subagentInvocationsTable.parentToolUseId),
+                isNull(subagentInvocationsTable.endedAt),
+                eq(subagentInvocationsTable.outcome, targetRow.outcome)
+              )
+            )
+            .returning({ id: subagentInvocationsTable.id });
+          if (!attached && input.parentAgentSessionId != null && input.parentToolUseId != null) {
+            const winner = await this._selectParentKeyUpsertTarget(
+              input.parentAgentSessionId,
+              input.parentToolUseId
+            );
+            return winner?.id ?? null;
+          }
+        } else if (byParentKey && input.endedAt != null) {
           // Both stop reporters can select the same open launch. Only the first close
           // writes evidence and emits an event. Apply the guard to the selected row so
           // a continued worker can still close the open row named by its marker.
@@ -642,8 +668,9 @@ export class SubagentDispatchTracker {
    * already-resolved target row. Shared by both the strong-binding (`id`) and
    * heuristic (`subagentSessionId`) paths in `recordSubagentInvocation` (mt#2831 R1).
    *
-   * Never overwrites `id` or `startedAt` (the dispatch-time timestamp `lastDispatch`
-   * / `byHourLast24h` depend on for chronology). Preserves the target's existing
+   * Never overwrites `id`. Only attaching an actual Agent launch to an open
+   * preparation changes `startedAt`. Stops keep that time for cadence and handoff
+   * attribution. Preserves the target's existing
    * `agentType` when the caller only has the `UNKNOWN_AGENT_TYPE` sentinel (mt#2653 —
    * the SubagentStop hook has no way to recover the real dispatch-time agentType from
    * the workspace alone, so it sends the sentinel unconditionally; an unconditional
@@ -667,7 +694,7 @@ export class SubagentDispatchTracker {
   } {
     const {
       id: _id,
-      startedAt: _startedAt,
+      startedAt,
       agentType,
       taskId,
       parentAgentSessionId,
@@ -675,9 +702,17 @@ export class SubagentDispatchTracker {
       ...otherFields
     } = input;
     const isDispatchCall = parentAgentSessionId != null && parentToolUseId != null;
+    const startsWorker =
+      isDispatchCall &&
+      input.outcome === "pending" &&
+      input.endedAt == null &&
+      target.outcome === "pending" &&
+      target.endedAt == null &&
+      target.parentToolUseId == null;
     const isFirstOwner = parentAgentSessionId != null && target.parentAgentSessionId == null;
     const restFields: Partial<SubagentInvocationInput> = {
       ...otherFields,
+      ...(startsWorker ? { startedAt } : {}),
       ...(isDispatchCall || isFirstOwner ? { parentAgentSessionId } : {}),
       ...(isDispatchCall ? { parentToolUseId } : {}),
     };

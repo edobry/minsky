@@ -12,8 +12,12 @@ logs to stderr and exits 0. It must never block a subagent stop.
 
 `tasks.dispatch` writes a PENDING row at dispatch time (`dispatch-command.ts`, Step 5) carrying
 `task_id`, `agent_type`, `suggested_model`, `started_at`, and the placeholder
-`outcome: "pending"`, as every dispatch-time writer does. This hook is what turns that placeholder
-into a real record. It owns, exclusively:
+`outcome: "pending"`. A prepared prompt can already have a parent conversation. When the first
+`Agent` call attaches its conversation and tool use to that open preparation, the tracker replaces
+the preparation time with the launch time. A repeated launch report or a stop keeps this time.
+The same rule applies to a prepared recovery attempt, leaving the original attempt unchanged.
+
+The stop hook fills these columns.
 
 | Column                                                     | Source                                                    |
 | ---------------------------------------------------------- | --------------------------------------------------------- |
