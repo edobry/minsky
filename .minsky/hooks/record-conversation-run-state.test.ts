@@ -55,6 +55,7 @@ const BASE_INPUT: ClaudeHookInput = {
  * of these both PRESENT and STRING-TYPED.
  */
 const CONSUMED_PAYLOAD_KEYS = [
+  "agent_id",
   "prompt_id",
   "tool_name",
   "error_type",
@@ -65,6 +66,46 @@ const CONSUMED_PAYLOAD_KEYS = [
 ] as const;
 
 describe("buildIngestBody", () => {
+  const workerId = "worker-1";
+
+  test.each([
+    "PreCompact",
+    "PostCompact",
+    "UserPromptSubmit",
+    "Stop",
+    "StopFailure",
+    "SessionEnd",
+    "PreToolUse",
+    "PostToolUse",
+    "Notification",
+    "PermissionRequest",
+  ])("forwards %s with its original parent or worker origin", (event) => {
+    const parent = { ...BASE_INPUT, hook_event_name: event, agent_type: "lead" };
+    expect(buildIngestBody(parent, AT)?.["payload"]).toEqual(parent);
+
+    // Only the mapper decides whether this event can update the parent.
+    const worker = { ...parent, agent_id: workerId };
+    expect(buildIngestBody(worker, AT)).toMatchObject({
+      conversationId: BASE_INPUT.session_id,
+      eventName: event,
+      payload: worker,
+    });
+
+    const oversized = {
+      ...worker,
+      agent_id: "w".repeat(MAX_BODY_CHARS),
+      ...Object.fromEntries(Array.from({ length: 80 }, (_, i) => [i, "x".repeat(1024)])),
+    };
+    const body = buildIngestBody(oversized, AT);
+    expect(body).toMatchObject({ payload: { agent_id: expect.stringMatching(/^w+/) } });
+    expect(JSON.stringify(body).length).toBeLessThanOrEqual(MAX_BODY_CHARS);
+  });
+
+  test("drops a worker event when the envelope leaves no room for origin", () => {
+    const input = { ...BASE_INPUT, agent_id: workerId, cwd: "x".repeat(MAX_BODY_CHARS) };
+    expect(buildIngestBody(input, AT)).toBeNull();
+  });
+
   test("forwards the whole payload so the mapping can stay server-side", () => {
     const input: ClaudeHookInput = { ...BASE_INPUT, tool_name: "Bash" } as ClaudeHookInput;
     const body = buildIngestBody(input, AT);
