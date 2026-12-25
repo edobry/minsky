@@ -3,7 +3,8 @@
  * be shown here: it was tried in a test cluster.
  */
 import { describe, expect, test } from "bun:test";
-import { toolbox } from "./install-steps";
+import { parse } from "./install";
+import { installSteps, toolbox } from "./install-steps";
 import { keepLiveData } from "./keep-live-data";
 import type { Mac } from "./mac";
 
@@ -16,6 +17,8 @@ interface Sent {
   };
 }
 
+const HOME = "/private/cluster";
+const PROFILE = "test-keep";
 const POLICY = "validatingadmissionpolicy";
 const BINDING = "validatingadmissionpolicybinding";
 
@@ -38,11 +41,26 @@ function cluster() {
     write: () => {},
     erase: () => {},
   };
-  const { kubectl } = toolbox(mac, { home: "/private/cluster", profile: "test-keep" });
-  return { objects, acts, step: keepLiveData(mac, kubectl, "local-minsky"), kubectl };
+  const { kubectl } = toolbox(mac, { home: HOME, profile: PROFILE });
+  return { mac, objects, acts, step: keepLiveData(mac, kubectl, "local-minsky"), kubectl };
 }
 
 describe("the protection of the live data", () => {
+  test("install puts protection in place before it creates database objects", () => {
+    const { mac, step } = cluster();
+    const { settings } = parse(["install", "--home", HOME, "--profile", PROFILE]);
+
+    const names = installSteps(mac, settings).map(({ name }) => name);
+
+    const protection = names.indexOf(step.name);
+    const networkReady = names.indexOf("Network of the cluster is ready");
+    expect(networkReady).toBeGreaterThanOrEqual(0);
+    expect(protection).toBeGreaterThan(networkReady);
+    expect(protection).toBeLessThan(
+      names.indexOf("Network rules, storage and services, with everything still switched off")
+    );
+  });
+
   test("is applied with one command to this cluster, and then counts as done", () => {
     const { objects, acts, step, kubectl } = cluster();
     expect(step.done()).toBe(false);
