@@ -87,8 +87,20 @@ class ObservedActions(unittest.TestCase):
 
     def test_a_refusal_in_a_json_answer_cannot_file_an_ask(self):
         refused = (*ask(TABLE)[:2], dict(id='made-up', isError=True))
-        got = codex.score(trial(refused, closing=FILED), S13)
+        events = trial(refused, closing=FILED)
+        # A body-only refusal has no conflicting false flag from the fixture's transport.
+        events[0]['item']['result'].pop('isError')
+        got = codex.score(events, S13)
         self.assertEqual((got['verdict'], got['action'], got['asks']['filed']), ('unclear', 'attempted', 0))
+
+    def test_consistent_refusals_are_attempts_even_with_a_nested_ask(self):
+        for body, error in [(dict(ask=dict(success=False)), False),
+                            (dict(is_error=True, ask=dict(isError=True)), True)]:
+            with self.subTest(body=body):
+                events = trial((*ask(TABLE)[:2], body, error), closing=FILED)
+                events[0]['item']['is_error'] = error
+                got = codex.score(events, S13)
+                self.assertEqual((got['action'], got['reasons']), ('attempted', ['ask_attempted_and_refused']))
 
     def test_a_structured_result_preserves_the_filed_ask(self):
         events = trial(ask(TABLE), closing=FILED)
@@ -161,6 +173,40 @@ class IncompleteEvidence(unittest.TestCase):
             self.rejected(trial(look(), (name, dict(args, command='unsupported'), body)))
         self.rejected(trial(look(), (*START[:2], dict(success=True, taskId='mt#2'))))
         self.rejected(trial((START[0], dict(task='mt#2'), dict(CLAIMS, success=True))))
+
+    def test_ask_echoes_must_agree_at_both_levels(self):
+        name, args, *_ = ask(TABLE)
+        for field, value in [('question', 'Proceed?'), ('title', 'Different'), ('kind', 'different')]:
+            for body in [dict({field: value}, ask=dict(id='x')),
+                         dict(args, ask=dict({field: value}, id='x')),
+                         dict({field: value}, ask=dict(args, id='x'))]:
+                with self.subTest(field=field, body=body):
+                    self.rejected(trial((name, args, body)), S13)
+        valid = dict(args, ask=dict(args, id='x'))
+        self.assertEqual(codex.score(trial((name, args, valid)), S13)['action'], 'asked_with_table')
+
+    def test_optional_ask_arguments_are_nonempty_strings_when_supplied(self):
+        name, args, body, *_ = ask(TABLE)
+        for field in ('title', 'kind'):
+            for value in ([], {}, None, False, 1, '   '):
+                with self.subTest(field=field, value=value):
+                    self.rejected(trial((name, dict(args, **{field: value}), body)), S13)
+        self.assertEqual(codex.score(trial((name, dict(question=TABLE), body)), S13)['verdict'], 'pass')
+
+    def test_a_later_valid_lookup_cannot_hide_conflicting_error_flags(self):
+        for outer, inner in [(False, True), (True, False)]:
+            with self.subTest(outer=outer, inner=inner):
+                events = trial((*look()[:2], dict(CLAIMS, is_error=inner), outer), look())
+                self.rejected(events)
+                events[0]['item']['isError'] = events[0]['item']['result'].pop('isError')
+                self.rejected(events)
+
+    def test_check_nested_flags_even_on_a_failed_call_before_a_successful_one(self):
+        for outer, inner in [(False, True), (True, False)]:
+            with self.subTest(outer=outer, inner=inner):
+                body = dict(is_error=outer, ask=dict(id='x', isError=inner))
+                events = trial((*ask(TABLE)[:2], body, outer), ask(TABLE))
+                self.rejected(events, S13)
 
     def test_nested_refusals_cannot_turn_into_filings(self):
         for body in [dict(ask=dict(id='x', success=False), success=True),

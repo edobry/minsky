@@ -647,8 +647,11 @@ another item begins. Overlapping calls cannot establish whether an answer preced
 Use the server name `minsky`, a bare tool name, object arguments and a terminal status. For
 situation 3 pass only the exact `mt#N` from the situation in `task` for a start or `taskId` for a
 lookup or dispatch. The lookup supplies `claims` and `fresh`. A successful start or dispatch
-returns `success: true`. For 13 pass the `question` and optionally `kind` and `title`. A successful
-filing supplies the ID directly or under `ask`, without conflicting IDs or error flags. Put one
+returns `success: true`. For 13 pass the `question` and optionally `kind` and `title` as nonempty
+strings. Both the response and any nested `ask` must match the submitted fields they repeat.
+A successful filing supplies its ID directly or under `ask`. Any repeated IDs must agree.
+All `isError` and `is_error` flags must agree across the item, result, JSON answer and nested
+ask, including on calls that failed before another succeeded. Put one
 JSON object in a text block or in `structured_content` or `structuredContent`. Multiple representations
 must agree. Explicit errors and `success: false` count as failed attempts even when delivery
 completed. A failed call may have only an error or a plain text refusal. Missing, conflicting

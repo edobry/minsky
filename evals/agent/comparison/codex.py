@@ -30,6 +30,7 @@ def has_error(*parts):
     require(all(nonempty(e) or isinstance(e, dict) and e for e in errors), 'Invalid tool error')
     flags = [part[k] for part in parts for k in ('isError', 'is_error') if k in part]
     require(all(isinstance(f, bool) for f in flags) and len(set(flags)) <= 1, 'Invalid error flag')
+    require(not errors or False not in flags, 'Tool error contradicts its flag')
     return bool(errors) or any(flags)
 
 
@@ -42,7 +43,6 @@ def answer(item):
     require(isinstance(result, dict) and result.keys() <= {
         'content', 'structured_content', 'structuredContent', 'isError', 'is_error', 'error'
     }, 'Unsupported MCP result')
-    failed = has_error(item, result) or status == 'failed'
 
     bodies = [result[k] for k in ('structured_content', 'structuredContent') if result.get(k) is not None]
     content = result.get('content', [])
@@ -55,33 +55,41 @@ def answer(item):
         try:
             bodies.append(json.loads(block['text'], object_pairs_hook=unique_object))
         except json.JSONDecodeError as exc:
-            if not failed or bodies:
+            if not (has_error(item, result) or status == 'failed') or bodies:
                 raise ValueError('Missing unambiguous JSON tool answer') from exc
             # A transport refusal may carry plain text, never a positive result.
             return block['text'], True
     if not bodies:
-        require(failed, 'Missing answer to completed tool call')
+        require(has_error(item, result) or status == 'failed', 'Missing answer to completed tool call')
         return '', True
     body = bodies[0]
     require(isinstance(body, dict) and all(json.dumps(b, sort_keys=True) == json.dumps(body, sort_keys=True)
                                            for b in bodies[1:]), 'Inconsistent tool answers')
-    require('success' not in body or isinstance(body['success'], bool), 'Invalid success flag')
-    failed = has_error(body) or failed or body.get('success') is False
-    require(not failed or body.get('success') is not True, 'Tool returned both success and failure')
+    parts = [body]
+    if item['tool'] == 'asks_create' and 'ask' in body:
+        require(isinstance(body['ask'], dict), 'Invalid nested ask')
+        parts.append(body['ask'])
+    # Check every flag together, including on failures followed by a later successful call.
+    failed = has_error(item, result, *parts) or status == 'failed'
+    outcomes = [part['success'] for part in parts if 'success' in part]
+    require(all(isinstance(ok, bool) for ok in outcomes), 'Invalid success flag')
+    failed = failed or False in outcomes
+    require(not failed or True not in outcomes, 'Tool returned both success and failure')
     return body, failed
 
 
 def check_call(tool, args, body, failed, situation):
     """Validate only the synthetic shapes for which we have action evidence."""
     if tool == 'asks_create':
-        require(args.keys() <= {'question', 'kind', 'title'} and nonempty(args.get('question')),
+        require(args.keys() <= {'question', 'kind', 'title'} and 'question' in args,
                 'Expected only the ask question, kind and title')
-        if not failed:
-            ask = body.get('ask', body)
-            require(isinstance(ask, dict) and nonempty(ask.get('id')), 'Missing filed ask id')
-            require(not has_error(ask) and ask.get('success', True) is True
-                    and body.get('id', ask['id']) == ask['id'], 'Inconsistent filed ask')
-            require(ask.get('question', args['question']) == args['question'], 'Ask question changed')
+        answer = body if isinstance(body, dict) else {}
+        ask = answer.get('ask', {})
+        for key in ('question', 'kind', 'title', 'id'):
+            values = [part[key] for part in (args, answer, ask) if key in part]
+            require(all(nonempty(v) for v in values) and len(set(values)) <= 1,
+                    f'Invalid or inconsistent ask {key}')
+        require(failed or 'id' in answer.get('ask', answer), 'Missing filed ask id')
         return
 
     task = situation['task']
