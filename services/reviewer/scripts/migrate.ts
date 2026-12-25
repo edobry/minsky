@@ -47,7 +47,7 @@ import {
 } from "@minsky/domain/configuration/local-cli-selection";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { tlsDirectoryDeps } from "@minsky/domain/persistence/postgres-tls";
-import { createDb } from "../src/db/client";
+import { createMigrationDb } from "../src/db/client";
 import { applyMigrations } from "../src/db/migrate";
 
 async function main(): Promise<number> {
@@ -75,7 +75,9 @@ async function main(): Promise<number> {
   );
 
   if (login) console.log(`[reviewer migrate] Login: ${LOCAL_MIGRATION_ROLE}`);
-  const db = login ? createDb(login.url, tlsDirectoryDeps(login.tlsDir)) : createDb(named?.address);
+  const db = login
+    ? createMigrationDb(login.url, tlsDirectoryDeps(login.tlsDir))
+    : createMigrationDb(named?.address);
   try {
     await applyMigrations(db);
     console.log("[reviewer migrate] Migrations applied and post-migration self-check passed.");
