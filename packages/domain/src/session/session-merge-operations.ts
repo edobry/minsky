@@ -38,14 +38,19 @@ import { resolveRepository } from "../repository";
 import type { PersistenceProvider, SqlCapablePersistenceProvider } from "../persistence/types";
 import { ProvenanceService } from "../provenance/provenance-service";
 import { AuthorshipTier } from "../provenance/types";
-import { buildMergeTrailers, type MergeIdentity } from "../provenance/authorship-labels";
+import {
+  applyMergeAuthorshipLabel,
+  buildMergeTrailers,
+  type MergeIdentity,
+} from "../provenance/authorship-labels";
+import { createOctokit as createLabelClient } from "../repository/github-pr-operations";
 import { resolveMergeToken } from "../provenance/merge-token-resolution";
 import { AuthorshipJudge } from "../provenance/authorship-judge";
 import { AgentTranscriptService } from "../provenance/transcript-service";
 import { resolveConversationForWorkspace } from "../transcripts/conversation-link-resolver";
 import { isAuthorshipTierJudgingEnabled } from "../provenance/authorship-judging-flag";
 import { createCompletionService } from "../ai/service-factory";
-import { createTokenProvider } from "../auth";
+import { createTokenProvider, type TokenProvider } from "../auth";
 import { getConfiguration } from "../configuration/index";
 import type { ResolvedConfig } from "../configuration/types";
 import type { AskRepository } from "../ask/repository";
@@ -207,6 +212,11 @@ export interface SessionMergeDependencies {
   gitService?: GitServiceInterface;
   createRepositoryBackend?: (config: RepositoryBackendConfig) => Promise<RepositoryBackend>;
   persistenceProvider?: PersistenceProvider;
+  tierTokenProvider?: Pick<
+    TokenProvider,
+    "getUserToken" | "getServiceToken" | "getServiceIdentity" | "isServiceAccountConfigured"
+  >;
+  createLabelClient?: Parameters<typeof applyMergeAuthorshipLabel>[2];
   /** Optional — when provided, a quality.review Ask row is emitted before each merge attempt. */
   askRepository?: AskRepository;
 }
@@ -396,6 +406,7 @@ export async function mergeSessionPr(
   // All of this is best-effort: any failure degrades gracefully to the
   // default (no trailers, default token) — it must never break the merge.
   const mergeOptions: MergePROptions = {};
+  let labelProvider: Pick<TokenProvider, "getServiceToken"> | undefined;
   if (reviewPrecondition) mergeOptions.reviewPrecondition = reviewPrecondition;
   try {
     const prNumber =
@@ -428,10 +439,11 @@ export async function mergeSessionPr(
     // (mt#992: the previous code only built the provider inside the tier-known
     // branch, which meant missing provenance fell through to the default
     // service token and failed on protected branches).
-    const cfg = getConfiguration();
-    const userToken = cfg.github?.token ?? "";
-    const githubCfg = cfg.github ?? {};
-    const tokenProvider = createTokenProvider(githubCfg, userToken);
+    const configuredProvider = () => {
+      const github = getConfiguration().github ?? {};
+      return createTokenProvider(github, github.token ?? "");
+    };
+    const tokenProvider = deps.tierTokenProvider ?? configuredProvider();
     const serviceAccountConfigured = tokenProvider.isServiceAccountConfigured();
 
     // Decide which token to use. The pure function handles all four states
@@ -486,6 +498,7 @@ export async function mergeSessionPr(
       }
 
       mergeOptions.authorshipTier = authorshipTier;
+      labelProvider = tokenProvider;
     } else if (serviceAccountConfigured && prNumber !== undefined) {
       log.warn(
         `No provenance record for PR #${prNumber}; defaulting merge to user token (CO_AUTHORED routing). See mt#992.`
@@ -683,41 +696,15 @@ export async function mergeSessionPr(
     });
   }
 
-  // Update authorship label at merge time if tier is known
-  const ghOwner = config.github?.owner;
-  const ghRepo = config.github?.repo;
-  if (
-    mergeOptions.authorshipTier != null &&
-    sessionRecord.pullRequest?.number &&
-    ghOwner &&
-    ghRepo
-  ) {
-    try {
-      const mergeCfg = getConfiguration();
-      const token = mergeCfg.github?.token ?? "";
-      if (token) {
-        const { createOctokit } = await import("../repository/github-pr-operations");
-        const octokit = createOctokit(token);
-        const { ensureAuthorshipLabelsExist, addAuthorshipLabel } = await import(
-          "../provenance/authorship-labels"
-        );
-        await ensureAuthorshipLabelsExist(octokit, ghOwner, ghRepo);
-        await addAuthorshipLabel(
-          octokit,
-          ghOwner,
-          ghRepo,
-          sessionRecord.pullRequest.number,
-          mergeOptions.authorshipTier
-        );
-        log.debug(
-          `Updated authorship label on PR #${sessionRecord.pullRequest.number} at merge time`
-        );
-      }
-    } catch (labelError) {
-      log.warn(
-        `Failed to update authorship label at merge time: ${getLoggableErrorSummary(labelError)}`
-      );
-    }
+  // Reuse the provider that prepared this merge, independently of the merge token override.
+  const gh = config.github;
+  const prNumber = sessionRecord.pullRequest?.number;
+  if (labelProvider && gh?.owner && gh.repo && prNumber) {
+    await applyMergeAuthorshipLabel(
+      { owner: gh.owner, repo: gh.repo, prNumber, tier: mergeOptions.authorshipTier },
+      labelProvider,
+      deps.createLabelClient ?? createLabelClient
+    );
   }
 
   // Post-merge: AI-based tier judging (best-effort, non-fatal)
