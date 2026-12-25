@@ -490,6 +490,12 @@ function* databaseExamples() {
         const second = dbUrl(scheme, password, user);
         yield { input: first + separator + second, markers: [NEIGHBOUR, start, end] };
       }
+      for (const boundary of ['",', "',", '":', "':", '",1', '"]', '"}']) {
+        const end = `fakeQuotedTail${draw()}`;
+        const password = `${draw()}/part${boundary}${end}`;
+        const input = dbUrl("postgres", NEIGHBOUR) + separator + dbUrl(scheme, password);
+        yield { input, markers: [NEIGHBOUR, end] };
+      }
       // The number touches the punctuation here, which can be mistaken for a port.
       for (const punctuation of ["-", "_", ".", "~", "+", "%", "/"]) {
         const end = `fakeTail${draw()}`;
@@ -519,7 +525,15 @@ describe("database URL credentials", () => {
 
     test(`${scheme} without credentials leaves the next email field intact`, () => {
       for (const host of [EXAMPLE_HOST, "[::1]", "[fe80::2%25en0]"]) {
-        for (const suffix of ["", ":5432", "/db", ":5432/db"]) {
+        for (const suffix of [
+          "",
+          ":5432",
+          "/db",
+          ":5432/db",
+          ":5432?ssl=on",
+          ":5432#fragment",
+          "?opt=a:b",
+        ]) {
           const bare = `${scheme}://${host}${suffix}`;
           const json = JSON.stringify({ url: bare, email: EXAMPLE_EMAIL });
           expect(scrubText(json).text === json).toBe(true);
@@ -527,6 +541,13 @@ describe("database URL credentials", () => {
           expect(scrubText(nested).text === nested).toBe(true);
         }
       }
+    });
+
+    test(`${scheme} host query preserves the next JSON element`, () => {
+      const input = JSON.stringify([`${dbUrl(scheme, "fakeQuerySecret")}?retry=1`, "next"]);
+      const { text } = scrubText(input);
+      expect(text.includes("fakeQuerySecret")).toBe(false);
+      expect(JSON.parse(text)[1]).toBe("next");
     });
 
     test(`${scheme} keeps the host delimiters and removes the password`, () => {

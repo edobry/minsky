@@ -90,6 +90,12 @@ const DB_NEXT_WITH_PASSWORD = String.raw`${DB_NEXT}[^:\s\/@]*:[^@\s]{0,500}@`;
 /** Behind a line break or tab that is written as two characters, as in JSON inside JSON. */
 const AFTER_ESCAPED_BREAK = String.raw`(?<=\\[nrt])`;
 const JSON_BOUNDARY = String.raw`["'][,}\]:]`;
+// Treat a bracketed IPv6 address as a single host. Its colons and those in a query
+// are not userinfo. Require a plausible next JSON value after a comma or colon:
+// digits, a slash and a quote-comma can also be part of a password.
+const JSON_HOST = String.raw`(?:\[[^\s@"'\]]+\]|[^:\s@\/?#"'\\]+)`;
+const JSON_END = String.raw`["'](?:[}\]](?=[,}\]"\\\s]|$)|[,:]\s*(?:\\*["']|[\[{]|(?:-?[\d.]+|true|false|null)\s*[,}\]]))`;
+const BARE_JSON_URL = String.raw`${JSON_HOST}(?::\d+)?(?:[\/?#][^\s@"']*|\\*)${JSON_END}`;
 /**
  * The username, which may be empty. It ends before another address, so an address with neither
  * password nor port keeps its text and the text after it. Names such as `postgres` and
@@ -97,20 +103,18 @@ const JSON_BOUNDARY = String.raw`["'][,}\]:]`;
  * So one without a password of its own counts only behind a character that no name holds.
  */
 const DB_USERNAME =
-  // The first colon in a bracketed IPv6 authority does not start a password.
-  String.raw`(?!\[[a-fA-F0-9]*:[\w:.%~-]+\](?::\d+)?(?=[\s\/"'\\,;|&]|$))` +
+  String.raw`(?!${BARE_JSON_URL})` +
   String.raw`(?:(?!${JSON_BOUNDARY}|${DB_NEXT_WITH_PASSWORD})` +
   String.raw`(?!(?:(?<![\w\/.~%+-])|${AFTER_ESCAPED_BREAK})${DB_NEXT})[^:\s\/@])*:`;
 /**
- * A port before another address or the end of a JSON value is not a password.
+ * A port before another address is not a password.
  * Else keep reading until @, even across a scheme inside the password.
  */
 // A number, a list separator and a new scheme are read as two URLs even if the
 // second has only a username. A raw password with that exact prefix is ambiguous:
 // encode the separator. A hyphen, slash or dot alone is never a list separator.
 const AFTER_PORT = String.raw`(?:[,;|&"']|<br>|\)\(|\\r\\n|\\[rnt])`;
-const PORT_END = String.raw`(?:\\*|\/[^@\s"']*)${JSON_BOUNDARY}`;
-const DB_PASSWORD = String.raw`(?!\d+(?:${PORT_END}|${AFTER_PORT}${DB_NEXT}))[^@\s]*@`;
+const DB_PASSWORD = String.raw`(?!\d+${AFTER_PORT}${DB_NEXT})[^@\s]*@`;
 /**
  * More of a password that holds a literal `@`. It stops at a slash, at a space, and at `",`
  * `"}` `"]` `":` (and the single-quoted forms), where a JSON value ends and a later `@`
