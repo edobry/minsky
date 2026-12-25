@@ -412,7 +412,7 @@ pub(crate) fn newest_backend_mtime_across(roots: &[PathBuf]) -> Option<SystemTim
 
 pub(crate) struct BackendWatcher {
     _native: Debouncer<RecommendedWatcher>,
-    stop: std::sync::mpsc::Sender<Option<SourceChange>>,
+    stop: std::sync::mpsc::Sender<Option<reconcile::NativeBatch>>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -476,7 +476,7 @@ fn watch_backend_tree(
         let now = Instant::now();
         let quiet = events.iter().all(|e| e.kind == DebouncedEventKind::Any);
         let quiet_since = now.checked_sub(RESTART_DEBOUNCE).filter(|_| quiet);
-        let _ = native.send(Some(SourceChange {
+        let change = SourceChange {
             changed_by: quiet_since.unwrap_or(now),
             files: events
                 .iter()
@@ -484,7 +484,8 @@ fn watch_backend_tree(
                 .map(|path| path.display().to_string())
                 .collect(),
             commit: None,
-        }));
+        };
+        let _ = native.send(Some(reconcile::NativeBatch::observe(&repo_root, change)));
     })
     .map_err(|err| tray_error!("Cannot create backend notifier: {err}"))
     .ok()?;

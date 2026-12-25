@@ -293,13 +293,54 @@ impl Deliveries {
         true
     }
 
-    fn filter(&mut self, inputs: &impl Inputs, change: &mut SourceChange, native: bool) {
+    fn filter(
+        &mut self,
+        inputs: &impl Inputs,
+        change: &mut SourceChange,
+        batch: Option<&Observed>,
+    ) {
         change.files.retain(|file| {
-            let Ok(stamp) = inputs.stamp(file) else {
-                return true;
+            // Only revision-derived paths lack an entry. If the native read
+            // failed, deliver without caching instead of substituting a newer
+            // file version for an older notification.
+            let stamp = match batch.and_then(|versions| versions.get(file)) {
+                Some(observed) => *observed,
+                None => inputs.stamp(file).ok(),
             };
-            self.accept(file, stamp, native)
+            stamp.is_none_or(|value| self.accept(file, value, batch.is_some()))
         });
+    }
+}
+
+// A queued notification can outlive a child replacement and another editor
+// save. Keep each stamp with the observation that supplied changed_by.
+type Observed = std::collections::HashMap<String, Option<Stamp>>;
+
+pub(super) struct NativeBatch {
+    change: SourceChange,
+    versions: Observed,
+}
+
+impl NativeBatch {
+    pub(super) fn observe(repo: &Path, change: SourceChange) -> Self {
+        Self::capture(change, |file| file_stamp(repo, file))
+    }
+
+    fn capture(change: SourceChange, stamp: impl Fn(&str) -> std::io::Result<Stamp>) -> Self {
+        let versions = change
+            .files
+            .iter()
+            .map(|file| (file.clone(), stamp(file).ok()))
+            .collect();
+        Self { change, versions }
+    }
+}
+
+fn file_stamp(repo: &Path, file: &str) -> std::io::Result<Stamp> {
+    match repo.join(file).symlink_metadata() {
+        Ok(m) => Ok(Some(version(&m))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
     }
 }
 
@@ -330,7 +371,7 @@ impl Health {
 enum Signal {
     Stop,
     Tick,
-    Native(SourceChange),
+    Native(NativeBatch),
 }
 
 trait Inputs {
@@ -343,7 +384,7 @@ trait Inputs {
 
 struct Checkout {
     repo: PathBuf,
-    rx: std::sync::mpsc::Receiver<Option<SourceChange>>,
+    rx: std::sync::mpsc::Receiver<Option<NativeBatch>>,
 }
 impl Inputs for Checkout {
     fn now(&self) -> Instant {
@@ -367,18 +408,14 @@ impl Inputs for Checkout {
         snapshot(&self.repo)
     }
     fn stamp(&self, file: &str) -> std::io::Result<Stamp> {
-        match self.repo.join(file).symlink_metadata() {
-            Ok(m) => Ok(Some(version(&m))),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(err),
-        }
+        file_stamp(&self.repo, file)
     }
 }
 
 pub(super) fn run(
     repo: PathBuf,
     baseline: Baseline,
-    rx: std::sync::mpsc::Receiver<Option<SourceChange>>,
+    rx: std::sync::mpsc::Receiver<Option<NativeBatch>>,
     on_change: impl Fn(SourceChange),
 ) {
     drive(baseline, &mut Checkout { repo, rx }, on_change);
@@ -405,7 +442,10 @@ fn drive(
     loop {
         match inputs.wait(next) {
             Signal::Stop => return,
-            Signal::Native(mut change) => {
+            Signal::Native(NativeBatch {
+                mut change,
+                versions,
+            }) => {
                 // A native batch can name only one of the files the next child
                 // will load. Sample the entire revision BEFORE requesting the
                 // restart. The next poll then compares against that revision,
@@ -426,7 +466,7 @@ fn drive(
                         }
                     }
                 }
-                seen.filter(inputs, &mut change, true);
+                seen.filter(inputs, &mut change, Some(&versions));
                 if !change.files.is_empty() {
                     if let Some(earlier) = pending.take() {
                         change.files.extend(earlier.files);
@@ -448,7 +488,7 @@ fn drive(
         let result = baseline.poll(inputs);
         health.observe("Backend checkout comparison", &result);
         if let Ok(Some(mut change)) = result {
-            seen.filter(inputs, &mut change, false);
+            seen.filter(inputs, &mut change, None);
             if !change.files.is_empty() {
                 pending = Some(change);
             }
@@ -585,6 +625,7 @@ mod tests {
     struct Fixture {
         clock: Instant,
         head: &'static str,
+        queued: VecDeque<NativeBatch>,
         steps: VecDeque<(&'static str, Option<Vec<&'static str>>)>,
         diffs: Vec<(String, String)>,
     }
@@ -594,17 +635,23 @@ mod tests {
             self.clock
         }
         fn wait(&mut self, deadline: Instant) -> Signal {
+            if let Some(change) = self.queued.pop_front() {
+                return Signal::Native(change);
+            }
             let Some((head, files)) = self.steps.pop_front() else {
                 return Signal::Stop;
             };
             self.head = head;
             if let Some(files) = files {
                 self.clock += Duration::from_millis(1);
-                Signal::Native(SourceChange {
-                    changed_by: self.clock - RESTART_DEBOUNCE,
-                    files: files.into_iter().map(String::from).collect(),
-                    commit: None,
-                })
+                Signal::Native(NativeBatch::capture(
+                    SourceChange {
+                        changed_by: self.clock - RESTART_DEBOUNCE,
+                        files: files.into_iter().map(String::from).collect(),
+                        commit: None,
+                    },
+                    |file| self.stamp(file),
+                ))
             } else {
                 self.clock = deadline;
                 Signal::Tick
@@ -636,6 +683,7 @@ mod tests {
         let mut fixture = Fixture {
             clock: Instant::now(),
             head: A,
+            queued: VecDeque::new(),
             steps: steps.into(),
             diffs: Vec::new(),
         };
@@ -653,6 +701,42 @@ mod tests {
         assert_eq!(
             starts_for_changes(reports).await,
             vec![vec!["src/a.ts", "src/b.ts"]; expected_starts]
+        );
+    }
+
+    #[tokio::test]
+    async fn queued_save_cannot_hide_an_edit_after_a_replacement_started() {
+        let now = Instant::now();
+        let change = |file: &str, changed_by| SourceChange {
+            changed_by,
+            files: [String::from(file)].into(),
+            commit: None,
+        };
+        // The supervisor starts a child for another file after the first
+        // observation. Its test harness assigns the child the actual time of
+        // that start, so put the second save safely on the other side of it.
+        let first = change("src/a.ts", now - RESTART_DEBOUNCE);
+        let second = change("src/a.ts", now + Duration::from_secs(3600));
+        let mut fixture = Fixture {
+            clock: second.changed_by + RESTART_DEBOUNCE,
+            head: A,
+            // During worker processing both stats would return the second version.
+            queued: [
+                NativeBatch::capture(first, |_| Ok(Some((1, 2, 3, 3)))),
+                NativeBatch::capture(second, |_| Ok(Some((1, 2, 3, 4)))),
+            ]
+            .into(),
+            steps: VecDeque::new(),
+            diffs: Vec::new(),
+        };
+        let mut reports = vec![change("src/other.ts", now)];
+        let baseline = Baseline::Checkout(Revisions::new(Some(A.into())));
+        drive(baseline, &mut fixture, |change| reports.push(change));
+
+        assert!(fixture.diffs.is_empty(), "HEAD did not change");
+        assert_eq!(
+            starts_for_changes(reports).await,
+            [["src/other.ts"], ["src/a.ts"]]
         );
     }
 
