@@ -9,7 +9,7 @@ import { parsePrDescriptionFromCommitMessage } from "./session-utils";
 import type { SessionUpdateParameters } from "../schemas";
 import { log } from "@minsky/shared/logger";
 import { type GitServiceInterface } from "../git";
-import { ConflictDetectionService } from "../git/conflict-detection";
+import { ConflictDetectionService, fetchUpdateBase } from "../git/conflict-detection";
 import type { SessionProviderInterface, SessionRecord, Session } from "../session";
 import { resolveSessionContextWithFeedback } from "./session-context-resolver";
 import { assertDeletionAllowedForPush } from "./mass-deletion-gate";
@@ -61,6 +61,7 @@ export interface UpdateSessionDependencies {
   getWorkingDirectory?: () => string;
   /** Replaceable in tests: the dry run's conflict check, which otherwise runs git. */
   predictConflicts?: typeof ConflictDetectionService.predictConflicts;
+  fetchUpdateBase?: typeof fetchUpdateBase;
   /** Replaceable in tests: the compile of the updated workspace. Defaults to the real one. */
   compileCheckout?: CompileCheckout;
   /** Replaceable in tests: how the workspace is read before and after what may compile. */
@@ -683,15 +684,11 @@ export async function updateSessionImpl(
         // the caller opted out of prediction for a real update. Merge into the workspace.
         // smartSessionUpdate always refreshes and merges origin, even when the earlier
         // fetch and publish target another remote. Force merges the local branch instead.
-        if (!force && remote && remote !== "origin") {
-          await deps.gitService.fetchLatest(workdir, "origin");
-        }
+        const source = force
+          ? branchToMerge
+          : await (deps.fetchUpdateBase ?? fetchUpdateBase)(workdir, branchToMerge);
         const predictConflicts = deps.predictConflicts ?? ConflictDetectionService.predictConflicts;
-        const conflictPrediction = await predictConflicts(
-          workdir,
-          force ? branchToMerge : `origin/${branchToMerge}`,
-          currentBranch
-        );
+        const conflictPrediction = await predictConflicts(workdir, source, currentBranch);
 
         if (conflictPrediction.hasConflicts) {
           log.cli("⚠️  Conflicts detected during dry run:");

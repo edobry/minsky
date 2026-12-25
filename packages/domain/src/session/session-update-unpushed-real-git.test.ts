@@ -244,6 +244,26 @@ describe("merge prediction during an update", () => {
     );
   });
 
+  for (const remote of ["origin", "mirror"]) {
+    it(`refuses a stale deleted base for both preview and update via ${remote}`, async () => {
+      const branch = "retired";
+      git(origin, "branch", branch, "main");
+      git(repo, "config", "fetch.prune", "false");
+      git(repo, "fetch", "origin");
+      if (remote !== "origin") git(repo, "remote", "add", remote, origin);
+      git(origin, "branch", "-D", branch);
+      const before = localHead();
+      const options = { branch, remote, noPush: true };
+      const refusal = "couldn't find remote ref retired";
+
+      await expect(update({ ...options, dryRun: true })).rejects.toThrow(refusal);
+      await expect(update(options)).rejects.toThrow(refusal);
+
+      expect(localHead()).toBe(before);
+      expect(git(repo, "rev-parse", "origin/retired")).toBe(git(origin, "rev-parse", "main"));
+    });
+  }
+
   it("checks the fresh origin base used by a smart update even with a separate push remote", async () => {
     const mirror = join(root, "mirror.git");
     git(root, "clone", "--bare", origin, mirror);
