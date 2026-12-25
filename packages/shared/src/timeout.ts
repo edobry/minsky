@@ -7,13 +7,6 @@
  * concept — it is a pure timing primitive usable by any package.
  */
 
-/** Real `setTimeout`-backed timeout signal — the non-test default for `raceAgainstTimeout`. */
-function defaultTimeoutSignal(ms: number): Promise<{ timedOut: true }> {
-  return new Promise((resolve) => {
-    setTimeout(() => resolve({ timedOut: true }), ms);
-  });
-}
-
 /**
  * Generic bounded race between a real async operation and a timeout signal.
  * Returns a discriminated result so callers never need to infer "timed out"
@@ -35,10 +28,16 @@ function defaultTimeoutSignal(ms: number): Promise<{ timedOut: true }> {
 export function raceAgainstTimeout<T>(
   operation: Promise<T>,
   timeoutMs: number,
-  timeoutSignal: (ms: number) => Promise<{ timedOut: true }> = defaultTimeoutSignal
+  timeoutSignal?: (ms: number) => Promise<{ timedOut: true }>
 ): Promise<{ timedOut: false; value: T } | { timedOut: true }> {
-  return Promise.race([
-    operation.then((value) => ({ timedOut: false as const, value })),
-    timeoutSignal(timeoutMs),
-  ]);
+  const completed = operation.then((value) => ({ timedOut: false as const, value }));
+  if (timeoutSignal) return Promise.race([completed, timeoutSignal(timeoutMs)]);
+
+  const deadline = Promise.withResolvers<{ timedOut: true }>();
+  const timer = setTimeout(() => deadline.resolve({ timedOut: true }), timeoutMs);
+
+  // Observe completion separately so the race keeps its original promise ordering.
+  const release = () => clearTimeout(timer);
+  void completed.then(release, release);
+  return Promise.race([completed, deadline.promise]);
 }
