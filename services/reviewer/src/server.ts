@@ -136,6 +136,23 @@ interface PullRequestClosedPayload {
   repository: { owner: { login: string }; name: string };
 }
 
+/** Keep ambiguous deliveries for investigation, including an explicit null PR marker. */
+function isOrdinaryIssueComment(payload: Record<string, unknown>): boolean {
+  const { issue, comment, repository, action } = payload;
+  if (action !== "created" && action !== "edited" && action !== "deleted") return false;
+  if (!repository || typeof repository !== "object" || Array.isArray(repository)) return false;
+  if (!comment || typeof comment !== "object" || !("body" in comment)) return false;
+  if (!issue || typeof issue !== "object" || !("number" in issue)) return false;
+
+  return (
+    typeof comment.body === "string" &&
+    typeof issue.number === "number" &&
+    Number.isSafeInteger(issue.number) &&
+    issue.number > 0 &&
+    !("pull_request" in issue)
+  );
+}
+
 /**
  * Recognized /review command pattern. The ENTIRE first line of the comment
  * (trimmed) must be exactly `/review` — no surrounding text. This matches
@@ -304,7 +321,8 @@ export function createApp(
   // Injected only by tests: the GitHub client of `/retrigger` and of the comment commands.
   retriggerOctokit: typeof createOctokit = createOctokit,
   // Injected only by tests: the first pause before a failed read for `/review` is tried again.
-  prReadRetryBaseMs = PR_READ_RETRY_BASE_MS
+  prReadRetryBaseMs = PR_READ_RETRY_BASE_MS,
+  skipLogger: Pick<typeof log, "info"> = log
 ): {
   server: ReturnType<typeof Bun.serve>;
   gracefulShutdown: () => Promise<void>;
@@ -1577,6 +1595,12 @@ export function createApp(
         }
 
         if (!admit()) return rejecting();
+
+        if (eventName === "issue_comment" && parsedBody && isOrdinaryIssueComment(parsedBody)) {
+          const event = "webhook_skipped_issue_comment";
+          skipLogger.info(event, { event });
+          return new Response("ok", { status: 200 });
+        }
 
         // Persist webhook receipt for forensic investigation (mt#1372) AND,
         // as of mt#2799, as the durable row boot-time recovery reads to

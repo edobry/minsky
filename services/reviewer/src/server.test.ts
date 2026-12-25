@@ -907,14 +907,15 @@ describe("while a restart is due (mt#5914)", () => {
   });
 });
 
-describe("a held request that cannot be stored (mt#6029)", () => {
+describe("webhook storage and held requests", () => {
   const TOKEN = "synthetic-mcp-token";
   const LEFT = "review_left_to_next_process";
 
-  /** An app on hold, whose inserts fail for the delivery ids that `fails` picks. */
-  function heldApp(fails: (deliveryId: string) => boolean) {
+  /** An app, whose inserts fail for the delivery ids that `fails` picks. */
+  function requestApp(fails: (deliveryId: string) => boolean, hold = false) {
     const stored: string[] = [];
     const reviews: number[] = [];
+    const skipped: unknown[] = [];
     const db = {
       insert: () => ({
         values: ({ deliveryId }: { deliveryId: string }) => ({
@@ -948,9 +949,11 @@ describe("a held request that cannot be stored (mt#6029)", () => {
       undefined,
       undefined,
       undefined,
-      async () => github as unknown as Awaited<ReturnType<typeof createOctokit>>
+      async () => github as unknown as Awaited<ReturnType<typeof createOctokit>>,
+      undefined,
+      { info: (_message, fields) => skipped.push(fields) }
     );
-    app.work.hold();
+    if (hold) app.work.hold();
     const base = `http://localhost:${app.server.port}`;
     const retrigger = () =>
       fetch(`${base}/retrigger`, {
@@ -959,14 +962,89 @@ describe("a held request that cannot be stored (mt#6029)", () => {
         body: JSON.stringify({ pr: 7, owner: "edobry", repo: "minsky" }),
       });
     const push = () => sendWebhook(base, buildPRPayload({ prNumber: 7 }));
-    return { ...app, retrigger, push, stored, reviews };
+    return { ...app, base, skipped, retrigger, push, stored, reviews };
   }
+
+  const COMMENT_EVENT = "issue_comment";
+  const issue = { number: 7, state: "open" };
+  const pr = { ...issue, pull_request: { url: "https://example.org/pulls/7" } };
+
+  function commentBody(target: unknown, body = "hello", action = "created") {
+    return JSON.stringify({
+      action,
+      issue: target,
+      comment: { body, author_association: "OWNER" },
+      repository: { owner: { login: "edobry" }, name: "minsky" },
+    });
+  }
+
+  for (const action of ["created", "edited", "deleted"]) {
+    test(`acknowledges and logs a ${action} issue comment without storing it`, async () => {
+      const app = requestApp(() => false);
+      try {
+        const body = commentBody(issue, "/review", action);
+        const res = await sendWebhook(app.base, body, COMMENT_EVENT);
+        expect(res.status).toBe(200);
+        expect(app.stored).toEqual([]);
+        expect(app.reviews).toEqual([]);
+        expect(app.skipped).toEqual([{ event: "webhook_skipped_issue_comment" }]);
+      } finally {
+        app.server.stop(true);
+      }
+    });
+  }
+
+  test("rejects a bad signature before counting an issue comment", async () => {
+    const app = requestApp(() => false);
+    try {
+      const res = await fetch(`${app.base}/webhook`, {
+        method: "POST",
+        headers: { [HEADER_EVENT]: COMMENT_EVENT, [HEADER_SIGNATURE]: await signPayload("other") },
+        body: commentBody(issue),
+      });
+      expect(res.status).toBe(401);
+      expect(app.skipped).toEqual([]);
+      expect(app.stored).toEqual([]);
+    } finally {
+      app.server.stop(true);
+    }
+  });
+
+  for (const [name, target] of [
+    ["a PR", pr],
+    ["a missing issue number", {}],
+    ["an ambiguous marker", { ...issue, pull_request: null }],
+  ] as const) {
+    test(`keeps the comment receipt for ${name}`, async () => {
+      const app = requestApp(() => false);
+      try {
+        const res = await sendWebhook(app.base, commentBody(target), COMMENT_EVENT);
+        expect(res.status).toBe(200);
+        expect(app.stored).toEqual(["delivery-001"]);
+        expect(app.skipped).toEqual([]);
+      } finally {
+        app.server.stop(true);
+      }
+    });
+  }
+
+  test("stores a PR /review and its recovery request and starts the review", async () => {
+    const app = requestApp(() => false);
+    try {
+      const res = await sendWebhook(app.base, commentBody(pr, "/review"), COMMENT_EVENT);
+      expect(res.status).toBe(200);
+      expect(app.stored).toEqual(["delivery-001", "held-delivery-001"]);
+      expect(app.reviews).toEqual([issue.number]);
+    } finally {
+      app.server.stop(true);
+    }
+  });
 
   async function run(
     fails: (deliveryId: string) => boolean,
     send: "retrigger" | "push"
   ): Promise<{ status: number; reviews: number[]; stored: string[]; left: boolean }> {
-    const app = heldApp(fails);
+    const app = requestApp(fails, true);
     const { logs, restore } = captureConsoleLogs();
     try {
       const { status } = await app[send]();
