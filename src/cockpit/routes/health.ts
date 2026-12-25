@@ -48,7 +48,7 @@ import { getSchemaReadiness } from "../schema-readiness";
 import { createLaunchJobWatch } from "../launch-job-priority";
 import { nextConsecutiveDegraded } from "../degraded-run-length";
 import { findRepoRoot } from "../web-dist";
-import { lastBuildProblem } from "@minsky/shared/last-build";
+import { publicBuildProblem } from "@minsky/shared/last-build";
 import type { WidgetModule } from "../types";
 
 const serverStartTime = Date.now();
@@ -64,16 +64,6 @@ export function getProcessStartedAtMs(): number {
  * but bounded so one wedged widget cannot pin browser connections forever.
  */
 const WIDGET_FETCH_TIMEOUT_MS = 30_000;
-
-/**
- * Consecutive DB-degraded poll counter (mt#2578 watchdog TS slice).
- *
- * Incremented on each /api/health call when db !== "ok"; reset to 0 when db === "ok".
- * The tray watchdog reads this (alongside db field) to distinguish a transient failure
- * from a sustained DB outage without needing to track poll history on its own.
- * Module-level (not per-request) — intentional: the counter persists across health polls.
- */
-let consecutiveDegradedCount = 0;
 
 // Lazy + memoized: this module loads during CLI command registration (e.g. on
 // `--help`), so a module-level spawn would run `git rev-parse` — and leak
@@ -186,6 +176,8 @@ export interface PageStatus {
 
 /** Options accepted by {@link mountHealthRoutes}. */
 export interface HealthRoutesOptions {
+  repoRoot?: string;
+  refreshDb?: () => Promise<void>;
   /** The page's file, or null in dev mode. */
   indexHtml: string | null;
   /** __dirname of server.ts — used to resolve package.json for the version field. */
@@ -201,7 +193,7 @@ export function readPageStatus(
 ): PageStatus {
   return {
     present: indexHtml === null || fs.existsSync(indexHtml),
-    buildProblem: repoRoot ? lastBuildProblem(repoRoot) : null,
+    buildProblem: repoRoot ? publicBuildProblem(repoRoot) : null,
   };
 }
 
@@ -209,6 +201,9 @@ export function readPageStatus(
 export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOptions): void {
   const { serverDirname, availableWidgets, indexHtml } = opts;
 
+  // Count polls across requests to this server. The tray uses the count to distinguish
+  // a transient failure from a sustained outage, and a fresh server starts at zero.
+  let consecutiveDegradedCount = 0;
   const launchJobWatch = createLaunchJobWatch();
 
   // Separate from the public health probe so tray polling never needs a subprocess.
@@ -257,7 +252,7 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
     // produced; the cost is a one-poll lag into (and out of) degraded, which
     // `dbCheck.checkedAt` makes visible. refreshDbReachability never throws and
     // never issues more than one concurrent probe.
-    void refreshDbReachability();
+    void (opts.refreshDb ?? refreshDbReachability)();
 
     // mt#2578 watchdog TS slice: update the consecutive-degraded counter.
     // "ok" resets; anything else (degraded, unreachable, or unexpected) increments.
@@ -287,7 +282,7 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
       // the tray's watcher rebuilds it without restarting this process. Same
       // value RailFooter renders, from the same build-time resolution.
       webBundle: readWebBundleIdentity(serverDirname),
-      page: readPageStatus(indexHtml),
+      page: readPageStatus(indexHtml, opts.repoRoot),
       uptimeSec,
       // gh#1761, semantics widened by mt#3563: DB reachability as of the last
       // probe. "ok" means a query actually completed through the SHARED pool

@@ -177,3 +177,57 @@ test("a new build clears away what stopped ones left, and nothing of a running o
   expect(existsSync(join(root, `dist.new-${stopped}`))).toBe(false);
   expect(existsSync(join(root, `dist.new-${process.ppid}`))).toBe(true);
 });
+
+const STATE = "dist.new.json";
+const DIST = "dist";
+
+test("a failed state rename leaves the previous record and page intact", () => {
+  const parts = [{ source: built, target: DIST }];
+  writeBuild(1);
+  publishBuild(root, 10, parts);
+  writeBuild(2);
+
+  const failRename = (from: string, to: string) => {
+    expect(to).toBe(join(root, STATE));
+    expect(JSON.parse(read(from))).toEqual({ dist: 20 });
+    expect(JSON.parse(read(root, STATE))).toEqual({ dist: 10 });
+    throw new Error("rename denied");
+  };
+  expect(() => publishBuild(root, 20, parts, { rename: failRename })).toThrow("rename denied");
+  expect(JSON.parse(read(root, STATE))).toEqual({ dist: 10 });
+  expect(readAll(inUse).page).toBe("page-1.js");
+  expect(publishBuild(root, 20, parts)).toEqual([]);
+  expect(readAll(inUse).page).toBe("page-2.js");
+});
+
+test("an interrupted folder update fences only its own target", () => {
+  const parts = [{ source: built, target: DIST }];
+  writeBuild(2);
+  const stop = () => {
+    publishFolder(built, inUse);
+    throw new Error("interrupted");
+  };
+  expect(() => publishBuild(root, 20, parts, { publish: stop })).toThrow("interrupted");
+  writeBuild(1);
+  expect(publishBuild(root, 10, [...parts, { source: built, target: "web" }])).toEqual([DIST]);
+  expect(readAll(inUse).migrations).toBe(2);
+  expect(readAll(join(root, "web")).migrations).toBe(1);
+});
+
+test.each(["{", "null", "[]", '{"dist":"bad"}', '{"dist":-1}'])(
+  "a damaged record (%s) prevents every in-flight build from replacing usable files",
+  (damaged) => {
+    const parts = [{ source: built, target: DIST }];
+    writeBuild(2);
+    publishBuild(root, 20, parts);
+    write(root, STATE, damaged);
+    writeBuild(1);
+
+    expect(() => publishBuild(root, 10, parts, { now: () => 30 })).toThrow("start a new build");
+    expect(publishBuild(root, 31, [{ source: built, target: "web" }])).toEqual([]);
+    expect(publishBuild(root, 30, parts)).toEqual([DIST]);
+    expect(readAll(inUse).page).toBe("page-2.js");
+    expect(publishBuild(root, 31, parts)).toEqual([]);
+    expect(readAll(inUse).page).toBe("page-1.js");
+  }
+);

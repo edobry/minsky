@@ -117,6 +117,59 @@ export interface BuildPart {
   target: string;
 }
 
+/** Both build records have a single writer under their respective locks. */
+export function replaceBuildRecord(
+  path: string,
+  record: object,
+  rename: PublishDeps["rename"] = renameSync
+): void {
+  const staged = `${path}.${process.pid}.new`;
+  try {
+    writeFileSync(staged, JSON.stringify(record));
+    rename(staged, path);
+  } finally {
+    rmSync(staged, { force: true });
+  }
+}
+
+interface PublicationDeps {
+  rename?: PublishDeps["rename"];
+  now?: PublishDeps["now"];
+  publish?: typeof publishFolder;
+}
+
+// A damaged record loses the start times of ALL targets, including those this build
+// does not write. Keep the recovery time across subsequent single-target publications.
+const RECOVERED_AT = "$recoveredAt";
+
+function readStartTimes(path: string, deps: PublicationDeps): Record<string, number> {
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
+  }
+  try {
+    const times = JSON.parse(raw);
+    if (
+      times !== null &&
+      typeof times === "object" &&
+      !Array.isArray(times) &&
+      Object.keys(times).length > 0 &&
+      Object.values(times).every(
+        (time) => typeof time === "number" && Number.isSafeInteger(time) && time >= 0
+      )
+    )
+      return times;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    // A truncated file needs the same recovery as a record with invalid timestamps.
+  }
+  replaceBuildRecord(path, { [RECOVERED_AT]: (deps.now ?? Date.now)() }, deps.rename);
+  throw new Error(`Invalid build state at ${path}. Preserved existing files, start a new build.`);
+}
+
 /**
  * Bring in a finished build. A folder that already has the files of a build that started
  * later is left alone, because that one read newer sources.
@@ -124,23 +177,31 @@ export interface BuildPart {
  * @param startedAt  When this build started, before it read its first source file
  * @returns The targets that were left alone
  */
-export function publishBuild(root: string, startedAt: number, parts: BuildPart[]): string[] {
+export function publishBuild(
+  root: string,
+  startedAt: number,
+  parts: BuildPart[],
+  deps: PublicationDeps = {}
+): string[] {
   const statePath = join(root, `${PREFIX}.json`);
   const skipped: string[] = [];
   withSyncFileLock(
     statePath,
     () => {
-      const startTimes: Record<string, number> = existsSync(statePath)
-        ? JSON.parse(String(readFileSync(statePath, "utf8")))
-        : {};
+      const startTimes = readStartTimes(statePath, deps);
       for (const { source, target } of parts) {
-        if ((startTimes[target] ?? 0) > startedAt && existsSync(join(root, target))) {
+        if (
+          (startTimes[target] ?? 0) > startedAt ||
+          (startTimes[RECOVERED_AT] ?? -1) >= startedAt
+        ) {
           skipped.push(target);
           continue;
         }
-        publishFolder(source, join(root, target));
+        // Reserve precedence before touching assets. A retry with the same start can
+        // finish an interrupted publication, but an older build cannot roll it back.
         startTimes[target] = startedAt;
-        writeFileSync(statePath, JSON.stringify(startTimes));
+        replaceBuildRecord(statePath, startTimes, deps.rename);
+        (deps.publish ?? publishFolder)(source, join(root, target));
       }
     },
     LOCK

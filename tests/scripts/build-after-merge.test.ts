@@ -1,6 +1,8 @@
 /** The background build that git's post-merge hook starts (mt#5975). */
 /* eslint-disable custom/no-real-fs-in-tests -- the record is a file that other processes read */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import type { Express } from "express";
+import { mountHealthRoutes } from "../../src/cockpit/routes/health";
 import { spawn } from "child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -125,3 +127,54 @@ test("the build outlives the git command that started it", async () => {
   expect(String(readFileSync(join(root, "built.txt"), "utf8"))).toBe("done\n");
   expect(lastBuildProblem(root)).toBeNull();
 }, 30_000);
+
+test("only the local operator sees the build log and diagnostic fields", () => {
+  const log = "/Users/invented/private/build.log";
+  let body: unknown;
+  type Handler = (request: unknown, response: { json: (value: unknown) => void }) => void;
+  const routes = new Map<string, Handler>();
+  const app = {
+    get: (path: string, handler: Handler) => routes.set(path, handler),
+  } as unknown as Express;
+  mountHealthRoutes(app, {
+    indexHtml: null,
+    serverDirname: root,
+    availableWidgets: new Map(),
+    repoRoot: root,
+    refreshDb: async () => {},
+  });
+  const health = routes.get("/api/health");
+  if (!health) throw new Error("missing health route");
+  const readHealth = () => {
+    health(
+      {},
+      {
+        json: (value) => {
+          body = value;
+        },
+      }
+    );
+    return body;
+  };
+  const failed = {
+    pid: 23,
+    commit: "private-commit",
+    startedAt: "private-start",
+    finishedAt: "private-finish",
+    error: `private-diagnostic see ${log}`,
+  };
+  leave(failed);
+  expect(lastBuildProblem(root)).toContain(log);
+  expect(readHealth()).toMatchObject({
+    page: { present: true, buildProblem: "The last build failed." },
+  });
+  expect(JSON.stringify(body)).not.toMatch(/private|invented/);
+
+  writeFileSync(lastBuildPath(root), JSON.stringify({ ...failed, commit: null }));
+  expect(readHealth()).toMatchObject({ status: "ok" });
+  expect(JSON.stringify(body)).not.toMatch(/private|invented/);
+  leave({ ...BUILD, pid: 23, startedAt: "1970-01-01T00:00:00.000Z" });
+  expect(readHealth()).toMatchObject({ page: { buildProblem: "The last build was interrupted." } });
+  leave({ ...BUILD, pid: 23, finishedAt: BUILD.startedAt });
+  expect(readHealth()).toMatchObject({ page: { buildProblem: null } });
+});
