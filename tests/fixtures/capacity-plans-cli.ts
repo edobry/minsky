@@ -51,6 +51,7 @@ if (import.meta.main) {
     env: () => ({}),
     transports: () => new Set(),
     now: () => Date.now(),
+    agyUsage: async () => ({ exitCode: null, stdout: "" }),
     signIns: () =>
       readSignIns({
         home: MOCK_HOME,

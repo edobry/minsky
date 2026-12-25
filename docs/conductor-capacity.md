@@ -607,11 +607,26 @@ and how old it is. Ask it instead of guessing from file names.
 ```bash
 minsky observability capacity plans
 minsky observability capacity plans reviewer
+minsky observability capacity plans antigravity
+MINSKY_ANTIGRAVITY_PLAN=pro minsky observability capacity plans
 ```
 
-The optional word is `claude`, `codex`, `reviewer`, `benchmarks`, `embeddings` or `summaries`. The
-command line prints text. Over MCP the same answer also comes as rows. Like `capacity.assess` it
-serves only a local command line or a stdio MCP process. Any process that serves HTTP is refused.
+The optional program is `claude`, `codex`, `reviewer`, `benchmarks`, `embeddings`, `summaries`
+or `antigravity`. The command line prints text. MCP returns the same answer as rows. Like
+`capacity.assess`, the command accepts only local CLI and stdio MCP calls. It refuses a process
+that serves HTTP before opening files or starting a child process.
+
+Selecting `antigravity` runs `agy usage --json` with agy's own sign-in. This can contact Google.
+The response reports limits but leaves the plan name unknown. To record Google AI Pro for the
+calling process, set `MINSKY_ANTIGRAVITY_PLAN=pro`. This also includes Antigravity in the
+unfiltered list. With no record, the unfiltered list stays offline.
+
+Gemini has its own weekly and five-hour limits. Claude and GPT share a separate pair inside
+Antigravity. For each group the row gives the fraction left and the renewal time for each window.
+Both windows need a positive reading for `headroom`. A zero in either means `exhausted`. Otherwise
+a missing, invalid or expired window leaves availability `unknown`. Overall headroom means at least
+one group has room. If agy is missing or fails, availability is `unavailable` and the command
+still returns the recorded plan.
 
 - **The plan name** is read when you ask, from Claude Code's state file and from Codex's sign-in.
   Both keep the name from when they last fetched it, so the answer gives that time.
@@ -632,10 +647,11 @@ When the plan is unknown, the answer gives one of these reasons:
 | `no-login-in-sign-in`   | The reviewer's sign-in holds no verified login.                                      |
 | `company-plan`          | Codex is on a company plan. One login can hold a personal plan beside it.            |
 | `not-visible-from-here` | The sign-in names no plan that this command knows.                                   |
+| `not-recorded`          | No recognized local plan name was supplied for Antigravity.                          |
 | `unreadable`            | The file could not be read.                                                          |
 
-No login, account id, token or balance is returned or logged. Nothing is written, no token is
-renewed and no request is made.
+Minsky returns and logs no login, account id, token or cost. Minsky reads the other sign-ins
+locally without writing, renewing a token or making a request.
 
 Limits:
 

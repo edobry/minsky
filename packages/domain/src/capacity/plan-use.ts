@@ -3,10 +3,10 @@
  *
  * Which sign-in or key a program uses comes from the table below, written from the code of those
  * programs. The plan behind a sign-in is read when asked (`sign-ins.ts`). An answer that rests on
- * the table says that the running program has not confirmed it. Only the PR reviewer reports what
- * it uses.
+ * the table says that the running program has not confirmed it. Antigravity has a local plan label
+ * and reports its limits through agy.
  *
- * Every sentence here is fixed text with a known plan name or a time in it.
+ * Free text from the sign-ins or agy never reaches these rows.
  */
 import type {
   NamedPlan,
@@ -17,8 +17,14 @@ import type {
   SignIns,
 } from "./sign-ins";
 import type { Provider } from "./types";
+import {
+  ANTIGRAVITY,
+  antigravityPlan,
+  type AntigravityPlan,
+} from "@minsky/domain/capacity/antigravity";
 
 export const PLAN_PROGRAMS = [
+  ANTIGRAVITY,
   "claude",
   "codex",
   "reviewer",
@@ -163,7 +169,9 @@ const OTHER_CLAUDE_SIGN_INS: Readonly<Partial<Record<ReportedSignIn, string>>> =
 const EXPECTED = "Expected from the code, not confirmed by the running program.";
 const NOT_LISTED = "The running reviewer did not list this route when it started.";
 
-export interface PlanUseRow {
+export type PlanUseRow = SignInRow | AntigravityPlan;
+
+interface SignInRow {
   readonly program: PlanProgram;
   readonly name: string;
   readonly provider: Provider;
@@ -179,6 +187,7 @@ export interface PlanUseRow {
 }
 
 export interface PlanUseOptions {
+  readonly antigravity?: AntigravityPlan | undefined;
   readonly now: number;
   readonly program?: PlanProgram | undefined;
   /** For the times in the sentences. Default: this process's own. */
@@ -210,7 +219,7 @@ function when(at: number, { now, timeZone }: PlanUseOptions): string {
   return `${time} (${count} ${unit}${count === 1 ? "" : "s"} ago)`;
 }
 
-type Answer = Pick<PlanUseRow, "paidBy" | "plan" | "reason" | "namedAt" | "how">;
+type Answer = Pick<SignInRow, "paidBy" | "plan" | "reason" | "namedAt" | "how">;
 
 const keyAnswer = (how: string): Answer => ({ paidBy: "key", plan: null, namedAt: null, how });
 const unknownAnswer = (reason: PlanUnknownReason, how: string): Answer => ({
@@ -277,7 +286,7 @@ function reviewerAnswer(
   };
 }
 
-function rowOf(program: Program, signIns: SignIns, options: PlanUseOptions): PlanUseRow {
+function rowOf(program: Program, signIns: SignIns, options: PlanUseOptions): SignInRow {
   const { answer, reportedAt } =
     program.program === "reviewer"
       ? reviewerAnswer(program, signIns, options)
@@ -294,15 +303,22 @@ function rowOf(program: Program, signIns: SignIns, options: PlanUseOptions): Pla
       };
 }
 
-export function planUse(signIns: SignIns, options: PlanUseOptions): PlanUseRow[] {
-  return PROGRAMS.filter(
+export function planUse(signIns: SignIns | null, options: PlanUseOptions): PlanUseRow[] {
+  if (options.program === ANTIGRAVITY) {
+    return [options.antigravity ?? antigravityPlan(null, false, options.now)];
+  }
+  if (!signIns) throw new Error("This plan query requires local sign-ins");
+  const rows: PlanUseRow[] = PROGRAMS.filter(
     ({ program }) => options.program === undefined || program === options.program
   ).map((program) => rowOf(program, signIns, options));
+  if (options.program === undefined && options.antigravity) rows.push(options.antigravity);
+  return rows;
 }
 
-function headline({ paidBy, plan, provider, reason }: PlanUseRow): string {
-  if (paidBy === "plan") return `${plan} plan`;
-  return paidBy === "key" ? `metered ${KEY_OWNER[provider]} key, no plan` : `unknown (${reason})`;
+function headline(row: PlanUseRow): string {
+  if (row.paidBy === "plan") return `${row.plan} plan`;
+  if (row.paidBy === "key") return `metered ${KEY_OWNER[row.provider]} key, no plan`;
+  return `unknown (${row.reason})`;
 }
 
 /** The rows as plain text: the answer first, how it is known on the line below. */
