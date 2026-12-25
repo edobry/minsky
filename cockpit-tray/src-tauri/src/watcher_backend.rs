@@ -37,9 +37,12 @@ use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_mini::{new_debouncer, DebounceEventResult, DebouncedEventKind, Debouncer};
 use tauri::{AppHandle, Manager};
 
-use crate::supervisor::source_change::{checkout_commit, SourceChange};
+use crate::supervisor::source_change::SourceChange;
 use crate::supervisor::{resolve_repo_root, DaemonId, SupervisorCmd, SupervisorHandle};
 use crate::watcher_web::is_editor_temp_file;
+
+mod reconcile;
+use reconcile::{Baseline, Health};
 
 // ---------------------------------------------------------------------------
 // mt#3048 — turn-active pre-restart gate.
@@ -407,18 +410,30 @@ pub(crate) fn newest_backend_mtime_across(roots: &[PathBuf]) -> Option<SystemTim
     roots.iter().filter_map(|r| newest_backend_mtime(r)).max()
 }
 
+pub(crate) struct BackendWatcher {
+    _native: Debouncer<RecommendedWatcher>,
+    stop: std::sync::mpsc::Sender<Option<reconcile::NativeBatch>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for BackendWatcher {
+    fn drop(&mut self) {
+        let _ = self.stop.send(None);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 /// Start the runtime backend-source watcher over the daemon's source (`src/`
 /// plus `packages/*/src`). Mirrors `watcher_web::start_web_watcher` but
 /// dispatches `SupervisorCmd::AutoRestart` (not `Rebuild`) on a larger debounce
 /// — `AutoRestart`, not the operator-explicit `Restart`, so the mt#3048
 /// turn-active gate applies (see this module's top-of-file doc comment).
 /// `web/**` events are filtered out (mt#2297 owns them), so a frontend edit
-/// never triggers a backend restart. Hold the returned `Debouncer` alive for
+/// never triggers a backend restart. Hold the returned `BackendWatcher` alive for
 /// the watch to persist.
-pub(crate) fn start_backend_watcher(
-    app: &AppHandle,
-    repo_root: &Path,
-) -> Option<Debouncer<RecommendedWatcher>> {
+pub(crate) fn start_backend_watcher(app: &AppHandle, repo_root: &Path) -> Option<BackendWatcher> {
     let tx = app.try_state::<SupervisorHandle>()?.0.clone();
     watch_backend_tree(repo_root, move |change| {
         // Addressed to the cockpit entry: this watcher watches the
@@ -435,7 +450,7 @@ pub(crate) fn start_backend_watcher(
 fn watch_backend_tree(
     repo_root: &Path,
     on_change: impl Fn(SourceChange) + Send + 'static,
-) -> Option<Debouncer<RecommendedWatcher>> {
+) -> Option<BackendWatcher> {
     // `packages/` itself is watched, not each `packages/*/src` (mt#5789): a list
     // of packages read here would miss every one added while the tray runs.
     // The narrowing to `src/` happens per event instead.
@@ -443,11 +458,15 @@ fn watch_backend_tree(
         daemon_source_tree(repo_root),
         repo_root.join(WORKSPACE_PACKAGES_DIR),
     ];
+    let checkout = repo_root.to_path_buf();
+    let revisions = Baseline::read(&checkout);
+    let mut health = Health::default();
+    let (stop, rx) = std::sync::mpsc::channel();
+    let native = stop.clone();
     let repo_root = repo_root.to_path_buf();
     let mut debouncer = new_debouncer(RESTART_DEBOUNCE, move |res: DebounceEventResult| {
-        let Ok(mut events) = res else {
-            return;
-        };
+        health.observe("Backend notifier", &res);
+        let Ok(mut events) = res else { return };
         events.retain(|e| is_relevant_watched_path(&repo_root, &e.path));
         if events.is_empty() {
             return;
@@ -457,16 +476,18 @@ fn watch_backend_tree(
         let now = Instant::now();
         let quiet = events.iter().all(|e| e.kind == DebouncedEventKind::Any);
         let quiet_since = now.checked_sub(RESTART_DEBOUNCE).filter(|_| quiet);
-        on_change(SourceChange {
+        let change = SourceChange {
             changed_by: quiet_since.unwrap_or(now),
             files: events
                 .iter()
                 .map(|e| e.path.strip_prefix(&repo_root).unwrap_or(&e.path))
                 .map(|path| path.display().to_string())
                 .collect(),
-            commit: checkout_commit(&repo_root),
-        });
+            commit: None,
+        };
+        let _ = native.send(Some(reconcile::NativeBatch::observe(&repo_root, change)));
     })
+    .map_err(|err| tray_error!("Cannot create backend notifier: {err}"))
     .ok()?;
     // Every root is watched by the SAME debouncer, so a burst spanning two of
     // them coalesces into one restart rather than one per root.
@@ -483,6 +504,7 @@ fn watch_backend_tree(
             debouncer
                 .watcher()
                 .watch(root, RecursiveMode::Recursive)
+                .map_err(|err| tray_warn!("Cannot watch {}: {err}", root.display()))
                 .is_ok()
         })
         .count();
@@ -493,7 +515,16 @@ fn watch_backend_tree(
     if watched == 0 {
         return None;
     }
-    Some(debouncer)
+    let worker = std::thread::Builder::new()
+        .name("backend-revisions".into())
+        .spawn(move || reconcile::run(checkout, revisions, rx, on_change))
+        .map_err(|err| tray_error!("Cannot start backend watcher: {err}"))
+        .ok()?;
+    Some(BackendWatcher {
+        _native: debouncer,
+        stop,
+        worker: Some(worker),
+    })
 }
 
 #[cfg(test)]
@@ -807,7 +838,7 @@ mod tests {
     ) -> (
         PathBuf,
         std::sync::mpsc::Receiver<SourceChange>,
-        Debouncer<RecommendedWatcher>,
+        BackendWatcher,
     ) {
         let repo = tmp(label);
         std::fs::create_dir_all(repo.join("src/cockpit")).expect("mkdir");
