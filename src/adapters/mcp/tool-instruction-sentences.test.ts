@@ -63,7 +63,9 @@ afterAll(() => {
 const toolOf = (command: string) => listed.get(toClaudeDesktopName(command));
 
 const readRule = (name: string) =>
-  `read the rule \`${name}\` (with \`rules_get\`, or at \`.minsky/rules/${name}.mdc\`)`;
+  `read the rule \`${name}\` if available (use the MCP tool \`rules_get\` to look it up in the ` +
+  `server's working directory or check \`.minsky/rules/${name}.mdc\` in your project)`;
+// A fresh project lacks this rule. Both mcp.status and debug.systemInfo must qualify the advice.
 const DISCONNECT_RULE = readRule("mcp-disconnect-cadence");
 const DISPATCH_RULE = readRule("subagent-dispatch-cadence");
 
@@ -91,6 +93,10 @@ describe("the worker's instructions field, as the tool list carries it (mt#6236)
 });
 
 describe("tool descriptions, as the tool list carries them (mt#6236)", () => {
+  test("the lookup named in rule pointers is listed", () => {
+    expect(toolOf("rules.get")).toBeDefined();
+  });
+
   test.each([
     [
       "tasks.create",
@@ -137,7 +143,9 @@ describe("tool descriptions, as the tool list carries them (mt#6236)", () => {
     ["credentials.request", "Then poll credentials.request-status for the answer."],
     ["credentials.request-status", "On `declined`, do not ask again."],
   ])("%s ends with its sentence", (command, sentence) => {
-    expect(toolOf(command)?.description).toEndWith(` ${sentence}`);
+    const description = toolOf(command)?.description;
+    expect(description).toEndWith(` ${sentence}`);
+    expect(description?.split(sentence)).toHaveLength(2);
   });
 });
 
