@@ -20,6 +20,30 @@ export interface JsonRpcMessage {
   error?: { code: number; message: string; data?: unknown };
 }
 
+/**
+ * The shim and server give each sequential deployment its own silence window.
+ * The ordinary single-wait floor already covers the 600s default. Ignore malformed
+ * requests and let the command validate them. Bound conversions to safe epoch arithmetic
+ * even for a timeout larger than the remaining representable calendar.
+ */
+export function deploymentWaitMs(name: unknown, args: unknown): number | undefined {
+  if (name !== "session.pr.drive" && name !== "session_pr_drive") return undefined;
+  const params = args as Record<string, unknown> | undefined;
+  if (params?.postMerge !== true) return undefined;
+  const services = params.services;
+  if (
+    services !== undefined &&
+    (!Array.isArray(services) ||
+      services.length === 0 ||
+      !services.every((service) => typeof service === "string"))
+  )
+    return undefined;
+  const { deployTimeoutSeconds: seconds = 600 } = params;
+  if (typeof seconds !== "number" || !Number.isSafeInteger(seconds) || seconds <= 0)
+    return undefined;
+  return Math.min(seconds * 1000, Number.MAX_SAFE_INTEGER / 2);
+}
+
 /** A JSON-RPC request has both a `method` and an `id`. */
 export function isRequest(msg: JsonRpcMessage): boolean {
   return typeof msg.method === "string" && msg.id !== undefined && msg.id !== null;
