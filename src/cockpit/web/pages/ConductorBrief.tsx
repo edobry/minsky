@@ -3,14 +3,12 @@ import {
   basis,
   compareReset,
   elapsedPercent,
-  exampleWindows,
   fableNote,
   fableUnknownReasons,
   fableUsable,
   isAged,
   readingIssue,
   resetOptions,
-  scenarioStart,
   type PlanRow,
   type ResetTiming,
   type Snapshot,
@@ -78,17 +76,7 @@ export function NumberField({
   );
 }
 
-function Allowance({
-  row,
-  time,
-  demo,
-  note,
-}: {
-  row: PlanRow;
-  time: number;
-  demo: boolean;
-  note: string | null;
-}) {
+function Allowance({ row, time, note }: { row: PlanRow; time: number; note: string | null }) {
   const issue = readingIssue(row, time);
   const lastSeen = issue || isAged(row, time);
   const elapsed = elapsedPercent(row, row.observedAt ?? time);
@@ -98,13 +86,13 @@ function Allowance({
     <div className={cn(grid, "border-b border-border/70 py-2 text-sm")}>
       <div>
         {row.label}
-        {!demo && (
+        {
           <div className={small}>
             {row.observedAt == null || row.observedAt > time
               ? "Time unknown"
               : "Measured " + formatDurationShort(time - row.observedAt) + " ago"}
           </div>
-        )}
+        }
       </div>
       <div className="row-start-2 lg:row-auto">
         {issue || used === null ? (
@@ -141,7 +129,7 @@ function Allowance({
             : issue
               ? "Last schedule"
               : "In " + formatDurationShort(row.resetAt - time)}
-        {!demo && row.resetAt != null && <div className={small}>{date(row.resetAt)}</div>}
+        {row.resetAt != null && <div className={small}>{date(row.resetAt)}</div>}
       </div>
       {note && <div className={cn(small, "col-span-full")}>{note}</div>}
     </div>
@@ -387,9 +375,9 @@ function timingNote(plan: Comparison, aged: boolean) {
   );
 }
 
-function ResetChoice({ rows, time, demo }: { rows: PlanRow[]; time: number; demo: boolean }) {
+function ResetChoice({ rows, time }: { rows: PlanRow[]; time: number }) {
   const [timing, setTiming] = useState<ResetTiming>("unknown");
-  const [demand, setDemand] = useState(demo ? 20 : 0);
+  const [demand, setDemand] = useState(0);
   const plan = compareReset(rows, demand, timing, time);
   if (!plan)
     return (
@@ -524,16 +512,9 @@ function ResetChoice({ rows, time, demo }: { rows: PlanRow[]; time: number; demo
   );
 }
 
-export function ConductorBrief({
-  snapshots,
-  nowMs,
-}: {
-  snapshots: (Snapshot & { revision: number })[];
-  nowMs: number;
-}) {
-  const demo = !snapshots.length;
-  const time = demo ? scenarioStart : nowMs;
-  const visible = demo ? [{ ...exampleWindows, revision: 0 }] : snapshots;
+export function ConductorBrief({ snapshots, nowMs }: { snapshots: Snapshot[]; nowMs: number }) {
+  const time = nowMs;
+  const visible = snapshots;
   const [title, detail] = headline(visible, time);
   const claude = visible.find((snapshot) =>
     snapshot.rows.some((row) => row.scope === "model:fable")
@@ -556,19 +537,17 @@ export function ConductorBrief({
                 key={row.label}
                 row={row}
                 time={time}
-                demo={demo}
                 note={fableNote(row, snapshot.rows, time)}
               />
             ))}
-            {!demo && <MissingLimits snapshot={snapshot} />}
+            {<MissingLimits snapshot={snapshot} />}
           </div>
         ))}
         <div className={cn(small, "leading-relaxed")}>
-          Amber means usage is ahead of even pace.{" "}
-          {demo ? "Renewal times are illustrative." : "Only the readings above are shown."}
+          Amber means usage is ahead of even pace. Only the readings above are shown.
         </div>
       </section>
-      {claude && <ResetChoice key={claude.revision} rows={claude.rows} time={time} demo={demo} />}
+      {claude && <ResetChoice rows={claude.rows} time={time} />}
     </>
   );
 }

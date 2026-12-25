@@ -230,6 +230,20 @@ parts, `ingestCodexConversation` stores only the scrubbed public messages projec
 Hidden reasoning, control records and the original rollout structure cannot be recovered
 from these rows. The entry accepts parsed input and does not discover files.
 
+## Implementation note (2026-12-25) — explicitly supplied Antigravity steps
+
+For explicitly supplied Antigravity app and CLI histories, each capture ordinal identifies
+a scrubbed projected step. Identical steps collapse. Original JSON formatting, omitted
+fields, duplicate occurrences, replaced NUL characters and redacted values cannot be
+recovered. Invalid or missing timestamps reject the batch. No files are discovered.
+
+System messages, structured content and GENERIC results remain on transcript and capture
+lines outside turn text search. The tool index cannot reconstruct arguments, supplied IDs
+or outcomes. Consult the planner blocks and result lines for those fields. Result links
+use supplied call IDs and step keys. Adjacency conveys neither a link nor success. Origin
+annotations and result links are supplied conventions, without independent evidence of
+authorship or execution in the captured rows.
+
 ## Cross-references
 
 **Supersedes:** ADR-025 (mechanism only; its context, its `## Corrections`, and its promoted-column
