@@ -65,6 +65,7 @@ import type { MergeGateFireLogContext } from "./merge-gate-fire-log";
 import { resolveMergeGateTaskId, unresolvedMergeOutcome } from "./merge-gate-task-resolution";
 import { classifyOverride } from "./fire-log";
 import { computeFenceInternalLines } from "./markdown-sections";
+import { messageClaimsNoDeployImpact } from "../../src/hooks/no-deploy-impact-claim-detector.ts";
 
 /** This guard's fire-log identifier (mt#3084, evaluation-loop Phase 3). */
 const GUARD_NAME = "require-deploy-verification-before-merge";
@@ -333,7 +334,7 @@ function putOffWords(content: string, outsideFences: string[]): string[] {
 
 export interface DeployVerificationSection {
   /** `missing`: no section with content. `put-off`: found, refused for wording. */
-  status: "committed" | "missing" | "put-off";
+  status: "committed" | "missing" | "put-off" | "claims-no-impact";
   /** The words that caused a `put-off` status, verbatim and without repeats. */
   putOffWords: string[];
 }
@@ -351,8 +352,13 @@ export function hasDeployVerification(prBody: string): boolean {
  * lines before the next heading).
  */
 export function assessDeployVerification(prBody: string): DeployVerificationSection {
-  const refused = new Set<string>();
   const stripped = prBody.replace(/<!--[\s\S]*?-->/g, "");
+  // A claim anywhere in the visible body needs the file list, even alongside a commitment.
+  // Share the commit-message detector's inline-code and fenced-example exceptions (mt#4913).
+  if (messageClaimsNoDeployImpact(stripped)) {
+    return { status: "claims-no-impact", putOffWords: [] };
+  }
+  const refused = new Set<string>();
   const lines = stripped.split("\n");
   // Fence-aware (mt#3530). Same defect as `hasExecutionEvidence` had, found by
   // sweeping the family rather than reported: a `Deploy verification:` marker whose
@@ -456,6 +462,22 @@ export function checkDeployVerification(
   const section = assessDeployVerification(prBody);
   if (section.status === "committed") {
     return { blocked: false, deploySurfaceFiles, bypassDetected: false, warnings };
+  }
+
+  if (section.status === "claims-no-impact") {
+    // The detector returns current filenames. A rename may match only its old path.
+    const matches = new Set(deploySurfaceFiles);
+    const paths = prFiles
+      .filter((file) => matches.has(file.filename))
+      .map(({ filename, previous_filename: from }) =>
+        from ? `  - ${from} → ${filename}` : `  - ${filename}`
+      )
+      .join("\n");
+    const reason =
+      `Merge blocked. The PR body claims [no-deploy-impact], but these files affect deployment.\n` +
+      `${paths}\n\nRemove the claim and include a \`Deploy verification:\` commitment. ` +
+      `Use backticks or a code fence when discussing the tag.`;
+    return { blocked: true, reason, deploySurfaceFiles, bypassDetected: false, warnings };
   }
 
   // No commitment, no bypass → block. Say which of the two cases it is: an
@@ -710,7 +732,7 @@ export function checkUsabilityClaim(
 const HOOK_LIMIT_MS = 60_000;
 
 /** Whether some file list would make either check refuse a PR with this title and body. */
-function couldBlockUnreadList(prTitle: string, prBody: string): boolean {
+export function couldBlockUnreadList(prTitle: string, prBody: string): boolean {
   const deploy =
     !hasNoDeployImpactTag(prTitle) && assessDeployVerification(prBody).status !== "committed";
   const usability =
@@ -723,8 +745,9 @@ function buildCouldNotLookDenyMessage(prNumber: number, reason: string): string 
     `Merge blocked: the deploy-verification gate could not look at which files PR #${prNumber} ` +
     `changes, so it does not know whether the PR touches deploy or build surface.\n\n` +
     `Reason (asked twice): ${reason}\n\n` +
-    `Merge again once GitHub answers. A PR body with a \`Deploy verification:\` section passes ` +
-    `without the list, unless it also claims usability with no rebuild and reinstall note. ` +
+    `Merge again once GitHub answers. Without the list, a \`Deploy verification:\` commitment ` +
+    `can pass unless the body asserts [no-deploy-impact] or claims usability without a ` +
+    `rebuild and reinstall note. ` +
     `Operator override: set \`${OVERRIDE_ENV_VAR}=1\` (audit-logged).`
   );
 }
