@@ -243,3 +243,84 @@ describe("table-writes: whose reading is it (mt#6136)", () => {
     expect(readingFile(null)).toBe(`${getMinskyStateDir()}/ops-table-writes.json`);
   });
 });
+
+describe("supplied indexes on the daily table report", () => {
+  const database = "sample/10";
+  const withIndex = (day: number, valid = true) => ({
+    ...reading(day, 0),
+    database,
+    indexStats: {
+      database,
+      takenAt: reading(day, 0).takenAt,
+      resetAt: null,
+      indexes: [
+        {
+          name: "example",
+          table: TABLE,
+          tableOid: "1",
+          oid: "2",
+          file: "3",
+          scans: 10,
+          bytes: 55_000_000,
+          valid,
+          unique: false,
+          constraint: null,
+        },
+      ],
+    },
+  });
+  test("daily table baselines do not erase the five-day index window or open tasks", async () => {
+    const job = setUp({ stored: null });
+    for (const day of [21, 22, 23, 24, 25, 26, 27]) {
+      job.deps.read = async () => withIndex(day);
+      await checkTableWrites(job.deps, true);
+    }
+    expect(job.events[5]).toMatchObject({
+      outcome: "nothing-found",
+      hours: 24,
+      tables: 1,
+      indexes: { noScans: 1, largestIdle: [{ name: "example", scans: 0, hours: 120 }] },
+    });
+    expect(job.events[6]).toMatchObject({ indexes: { compared: 0, noScans: 0 } });
+    expect(job.askedFor).toEqual([]);
+    expect(job.filed).toEqual([]);
+  });
+  test("names an invalid index on first sight and leaves table filing alone", async () => {
+    const job = setUp({ stored: null });
+    job.deps.read = async () => withIndex(21, false);
+    expect(await checkTableWrites(job.deps, true)).toBe("first-reading");
+    job.deps.read = async () => ({ ...withIndex(22, false), tables: reading(22, 900_000).tables });
+    expect(await checkTableWrites(job.deps, true)).toBe("filed");
+    expect(job.events[0]).toMatchObject({ indexes: { invalid: 1 } });
+    expect(job.events[1]).toMatchObject({ indexes: { invalid: 1 } });
+    expect(job.filed).toHaveLength(1);
+    expect(job.filed[0]?.title).not.toContain("example");
+  });
+  test("rejects a database switch even if the nested reading has the previous identity", async () => {
+    const job = setUp({ stored: JSON.stringify(withIndex(21)) });
+    job.deps.read = async () => ({ ...withIndex(26), database: "elsewhere" });
+    expect(await checkTableWrites(job.deps, true)).toBe("restarted");
+    expect(job.events[0]).toMatchObject({ indexes: { compared: 0, noScans: 0 } });
+  });
+
+  test("a same-database table-only tick preserves an independent index baseline", async () => {
+    const job = setUp({ stored: JSON.stringify(withIndex(21)) });
+    job.deps.read = async () => ({ ...reading(22, 0), database });
+    await checkTableWrites(job.deps, true);
+    expect(job.events[0]).not.toHaveProperty("indexes");
+    job.deps.read = async () => withIndex(26);
+    await checkTableWrites(job.deps, true);
+    expect(job.events[1]).toMatchObject({ indexes: { noScans: 1 } });
+  });
+
+  test("a five-day index window can close before the table window", async () => {
+    const job = setUp({
+      stored: JSON.stringify({ ...withIndex(21), takenAt: reading(26, 0).takenAt }),
+    });
+    job.deps.read = async () => withIndex(26);
+    expect(await checkTableWrites(job.deps, true)).toBe("too-early");
+    expect(job.events[0]).toMatchObject({ indexes: { noScans: 1 } });
+    expect(await checkTableWrites(job.deps, true)).toBe("too-early");
+    expect(job.events[1]).toMatchObject({ indexes: { noScans: 0 } });
+  });
+});
