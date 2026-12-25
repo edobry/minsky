@@ -18,7 +18,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { HostSleep } from "../../host-sleep";
 import { apiFetchJson } from "../lib/api-client";
 import { formatDurationShort } from "../lib/format-duration";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { InstanceScopeCue } from "../components/InstanceScopeCue";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import {
@@ -132,6 +132,11 @@ export function ServicesPage() {
       <div ref={gridRef} className="grid grid-cols-1 md:grid-cols-2 gap-3">
         {SERVICES.map(({ id, Card }) => (
           <section key={id} id={id} aria-label={id} className="scroll-mt-4">
+            {id === "reviewer-bot-status" && (
+              <Link className="text-sm underline underline-offset-2" to="/reviewer">
+                Open Reviewer
+              </Link>
+            )}
             <ErrorBoundary id={id}>
               <Card />
             </ErrorBoundary>
