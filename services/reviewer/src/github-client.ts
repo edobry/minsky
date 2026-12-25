@@ -17,7 +17,13 @@ import type { ReviewerConfig } from "./config";
 // forms. Keeping the type defined here preserves one source of truth for the
 // shape `fetchListFiles` produces.
 import { isDiffTooLargeError, reconstructDiff } from "./diff-reconstruction";
-import { isBotReviewerEntry, type PriorReview } from "./prior-review-summary";
+import { CHINESE_WALL_MARKER, isBotReviewerEntry, type PriorReview } from "./prior-review-summary";
+import {
+  parseProvenance,
+  PROVENANCE_MARKER_START,
+  PROVENANCE_MARKER_END,
+  serializeProvenance,
+} from "./review-provenance";
 import { withTimeout } from "./with-timeout";
 import { log } from "./logger";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -27,6 +33,7 @@ import {
   reviewedHeadFromBody,
 } from "@minsky/domain/repository/review-verdict";
 import { getErrorStatus } from "@minsky/shared/error-status";
+import { safeTruncate } from "@minsky/shared/safe-truncate";
 
 /**
  * Default GitHub-API timeout used when these helpers are called without an
@@ -414,6 +421,102 @@ export interface ReviewInlineComment {
   inReplyTo?: number;
 }
 
+// GitHub rejects the whole review above this limit. Counting UTF-16 code units
+// is conservative for astral characters. Never leave a dangling high surrogate.
+const REVIEW_BODY_LIMIT = 65_536;
+
+function shortenReviewText(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  return `${safeTruncate(text, limit - 1, "head")}…`;
+}
+
+function fitReviewBody(body: string, event: string): string {
+  if (body.length <= REVIEW_BODY_LIMIT) return body;
+
+  // The head marker must stay on the first line. Keep the bot identity and
+  // second-review markers too, even when almost no space remains for prose.
+  const notice = `**${event}** — Review shortened to fit GitHub. Omitted details are not published in full.`;
+  const lines = body.split("\n");
+  const required = new Set<number>();
+  let inline = false;
+  let provenanceIndex = -1;
+  for (const [i, line] of lines.entries()) {
+    if (line.startsWith(PROVENANCE_MARKER_START) && line.endsWith(PROVENANCE_MARKER_END)) {
+      provenanceIndex = i;
+    }
+    // Both the structured composer and legacy bold prose put the location
+    // and summary on the severity line. Rationale can span many more lines.
+    const inlineHeading =
+      line === "## Unanchored findings" || line.startsWith("**Findings that could not be anchored");
+    inline ||= inlineHeading;
+    if (
+      inlineHeading ||
+      (inline && (line === "" || line.startsWith("- "))) ||
+      line.includes("[BLOCKING]") ||
+      line.startsWith("<!-- minsky-") ||
+      line.includes(CHINESE_WALL_MARKER) ||
+      line === "## Findings"
+    ) {
+      required.add(i);
+    }
+  }
+
+  // Reserve one newline for every retained line. Only shrink the provenance
+  // when it crowds out required content. Keep all gate decisions and counts,
+  // and serialize the object again so no cut can corrupt the JSON marker.
+  const remaining = () =>
+    REVIEW_BODY_LIMIT -
+    notice.length -
+    2 -
+    [...required].reduce((size, i) => size + (lines[i]?.length ?? 0) + 1, 0);
+  if (remaining() < 0 && provenanceIndex >= 0) {
+    const data = parseProvenance(lines[provenanceIndex] ?? "");
+    if (data) {
+      for (let cap = REVIEW_BODY_LIMIT / 2; cap >= 2 && remaining() < 0; cap /= 2) {
+        const clip = (value: string) => shortenReviewText(value, cap);
+        lines[provenanceIndex] = serializeProvenance({
+          ...data,
+          conclusion: data.conclusion && {
+            ...data.conclusion,
+            summary: clip(data.conclusion.summary),
+          },
+          specVerification: data.specVerification.map((entry) => ({
+            ...entry,
+            evidence: clip(entry.evidence),
+          })),
+          docImpact: data.docImpact && {
+            ...data.docImpact,
+            evidence: clip(data.docImpact.evidence),
+          },
+          adoptionSweep:
+            data.adoptionSweep?.map((entry) => ({
+              ...entry,
+              notes: entry.notes && clip(entry.notes),
+            })) ?? null,
+        });
+      }
+    }
+  }
+
+  let available = remaining();
+  if (available < 0) {
+    throw new Error(
+      "Review cannot fit GitHub's body limit without losing required findings or metadata"
+    );
+  }
+  const output: string[] = [];
+  for (const [i, line] of lines.entries()) {
+    if (required.has(i)) {
+      output.push(line);
+    } else if (available > 1) {
+      const kept = shortenReviewText(line, available - 1);
+      output.push(kept);
+      available -= kept.length + 1;
+    }
+  }
+  return [...output, "", notice].join("\n");
+}
+
 export async function submitReview(
   octokit: Octokit,
   owner: string,
@@ -551,7 +654,7 @@ export async function submitReview(
       repo,
       pull_number: prNumber,
       event,
-      body: finalBody,
+      body: fitReviewBody(finalBody, event),
       ...(reviewedHead ? { commit_id: reviewedHead } : {}),
       ...(comments !== undefined ? { comments: comments as CreateReviewParams["comments"] } : {}),
       request: { signal },

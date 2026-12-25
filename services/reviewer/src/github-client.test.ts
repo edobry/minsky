@@ -20,6 +20,7 @@ import { generateKeyPairSync } from "node:crypto";
 import type { Octokit } from "@octokit/rest";
 import type { ReviewerConfig } from "./config";
 import { CHINESE_WALL_MARKER, MINSKY_REVIEWER_BOT_LOGIN } from "./prior-review-summary";
+import { parseProvenance, serializeProvenance } from "./review-provenance";
 import { captureConsoleLogs, findLogEvent } from "./test-helpers/log-capture";
 import {
   createOctokit,
@@ -678,6 +679,87 @@ function buildFakeCreateReviewOctokit() {
   } as unknown as Octokit;
   return { octokit, createReviewMock, createReplyMock };
 }
+
+describe("submitReview body size", () => {
+  const limit = 65_536;
+  const event = "REQUEST_CHANGES";
+  const marker = `<!-- minsky-reviewed-head:${"a".repeat(40)} -->\n**${CHINESE_WALL_MARKER}**`;
+  const first = "- [BLOCKING] a.ts:7 — validate input";
+  const last = "- **[BLOCKING]** b.ts:8 — handle failure";
+  const metadata = {
+    findings: { blocking: 2, nonBlocking: 0, synthesizedBlocking: 0 },
+    conclusion: { event: "REQUEST_CHANGES" as const, summary: "Fix both issues" },
+    docImpact: null,
+    adoptionSweep: null,
+    specVerification: [],
+  };
+
+  async function posted(body: string, comments?: { path: string; line: number; body: string }[]) {
+    const { octokit, createReviewMock } = buildFakeCreateReviewOctokit();
+    await submitReview(octokit, "owner", "repo", 1, event, body, undefined, comments);
+    expect(createReviewMock).toHaveBeenCalledTimes(1);
+    const payload = createReviewMock.mock.calls[0]?.[0] as { body: string; event: string };
+    expect(payload.event).toBe(event);
+    expect(payload.body.length).toBeLessThanOrEqual(limit);
+    return payload.body;
+  }
+
+  test.each([10_000, limit])("preserves %i characters exactly", async (size) => {
+    const body = marker.padEnd(size, "a");
+    expect(await posted(body)).toBe(body);
+  });
+
+  test("keeps both blockers around verbose rationale in a 70,000 character review", async () => {
+    const suffix = `\n${last}\n${serializeProvenance(metadata)}`;
+    const body =
+      `${marker}\n## Findings\n${first}\n  `.padEnd(70_000 - suffix.length, "x") + suffix;
+    const result = await posted(body);
+    expect(result.startsWith(marker)).toBe(true);
+    expect(result).toContain(first);
+    expect(result).toContain(last);
+    expect(result).toContain(event);
+    expect(result).toContain("shortened");
+    expect(result).toContain("not published in full");
+    expect(parseProvenance(result)).toEqual(metadata);
+  });
+
+  test("includes both kinds of unanchored findings when degradation alone crosses the limit", async () => {
+    const unanchored = "## Unanchored findings\n\n- `old.ts:1` — restore return";
+    const result = await posted(`${"x".repeat(limit - unanchored.length - 1)}\n${unanchored}`, [
+      { path: "broken.ts", line: 0, body: "check missing field" },
+    ]);
+    expect(result).toContain(unanchored);
+    expect(result).toContain("`broken.ts`: check missing field");
+  });
+
+  test("shortens oversized provenance without breaking Unicode or losing the verdict", async () => {
+    const summary = "🪶".repeat(35_000);
+    const blob = serializeProvenance({ ...metadata, conclusion: { event, summary } });
+    const result = await posted([marker, first, last, blob].join("\n"));
+    const parsed = parseProvenance(result);
+    expect(parsed?.conclusion?.event).toBe(event);
+    expect(parsed?.conclusion?.summary).toMatch(/^(🪶)+…$/u);
+    expect(parsed?.findings).toEqual(metadata.findings);
+    expect(result).toContain(last);
+  });
+
+  test("keeps every degraded summary when one has oversized multiline detail", async () => {
+    const result = await posted(marker, [
+      { path: "foo.ts", line: 0, body: `guard access\n${"x".repeat(limit)}` },
+      { path: "bar.ts", line: 0, body: "fix race" },
+    ]);
+    expect(result).toContain("`foo.ts`: guard access");
+    expect(result).toContain("`bar.ts`: fix race");
+  });
+
+  test("refuses a body whose blocker summaries alone cannot fit", async () => {
+    const { octokit, createReviewMock } = buildFakeCreateReviewOctokit();
+    await expect(
+      submitReview(octokit, "owner", "repo", 1, event, `${first}\n`.repeat(3_000))
+    ).rejects.toThrow("cannot fit");
+    expect(createReviewMock).not.toHaveBeenCalled();
+  });
+});
 
 describe("submitReview", () => {
   // Guard message used when narrowing `args.comments` after asserting it's defined.
