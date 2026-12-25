@@ -408,6 +408,21 @@ describe("the principal's list", () => {
     expect(lines[0]?.text).toContain("cannot reach this chat");
   });
 
+  test("a shared chat name keeps the same five-hour wait before listing the goal", () => {
+    const shared = goal({
+      ambiguousChat: true,
+      chatRunning: false,
+      busyStretches: null,
+      conversationId: null,
+    });
+
+    expect(plan([shared], at(12)).lines).toEqual([]);
+    const { lines, messages } = plan([shared], at(13));
+    expect(messages).toEqual([]);
+    expect(lines.map((line) => line.kind)).toEqual(["cannot-reach"]);
+    expect(lines[0]?.text).toContain("cannot tell which one to reach");
+  });
+
   test("a goal whose chat is idle is listed as that, and the chat is not told", () => {
     const idle = goal({ busyStretches: 0 });
     const { lines, messages } = plan([idle], at(13));

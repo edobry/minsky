@@ -468,6 +468,76 @@ describe("reading", () => {
     ...overrides,
   });
 
+  const first = { name: CHAT, conversationId: CONVERSATION };
+  const second = { name: CHAT, conversationId: "conversation-b" };
+
+  for (const pair of [
+    [first, second],
+    [second, first],
+  ]) {
+    test(`skips both chats sharing a name when ${pair[0]?.conversationId} comes first`, async () => {
+      const other = { name: "Other supervisor", conversationId: "conversation-c" };
+      const queried: string[][] = [];
+      const explained: string[] = [];
+      const reading = await readGoals(
+        { nowMs: NOW },
+        sources({
+          marks: async () => [
+            { taskId: GOAL, chat: CHAT },
+            { taskId: STEP, chat: other.name },
+          ],
+          conversations: async () => ({ ok: true, conversations: [...pair, other] }),
+          rows: async (_, ids) => {
+            queried.push(ids);
+            return rows();
+          },
+          explained: async (id) => {
+            explained.push(id);
+            return new Map();
+          },
+        })
+      );
+
+      expect(queried).toEqual([[other.conversationId]]);
+      expect(explained).toEqual([other.conversationId]);
+      expect(reading).toMatchObject({
+        ok: true,
+        value: [
+          { id: GOAL, conversationId: null, chatRunning: false, busyStretches: null },
+          { id: STEP, conversationId: other.conversationId, chatRunning: true },
+        ],
+      });
+      const plan = planSpeak(decideGoals(reading, NOW), new Map(), NOW, { state: "on" });
+      expect(plan.messages).toEqual([]);
+      const line = plan.lines.find((entry) => entry.goalId === GOAL);
+      expect(line?.kind).toBe("cannot-reach");
+      expect(line?.text).toContain(`More than one running chat is called "${CHAT}"`);
+      expect(line?.text).not.toContain("No running chat");
+    });
+  }
+
+  test("repeated rows for one chat still resolve to that chat", async () => {
+    const reading = await readGoals(
+      { nowMs: NOW },
+      sources({ conversations: async () => ({ ok: true, conversations: [first, first] }) })
+    );
+    expect(reading).toMatchObject({
+      ok: true,
+      value: [{ conversationId: CONVERSATION, chatRunning: true }],
+    });
+  });
+
+  test("an explicit replay id takes precedence over a shared name", async () => {
+    const reading = await readGoals(
+      { nowMs: NOW, marks: [MARK] },
+      sources({ conversations: async () => ({ ok: true, conversations: [first, second] }) })
+    );
+    expect(reading).toMatchObject({
+      ok: true,
+      value: [{ conversationId: CONVERSATION, chatRunning: true }],
+    });
+  });
+
   test("returns the goals", async () => {
     const reading = await readGoals({ nowMs: NOW }, sources({}));
     expect(reading).toMatchObject({

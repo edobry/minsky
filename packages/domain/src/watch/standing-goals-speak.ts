@@ -488,7 +488,9 @@ export function planSpeak(
         line(
           "cannot-reach",
           goal,
-          `${since}. No running chat is called "${goal.chat}", so Minsky cannot reach this chat.${noChild}`,
+          goal.ambiguousChat
+            ? `${since}. More than one running chat is called "${goal.chat}", so Minsky cannot tell which one to reach.${noChild}`
+            : `${since}. No running chat is called "${goal.chat}", so Minsky cannot reach this chat.${noChild}`,
           base
         )
       );
