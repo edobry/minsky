@@ -28,7 +28,10 @@
  * order with id and effect. progress means verified work on this step since the boundary,
  * never merely a send receipt or tool call. Scope waiting and executor to the specific step.
  * contacts lists all send turn IDs since this step stalled, including duplicate IDs and
- * ordinary replies without progress. Append new sends even when using previous. Recheck
+ * ordinary replies without progress. Append new sends even when using previous. Keep a
+ * stable step ID across checks. pending retains unresolved contacts on other steps for
+ * this tenure. Verified progress releases them on switching away. Older results cannot
+ * restore omitted history: reconcile receipts against the transcript before use. Recheck
  * the transcript before acting on any suggestion. No message is sent or state retained.
  */
 import { lstatSync, readFileSync } from "node:fs";
@@ -70,8 +73,15 @@ const observation = z.strictObject({
   progress: z.boolean(),
   fresh: z.boolean(),
 });
+const pendingContact = z.strictObject({
+  step: id,
+  contacts: z.array(id).min(1),
+  followed: z.boolean(),
+  failed: z.boolean(),
+});
 const prior = z.object({
   ...identity,
+  pending: z.array(pendingContact).default([]),
   ordinary: id.optional(),
   contacts: z.array(id),
   step: id.optional(),
@@ -102,6 +112,9 @@ function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean)
     row.area === area && row.holder === holder && row.app === app && row.since === since;
   const history = input.previous.filter(same);
   const old = history[0];
+  const pending = old?.pending ?? [];
+  const steps = new Set(pending.map((entry) => entry.step));
+  const conflict = steps.size !== pending.length || (old?.step && steps.has(old.step));
   const state = {
     area,
     holder,
@@ -113,7 +126,8 @@ function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean)
     followed: old?.followed ?? false,
     progressed: old?.progressed ?? false,
     failed: old?.failed ?? false,
-    contradictory: history.length > 1 || !!old?.contradictory,
+    pending,
+    contradictory: history.length > 1 || !!old?.contradictory || !!conflict,
     seenIdle: old?.seenIdle ?? false,
     newBoundary: false,
   };
@@ -143,9 +157,15 @@ function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean)
   const sameStep = !step || !old?.step || step === old.step;
   const retain = sameStep && (sameBoundary || !old?.progressed);
   if (!retain) {
-    state.contacts = [];
-    state.followed = false;
-    state.failed = false;
+    const saved = pending.find((entry) => entry.step === step);
+    state.pending = pending.filter((entry) => entry.step !== step);
+    if (old?.step && !old.progressed && old.contacts.length) {
+      const { contacts, followed, failed } = old;
+      state.pending.push({ step: old.step, contacts, followed, failed });
+    }
+    state.contacts = saved?.contacts ?? [];
+    state.followed = saved?.followed ?? false;
+    state.failed = saved?.failed ?? false;
   }
   state.newBoundary = (!sameBoundary || !state.seenIdle) && receiver === "idle";
   state.seenIdle = (sameBoundary && state.seenIdle) || receiver === "idle";

@@ -115,12 +115,59 @@ describe("idle work", () => {
     expect(check(absorbed, missing)[0]?.decision).toBe("review");
   });
 
+  test("retains an unanswered contact across progress on a different step", async () => {
+    const sent = check({ contacts: [WAKE] });
+    const elsewhere = check({ step: OTHER, progress: true }, sent);
+    const input = JSON.stringify({ observations: [current], previous: elsewhere });
+    const back = await runContinuity(JSON.stringify(register), input);
+    expect(back).toMatchObject([{ decision: "review", contacts: [WAKE] }]);
+    expect(check({ contacts: [OTHER] }, elsewhere)[0]?.decision).toBe(UNCERTAIN);
+  });
+
+  test("retains separate follow-up and failure histories when switching twice", () => {
+    const first = check(absorbed);
+    const second = check({ step: OTHER, contacts: [TURN] }, first);
+    expect(second[0]?.decision).toBe(INVESTIGATE);
+    const back = check(absorbed, second);
+    expect(back[0]?.decision).toBe("review");
+    expect(check({ step: OTHER }, back)[0]?.decision).toBe(INVESTIGATE);
+  });
+
+  test("retires a resolved contact without clearing a sibling or crossing tenures", () => {
+    const first = check(absorbed);
+    const second = check({ step: OTHER, contacts: [TURN] }, first);
+    const resolved = check({ progress: true }, second);
+    const sibling = check({ step: OTHER }, resolved);
+    expect(sibling[0]?.decision).toBe(INVESTIGATE);
+    expect(check({ ordinary: OTHER }, sibling)[0]?.decision).toBe(CHECK);
+    const since = "2030-02-01T00:00:00.000Z";
+    expect(
+      checkContinuity(
+        { [AREA]: { ...owner, since } },
+        {
+          observations: [{ ...current, since }],
+          previous: second,
+        }
+      )[0]?.decision
+    ).toBe(CHECK);
+  });
+
   test("ambiguous history remains uncertain across replays", () => {
     const follow = check(absorbed);
     const ambiguous = check(absorbed, [...check(), ...follow]);
     expect(ambiguous[0]?.decision).toBe(UNCERTAIN);
     expect(check(absorbed, ambiguous)[0]?.decision).toBe(UNCERTAIN);
     expect(() => check(absorbed, [{ area: AREA }])).toThrow(INVALID_SNAPSHOT);
+  });
+
+  test("rejects duplicate outstanding steps and accepts a legacy result", () => {
+    const [row] = check({ step: OTHER }, check(absorbed));
+    if (!row) throw new Error("Expected the current owner");
+    const { pending, ...legacy } = row;
+    expect(pending).toHaveLength(1);
+    expect(check({}, [{ ...row, pending: [...pending, ...pending] }])[0]?.decision).toBe(UNCERTAIN);
+    expect(check({}, [{ ...row, step: current.step }])[0]?.decision).toBe(UNCERTAIN);
+    expect(check({ step: OTHER }, [legacy])[0]?.decision).toBe(CHECK);
   });
 
   test("an ordinary reply without progress cannot restart contact attempts", () => {
