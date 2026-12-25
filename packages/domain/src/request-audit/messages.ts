@@ -157,6 +157,9 @@ function promptText(prompt: unknown): string {
 }
 
 const TYPED_COMMAND = /^\s*<(?:command-name|command-message|bash-input)\b/i;
+// A tool can switch settings using the same command envelope as a typed line.
+// Neither a human origin nor a value in command-args proves who chose the setting.
+const SETTINGS_COMMAND = /^\/(?:model|fast|effort|settings|config)$/i;
 const bodyOf = (tag: string, text: string): string | undefined =>
   new RegExp(tagBlockSource(tag, true), "i").exec(text)?.[1]?.trim();
 
@@ -169,8 +172,9 @@ export function sentText(raw: string): string {
   if (TYPED_COMMAND.test(raw)) {
     const shell = bodyOf("bash-input", raw);
     if (shell !== undefined) return `! ${shell}`;
-    const parts = [bodyOf("command-name", raw), bodyOf("command-args", raw)];
-    return parts.join(" ").trim();
+    const name = bodyOf("command-name", raw);
+    if (name && SETTINGS_COMMAND.test(name)) return "";
+    return [name, bodyOf("command-args", raw)].join(" ").trim();
   }
   return isInterruptMarker(raw) ? "" : principalAuthoredText(raw);
 }
