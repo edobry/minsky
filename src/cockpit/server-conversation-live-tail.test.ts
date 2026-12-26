@@ -16,7 +16,8 @@
  * actually streams an appended block over a real HTTP/SSE connection, not
  * just that the route exists.
  */
-import { describe, test, expect, afterEach } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import { raceAgainstTimeout } from "@minsky/shared/timeout";
 import { createServer } from "http";
 import type { Server } from "http";
@@ -106,6 +107,63 @@ class MockTailer implements TailerLike {
 // Tests
 // ---------------------------------------------------------------------------
 
+const APPENDED_TEXT = "hello live";
+
+async function readAppendedBlock(reader: Pick<ReadableStreamDefaultReader<Uint8Array>, "read">) {
+  const decoder = new TextDecoder();
+  let buffered = "";
+  let sawBlock = false;
+  let pendingRead: ReturnType<typeof reader.read> | null = null;
+  const deadline = performance.now() + 3000;
+  while (!sawBlock) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) break;
+    // Reuse the read across timeouts. A second read would queue behind the
+    // first and could miss the chunk delivered to the abandoned promise.
+    pendingRead ??= reader.read();
+    const outcome = await raceAgainstTimeout(pendingRead, Math.min(100, remaining));
+    if (outcome.timedOut) continue;
+    pendingRead = null;
+    const chunk = outcome.value;
+    if (chunk.done) break;
+    buffered += decoder.decode(chunk.value, { stream: true });
+    if (buffered.includes(APPENDED_TEXT)) sawBlock = true;
+  }
+  return { sawBlock, buffered };
+}
+
+describe("reading an appended block", () => {
+  beforeEach(() => clock.useFakeTimers());
+  afterEach(() => clock.useRealTimers());
+
+  test("keeps one read in flight when a chunk arrives after a timeout", async () => {
+    const chunk = Promise.withResolvers<{ done: false; value: Uint8Array }>();
+    let reads = 0;
+    const result = readAppendedBlock({
+      read() {
+        reads++;
+        return chunk.promise;
+      },
+    });
+
+    await pass(115, { stepMs: 5 });
+    expect(reads).toBe(1);
+    chunk.resolve({ done: false, value: new TextEncoder().encode(APPENDED_TEXT) });
+
+    expect(await result).toEqual({ sawBlock: true, buffered: APPENDED_TEXT });
+    expect(clock.getTimerCount()).toBe(0);
+  });
+
+  test("an early end cannot satisfy the block assertion", async () => {
+    const result = await readAppendedBlock({
+      read: async () => ({ done: true as const, value: undefined }),
+    });
+
+    expect(result).toEqual({ sawBlock: false, buffered: "" });
+    expect(clock.getTimerCount()).toBe(0);
+  });
+});
+
 describe("GET /api/conversation/:agentSessionId/live-tail", () => {
   const closeList: Array<() => Promise<void>> = [];
 
@@ -187,7 +245,7 @@ describe("GET /api/conversation/:agentSessionId/live-tail", () => {
       type: "assistant",
       uuid: "a1",
       timestamp: "2026-01-01T00:00:01.000Z",
-      message: { role: "assistant", content: [{ type: "text", text: "hello live" }] },
+      message: { role: "assistant", content: [{ type: "text", text: APPENDED_TEXT }] },
     });
 
     const url = await server({
@@ -216,25 +274,7 @@ describe("GET /api/conversation/:agentSessionId/live-tail", () => {
 
       reader = res.body?.getReader();
       if (!reader) throw new Error("expected a readable response body");
-      const decoder = new TextDecoder();
-      let buffered = "";
-      let sawBlock = false;
-      let pendingRead: ReturnType<typeof reader.read> | null = null;
-      const deadline = performance.now() + 3000;
-      while (!sawBlock) {
-        const remaining = deadline - performance.now();
-        if (remaining <= 0) break;
-        // Reuse the read across timeouts. A second read would queue behind the
-        // first and could miss the chunk delivered to the abandoned promise.
-        pendingRead ??= reader.read();
-        const outcome = await raceAgainstTimeout(pendingRead, Math.min(100, remaining));
-        if (outcome.timedOut) continue;
-        pendingRead = null;
-        const chunk = outcome.value;
-        if (chunk.done) break;
-        buffered += decoder.decode(chunk.value, { stream: true });
-        if (buffered.includes("hello live")) sawBlock = true;
-      }
+      const { sawBlock, buffered } = await readAppendedBlock(reader);
 
       expect(sawBlock).toBe(true);
       expect(buffered).toContain('"rawJsonlType":"assistant"');
