@@ -28,6 +28,7 @@ import {
   isBehaviorsInvocation,
   isCompileInvocation,
   needsSharedCommands,
+  registrationCommand,
   isHostedMcpServer,
   isMcpStartStdio,
   resolveMcpTransport,
@@ -71,9 +72,10 @@ describe("loading shared CLI commands", () => {
 
   // The root command and registry are singletons. Use a clean process for each construction
   // so a previous command cannot make the compiler appear to register shared commands.
-  function registeredCommands(argument: string, expectedPaths: string[]) {
+  function registeredCommands(argument: string | string[], expectedPaths: string[]) {
+    const args = typeof argument === "string" ? [argument] : argument;
     const probe = `
-      process.argv = [process.execPath, "minsky", ${JSON.stringify(argument)}];
+      process.argv = [process.execPath, "minsky", ...${JSON.stringify(args)}];
       const { createCli } = await import("./src/cli");
       const { createCliContainer } = await import("./src/composition/cli");
       const container = await createCliContainer();
@@ -124,6 +126,17 @@ describe("loading shared CLI commands", () => {
     });
   }, 20000);
 
+  const nonInteractive = "--non-interactive";
+  test("a leading noninteractive flag keeps the direct compiler and its startup shortcuts", () => {
+    expect(registeredCommands([nonInteractive, "compile"], ["compile"])).toEqual({
+      loaded: false,
+      tokenizerLoaded: false,
+      tasks: false,
+      compile: true,
+      context: false,
+    });
+  }, 20000);
+
   test("constructs the shared command requested by an ordinary invocation", () => {
     expect(registeredCommands("tasks", sharedPaths)).toMatchObject({ loaded: true, tasks: true });
   }, 20000);
@@ -138,6 +151,26 @@ describe("loading shared CLI commands", () => {
       context: true,
     });
   }, 20000);
+
+  test("only leading copies of the known boolean precede the top-level command", () => {
+    const args = Object.freeze([nonInteractive, nonInteractive, "compile", "--help"]);
+    expect(registrationCommand(args)).toBe("compile");
+    expect(registrationCommand(["compile", nonInteractive])).toBe("compile");
+    expect(registrationCommand([nonInteractive])).toBeUndefined();
+    expect(registrationCommand([])).toBeUndefined();
+    for (const first of [
+      "tasks",
+      "rules",
+      "--",
+      "--help",
+      "-h",
+      "--version",
+      "--unknown",
+      "--config",
+    ]) {
+      expect(registrationCommand([nonInteractive, first, "compile"])).toBe(first);
+    }
+  });
 
   test("an explicit compile has its own handler", () => {
     expect(needsSharedCommands("compile")).toBe(false);
