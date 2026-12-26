@@ -303,3 +303,21 @@ export function confirmEndedWindow(window: ResetGain, firstRefillAt: number): Re
     confidence: incrementalPoints === null ? "unknown" : flags.length ? "limited" : "observational",
   };
 }
+
+/** An account sample contradicted a previously verified endpoint. Keep the
+ * actual stop, bill change and control windows, without an inferred gain. */
+export function withoutMeasuredPush(window: ResetGain): ResetGain {
+  return {
+    ...window,
+    accelerated: null,
+    refillGapMs: null,
+    usableRoomPoints: null,
+    incrementalPoints: null,
+    tokenDelta: null,
+    usefulCompletionDelta: null,
+    allocation: null,
+    planValueUsd: null,
+    confidence: "unknown",
+    flags: [...new Set<ResetGainFlag>([...window.flags, "missing-push", "unknown-room"])],
+  };
+}

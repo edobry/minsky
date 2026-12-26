@@ -337,6 +337,62 @@ describe("private reset reports across ticks", () => {
     expect(repeated?.entries[0]?.summary.windows[0]?.incrementalPoints).toBeNull();
   });
 
+  test.each(["missing", "older", "stale tick"])(
+    "conflicting endpoint evidence invalidates the measured allowance with a %s receipt",
+    (arrival) => {
+      const input = closeout();
+      const windows = input.push.windows;
+      const accelerated = windows[0].accelerated;
+      const nextShort = END + 3600 * S;
+      const other = {
+        kind: "shorter" as const,
+        adjacent: null,
+        comparable: null,
+        accelerated: {
+          start: { ...accelerated.start, period: `300:${nextShort}` },
+          end: { ...accelerated.end, period: `300:${nextShort}` },
+        },
+      };
+      const first = updateResetReports(null, {
+        ...input,
+        reportedAt: END + S,
+        asOf: END + S,
+        observations: [
+          ...verified,
+          ...verified.map((p) => ({ ...p, durationMinutes: 300, resetAt: nextShort })),
+        ],
+        push: { ...input.push, windows: [...windows, other] },
+      });
+      const before = first?.entries[0]?.summary;
+      expect(before?.windows[0]?.accelerated?.consumedPoints).toBe(23);
+      expect(before?.windows[0]?.planValueUsd).not.toBeNull();
+      expect(before?.windows[1]?.accelerated?.consumedPoints).toBe(23);
+      const conflicting = updateResetReports(structuredClone(first), {
+        ...input,
+        asOf: arrival === "stale tick" ? END : END + 2 * S,
+        observations: [{ ...verified[1], usedPercent: 72 }],
+        ...(arrival === "older" ? { reportedAt: END } : { push: null }),
+      });
+      const after = conflicting?.entries[0]?.summary;
+      expect(after?.windows[0]).toMatchObject({
+        accelerated: null,
+        usableRoomPoints: null,
+        refillGapMs: null,
+        incrementalPoints: null,
+        tokenDelta: null,
+        usefulCompletionDelta: null,
+        allocation: null,
+        planValueUsd: null,
+        confidence: "unknown",
+      });
+      expect(after?.windows[1] ?? null).toEqual(before?.windows[1] ?? null);
+      expect(after?.work ?? null).toEqual(before?.work ?? null);
+      expect(after?.tokens ?? null).toEqual(before?.tokens ?? null);
+      expect(after?.reportedAt).toBe(END + S);
+      expect(JSON.stringify(after)).not.toContain(period);
+    }
+  );
+
   test("a later local confirmation can refine expiry, without a late frame undoing it", () => {
     const input = closeout();
     const expired = {

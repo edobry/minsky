@@ -2,7 +2,13 @@ import { isDeepStrictEqual } from "node:util";
 import type { ResetObservation } from "./reset-cycle";
 import { WEEK_MINUTES } from "./reset-use";
 import { priceResetUsage, type ResetUsageRecord, type ResetUsageRun } from "./reset-cost";
-import { confirmEndedWindow, measureResetGain, type ResetGainInput } from "./reset-gain";
+import {
+  confirmEndedWindow,
+  measureResetGain,
+  withoutMeasuredPush,
+  type ResetGain,
+  type ResetGainInput,
+} from "./reset-gain";
 
 type Window = Omit<ResetGainInput, "pushStartedAt" | "stoppedAt" | "firstRefillAt">;
 interface Run extends ResetUsageRun {
@@ -219,6 +225,8 @@ export interface ResetReports {
   readonly entries: readonly {
     event: string;
     summary: Summary;
+    /** Private, exact period of each measured window. Never part of the owner summary. */
+    windowPeriods?: readonly (string | null)[];
     observations?: readonly ResetObservation[];
   }[];
 }
@@ -319,6 +327,27 @@ function retainedObservations(
   return kept.sort((a, b) => a.observedAt - b.observedAt);
 }
 
+/** Revalidate durable measurements without needing the original supervisor
+ * receipt. Different shorter allowances may have identical clock readings. */
+function recheckWindow(
+  window: ResetGain,
+  period: string | null | undefined,
+  observations: readonly ResetObservation[]
+): ResetGain {
+  const value = window.accelerated;
+  if (!value) return window;
+  const matches = (at: number, room: number | null) => {
+    const points = observations.filter(
+      (p) => p.observedAt === at && `${p.durationMinutes}:${p.resetAt}` === period
+    );
+    return points.length > 0 && points.every((p) => 100 - p.usedPercent === room);
+  };
+  return matches(value.startAt, value.startingRoomPoints) &&
+    matches(value.endAt, value.unusedPoints)
+    ? window
+    : withoutMeasuredPush(window);
+}
+
 /** The reader supplies the authenticated account and a complete snapshot, not deltas.
  * Repeated notices replace one slot. Keep a local confirmation across late old frames.
  * The on-disk adapter limits the serialized history to its bounded private file. */
@@ -336,36 +365,59 @@ export function updateResetReports(
   if (!summary) return book;
   const entries = book?.entries ?? [];
   const old = prior?.summary;
+  let carry = false;
   if (old) {
-    if (old.asOf > summary.asOf || old.announcedAt !== summary.announcedAt) return book;
-    if (old.firstRefillAt !== null && old.firstRefillAt !== summary.firstRefillAt) return book;
-    if (old.state === "cancelled" && summary.state !== "cancelled") return book;
+    if (old.announcedAt !== summary.announcedAt) return book;
     if (old.deadline !== summary.deadline && old.activity !== "unknown") return book;
+    const older =
+      old.asOf > summary.asOf ||
+      (old.firstRefillAt !== null && old.firstRefillAt !== summary.firstRefillAt) ||
+      (old.state === "cancelled" && summary.state !== "cancelled");
     if (
+      older ||
       (old.activity !== "unknown" && summary.activity !== old.activity) ||
       (old.reportedAt !== null &&
         (summary.reportedAt === null || summary.reportedAt < old.reportedAt))
     ) {
-      const advanced = advanceObservation(old, summary);
-      if (advanced === old) {
-        // A rotated or older receipt cannot replace the work totals. A fresh
-        // local sample can still complete the endpoints of a future receipt.
-        if (!reuse || !input.observations?.length || old.state !== summary.state) return book;
-        summary = { ...old, asOf: summary.asOf };
-      } else {
-        summary = advanced;
-      }
+      const advanced = older ? old : advanceObservation(old, summary);
+      if (advanced === old && (!reuse || !input.observations?.length)) return book;
+      // Never replace the newer receipt's totals. New local evidence can
+      // independently disprove an earlier measurement at the same instant.
+      summary = advanced === old && !older ? { ...old, asOf: summary.asOf } : advanced;
+      carry = true;
     }
+  }
+  const windowPeriods =
+    summary.activity !== "push"
+      ? undefined
+      : carry
+        ? prior?.windowPeriods
+        : summary.windows.map((w, i) =>
+            w.accelerated ? (input.push?.windows[i]?.accelerated?.start.period ?? null) : null
+          );
+  if (carry && summary.activity === "push") {
+    summary = {
+      ...summary,
+      windows: summary.windows.map((w, i) =>
+        recheckWindow(w, windowPeriods?.[i], observations ?? [])
+      ),
+    };
   }
   // A fresh sample can validate a late receipt even if the aggregate stayed
   // the same. Skip writes only when the clock alone changed.
   if (
     old &&
     isDeepStrictEqual(observations, prior.observations) &&
+    isDeepStrictEqual(windowPeriods, prior.windowPeriods) &&
     isDeepStrictEqual({ ...summary, asOf: old.asOf }, old)
   )
     return book;
-  const item = { event, summary, ...(observations?.length ? { observations } : {}) };
+  const item = {
+    event,
+    summary,
+    ...(windowPeriods ? { windowPeriods } : {}),
+    ...(observations?.length ? { observations } : {}),
+  };
   return {
     account,
     entries: old ? entries.map((row) => (row.event === event ? item : row)) : [item, ...entries],

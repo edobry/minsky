@@ -312,6 +312,14 @@ const reports = z.strictObject({
       event,
       summary,
       observations: observations.optional(),
+      windowPeriods: z
+        .array(
+          z
+            .string()
+            .regex(/^[1-9]\d{0,15}:[1-9]\d{0,15}$/)
+            .nullable()
+        )
+        .optional(),
     })
   ),
 });
@@ -323,7 +331,9 @@ export function parseReportBook(input: unknown): ResetReports {
     !p.success ||
     new Set(p.data.entries.map((r) => r.event)).size !== p.data.entries.length ||
     p.data.entries.some(
-      ({ summary: s, observations: points }) =>
+      ({ summary: s, observations: points, windowPeriods }) =>
+        (windowPeriods !== undefined &&
+          (s.activity !== "push" || windowPeriods.length !== s.windows.length)) ||
         points?.some(
           (p) => p.observedAt >= p.resetAt || p.observedAt < s.announcedAt || p.observedAt > s.asOf
         ) ||
