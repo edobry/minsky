@@ -233,6 +233,7 @@ describe("public reset check", () => {
       advance(first.nextCheckAt);
       const { state: lost } = await runResetCheck({
         ...io,
+        beacon: async () => ({ kind: "error", reason: "network" }),
         fetch: async (at) => {
           const result = feed(at);
           if (result.kind !== "ok") throw new Error("missing fixture");
@@ -248,7 +249,20 @@ describe("public reset check", () => {
         },
       });
       expect(lost.notice?.status).toBe("uncertain");
-      advance(lost.nextCheckAt);
+      let saved = lost;
+      for (const calculated of [lost.checkedAt - 1, lost.checkedAt]) {
+        advance(Math.max(saved.nextCheckAt, saved.beaconBackoff?.until ?? 0));
+        const restored = structuredClone(saved);
+        const { state: replay } = await runResetCheck({
+          ...io,
+          read: async () => restored,
+          beacon: async () => ({ kind: "ok", payload: forecast(calculated) }),
+        });
+        expect(replay.corroboration).toBe("unavailable");
+        expect(replay.notice).toMatchObject({ status: "uncertain", disputedAt: lost.checkedAt });
+        saved = replay;
+      }
+      advance(saved.nextCheckAt);
       const { state } = await runResetCheck(io);
       expect(state).toMatchObject({
         health: "ok",
@@ -257,6 +271,54 @@ describe("public reset check", () => {
       });
     }
   );
+
+  test("a later primary withdrawal moves the recovery boundary even while suspended", async () => {
+    const { io, advance } = example();
+    const { state: first } = await runResetCheck(io);
+    const withoutSchedule: ResetCheckIo = {
+      ...io,
+      fetch: async (at) => {
+        const result = feed(at);
+        if (result.kind !== "ok") throw new Error("missing fixture");
+        (result.payload as { data: { scheduled_reset: unknown } }).data.scheduled_reset = null;
+        return result;
+      },
+    };
+    advance(first.nextCheckAt);
+    const { state: lost } = await runResetCheck(withoutSchedule);
+    advance(lost.nextCheckAt);
+    const { state: again } = await runResetCheck(withoutSchedule);
+    advance(again.nextCheckAt);
+    const { state: replayed } = await runResetCheck({
+      ...io,
+      beacon: async () => ({ kind: "ok", payload: forecast(again.checkedAt - 1) }),
+    });
+    expect(replayed.notice).toMatchObject({ status: "uncertain", disputedAt: again.checkedAt });
+    expect(replayed.corroboration).toBe("unavailable");
+  });
+
+  test("a stored primary suspension without a generation uses its recorded update time", async () => {
+    const { io, advance } = example();
+    const { state: first } = await runResetCheck(io);
+    const legacy = structuredClone(first);
+    if (!legacy.notice) throw new Error("missing notice");
+    legacy.notice.status = "uncertain";
+    legacy.notice.suspendedFor = "withdrawn";
+    legacy.reason = "withdrawn";
+    legacy.health = "unknown";
+    delete legacy.corroboratedUntil;
+    legacy.corroboration = "unavailable";
+    advance(legacy.nextCheckAt);
+    const { state: replay } = await runResetCheck({
+      ...io,
+      read: async () => legacy,
+      beacon: async () => ({ kind: "ok", payload: forecast(START) }),
+    });
+    expect(replay.corroboration).toBe("unavailable");
+    advance(replay.nextCheckAt);
+    const { state: renewed } = await runResetCheck(io);
+    expect(renewed.corroboration).toBe("agreed");
+  });
 
   test("a mirror withdrawal during a primary outage still suspends the same post", async () => {
     const { io, advance } = example();

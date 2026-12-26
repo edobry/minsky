@@ -253,13 +253,22 @@ function reconcileLatest(state: ResetNoticeState, latest: Post | null, scheduled
 
 function uncertain(state: ResetNoticeState, reason: ResetNoticeState["reason"]) {
   const current = state.notice;
-  if (current?.status === "scheduled") {
-    const cause = recoverableCause.safeParse(reason);
+  const cause = recoverableCause.safeParse(reason);
+  const boundary = state.cursor ?? state.checkedAt;
+  // Repeated withdrawals move the boundary. Waiting for agreement, an outage or
+  // a replay of the same generation must not move it or revive a terminal post.
+  if (
+    current?.status === "scheduled" ||
+    (current?.status === "uncertain" &&
+      current.suspendedFor &&
+      cause.success &&
+      boundary > (current.disputedAt ?? current.updatedAt))
+  ) {
     state.notice = {
       ...current,
       status: "uncertain",
       updatedAt: state.checkedAt,
-      ...(cause.success ? { suspendedFor: cause.data } : {}),
+      ...(cause.success ? { suspendedFor: cause.data, disputedAt: boundary } : {}),
     };
   }
   state.health = reason === "conflict" || reason === "time-mismatch" ? "conflict" : "unknown";
@@ -343,7 +352,7 @@ function reconcileSchedule(state: ResetNoticeState, item: z.infer<typeof schedul
         ...candidate,
         status: "uncertain",
         suspendedFor: current.suspendedFor,
-        ...(current.disputedAt !== undefined ? { disputedAt: current.disputedAt } : {}),
+        disputedAt: current.disputedAt ?? current.updatedAt,
       };
       return uncertain(state, now < when.deadline ? "needs-agreement" : "elapsed");
     }

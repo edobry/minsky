@@ -96,18 +96,25 @@ function crossCheck(
         ...post,
         status: "uncertain",
         suspendedFor: "tracker-dispute",
-        disputedAt: Math.max(post.disputedAt ?? 0, calculatedAt, state.cursor),
+        disputedAt: Math.max(
+          post.disputedAt ?? (post.suspendedFor ? post.updatedAt : 0),
+          calculatedAt,
+          state.cursor
+        ),
         updatedAt: state.checkedAt,
       },
     };
   }
+  // Existing suspended notices can lack a generation. Their observation time
+  // is a conservative bound for recovery after an upgrade.
+  const disputedAt = post.disputedAt ?? (post.suspendedFor ? post.updatedAt : undefined);
   const until = Math.min(post.deadline, state.cursor + RESET_NOTICE_FRESH_MS, validUntil);
   if (
     !valid ||
     previous?.cursor === state.cursor ||
     until <= state.checkedAt ||
     // An advancing cache can still describe the schedule before the withdrawal.
-    (post.disputedAt !== undefined && Math.min(state.cursor, calculatedAt) <= post.disputedAt)
+    (disputedAt !== undefined && Math.min(state.cursor, calculatedAt) <= disputedAt)
   )
     return unavailable;
   const notice = { ...post, status: "scheduled" as const };
