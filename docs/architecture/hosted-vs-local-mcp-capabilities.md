@@ -60,6 +60,14 @@ create, mutate, or run anything inside a local session workspace.
 - All non-session, non-git metadata/config/task tools (`tasks_*`, `config_*`,
   `rules_*`, `memory_*`, etc.), except `principal_compose` (above)
 
+### Git attribution in `session_commit` responses
+
+MCP clients may store tool results in conversation history. To keep Git author details out
+of the response metadata, `session_commit` now omits `authorName` and `authorEmail`.
+If your client used those fields, use the returned `commitHash` to look up the author in
+the same Git repository. Git history and the author shown by `minsky session commit`
+are unchanged. Commit messages and other free text can still contain names or addresses.
+
 ## How the boundary is enforced
 
 `packages/domain/src/configuration/guard.ts` → `guardHostedCapability(commandId)`,

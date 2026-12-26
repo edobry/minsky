@@ -10,6 +10,7 @@ import {
 import { DefaultTokenizerService, type TokenizerService } from "../tokenizer-service";
 
 const MODEL = "text-embedding-3-small";
+const PROVIDER = "openai";
 const BUDGET = embeddingTokenBudget(MODEL);
 
 /**
@@ -119,17 +120,58 @@ describe("embedding input truncation (mt#4212)", () => {
     await expect(truncateEmbeddingInput("short", MODEL)).resolves.toBe("short");
   });
 
+  // A UTF-16 length below the token budget used to bypass the tokenizer (mt#6657).
+  test("bounds short Japanese text whose token count exceeds the model limit", async () => {
+    const tokenizer = new DefaultTokenizerService();
+    const text = "記録を確認します。".repeat(888);
+    const limit = EMBEDDING_TOKEN_LIMITS[MODEL] as number;
+    expect(text.length).toBeLessThan(BUDGET);
+    expect((await tokenizer.tokenize(text, MODEL, PROVIDER)).length).toBeGreaterThan(limit);
+
+    const out = await truncateEmbeddingInput(text, MODEL, PROVIDER);
+
+    const tokens = await tokenizer.tokenize(out, MODEL, PROVIDER);
+    expect(tokens.length).toBeGreaterThan(0);
+    expect(tokens.length).toBeLessThanOrEqual(limit);
+    expect(text.startsWith(out)).toBe(true);
+  });
+
+  test("keeps Unicode text that fits the token budget even when its bytes exceed it", async () => {
+    const text = "漢".repeat(3_000);
+    const tokenizer = new DefaultTokenizerService();
+    expect(Buffer.byteLength(text)).toBeGreaterThan(BUDGET);
+    expect((await tokenizer.tokenize(text, MODEL, PROVIDER)).length).toBeLessThan(BUDGET);
+
+    expect(await truncateEmbeddingInput(text, MODEL, PROVIDER)).toBe(text);
+  });
+
+  test("bounds a batch member at the exact character cutoff and keeps its neighbors", async () => {
+    const tokenizer = new DefaultTokenizerService();
+    const text = "漢".repeat(BUDGET);
+    const limit = EMBEDDING_TOKEN_LIMITS[MODEL] as number;
+    expect((await tokenizer.tokenize(text, MODEL, PROVIDER)).length).toBeGreaterThan(limit);
+
+    const out = await truncateEmbeddingInputs(["before", text, "after"], MODEL, PROVIDER);
+
+    expect(out).toHaveLength(3);
+    expect(out[0]).toBe("before");
+    expect(out[2]).toBe("after");
+    const tokens = await tokenizer.tokenize(out[1] as string, MODEL, PROVIDER);
+    expect(tokens.length).toBeGreaterThan(0);
+    expect(tokens.length).toBeLessThanOrEqual(limit);
+  });
+
   test("the real tokenizer brings an over-length input under the model limit", async () => {
     setEmbeddingTokenizerForTest(null);
     const tokenizer = new DefaultTokenizerService();
 
     // Dense prose, the ~3-chars/token shape that defeated the old char cap.
     const text = "resilience,tokenizer;embedding-boundary. ".repeat(4_000);
-    const before = await tokenizer.tokenize(text, MODEL, "openai");
+    const before = await tokenizer.tokenize(text, MODEL, PROVIDER);
     expect(before.length).toBeGreaterThan(EMBEDDING_TOKEN_LIMITS[MODEL] as number);
 
-    const out = await truncateEmbeddingInput(text, MODEL, "openai");
-    const after = await tokenizer.tokenize(out, MODEL, "openai");
+    const out = await truncateEmbeddingInput(text, MODEL, PROVIDER);
+    const after = await tokenizer.tokenize(out, MODEL, PROVIDER);
 
     // Re-encoding the decoded slice can differ at the cut point; the buffer is
     // sized to absorb that, so the check is against the real model limit.

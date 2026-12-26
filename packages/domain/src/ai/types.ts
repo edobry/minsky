@@ -6,6 +6,7 @@
  */
 
 import type { ZodType } from "zod";
+import type { UsageOperation } from "@minsky/domain/ai/internal-usage";
 
 // Provider configuration
 export interface AIProviderConfig {
@@ -99,6 +100,8 @@ export interface AICompletionService {
 }
 
 export interface AIObjectGenerationRequest {
+  /** Bounded observability label. Never sent to the provider. */
+  operation?: UsageOperation;
   messages?: Array<{ role: string; content: string }>;
   schema: ZodType;
   model?: string;

@@ -125,9 +125,7 @@ function extractUserText(blocks: ContentBlock[]): string | null {
  * Mirrors `.minsky/hooks/transcript.ts`'s `SYNTHETIC_INTERRUPT_MARKERS`
  * (mt#2824, a harness-hook-side discovery of the same two literal variants) —
  * duplicated rather than imported because that file lives outside
- * `packages/domain` in a separate hook-script bundling context, matching the
- * existing precedent of `RETAINED_TYPES` being deliberately non-shared
- * (see `single-file-transcript-source.ts`).
+ * `packages/domain` in a separate hook-script bundling context.
  */
 const SYNTHETIC_INTERRUPT_MARKERS: ReadonlySet<string> = new Set([
   "[Request interrupted by user for tool use]",

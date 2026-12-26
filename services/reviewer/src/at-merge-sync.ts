@@ -39,6 +39,7 @@ import type {
   PostMergeStateSyncResult,
 } from "@minsky/domain/session/session-merge-operations";
 import type { TaskServiceInterface } from "@minsky/domain/tasks";
+import type { BasePersistenceProvider } from "@minsky/domain/persistence/types";
 import { sleep } from "@minsky/shared/sleep";
 import { REVIEWER_CALLTIME_ENV_VAR_NAMES } from "./config";
 import { log } from "./logger";
@@ -58,6 +59,7 @@ export type ApplyPostMergeSyncFn = (
 export interface AtMergeSyncDeps {
   sessionProvider: SessionProviderInterface;
   taskService: TaskServiceInterface;
+  persistenceProvider?: BasePersistenceProvider;
   /**
    * Test seam for `applyPostMergeStateSync`. Production leaves it undefined
    * and the real domain function runs against `sessionProvider` and
@@ -101,6 +103,7 @@ async function defaultApplySync(
   return applyPostMergeStateSync(params, {
     sessionDB: deps.sessionProvider,
     taskService: deps.taskService,
+    persistenceProvider: deps.persistenceProvider,
   });
 }
 

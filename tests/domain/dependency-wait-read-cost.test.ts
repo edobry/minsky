@@ -13,7 +13,7 @@
 
 import { describe, test, expect } from "bun:test";
 import mergeCoordinationSkill from "../../.minsky/skills/merge-coordination/skill.ts";
-import { flat, missingFrom, read, SHORT_TEXT_ON, SHORT_TEXTS } from "./always-loaded-text";
+import { flat, isShortText, missingFrom, read, SHORT_TEXTS } from "./always-loaded-text";
 
 const RULE_SOURCE = ".minsky/rules/work-completion.mdc";
 
@@ -161,7 +161,7 @@ const STATING: Array<[string, string, Array<[string, string]>]> = [
     (surface): [string, string, Array<[string, string]>] => [
       surface,
       read(surface),
-      SHORT_TEXT_ON && surface !== RULE_SOURCE ? SHORT_REQUIREMENTS : REQUIREMENTS,
+      isShortText(surface) ? SHORT_REQUIREMENTS : REQUIREMENTS,
     ]
   ),
   ...SHORT_TEXTS.map(([name, text]): [string, string, Array<[string, string]>] => [

@@ -696,12 +696,18 @@ hosted default otherwise) and its auth token from `mcp.auth.token` (env override
 
 ## Which commit a review counts for
 
-On pull requests to `main` of `edobry/minsky`, every submitted review starts with a marker that
-names the commit the reviewer read (`<!-- minsky-reviewed-head:... -->`). GitHub moves a review's
-`commit_id` to a newer commit when a push leaves the diff unchanged, so the marker is what counts.
-The approval check accepts an approval only for the commit its marker names. The sweeper, boot
-recovery and the summary of earlier reviews that goes into the next review take a review with a
-marker as a review of that commit only. A review without a marker counts by `commit_id`. The skip and error notices carry no marker.
+For pull requests to `edobry/minsky` targeting `main`, the worker pins each substantive review to the
+commit it read. It sends that SHA as `commit_id` and puts it on the first line of the review
+(`<!-- minsky-reviewed-head:... -->`). If the SHA is missing or invalid (it must be 40 lowercase
+hexadecimal characters), the worker fails locally before sending the review to GitHub.
+
+A later push can leave the same diff on a different commit. The merge check requires both the
+approval's `commit_id` and its marker to match the current head. An older approval without a marker
+cannot authorize a merge.
+
+The sweeper, boot recovery and the summary of prior reviews use the marker to identify the reviewed
+commit. They fall back to `commit_id` for older reviews without a marker. Skip and error notices
+still carry no marker.
 
 ## PR status comment
 

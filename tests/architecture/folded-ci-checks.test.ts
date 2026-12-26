@@ -82,6 +82,7 @@ const BUNDLE_CHECKS = [
   "cold-start-hooks",
   "cold-start-cockpit-web",
   MIGRATE_CHECK,
+  "disposer-registry",
   "npm-pack-install-smoke",
 ];
 
@@ -105,13 +106,15 @@ describe("check names that a merge depends on", () => {
     expect(job.if).toContain("always()");
   });
 
-  test("the cold-start-migrate job passes only when the migration check succeeded", () => {
+  test("cold-start-migrate requires both the migration and the disposer queries", () => {
     const report = jobNamed(BUNDLE, MIGRATE_CHECK).steps?.at(-1);
-    const exitCodeFor = (RESULT: string) => runScript(report?.run, { RESULT }).exitCode;
+    const exitCodeFor = (RESULT: string, DISPOSERS: string) =>
+      runScript(report?.run, { RESULT, DISPOSERS }).exitCode;
 
-    expect(exitCodeFor("success")).toBe(0);
+    expect(exitCodeFor("success", "success")).toBe(0);
     for (const result of ["failure", "skipped", "cancelled", ""]) {
-      expect({ result, exitCode: exitCodeFor(result) }).toEqual({ result, exitCode: 1 });
+      expect({ result, exitCode: exitCodeFor(result, "success") }).toEqual({ result, exitCode: 1 });
+      expect({ result, exitCode: exitCodeFor("success", result) }).toEqual({ result, exitCode: 1 });
     }
   });
 });

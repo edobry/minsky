@@ -3,6 +3,9 @@
  * Test that persistence providers work correctly with mocked database connections
  */
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import type { PersistenceProvider, SqlCapablePersistenceProvider } from "../types";
+import type { GuardedRawSql } from "../raw-sql-pooler-guard";
 import {
   PostgresPersistenceProvider,
   PostgresVectorPersistenceProvider,
@@ -124,6 +127,34 @@ describe("PostgresPersistenceProvider", () => {
     await provider.initialize({ sqlClient: mockSql as any });
 
     expect((provider as unknown as { isInitialized: boolean }).isInitialized).toBe(true);
+  });
+
+  test.each(["getDatabaseConnection", "getRawSqlConnection"] as const)(
+    "%s rejects before initialization",
+    async (method) => {
+      await expect(provider[method]()).rejects.toThrow(
+        "PostgresPersistenceProvider not initialized"
+      );
+    }
+  );
+
+  test("both connection contracts expose the initialized clients without a null fallback", async () => {
+    await provider.initialize({ sqlClient: mockSql as unknown as ReturnType<typeof postgres> });
+    const base: PersistenceProvider = provider;
+    const sql: SqlCapablePersistenceProvider = provider;
+    if (!base.getDatabaseConnection || !base.getRawSqlConnection || !sql.getRawSqlConnection) {
+      throw new Error("Expected both PostgreSQL accessors");
+    }
+
+    // The assignments check the public contracts, independent of the concrete return types.
+    const db: PostgresJsDatabase = await sql.getDatabaseConnection();
+    const raw: GuardedRawSql = await sql.getRawSqlConnection();
+    const baseDb: object = await base.getDatabaseConnection();
+    const baseRaw: object = await base.getRawSqlConnection();
+    expect(baseDb).toBe(db);
+    expect(baseRaw).toBe(raw);
+    expect(typeof db.select).toBe("function");
+    expect(typeof raw.unsafe).toBe("function");
   });
 
   test("getRawSqlConnection() returns the pooler-guarded view when initialized (mt#2773)", async () => {

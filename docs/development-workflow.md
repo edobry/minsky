@@ -457,12 +457,34 @@ the same time on one machine, over all workspaces: those of the commit hook and
 those of `validate typecheck`. The merge check is outside this limit, because
 every merge waits for it. On CI (`CI=true` or `CI=1`) nothing is limited.
 
-- **Waiting.** The checks of one commit wait up to 120 seconds together, those of
-  one `validate typecheck` call up to 300 seconds. After that a check runs anyway
-  and says so (`no place after waiting ..., checking anyway`). The hook prints how
-  long a check waited when it was a second or more; `validate typecheck` returns
-  `waitedForPlaceMs` and `ranWithoutPlace`. The time limit of a check itself (60
-  seconds in the hook) starts after the wait.
+- **Local reuse.** Validation records successful root and Cockpit web checks in
+  `~/.local/state/minsky/typecheck-results`. It uses the native checker's list
+  of files and resolution trace. Validation and pre-commit can reuse those results
+  in the same checkout when the compiler, flags, project settings, installed
+  packages, module search paths and source inputs (including ignored files) match.
+  The checker must resolve the same interpreter throughout validation and reuse.
+  Validation launches the verified wrapper with the selected interpreter's
+  absolute path and keeps the environment intact. Reuse requires the pinned
+  wrapper and resolver with a native system, Homebrew or nvm installation.
+  After waiting for a machine place, validation rechecks the launcher and flags
+  immediately before starting the compiler. A change to the launcher, its execute
+  permission, the search path or the flags means a normal check with no saved result.
+  Shims and unrecognized layouts use the ordinary command. A missing `PATH`,
+  an empty or relative entry, or custom runtime or library loading turns off
+  reuse. A match needs no checker process or machine place. Changed
+  inputs, incomplete evidence, unsupported projects and unavailable storage
+  mean a full check.
+  Pre-commit never collects an inventory. On a miss it runs the ordinary command.
+  Other projects and CI run in full whenever selected.
+- **Waiting.** A check can first wait for another check of the same project to
+  finish and then, if it still needs to run, for a place on this machine. Both
+  waits share a single deadline across projects, 120 seconds from the start of
+  the commit step or 300 seconds from the start of validation. A check that still
+  has no place at the deadline runs anyway and says so. The hook reports waits
+  of a second or more, including waits that end in a reused pass. Validation sums
+  both waits in `waitedForPlaceMs` and lists projects that ran after exhausting
+  the wait budget without a place in `ranWithoutPlace`. The hook's 60-second
+  check limit starts after waiting.
 - **The number of places.** The default is two. To change it for a machine, write
   the number into the file `~/.local/state/minsky/machine-slots/typecheck/limit`
   (`0` turns the limit off):
@@ -493,6 +515,31 @@ After 300 seconds waiting, or if the place files cannot be used, lint runs anywa
 The scripts report this on stderr. Validation returns `waitedForPlaceMs` and, when
 applicable, `ranWithoutPlace`. A client with a shorter deadline may stop waiting
 before lint finishes.
+
+#### Reusing clean results locally
+
+`bun run lint`, `bun run lint:strict` and full-workspace validation use the
+checkout's own ESLint config and store clean results in `.cache/minsky-eslint/`.
+ESLint still discovers the files on each run. A hit requires the same path, text,
+rule and config sources, environment registry, installed tool dependencies,
+runtime and applicable Prettier and EditorConfig settings. Timestamps do not
+decide a hit.
+
+Files covered by import resolution checks always run again, including when an
+import target has disappeared or a package declaration changed. Files containing
+`eslint` (including inline rule settings and disable comments) and files with
+findings also run again. Each successful run replaces the snapshot atomically.
+A concurrent write may cost a cache hit. An unreadable or damaged cache costs a
+fresh check.
+
+Run `bun run lint --no-cache` to bypass reuse. Delete `.cache/minsky-eslint/`
+to start cold. Local commands reject the native `--cache` flag because it can
+miss changes outside the file. CI keeps its own cache and invalidates files
+covered by import checks on every run. `lint:fix`, custom configs, subdirectories
+without this checkout's config and older checkouts use ordinary ESLint. When
+adding a rule that reads another file, include that input in
+`eslint-rules/lint-inputs.js` or
+exclude its scope from reuse in `eslint-rules/lint-cache.js`.
 
 ## Configuration Files
 

@@ -20,37 +20,53 @@
  *
  * ## Modes
  *
- *   bun scripts/review-disposers.ts            # print the panel; execute queries if a DB is set
- *   bun scripts/review-disposers.ts --sql-only # never touch the DB; print the queries
+ *   bun scripts/review-disposers.ts [--sql-only]  # preview without connecting
+ *   bun scripts/review-disposers.ts --execute     # read DATABASE_URL in a read-only transaction
  *
- * Exit codes: 0 = panel rendered (including the no-DB skip, which is a legitimate outcome and
- * says so). 1 = a query was attempted and failed. 2 = the registry itself is malformed, which
- * is a broken check rather than a clean result.
+ * Exit codes: 0 success, 1 database or aggregate error, 2 invalid input or registry.
  */
-
+import postgres from "postgres";
+import { z } from "zod";
 import {
   DISPOSER_REGISTRY,
   hasReviewTriple,
   type DisposerRegistration,
 } from "../packages/domain/src/ask/disposer-registry";
-import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
-const sqlOnly = process.argv.includes("--sql-only");
+const EXECUTE = "--execute";
+const SQL_ONLY = "--sql-only";
+const POPULATIONS = ["machine", "agent"] as const;
+const count = z.string().regex(/^\d+$/);
+const aggregates = z.array(
+  z.strictObject({
+    entry_no: z.number().int().nonnegative().lt(DISPOSER_REGISTRY.length),
+    population: z.enum(POPULATIONS),
+    records: count,
+    distinct_citations: count.nullable(),
+  })
+);
+type Aggregate = z.infer<typeof aggregates>[number];
 
-/**
- * The connection string the queries would run against, if one is configured.
- *
- * `DATABASE_URL` only. A `MINSKY_*` fallback was the first draft and is wrong twice over: it
- * would need registering in `HOOK_ONLY_ENV_VAR_CATEGORIES` (the `no-unregistered-minsky-env-var`
- * rule catches exactly that), and this script never opens a connection anyway — it reports
- * whether one is CONFIGURED so the skip message can be specific.
- */
-function databaseUrl(): string | null {
-  const url = process.env.DATABASE_URL ?? null;
-  return url && url.trim().length > 0 ? url : null;
+/** A single statement over static registry SQL. No argument or URL enters the statement. */
+export function panelSql(entries: readonly DisposerRegistration[]): string {
+  return entries
+    .map(
+      ({ populationQuery }, index) =>
+        `select ${index} as entry_no, q.* from (${populationQuery.sql}) q`
+    )
+    .join("\nunion all\n");
 }
 
-function renderEntry(entry: DisposerRegistration): string {
+async function readPanel(url: string, statement: string): Promise<unknown> {
+  const client = postgres(url, { max: 1, onnotice: () => {} });
+  try {
+    return await client.begin("read only", (tx) => tx.unsafe(statement));
+  } finally {
+    await client.end({ timeout: 5 });
+  }
+}
+
+function renderEntry(entry: DisposerRegistration, rows?: Aggregate[]): string {
   const lines: string[] = [];
   lines.push(`## ${entry.id}`);
   lines.push(`  site      : ${entry.file} → ${entry.symbol}`);
@@ -69,68 +85,88 @@ function renderEntry(entry: DisposerRegistration): string {
   }
 
   lines.push(`  separates : ${entry.populationQuery.separates.join(" | ")}`);
-  lines.push(`  query     : ${entry.populationQuery.sql}`);
+  const query = entry.populationQuery;
+  if (!query.isolable) {
+    lines.push(`  not isolable: ${query.reason}`);
+    lines.push(`  context only: ${query.context}`);
+  }
+  if (!rows) {
+    lines.push(`  query     : ${query.sql};`);
+  } else {
+    for (const population of POPULATIONS) {
+      const row = rows.find((r) => r.population === population);
+      const citations = row?.distinct_citations;
+      const detail = citations == null ? "" : `, distinct citations: ${citations}`;
+      lines.push(`  ${population} rows: ${row?.records ?? "0"}${detail}`);
+    }
+  }
   return lines.join("\n");
 }
 
-async function main(): Promise<void> {
-  const malformed = DISPOSER_REGISTRY.filter((e) => !hasReviewTriple(e));
-  if (malformed.length > 0) {
-    console.error(
-      `[review-disposers] registry is malformed — ${malformed.length} entry/entries lack the ` +
-        `review triple: ${malformed.map((e) => e.id).join(", ")}`
-    );
-    process.exit(2);
-  }
-
-  if (DISPOSER_REGISTRY.length === 0) {
-    // The vacuous pass this check must never report as success.
-    console.error("[review-disposers] the registry is EMPTY — a broken check, not a clean result");
-    process.exit(2);
-  }
-
-  console.log(`# Disposer panel — ${DISPOSER_REGISTRY.length} enrolled\n`);
-  for (const entry of DISPOSER_REGISTRY) {
-    console.log(renderEntry(entry));
-    console.log("");
-  }
-
-  const unemitted = DISPOSER_REGISTRY.filter((e) => e.eventStream.eventType === null);
-  console.log(
-    `# Summary: ${DISPOSER_REGISTRY.length} enrolled, ${unemitted.length} emitting NO event ` +
-      `(${unemitted.map((e) => e.id).join(", ") || "none"})`
-  );
-
-  if (sqlOnly) {
-    console.log("\n[review-disposers] --sql-only: queries printed, not executed.");
-    return;
-  }
-
-  const url = databaseUrl();
-  if (!url) {
-    // Skip gracefully with a clear reason, per the §7a artifact contract. A missing DB is an
-    // absent environment, not a failed review.
-    console.log(
-      // Names exactly the variable the code reads. The first draft named a second one it did
-      // not check — PR #3708 R1, non-blocking: a skip message that sends the reader to set an
-      // env var the script ignores is worse than no message.
-      "\n[review-disposers] SKIP: DATABASE_URL is not set — queries printed above, not executed. " +
-        "Run them against the review database, or re-run with DATABASE_URL set."
-    );
-    return;
-  }
-
-  console.log(
-    "\n[review-disposers] A database is configured. Execution against it is intentionally NOT " +
-      "automated here: these are read-only population queries whose results a reviewer reads " +
-      "and judges, and running them from a script would put the reviewer one indirection away " +
-      "from the rows. Copy the queries above into the review session."
+function validAddress(url: string): boolean {
+  if (!URL.canParse(url)) return false;
+  const { protocol, hostname, pathname } = new URL(url);
+  return (
+    ["postgres:", "postgresql:"].includes(protocol) && !!hostname && /^\/[^/]+$/.test(pathname)
   );
 }
 
+export async function runReview(
+  args: readonly string[],
+  databaseUrl: string | undefined,
+  read: typeof readPanel
+): Promise<{ code: number; report: string }> {
+  if (args.length > 1 || (args.length === 1 && ![SQL_ONLY, EXECUTE].includes(args[0] ?? ""))) {
+    return { code: 2, report: `Usage: bun scripts/review-disposers.ts [${SQL_ONLY} | ${EXECUTE}]` };
+  }
+  const malformed = DISPOSER_REGISTRY.filter((e) => !hasReviewTriple(e));
+  if (malformed.length > 0 || DISPOSER_REGISTRY.length === 0) {
+    return {
+      code: 2,
+      report: `Invalid disposer registry: ${malformed.map((e) => e.id).join(", ") || "empty"}`,
+    };
+  }
+
+  let rows: Aggregate[] | undefined;
+  if (args[0] === EXECUTE) {
+    const url = databaseUrl?.trim();
+    if (!url || !validAddress(url)) {
+      return {
+        code: 2,
+        report: `${EXECUTE} requires a Postgres DATABASE_URL with host and database.`,
+      };
+    }
+    try {
+      rows = aggregates.parse(await read(url, panelSql(DISPOSER_REGISTRY)));
+    } catch {
+      // Do not print driver or validation errors. They can contain credentials or raw values.
+      return { code: 1, report: "Disposer review failed to read or validate the database counts." };
+    }
+  }
+
+  const panels = DISPOSER_REGISTRY.map((entry, index) =>
+    renderEntry(
+      entry,
+      rows?.filter((row) => row.entry_no === index)
+    )
+  );
+  const unemitted = DISPOSER_REGISTRY.filter((e) => e.eventStream.eventType === null);
+  const summary =
+    `# Summary: ${DISPOSER_REGISTRY.length} enrolled, ${unemitted.length} emitting NO event ` +
+    `(${unemitted.map((e) => e.id).join(", ") || "none"})`;
+  const mode = rows
+    ? "Read-only review of stored asks"
+    : `Preview only. To run against the review database, set DATABASE_URL and use ${EXECUTE}.`;
+  return { code: 0, report: [`# Disposer panel — ${mode}`, ...panels, summary].join("\n\n") };
+}
+
 if (import.meta.main) {
-  main().catch((err: unknown) => {
-    console.error(`[review-disposers] failed: ${getLoggableErrorSummary(err)}`);
-    process.exit(1);
-  });
+  const { code, report } = await runReview(
+    process.argv.slice(2),
+    process.env.DATABASE_URL,
+    readPanel
+  );
+  if (code === 0) console.log(report);
+  else console.error(report);
+  process.exitCode = code;
 }

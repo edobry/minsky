@@ -138,7 +138,14 @@ export function extractProvenance(toolCalls: ReadonlyArray<ReviewToolCall>): Rev
 }
 
 export function serializeProvenance(provenance: ReviewProvenance): string {
-  return `${PROVENANCE_MARKER_START}${JSON.stringify(provenance)}${PROVENANCE_MARKER_END}`;
+  // Escape only comment boundaries so ordinary generics keep their size. Replacing
+  // just the opener's "<" leaves overlapping closers (<!--> and <!--!>) visible
+  // to the next passes. JSON.parse restores the original characters.
+  const json = JSON.stringify(provenance)
+    .replaceAll("<!--", "\\u003c!--")
+    .replaceAll("-->", "--\\u003e")
+    .replaceAll("--!>", "--!\\u003e");
+  return `${PROVENANCE_MARKER_START}${json}${PROVENANCE_MARKER_END}`;
 }
 
 export function parseProvenance(body: string): ReviewProvenance | null {

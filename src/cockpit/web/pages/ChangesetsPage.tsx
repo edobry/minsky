@@ -34,9 +34,15 @@ import {
 // Fetcher
 // ---------------------------------------------------------------------------
 
-async function fetchChangesets(queryParam?: { project: string }): Promise<ChangesetsListResponse> {
+export const TRACKED_CHANGESETS_FRESH_MS = 15_000;
+export type TrackedRequest = (url: string) => Promise<Response>;
+
+async function fetchChangesets(
+  request: TrackedRequest,
+  queryParam?: { project: string }
+): Promise<ChangesetsListResponse> {
   const qs = queryParam ? `?project=${encodeURIComponent(queryParam.project)}` : "";
-  const res = await fetch(`/api/changesets${qs}`);
+  const res = await request(`/api/changesets${qs}`);
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     throw new Error(`Failed to load changesets: ${res.status}${body ? ` — ${body}` : ""}`);
@@ -69,6 +75,21 @@ type Filters = {
 // Main page
 // ---------------------------------------------------------------------------
 
+export function useTrackedChangesets(
+  selectedSlug: ReturnType<typeof useProject>["selectedSlug"],
+  queryParam: ReturnType<typeof useProject>["queryParam"],
+  request: TrackedRequest = fetch
+) {
+  return useQuery<ChangesetsListResponse, Error>({
+    // mt#2418: selectedSlug in the key so switching projects invalidates
+    // the cache and refetches immediately rather than waiting out staleTime.
+    queryKey: ["changesets", selectedSlug],
+    queryFn: () => fetchChangesets(request, queryParam),
+    staleTime: TRACKED_CHANGESETS_FRESH_MS,
+    refetchInterval: TRACKED_CHANGESETS_FRESH_MS,
+  });
+}
+
 export function ChangesetsPage() {
   const navigate = useNavigate();
   const { selectedSlug, queryParam, projects } = useProject();
@@ -76,14 +97,7 @@ export function ChangesetsPage() {
   // project exists — see shouldShowProjectIndicator's doc comment.
   const showProjectBadge = shouldShowProjectIndicator(projects, selectedSlug);
 
-  const query = useQuery<ChangesetsListResponse, Error>({
-    // mt#2418: selectedSlug in the key so switching projects invalidates
-    // the cache and refetches immediately rather than waiting out staleTime.
-    queryKey: ["changesets", selectedSlug],
-    queryFn: () => fetchChangesets(queryParam),
-    staleTime: 15_000,
-    refetchInterval: 15_000,
-  });
+  const query = useTrackedChangesets(selectedSlug, queryParam);
 
   const changesets = query.data?.changesets ?? [];
 

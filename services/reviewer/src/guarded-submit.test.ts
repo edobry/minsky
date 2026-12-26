@@ -1,20 +1,16 @@
-/**
- * Tests for the composed→submitReview inline-comment mapping (mt#2350).
- *
- * Focuses on the field-preservation contract flagged in PR #1621 R1: `side`
- * must survive the mapping so partitionInlineComments' LEFT-side demotion stays
- * coherent end-to-end. (The submit/circuit-breaker side of submitReviewWithGuards
- * is covered by review-worker.test.ts and the smoke artifact.)
- */
-
 import { describe, test, expect } from "bun:test";
 import type { Octokit } from "@octokit/rest";
 import {
   hasCurrentReviewerApproval,
+  reviewedHeadFromBody,
   reviewerHeadMarker,
 } from "@minsky/domain/repository/review-verdict";
 import { parseReviewFindings } from "@minsky/domain/session/commands/pr-wait-for-review-subcommand";
-import { mapComposedToReviewInlineComments, submitReviewWithGuards } from "./guarded-submit";
+import {
+  mapComposedToReviewInlineComments,
+  submitReviewWithGuards,
+  type GuardedSubmitInput,
+} from "./guarded-submit";
 import {
   isBotReviewerEntry,
   summarizePriorReviews,
@@ -31,43 +27,43 @@ import {
   parseRightSideAnchorableLines,
 } from "./anchor-validation";
 
+const OWNER = "edobry";
+const REPO = "minsky";
+const BASE = "main";
+const SHA_LENGTH = 40;
+const HEAD = "a".repeat(SHA_LENGTH);
+const NEXT_HEAD = "b".repeat(SHA_LENGTH);
+const BOT = "minsky-reviewer[bot]";
+const INVALID_HEAD = "Cannot submit review without a valid reviewed head";
+
+type ReviewRequest = { body: string; commit_id?: string };
+
+function captureReviews(requests: ReviewRequest[]) {
+  return async (request: ReviewRequest) => {
+    requests.push(request);
+    return { data: { id: 52, html_url: "https://example.test/review/52" } };
+  };
+}
+
 describe("submitReviewWithGuards", () => {
-  const headSha = "a".repeat(40);
   const provenance = extractProvenance([]);
   const body = `**Independent adversarial review (Chinese-wall)**\nApproved\n${serializeProvenance(provenance)}`;
 
-  async function submit(
-    repo: string,
-    baseBranch: string,
-    event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT" = "APPROVE",
-    text = body,
-    blockingSummaries?: Parameters<typeof submitReviewWithGuards>[0]["blockingSummaries"],
-    composedInlineComments: ComposedInlineComment[] = []
-  ) {
-    const requests: { body: string; commit_id?: string }[] = [];
-    const octokit = {
-      rest: {
-        pulls: {
-          createReview: async (request: (typeof requests)[number]) => {
-            requests.push(request);
-            return { data: { id: 52, html_url: "https://example.test/review/52" } };
-          },
-        },
-      },
-    } as unknown as Octokit;
+  async function submit(input: Partial<GuardedSubmitInput> = {}, requests: ReviewRequest[] = []) {
+    const octokit = { rest: { pulls: { createReview: captureReviews(requests) } } };
     await submitReviewWithGuards({
-      octokit,
-      owner: "edobry",
-      repo,
-      baseBranch,
+      owner: OWNER,
+      repo: REPO,
+      baseBranch: BASE,
       prNumber: 1,
-      event,
-      body: text,
-      blockingSummaries,
-      composedInlineComments,
+      event: "APPROVE",
+      body,
+      composedInlineComments: [],
       diff: "",
-      headSha,
+      headSha: HEAD,
       timeoutMs: 30_000,
+      ...input,
+      octokit: octokit as unknown as Octokit,
     });
     expect(requests).toHaveLength(1);
     const request = requests[0];
@@ -75,18 +71,37 @@ describe("submitReviewWithGuards", () => {
     return request;
   }
 
+  // mt#4316: an empty head used to omit commit_id and silently target the latest commit.
+  for (const [description, head, event] of [
+    ["empty", "", "APPROVE"],
+    ["abbreviated", HEAD.slice(0, 9), "REQUEST_CHANGES"],
+    ["non-hex", "z".repeat(SHA_LENGTH), "COMMENT"],
+    ["uppercase", HEAD.toUpperCase(), "APPROVE"],
+    ["multiline", `${HEAD} -->\n${NEXT_HEAD}`, "REQUEST_CHANGES"],
+  ] as const) {
+    test(`refuses ${event} before posting when the head is ${description}`, async () => {
+      const requests: ReviewRequest[] = [];
+
+      await expect(submit({ headSha: head, event }, requests)).rejects.toThrow(INVALID_HEAD);
+      expect(requests).toHaveLength(0);
+    });
+  }
+
+  test("permits a missing head on an unprotected base", async () => {
+    const request = await submit({ baseBranch: "next", headSha: "" });
+    expect(request).not.toHaveProperty("commit_id");
+    expect(request.body).toBe(body);
+  });
+
   test("compacts demoted comments from their original bodies without losing blockers", async () => {
-    const request = await submit(
-      "minsky",
-      "main",
-      "REQUEST_CHANGES",
-      body,
-      [{ file: "src/a.ts", line: 9, summary: "Block the write" }],
-      [
+    const request = await submit({
+      event: "REQUEST_CHANGES",
+      blockingSummaries: [{ file: "src/a.ts", line: 9, summary: "Block the write" }],
+      composedInlineComments: [
         { file: "old.ts", line: 7, body: `Check input\n${"x".repeat(66_000)}` },
         { file: "other.ts", line: 2, body: "Keep me" },
-      ]
-    );
+      ],
+    });
     expect(request.body.length).toBeLessThanOrEqual(65_536);
     expect(request.body).toContain("[BLOCKING] src/a.ts:9 — Block the write");
     expect(request.body).toContain("`old.ts:7` — Check input");
@@ -95,41 +110,47 @@ describe("submitReviewWithGuards", () => {
   });
 
   test("preserves the original demotion section when the complete review fits", async () => {
-    const request = await submit("minsky", "main", "COMMENT", body, undefined, [
-      { file: "old.ts", line: 7, body: "Check input\nMore detail" },
-    ]);
+    const request = await submit({
+      event: "COMMENT",
+      composedInlineComments: [{ file: "old.ts", line: 7, body: "Check input\nMore detail" }],
+    });
     const rendered = formatUnanchoredFindings([
       { path: "old.ts", line: 7, body: "Check input\nMore detail" },
     ]);
-    expect(request.body).toBe(`${reviewerHeadMarker(headSha)}\n${body}${rendered}`);
+    expect(request.body).toBe(`${reviewerHeadMarker(HEAD)}\n${body}${rendered}`);
   });
 
   test("forwards structured blockers when the head marker tips the body over the limit", async () => {
     const text = "- [BLOCKING] example.ts:4 — quoted example".padEnd(65_530, " ");
-    const request = await submit("minsky", "main", "REQUEST_CHANGES", text, [
-      { file: "real.ts", line: 12, lineEnd: 14, side: "LEFT", summary: "Keep\n  this part" },
-    ]);
-    expect(request.body.startsWith(reviewerHeadMarker(headSha))).toBe(true);
+    const request = await submit({
+      event: "REQUEST_CHANGES",
+      body: text,
+      blockingSummaries: [
+        { file: "real.ts", line: 12, lineEnd: 14, side: "LEFT", summary: "Keep\n  this part" },
+      ],
+    });
+    expect(request.commit_id).toBe(HEAD);
+    expect(reviewedHeadFromBody(request.body)).toBe(HEAD);
+    expect(request.body.startsWith(reviewerHeadMarker(HEAD))).toBe(true);
     expect(request.body).toContain("[BLOCKING] real.ts:12-14 (LEFT) — Keep this part");
     expect(request.body).not.toContain("example.ts");
   });
 
   test("pins approval to the reviewed head and preserves prior-review provenance", async () => {
-    const request = await submit("minsky", "main");
-    expect(request.commit_id).toBe(headSha);
-    expect(request.body).toBe(`<!-- minsky-reviewed-head:${headSha} -->\n${body}`);
-    const login = "minsky-reviewer[bot]";
+    const request = await submit();
+    expect(request.commit_id).toBe(HEAD);
+    expect(request.body).toBe(`<!-- minsky-reviewed-head:${HEAD} -->\n${body}`);
     const review = {
       ...request,
-      user: { login, id: 278512143 },
+      user: { login: BOT, id: 278512143 },
       state: "APPROVED",
       submitted_at: "2026-12-01T10:00:00Z",
     };
-    expect(isBotReviewerEntry({ ...review, userLogin: login })).toBe(true);
+    expect(isBotReviewerEntry({ ...review, userLogin: BOT })).toBe(true);
     expect(parseProvenance(request.body)).toEqual(provenance);
-    expect(hasCurrentReviewerApproval([review], headSha)).toBe(true);
-    const moved = "b".repeat(40);
-    expect(hasCurrentReviewerApproval([{ ...review, commit_id: moved }], moved)).toBe(false);
+    expect(hasCurrentReviewerApproval([review], HEAD)).toBe(true);
+    const moved = { ...review, commit_id: NEXT_HEAD };
+    expect(hasCurrentReviewerApproval([moved], NEXT_HEAD)).toBe(false);
   });
 
   // What reads the text of earlier reviews must not see a difference (mt#6041).
@@ -153,15 +174,15 @@ describe("submitReviewWithGuards", () => {
       id: 1,
       state: "CHANGES_REQUESTED" as const,
       submittedAt: "2026-12-01T10:00:00Z",
-      commitId: headSha,
-      userLogin: "minsky-reviewer[bot]",
+      commitId: HEAD,
+      userLogin: BOT,
       body: sanitizeReviewBody(text).body,
     };
     return {
       included: isBotReviewerEntry({ ...prior, body: text }),
       sanitized: sanitizeReviewBody(text).action,
-      sameHead: summarizePriorReviews([prior], headSha).markdown,
-      olderHead: summarizePriorReviews([prior], "b".repeat(40)).markdown,
+      sameHead: summarizePriorReviews([prior], HEAD).markdown,
+      olderHead: summarizePriorReviews([prior], NEXT_HEAD).markdown,
       findings: parsePriorReviewFindings([prior.body]),
       findingsWithText: parseFindingsWithText(prior.body),
       blocking: countBlockingFindings(prior.body),
@@ -171,32 +192,157 @@ describe("submitReviewWithGuards", () => {
         [
           {
             body: text,
-            commit_id: headSha,
+            commit_id: HEAD,
             state: "CHANGES_REQUESTED",
             submitted_at: prior.submittedAt,
             user: { login: prior.userLogin, id: 278512143 },
           },
         ],
-        headSha
+        HEAD
       ),
     };
   }
 
   for (const event of ["REQUEST_CHANGES", "COMMENT"] as const) {
     test(`${event} carries the reviewed head, and readers of it see no difference`, async () => {
-      const request = await submit("minsky", "main", event, findingsBody);
-      expect(request.commit_id).toBe(headSha);
-      expect(request.body).toBe(`${reviewerHeadMarker(headSha)}\n${findingsBody}`);
+      const request = await submit({ event, body: findingsBody });
+      expect(request.commit_id).toBe(HEAD);
+      expect(request.body).toBe(`${reviewerHeadMarker(HEAD)}\n${findingsBody}`);
       expect(read(request.body)).toEqual(read(findingsBody));
       expect(read(request.body).findings).toHaveLength(1);
     });
   }
 
   test("leaves review submission unchanged for other repositories or bases", async () => {
-    for (const request of [await submit("other", "main"), await submit("minsky", "next")]) {
+    for (const target of [{ repo: "other" }, { baseBranch: "next" }]) {
+      const request = await submit(target);
       expect(request.body).toBe(body);
       expect(request).not.toHaveProperty("commit_id");
     }
+  });
+});
+
+describe("reviewed revision in runReview", () => {
+  const file = "src/value.ts";
+  const oldLine = "export const value = 1;";
+  const newLine = "export const value = 2;";
+  const config = {
+    appId: 1,
+    privateKey: "",
+    installationId: 1,
+    webhookSecret: "",
+    provider: "openai",
+    providerApiKey: "",
+    providerModel: "fixture",
+    tier2Enabled: false,
+    mcpUrl: undefined,
+    mcpToken: undefined,
+    port: 0,
+    logLevel: "error",
+    modelTimeoutMs: 1_000,
+    githubTimeoutMs: 1_000,
+  } as const;
+
+  // The PR moves, but fetching the file by revision always returns that revision's bytes.
+  function worker(initial: string, push?: "during fetch" | "after read") {
+    let current = initial;
+    const lineAt = (ref: string) => (ref === NEXT_HEAD ? newLine : oldLine);
+    const requests: ReviewRequest[] = [];
+    const reads: string[] = [];
+    const prompts: string[] = [];
+    const octokit = {
+      rest: {
+        pulls: {
+          get: async () => ({
+            data: {
+              number: 1,
+              title: "Change the value",
+              body: "<!-- minsky:tier=3 -->",
+              head: { ref: "change", sha: current },
+              base: { ref: BASE, sha: "0".repeat(SHA_LENGTH) },
+              changed_files: 1,
+            },
+          }),
+          createReview: captureReviews(requests),
+        },
+        repos: {
+          getContent: async ({ ref, path }: { ref: string; path: string }) => {
+            if (path !== file) throw new Error(`Unexpected file: ${path}`);
+            reads.push(ref);
+            const content = Buffer.from(lineAt(ref)).toString("base64");
+            return { data: { type: "file", content, encoding: "base64" } };
+          },
+        },
+      },
+      request: async () => {
+        if (push === "during fetch") current = NEXT_HEAD;
+        const header = `diff --git a/${file} b/${file}\n--- /dev/null\n+++ b/${file}`;
+        return { data: `${header}\n@@ -0,0 +1 @@\n+${lineAt(current)}` };
+      },
+      paginate: async () => [{ filename: file, status: "added", additions: 1, deletions: 0 }],
+    } as unknown as Octokit;
+    const run = async () => {
+      // Keep the provider stack out of runs that select only the guard unit tests.
+      const { runReview } = await import("./review-worker.ts");
+      return runReview(config, OWNER, REPO, 1, "author", "delivery", HEAD, {
+        octokitFactory: async () => octokit,
+        appIdentityFetcher: async () => ({ login: BOT }),
+        priorReviewFetcher: async () => [],
+        checkRunPublisher: async () => undefined,
+        metricsRecorder: async () => {},
+        eventEmitter: async () => {},
+        reviewerCaller: async (_, _system, prompt, tools) => {
+          prompts.push(prompt);
+          const result = await tools?.readFile(file);
+          if (result?.kind !== "text") throw new Error("Expected file contents");
+          if (push === "after read") current = NEXT_HEAD;
+          return {
+            provider: config.provider,
+            model: config.providerModel,
+            text: "",
+            toolCalls: [
+              { name: "conclude_review", args: { event: "APPROVE", summary: result.content } },
+            ],
+          };
+        },
+      });
+    };
+    return { run, requests, reads, prompts, currentHead: () => current };
+  }
+
+  for (const [scenario, initial, push, reviewed, quote] of [
+    ["ignores a stale enqueue head", NEXT_HEAD, undefined, NEXT_HEAD, newLine],
+    ["pins the revision read before a push", HEAD, "after read", HEAD, oldLine],
+  ] as const) {
+    test(scenario, async () => {
+      const review = worker(initial, push);
+
+      await review.run();
+
+      expect(review.currentHead()).toBe(NEXT_HEAD);
+      expect(review.prompts[0]).toContain(`+${quote}`);
+      expect(review.reads).toEqual([reviewed]);
+      expect(review.requests).toHaveLength(1);
+      const [request] = review.requests;
+      expect(request?.commit_id).toBe(reviewed);
+      expect(reviewedHeadFromBody(request?.body)).toBe(reviewed);
+      expect(request?.body).toContain(quote);
+    });
+  }
+
+  test("rejects a push during diff fetch before invoking the reviewer", async () => {
+    const review = worker(HEAD, "during fetch");
+
+    await expect(review.run()).rejects.toThrow("changed while fetching the review diff");
+    expect(review.prompts).toHaveLength(0);
+    expect(review.requests).toHaveLength(0);
+  });
+
+  test("refuses to post when the fetched revision is empty", async () => {
+    const review = worker("");
+
+    await expect(review.run()).rejects.toThrow(INVALID_HEAD);
+    expect(review.requests).toHaveLength(0);
   });
 });
 
