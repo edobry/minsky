@@ -92,12 +92,8 @@ export interface BoundaryEvent {
   /** 0-based index of that request within the session, for the "how much earlier" arithmetic. */
   requestIndex: number;
   /**
-   * The `tool_use` id, so the call can be joined to its RESULT.
-   *
-   * A failed merge is not a boundary — the hook drops one whose result says
-   * `success: false`. Without this join the measured population would be WIDER
-   * than the population the hook fires on, which is a silent divergence between
-   * the threshold's derivation and the mechanism it governs (PR #3702 R1).
+   * The `tool_use` id links the call to the harness error flag on its result.
+   * See `erroredToolUseIds` for the difference from the live hook (PR #3702 R1).
    */
   toolUseId?: string;
 }
@@ -165,16 +161,17 @@ export function boundaryToolsInContent(content: unknown): BoundaryToolUse[] {
 /**
  * `tool_use` ids whose result came back as an error, read off a `user` record.
  *
- * The live hook also checks for a top-level `success: false`. This historical
- * scanner keeps unflagged results even when their payload reports failure.
+ * The scanner checks only `is_error`. The live hook checks the top-level
+ * `success` field, so it rejects an unflagged result with `success: false`.
  *
- * The 2026-09-10 calibration excluded 1,219 harness errors from 3,863 boundaries.
- * Replaying the same 957 transcripts through the archived cutoff reproduced the
- * full report. Of the 2,644 retained results, 0 (0.0%) had an additional explicit
- * false value, 2,482 reported success and 162 had no usable boolean. The 2026-12-26 replay
- * across 1,321 transcripts also found 0 additional failures among 3,659 retained
- * results (166 unknown). Neither replay changed any threshold row. Unknown
- * results are still counted and a future unflagged failure would be counted too.
+ * A separate audit joined calls to result payloads outside the normal CLI.
+ * It reproduced the 2026-09-10 calibration from 957 transcripts, excluding
+ * 1,219 harness errors from 3,863 boundaries. Of the 2,644 retained results,
+ * 0 (0.0%) reported false, 2,482 reported true and 162 had no usable boolean.
+ * On 2026-12-26 the same audit across 1,321 transcripts found 0 explicit false
+ * values among 3,659 retained results (166 unknown). Checking for false changed
+ * no threshold row in either sample. The CLI keeps unknowns and would still
+ * count a future unflagged failure.
  */
 export function erroredToolUseIds(content: unknown): string[] {
   if (!Array.isArray(content)) return [];
@@ -198,13 +195,9 @@ export function erroredToolUseIds(content: unknown): string[] {
  * many requests earlier" is measured in.
  */
 /**
- * `includeFailed` keeps calls whose result came back an error.
- *
- * The default (false) is the population the HOOK fires on. The flag exists
- * because the mt#5042 planning measurement did NOT filter, so reproducing its
- * figures — the only external check this instrument has — requires the wider
- * population. Keeping both re-runnable is what makes the cross-validation a
- * claim a reader can settle rather than one they have to take on trust.
+ * The default excludes harness errors. Set `includeFailed` to keep them
+ * and reproduce the wider population used in the mt#5042 planning measurement.
+ * Both modes keep calls whose payload alone reports failure.
  */
 export interface ScanOptions {
   includeFailed?: boolean;
@@ -309,8 +302,7 @@ export function scanTranscriptText(raw: string, options: ScanOptions = {}): Sess
   }
 
   return {
-    // A call that visibly failed is not a boundary, matching the hook's own
-    // definition. Applied at the end because a result always postdates its call.
+    // Apply the harness flags here because results arrive after their calls.
     boundaries: options.includeFailed
       ? boundaries
       : boundaries.filter((b) => b.toolUseId === undefined || !errored.has(b.toolUseId)),
