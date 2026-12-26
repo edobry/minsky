@@ -231,8 +231,12 @@ globalThis.clearTimeout = (handle) => {
 const placeholder = () => realSetTimeout(() => {}, 60_000);
 function armHeld(fn, ms) {
   if (usageEnds !== null && ms === ${opts.usageMs}) {
-    const handle = usageEnds === "${VERSION_WAIT}" && ${opts.versionClock !== "held"}
-      ? realSetTimeout(() => { if (afterOutput.delete(handle)) fn(); }, ms)
+    // The signal control holds the short clock. If the byte never comes, use the
+    // normal version ceiling so the checker can reap the client before its own
+    // 30s limit. Only a ready byte can satisfy the control's signal assertion.
+    const delay = ${opts.versionClock === "held" ? REFRESH_DEADLINES.authMs : "ms"};
+    const handle = usageEnds === "${VERSION_WAIT}"
+      ? realSetTimeout(() => { if (afterOutput.delete(handle)) fn(); }, delay)
       : placeholder();
     if (usageEnds !== "never") afterOutput.set(handle, fn);
     return handle;
@@ -1468,6 +1472,7 @@ describe("a changed program whose version read settles nothing", () => {
     updateClient(NEWER);
     setMode(SLOW_VERSION);
     expect(shortPass(started, VERSION_WAIT, "held").code).toBe(0);
+    expect(ledger()).not.toHaveProperty("clientPid");
     expect(timers(SIGNALLED)).toEqual([SHORT_READ_MS]);
     expect(ledger()).toMatchObject({ halted: null, pin: started, unsettled: 1 });
   });
