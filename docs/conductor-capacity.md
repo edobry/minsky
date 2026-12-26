@@ -496,7 +496,20 @@ also exercise account changes, contradictory windows and malformed units.
 
 The work outlook compares Claude, Codex and two Antigravity model groups in a
 fixed order. Conductor advises on compatible work. It does not move jobs.
-Each bar shows the share left in one limit and its renewal time, when known.
+**Time at current usage** compares the four options on a single timeline.
+A solid bar ends at the first projected exhaustion or renewal. A diamond
+marks a renewal within the chart. A blank track means there is no supported
+duration. Renewal alone says when to reassess, not when work stops.
+The headline gives the time supported on the recommended option at its
+observed rate. Other options may cover compatible work. Their hours overlap
+and switching changes the rate, so the page does not add their durations.
+
+Claude and Codex can supply an optional `outlook` beside the existing
+reading. The page checks the provider, observations and renewals against
+the shared limits before using it. Antigravity can report renewals without
+an observed rate. A balance alone cannot establish a duration.
+
+Below the timeline, each bar shows the share left in one limit and its renewal time, when known.
 The count includes allowances above 5% in their reported windows with a
 current weekly reading. A missing five-hour reading provides no assurance
 about that window. Low balances appear in amber and empty ones in red.
@@ -513,16 +526,31 @@ Other models includes Claude on Antigravity. If a request fails, the page says
 **Limits unavailable** and stops scheduled checks until you return.
 A missing window is unknown. A passed renewal needs a newer reading.
 
+When a global **Codex reset** is announced, the notice distinguishes the public
+deadline from a refill observed on this account.
+Only the latter confirms a new balance. Room for extra work is a share of the
+Codex week after reserving ordinary use. It expires at the displayed cutoff.
+**In use** shows the last confirmed pace and **Recommended** shows the target.
+Open the notice for the announcement time, recent use and total target rate. One weekly point is 1% of the weekly allowance.
+
 **Claude usage forecast** starts open. **Estimate a workload** uses automatic
 readings only. You can vary run counts and expected costs without changing
 a balance. When neither Claude nor Codex reports limits, the calculator is hidden.
 
 ## Keeping Claude and Codex limits current
 
-The Conductor page asks the cockpit for both readings, and for the plan read
-its plan view shows (see "The plan view" below), when it opens, again
-every 30 seconds while the tab is visible, and when the tab becomes visible
-again. The initial visible Claude request and a return to the page
+Open Conductor and leave the tab visible. Cockpit checks for saved Claude
+and Codex readings every five seconds. It checks the plan and Antigravity
+every 30 seconds while available. Hidden tabs pause periodic checks. If an
+Antigravity read fails, return to the tab to try that source again.
+
+**Checking for updates** stays visible while any request is in progress.
+**Last check** shows when Cockpit last checked for saved Claude or Codex
+readings, even if the values stayed the same. Each provider's observation
+time stays with its own limits. If your device loses its connection, the
+page waits for it to return and checks again automatically.
+
+The initial visible Claude request and a return to the page
 send `X-Minsky-Conductor-Refresh: visit`. The host decides whether a new
 observation is due and allowed. Interval reads stay passive. The earliest
 possible check is not a scheduled update.
@@ -596,7 +624,7 @@ possible check is not a scheduled update.
 ### The plan view
 
 The plan view shows what was decided, the pace, and when the allowance runs out. It comes from a third read, `POST /api/conductor/pace`,
-asked as often as the two readings above. Open **Forecast assumptions and history** for the underlying
+requested every 30 seconds while visible. Open **Forecast assumptions and history** for the underlying
 decision, budget, usage rate, reset assumptions and earlier plans.
 
 - **Failures.** Unlike the Claude reading, a plan read that fails is not kept.

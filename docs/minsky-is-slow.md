@@ -48,6 +48,38 @@ the server, minutes apart at a load of about **105**. The service took about **4
 the service run stopped at its 60 s limit, that still would have put it at over **26×** the shell
 time. The comparison leads to the priority check even on a busy machine.
 
+## When a Codex read looks stuck
+
+Record when the caller requests the read and when it receives the result. In the Codex
+transcript, match the tool's `item_completed` event and compare `started_at_ms` and
+`completed_at_ms` with those times on the same clock. A long gap before the item starts
+can come from a terminal wait. The item duration alone cannot tell you how long the
+server spent on the request. Measure the child with the paired check above.
+
+In a controlled run, one terminal slept for five seconds while a supervisor requested
+an independent read. These are the intervals in milliseconds. The shell ran for five
+seconds in both cases. Reversing the order gave the same pattern.
+
+| Terminal behavior  | Before tool start | In the tool | Until return | Total |
+| ------------------ | ----------------: | ----------: | -----------: | ----: |
+| Wait for the shell |             4,953 |         354 |           63 | 5,370 |
+| Yield after 250 ms |               177 |         367 |           73 |   617 |
+
+Most of the difference was before the tool started. When independent work is ready,
+let `exec_command` yield early. Keep the process handle and the claim on the work.
+If the deadline allows, do the independent work **before** polling for output. Then
+return to `write_stdin` and collect the actual exit status. An empty poll can delay
+other tools. In two checks, requests for 1.5 and 8.5 seconds occupied 5.001 and
+8.502 seconds respectively. Longer waits are useful when nothing else is ready.
+Keep the original command deadline and remote polling limits.
+
+A turn can end while a command is running or queued. Check the current owner,
+workers and queued messages before contacting the supervisor. A scheduled status
+reply alone does not show that work resumed. Neither a turn ending nor a caller
+timeout releases the original attempt. Collect any surviving process through its
+original handle and verify the outcome at the destination.
+**Do not relaunch pending or unreconciled work.** Keep existing holds in force.
+
 ## Check launch priority
 
 Find the service and any child doing the slow work while the command is running. The first

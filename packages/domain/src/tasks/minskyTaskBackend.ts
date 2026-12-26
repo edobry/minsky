@@ -1,6 +1,6 @@
-import { eq, not, and, like, inArray, type SQL } from "drizzle-orm";
-import { TaskStatus } from "./taskConstants";
-import { DEFAULT_HIDDEN_STATUSES } from "./workflows";
+import { eq, not, and, like, inArray, isNull, sql, gte, or, type SQL } from "drizzle-orm";
+import { isValidTaskStatus, TaskStatus } from "./taskConstants";
+import { DEFAULT_HIDDEN_STATUSES, isKnownKind } from "./workflows";
 // Remove configuration import - dependencies should be injected
 import {
   tasksTable,
@@ -19,6 +19,7 @@ import type {
   BackendCapabilities,
   TaskMetadata,
   StatusWriteOutcome,
+  TaskStatusSnapshot,
 } from "./types";
 import type { TaskSpecContentResult } from "./taskService";
 import type { TaskOrigin } from "../provenance/types";
@@ -149,6 +150,22 @@ export class MinskyTaskBackend implements TaskBackend {
 
   async listTasks(options?: TaskListOptions): Promise<Task[]> {
     const conditions: SQL[] = [];
+    if (options?.updatedSince) {
+      const updated = tasksTable.updatedAt;
+      const recent = or(gte(updated, options.updatedSince), isNull(updated));
+      if (!recent) throw new Error("Could not build task update cutoff");
+      conditions.push(recent);
+    }
+
+    if (options?.exactTitles) {
+      if (!options.exactTitles.length) return [];
+      conditions.push(
+        inArray(
+          sql`lower(${tasksTable.title})`,
+          options.exactTitles.map((title) => title.toLowerCase())
+        )
+      );
+    }
 
     if (options?.status && options.status !== "all") {
       conditions.push(eq(tasksTable.status, options.status));
@@ -225,6 +242,52 @@ export class MinskyTaskBackend implements TaskBackend {
         updatedAt: new Date(),
       })
       .where(eq(tasksTable.id, id))
+      .returning({ id: tasksTable.id });
+    return { recordsAffected: updated.length };
+  }
+
+  async getTaskStatusSnapshot(taskId: string): Promise<TaskStatusSnapshot | null> {
+    // Ordinary getTask() displays a legacy NULL as TODO. Only the stored value
+    // distinguishes that row from an intervening, explicit change to TODO.
+    const [row] = await this.db
+      .select({ status: tasksTable.status, kind: tasksTable.kind, projectId: tasksTable.projectId })
+      .from(tasksTable)
+      .where(eq(tasksTable.id, taskId))
+      .limit(1);
+    if (!row) return null;
+    const { status, kind, projectId } = row;
+    if ((status !== null && !isValidTaskStatus(status)) || !isKnownKind(kind)) {
+      throw new Error(`Task ${taskId} has an invalid stored status or kind`);
+    }
+    return { status, kind, projectId };
+  }
+
+  /**
+   * A second reader can win even after our caller's last check. Make the observed
+   * status, kind and project part of the write itself. The backend owns the write
+   * timestamp, which has no bearing on whether this transition is allowed.
+   */
+  async setTaskStatusIfUnchanged(
+    taskId: string,
+    expected: TaskStatusSnapshot,
+    status: TaskStatus,
+    now: Date = new Date()
+  ): Promise<StatusWriteOutcome> {
+    const updated = await this.db
+      .update(tasksTable)
+      .set({ status, updatedAt: now })
+      .where(
+        and(
+          eq(tasksTable.id, taskId),
+          expected.status === null
+            ? isNull(tasksTable.status)
+            : eq(tasksTable.status, expected.status),
+          eq(tasksTable.kind, expected.kind),
+          expected.projectId === null
+            ? isNull(tasksTable.projectId)
+            : eq(tasksTable.projectId, expected.projectId)
+        )
+      )
       .returning({ id: tasksTable.id });
     return { recordsAffected: updated.length };
   }

@@ -311,8 +311,9 @@ types and id encoding are identical to the scheme form. The path shape is host-s
 another host is a host swap only. The rule used to name one hosted instance as its example; that
 address answers 404, and links composed on it lead nowhere. A tool's `link` is built from
 configuration (the cockpit page when a cockpit origin is set, the bridge form otherwise), which is
-why the rule forbids composing a host by hand. Cockpit prose does not yet recognize the bridge form
-as an entity ref.
+why the rule forbids composing a host by hand. Cockpit prose opens a local peek for a canonical
+entity link on the original HTTPS MCP bridge origin. Other HTTPS destinations, including bridge
+paths on other hosts and links with a query or fragment, stay external.
 
 **The two accepted types that are not emitted.** `parseMinskyUri` resolves
 `minsky://conversation/<agentSessionId>` (how `/cockpit` hands the tray the conversation the

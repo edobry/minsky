@@ -268,6 +268,40 @@ export function conductorLoops(
         deliver
       ),
     },
+    {
+      name: "capacity-codex-resets",
+      envPrefix: "CAPACITY_CODEX_RESETS",
+      fixedSchedule: true,
+      needsDatabase: false,
+      // The upstream shared cache lasts one minute. The child skips reads before
+      // the saved due time and owns backoff independently of the private sampler.
+      defaultIntervalMs: MINUTE,
+      tick: createConductorTick(
+        () => spawnJob(command("check-codex-reset.ts"), { ...options, ipc: () => {} }),
+        // Bound the public GET (at most ten seconds) plus child startup and file I/O.
+        15_000
+      ),
+    },
+    {
+      name: "capacity-codex-pace",
+      envPrefix: "CAPACITY_CODEX_PACE",
+      fixedSchedule: true,
+      needsDatabase: false,
+      // Same cadence as the sampler. The child checks its local notice before
+      // consulting either quota source. It never calls the public trackers.
+      defaultIntervalMs: MINUTE,
+      tick: createConductorTick(
+        () =>
+          spawnJob(command("assess-codex-reset.ts"), {
+            ...options,
+            env: capacityEnvironment(),
+            ipc: () => {},
+          }),
+        // Parallel local probes and up to 5s each for connect, query and close.
+        // Leave 5s for process launch and bounded private file reads.
+        20_000
+      ),
+    },
   ];
   if ("pin" in config && refresh()) {
     // The child independently checks enrollment, binary and durable budget every tick.

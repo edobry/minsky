@@ -32,12 +32,57 @@ describe("Git writes through the registry", () => {
     const sessions = new FakeSessionProvider();
     sessions.getSessionWorkdir = async (id) => `/workspaces/${id}`;
     const container = new TsyringeContainer().set("sessionProvider", sessions);
+    const mergeFromParams = mock(async () => ({
+      workdir: "/workspace",
+      merged: true,
+      conflicts: false,
+    }));
     registerGitCommands(container, registry, async () => ({
       commitChangesFromParams,
       pushFromParamsWithConfirmation,
+      mergeFromParams,
     }));
-    return { registry, commitChangesFromParams, pushFromParamsWithConfirmation };
+    return {
+      registry,
+      commitChangesFromParams,
+      pushFromParamsWithConfirmation,
+      mergeFromParams,
+      sessions,
+    };
   }
+
+  const merge = "git.merge";
+
+  test("merges in the selected workspace or explicit repository", async () => {
+    const { registry, mergeFromParams } = fixture();
+    const command = registry.getCommand(merge);
+    await command?.execute({ branch: "topic", session: "feature" }, {});
+    await command?.execute({ branch: "topic", repo: "/repo" }, {});
+    expect(mergeFromParams).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ repo: "/workspaces/feature" })
+    );
+    expect(mergeFromParams).toHaveBeenNthCalledWith(2, expect.objectContaining({ repo: "/repo" }));
+  });
+
+  test("validates the merge target before execution", async () => {
+    const { registry } = fixture();
+    const command = registry.getCommand(merge);
+    await expect(command?.validate?.({ branch: "topic", session: " " }, {})).rejects.toThrow(
+      "--repo or --session"
+    );
+  });
+
+  test("refuses an absent, blank or unresolved target before invoking Git", async () => {
+    const { registry, mergeFromParams, sessions } = fixture();
+    sessions.getSessionWorkdir = async () => "";
+    for (const target of [{}, { repo: " " }, { session: " " }, { session: "missing" }]) {
+      await expect(
+        registry.getCommand(merge)?.execute({ branch: "topic", ...target }, {})
+      ).rejects.toThrow("--repo or --session");
+    }
+    expect(mergeFromParams).not.toHaveBeenCalled();
+  });
 
   test("git.commit resolves a workspace selector without an explicit repository", async () => {
     const { registry, commitChangesFromParams } = fixture();

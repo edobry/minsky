@@ -1337,6 +1337,8 @@ export async function buildSubagentDispatchTracker(
       return false;
     }
     const connection = await persistence.getDatabaseConnection();
+    // A legacy container binding can resolve null even after the capability
+    // check. Leave the tracker unwired so the next request can retry.
     if (!connection) return false;
 
     const db = connection as import("drizzle-orm/postgres-js").PostgresJsDatabase;

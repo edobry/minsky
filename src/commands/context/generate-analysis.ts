@@ -4,7 +4,7 @@
  * Handles token analysis, model context windows, and optimization suggestions.
  */
 
-import { DefaultTokenizationService } from "@minsky/domain/ai/tokenization/index";
+import { createContextTokenizer } from "./generate-core";
 import type { TokenizerMetadata } from "@minsky/domain/ai/tokenization/index";
 import { DefaultModelCacheService } from "@minsky/domain/ai/model-cache/index";
 import { log } from "@minsky/shared/logger";
@@ -209,7 +209,7 @@ export async function analyzeGeneratedContext(
   /** Test seam; production callers omit it and get the real file-backed cache. */
   contextWindowSource?: CachedModelLimitSource
 ): Promise<AnalysisResult> {
-  const tokenizationService = new DefaultTokenizationService();
+  const tokenizationService = await createContextTokenizer();
   const targetModel = options.model || "gpt-4o";
 
   /**

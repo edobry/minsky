@@ -29,7 +29,12 @@ import type { PluggableList } from "unified";
 import { Link } from "react-router-dom";
 import { cn } from "../lib/utils";
 import { rehypeEntityLinks, pathToEntity, type EntityIndex } from "../lib/entity-linkifier";
-import { minskyUriToPath, parseMinskyUri, type RoutableEntityType } from "../lib/entity-codec";
+import {
+  minskyUriToPath,
+  parseEntityBridgeHref,
+  parseMinskyUri,
+  type RoutableEntityType,
+} from "../lib/entity-codec";
 import { EntityRef } from "./EntityRef";
 import { Check } from "lucide-react";
 
@@ -147,28 +152,19 @@ const COMPONENTS: Components = {
         </EntityRef>
       );
     }
-    // Internal markdown links resolve to SPA routes; render as react-router
-    // <Link>. Everything else is an external link → open in a new tab.
-    //
-    // One that ADDRESSES AN ENTITY goes through <EntityRef> first (mt#4351).
-    // The trigger for the peek is "this href names an entity", not "this href
-    // is spelled `minsky://`" — an authored `[the note](/memory/<uuid>)` points
-    // at the same entity as the deeplink above and has no business behaving
-    // differently. `pathToEntity` is the linkifier's own inverse of
-    // `entityToPath`, reused rather than re-derived; a path naming no entity
-    // (`/activity`) returns null and falls through unchanged — and so does one
-    // carrying a query or fragment (`/memory/<uuid>?tab=details`), which names
-    // something WITHIN the entity and whose href only survives verbatim on the
-    // <Link> below (PR #3181 R1/R2/R3).
-    if (href.startsWith("/")) {
-      const entity = pathToEntity(href);
-      if (entity) {
-        return (
-          <EntityRef type={entity.type} id={entity.id} className={className} mono={false}>
-            {children}
-          </EntityRef>
-        );
-      }
+    // An authored path and its HTTPS bridge have the same peek and hover
+    // behavior as a native link. Preserve the original destination on a miss,
+    // including any query or fragment addressing something inside the entity.
+    const internal = href.startsWith("/");
+    const entity = internal ? pathToEntity(href) : parseEntityBridgeHref(href);
+    if (entity) {
+      return (
+        <EntityRef type={entity.type} id={entity.id} className={className} mono={false}>
+          {children}
+        </EntityRef>
+      );
+    }
+    if (internal) {
       return (
         <Link
           to={href}

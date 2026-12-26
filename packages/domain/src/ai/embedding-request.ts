@@ -7,6 +7,16 @@
  * and at most the machine codes a response names for itself.
  */
 import { STATUS_CODES } from "node:http";
+import { InternalUsageMeter } from "@minsky/domain/ai/internal-usage";
+
+export interface EmbeddingRequestDeps {
+  send: typeof sendEmbeddingRequest;
+  meter: InternalUsageMeter;
+}
+
+export function createEmbeddingRequestDeps(): EmbeddingRequestDeps {
+  return { send: sendEmbeddingRequest, meter: new InternalUsageMeter() };
+}
 
 /** A provider's or runtime's code: no digits, spaces or punctuation of an address or a key. */
 const CODE_SHAPE = /^[A-Za-z][A-Za-z_.]{0,63}$/;
