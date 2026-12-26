@@ -4,6 +4,7 @@ import {
   extractEditedFilePaths,
   groupByProjectRoot,
   projectRootFor,
+  typecheckProjects,
   summarizeTypecheckOutput,
   isTypeScriptPath,
 } from "./edited-file-paths";
@@ -124,6 +125,30 @@ describe("projectRootFor / groupByProjectRoot", () => {
     (...dirs: string[]) =>
     (dir: string) =>
       dirs.includes(dir);
+
+  test("a verified mounted edit uses the logical workspace above nested configs", () => {
+    const physical = "/home/u/.local/state/minsky/clove/mounts/worker/repo";
+    const logical = `${sessions}worker`;
+    const root = projectRootFor(
+      `${physical}/web/a.ts`,
+      sessions,
+      CWD,
+      configAt(`${physical}/web`),
+      (path) => path.replace(physical, logical)
+    );
+    expect(root).toBe(logical);
+  });
+
+  test("keeps diagnostic filenames logical and skips any edit with an unverified owner", () => {
+    const physical = "/home/u/.local/state/minsky/clove/mounts/worker/repo";
+    const logical = `${sessions}worker`;
+    const stale = `${physical}/stale.ts`;
+    const output = typecheckProjects([`${physical}/web/index.ts`, stale], sessions, CWD, (path) =>
+      path === stale ? undefined : path.replace(physical, logical)
+    );
+    expect([...output.roots]).toEqual([[logical, [`${logical}/web/index.ts`]]]);
+    expect(output.unverified).toEqual([stale]);
+  });
 
   test("a session file roots at its session workspace", () => {
     expect(projectRootFor(`${sessions}abc/src/a.ts`, sessions, CWD, noConfig)).toBe(

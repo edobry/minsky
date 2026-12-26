@@ -38,6 +38,15 @@ import {
 import type { ToolHookInput } from "./types";
 import type { DispatchContext } from "./registry";
 
+test("the same secret path stays protected under logical and mounted workspace roots", () => {
+  const id = "73be0190-d906-4978-9ec6-ef409ca4e355";
+  for (const root of [`/state/minsky/sessions/${id}`, `/state/minsky/clove/mounts/${id}/repo`]) {
+    expect(isSecretPath(`${root}/.env.local`)).toBe(true);
+    expect(isSecretPath(`${root}/.mcp.json`)).toBe(true);
+    expect(isSecretPath(`${root}/src/index.ts`)).toBe(false);
+  }
+});
+
 /** The exact command from the mt#3282 R3 incident. */
 const R3_COMMAND =
   "grep -rn 'connectionString\\|postgres://' ~/.config/minsky/config.yaml | sed 's/postgres:\\/\\/.*/postgres:\\/\\/<redacted>/'";

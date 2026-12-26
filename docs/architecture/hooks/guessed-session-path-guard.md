@@ -7,7 +7,12 @@
 A PreToolUse hook on every tool that runs a shell command (`SHELL_COMMAND_TOOL_NAMES`) that scans the
 tool's string inputs for absolute paths of the form
 `.../state/minsky/sessions/<id>/...` whose directory does not exist on disk,
-and denies the call. This is the symptom-tier structural fix for the
+and denies the call. It also checks the physical spelling of a Clove workspace
+under `clove/mounts/<id>/repo`. The [local pilot](../../clove-pilot.md) keeps a
+logical link and an ownership record. The guard refuses a missing or unverified
+mapping even when a directory with that name exists.
+
+This is the symptom-tier structural fix for the
 guessed-session-path class: an agent constructs a plausible `sessionId` (and the
 workspace path under it) before `session_start` has returned the real one, then
 references it in dependent `cd` / file commands that all fail with raw

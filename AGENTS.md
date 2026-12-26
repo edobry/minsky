@@ -1249,10 +1249,9 @@ PreToolUse/merge/pre-commit gate index + guard-dispatcher. **Observers (non-bloc
 detectors/injectors/trackers) are NOT in this file and are not always-loaded:
 `hook-observers` auto-attaches when you edit a hook, or read it with `rules_get hook-observers`.**
 `CLAUDE.md`, `AGENTS.md`, `.claude/{rules,agents,hooks}/`, skill files marked Generated, and `.cursor/rules/*.mdc` are generated: edit the source under `.minsky/` and compile, never the output.
-Source `.minsky/hooks/`; `.claude/hooks/*` GENERATED — pre-commit auto-regens+restages when hooks
-sources staged. Execute permission required. `.codex/hooks/*` is a second copy, built only if
-`.codex/` exists. Codex runs only what the generated `.codex/hooks.json` names:
-`docs/architecture/hooks/codex-hook-list.md`.
+Pre-commit recompiles staged `.minsky/hooks/` into `.claude/hooks/` and restages.
+Hooks must be executable. Only an existing `.codex/` gets copies. Codex runs
+only hooks in `.codex/hooks.json` (see `docs/architecture/hooks/codex-hook-list.md`).
 Override: `MINSKY_HOOK_OVERRIDE=<guard>[,...]|all` — **the canonical form.
 The per-guard `MINSKY_*` names listed below are LEGACY and being retired into it** (ADR-028 D3 +
 Phase 7; mt#4428 owns the migration). They still work today, and **use what the denial message
@@ -1299,7 +1298,7 @@ path.
   BACKTICKED or FENCED tag is discussion, not a claim. `MINSKY_SKIP_NO_DEPLOY_IMPACT_CHECK`.
 - **Raised time limit** (`raised-limit-check`) — commit-msg: a commit that raises an existing time
   limit needs a line `Limit raised: <cause, or the task that looks for it>`.
-- **Guessed-session-path** (`guessed-session-path-guard`) — nonexistent session paths. `MINSKY_SKIP_SESSION_PATH_CHECK`.
+- **Guessed-session-path** (`guessed-session-path-guard`) — missing workspace paths or unverified Clove mounts. `MINSKY_SKIP_SESSION_PATH_CHECK`.
 - **Secret-file-read** (`block-secret-file-read`) — denies a command that would print a secret:
   (1) printing, `Read`, content `Grep` or a Minsky file read or search of a secret file
   (`~/.config/minsky/**`, `.env*`, `*.pem`, `.mcp.json`, …; naming the path is fine); (2) running
@@ -1324,7 +1323,7 @@ path.
 - **Bind/advance spec-read** (`bind-advance-spec-read-guard`) — status/session op w/o spec-read. Same guard ADVISES (never denies) on `asks_create`/`asks_edit` naming a task whose spec this session never opened. `MINSKY_SKIP_SPEC_READ_CHECK` covers both legs.
 - **Subagent merge capability** (`subagent-merge-capability-guard`) — subagent merge w/o grant. `MINSKY_SKIP_MERGE_GRANT_CHECK`.
 - **Ask-permission bridge** (`ask-permission-bridge`) — approved-Ask → allow. none.
-- **Dispatch-intent write gate** (`dispatch-intent-write-gate`) — writes under read-only intent. none.
+- **Dispatch-intent write gate** (`dispatch-intent-write-gate`) — blocks writes under read-only intent on verified Clove paths too. none.
 - **Nested-fork dispatch** (`nested-fork-dispatch-guard`) — undeclared nested fork. `MINSKY_ALLOW_NESTED_FORK`.
 
 # Design Principle: Humility

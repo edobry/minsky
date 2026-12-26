@@ -110,6 +110,11 @@ describe("findStampInTranscriptLines", () => {
 });
 
 describe("extractMinskySessionIdFromPrompt", () => {
+  test("a physical checkout mention alone is never a generated dispatch identity", () => {
+    const mount = "/state/minsky/clove/mounts/73be0190-d906-4978-9ec6-ef409ca4e355/repo";
+    expect(extractMinskySessionIdFromPrompt(`Inspect ${mount}`)).toBeNull();
+  });
+
   test("recovers the workspace id from a generated prompt's absolute path", () => {
     const prompt =
       "Read /Users/x/.local/state/minsky/sessions/e76aef14-dbe0-4d9b-8339-3c0dc6090685/README.md";

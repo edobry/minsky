@@ -40,8 +40,13 @@ import type { SubagentInvocationInput } from "../../src/mcp/subagent-dispatch-tr
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 // mt#3019: STATIC — importing this module installs the tsyringe reflect
 // polyfill, which must be resolved before ANY domain module loads. Every
-// domain import below stays dynamic; this one cannot be.
+// persistence import below stays dynamic. Path recognition has no DI bootstrap.
 import { describeProviderResolutionFailure, ensureHookDomainBootstrap } from "./domain-bootstrap";
+import { getSessionsDir } from "@minsky/shared/paths";
+import {
+  mapWorkspacePath,
+  type WorkspacePathMapper,
+} from "@minsky/domain/session/clove/workspace-path";
 
 /**
  * Overall deadline for the whole Stop-time recording path (mt#3019).
@@ -855,7 +860,7 @@ export async function recordFailureBestEffort(
  * Extract the subagent's Minsky session id from the cwd path.
  *
  * Session workspaces are stored at `~/.local/state/minsky/sessions/<sessionId>`.
- * The session id is a UUID; we take the last non-empty path segment.
+ * A physical cwd is usable only after proving the mounted workspace owner.
  *
  * Not a key for the row (mt#6074): a worker runs in the folder of the chat that
  * launched it, so this is that chat's workspace. It decides whether a workspace is
@@ -864,9 +869,19 @@ export async function recordFailureBestEffort(
  * Returns null if the cwd doesn't have an extractable session id (e.g.,
  * empty, no sessions/ segment).
  */
-function extractMinskySessionId(cwd: string | undefined): string | null {
+export function extractMinskySessionId(
+  cwd: string | undefined,
+  map: WorkspacePathMapper = mapWorkspacePath
+): string | null {
   if (!cwd) return null;
-  const match = cwd.match(/\/sessions\/([^/]+)(?:\/|$)/);
+  const sessions = getSessionsDir();
+  const logical = map(cwd, sessions);
+  if (!logical || logical.split("/").includes("..")) return null;
+  if (logical.startsWith(`${sessions}/`)) {
+    return logical.slice(sessions.length + 1).split("/")[0] || null;
+  }
+  // Older recordings can have a different state root. Preserve their logical paths.
+  const match = logical.match(/\/sessions\/([^/]+)(?:\/|$)/);
   return match?.[1] ?? null;
 }
 
@@ -875,7 +890,7 @@ function extractMinskySessionId(cwd: string | undefined): string | null {
 // ---------------------------------------------------------------------------
 
 /** Strategy 1 of {@link resolveTaskId}: the task of the session whose directory holds `cwd`. */
-async function taskIdOfSessionDir(cwd: string): Promise<string | null> {
+async function taskIdOfSessionDir(workspaceId: string): Promise<string | null> {
   try {
     // Deliberately still the `| null` resolve (mt#3869). A null provider here
     // is not a report-worthy degradation: this is one of several task-id
@@ -895,9 +910,7 @@ async function taskIdOfSessionDir(cwd: string): Promise<string | null> {
         const sessions = await sessionProvider.listSessions();
         for (const rec of sessions) {
           if (typeof rec.taskId === "string") {
-            // Check if cwd is under this session's directory
-            const sessionId = rec.sessionId ?? "";
-            if (sessionId && cwd.includes(sessionId)) {
+            if (rec.sessionId === workspaceId) {
               // The `finally` below closes the provider — no inner close (would
               // double-close + mask close-time errors; PR #1625 R1 NON-BLOCKING).
               return rec.taskId;
@@ -936,8 +949,9 @@ async function resolveTaskId(cwd: string): Promise<string | null> {
   // Session workspaces are stored in ~/.local/state/minsky/sessions/<sessionId>.
   // Only for a cwd under that directory: no other can match, and the lookup costs a full
   // cold connect that a foreground worker's stop event would otherwise pay (mt#5792).
-  if (extractMinskySessionId(cwd) !== null) {
-    const taskId = await taskIdOfSessionDir(cwd);
+  const workspaceId = extractMinskySessionId(cwd);
+  if (workspaceId !== null) {
+    const taskId = await taskIdOfSessionDir(workspaceId);
     if (taskId !== null) return taskId;
   }
 

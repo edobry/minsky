@@ -39,6 +39,10 @@ import { readInput, writeOutput, findRepoRoot, DEFAULT_FS } from "./types";
 import type { ToolHookInput, MergeDetectFs } from "./types";
 import { recordFireLogEntry } from "./fire-log";
 import { extractEditedFilePaths } from "./edited-file-paths";
+import {
+  mapWorkspacePath,
+  type WorkspacePathMapper,
+} from "@minsky/domain/session/clove/workspace-path";
 
 /** This guard's fire-log identifier (mt#2597, evaluation-loop Phase 1). */
 const GUARD_NAME = "require-session-for-main-workspace-edits";
@@ -82,10 +86,7 @@ export function deriveMainWorkspace(
  * R2): the `MINSKY_STATE_DIR` env override first, else the XDG Base
  * Directory convention (`XDG_STATE_HOME`, falling back to
  * `<home>/.local/state`) plus the `minsky` namespace segment.
- * `.minsky/hooks/` stays dependency-free (no `packages/` or `src/`
- * imports, per `SPEC.md`), so this is inlined rather than importing
- * `packages/shared/src/paths.ts:getSessionsDir()` — the same inlining
- * precedent as `mcp-daemon-staleness-detector.ts`'s `getDaemonStatePath()`.
+ * Preserve the existing hook-specific state override before checking any mount.
  *
  * Exported as a pure function (env/home both injectable) so tests can
  * verify a different HOME resolves the session-workspace root correctly.
@@ -160,14 +161,17 @@ export function checkFilePathDenial(
   filePath: string | undefined,
   readFile: (path: string) => string = defaultReadFile,
   mainWorkspace: string = MAIN_WORKSPACE,
-  sessionWorkspaceRoot: string = SESSION_WORKSPACE_ROOT
+  sessionWorkspaceRoot: string = SESSION_WORKSPACE_ROOT,
+  map: WorkspacePathMapper = mapWorkspacePath
 ): DenialDecision {
   if (!FILE_EDITING_TOOLS.has(toolName)) return { denied: false };
   if (!filePath) return { denied: false };
   if (!filePath.startsWith("/")) return { denied: false };
   // The checks below are path-prefix comparisons, so collapse `.`/`..` segments
   // first: `<sessions>/x/../../<main>/f` must classify as the main workspace.
-  filePath = normalize(filePath);
+  const logical = map(filePath, sessionWorkspaceRoot);
+  if (!logical) return { denied: true, reason: "Cannot verify the managed workspace edit path." };
+  filePath = normalize(logical);
 
   // Session workspaces live under sessionWorkspaceRoot. Allow anything there.
   if (filePath.startsWith(`${sessionWorkspaceRoot}/`)) return { denied: false };

@@ -18,6 +18,25 @@ const NONEXISTENT = `/Users/x/.local/state/minsky/sessions/${SESSION_ID}`;
 // ---------------------------------------------------------------------------
 
 describe("findMissingSessionPaths", () => {
+  test("an existing mount directory alone cannot validate a guessed workspace", () => {
+    const repo = `/Users/x/.local/state/minsky/clove/mounts/${SESSION_ID}/repo`;
+    const command = `cd "${repo}/src"`;
+    expect(
+      findMissingSessionPaths(
+        command,
+        () => true,
+        () => undefined
+      )
+    ).toEqual([{ path: repo, sessionId: SESSION_ID }]);
+    expect(
+      findMissingSessionPaths(
+        command,
+        () => true,
+        () => NONEXISTENT
+      )
+    ).toEqual([]);
+  });
+
   test("absolute nonexistent session path → reported", () => {
     const cmd = `cd ${NONEXISTENT}/src && ls`;
     const missing = findMissingSessionPaths(cmd, () => false);

@@ -45,6 +45,16 @@ const MAIN_WORKSPACE_BLOCKED_MSG = "Main workspace edit blocked";
 const MOCK_MAIN_WORKSPACE = "/opt/checkouts/minsky-fork";
 const MOCK_SESSIONS_ROOT = "/opt/state/minsky/sessions";
 
+it("only permits a managed alias after proof, including when the hook lives on that mount", () => {
+  const repo = "/opt/state/minsky/clove/mounts/worker/repo";
+  const check = (target: string, map: (path: string) => string | undefined) =>
+    checkFilePathDenial("Edit", target, fakeReadFile(CLEAN_CONTENT), repo, MOCK_SESSIONS_ROOT, map);
+  const logical = `${MOCK_SESSIONS_ROOT}/worker`;
+  expect(check(`${repo}/src`, () => `${logical}/src`).denied).toBe(false);
+  expect(check(`${logical}/link-to-main`, () => undefined).denied).toBe(true);
+  expect(check(`${repo}/../repo/file`, () => undefined).denied).toBe(true);
+});
+
 /**
  * In-memory `MergeDetectFs` for `deriveMainWorkspace`/`findRepoRoot` tests —
  * no real filesystem access, per the project's `no-real-fs-in-tests` lint

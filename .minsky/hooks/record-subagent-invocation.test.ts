@@ -14,6 +14,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
+  extractMinskySessionId,
   resolveMetricsTranscriptPath,
   usedPerAgentTranscript,
   buildUnattributedModelWarning,
@@ -133,6 +134,16 @@ const LAUNCH: DispatchStamp = {
   parentAgentSessionId: "parent-session",
   parentToolUseId: "toolu_launch",
 };
+
+test("a verified physical cwd names the workspace and supplies no launch evidence", () => {
+  const physical = "/Users/x/.local/state/minsky/clove/mounts/worker/repo";
+  const id = extractMinskySessionId(physical, () => SESSION_CWD);
+
+  expect(id).toBe("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+  expect(decideRecordingAction(null, id, physical, null).action).toBe("skip");
+  expect(extractMinskySessionId(`${physical}/sessions/fake`, () => undefined)).toBeNull();
+  expect(extractMinskySessionId(undefined)).toBeNull();
+});
 
 describe("decideRecordingAction (mt#3019)", () => {
   test("sentinel constant matches the tracker's, so the duplication cannot drift", () => {

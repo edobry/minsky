@@ -29,6 +29,11 @@
 
 import { existsSync } from "node:fs";
 import path from "node:path";
+import {
+  mapWorkspacePath,
+  workspaceAt,
+  type WorkspacePathMapper,
+} from "@minsky/domain/session/clove/workspace-path";
 
 export const BEGIN_PATCH_MARKER = "*** Begin Patch";
 
@@ -149,12 +154,11 @@ export function projectRootFor(
   filePath: string,
   sessionsDir: string,
   fallbackRoot: string,
-  hasConfig: (dir: string) => boolean = hasTsconfig
+  hasConfig: (dir: string) => boolean = hasTsconfig,
+  map?: WorkspacePathMapper
 ): string {
-  if (filePath.startsWith(sessionsDir)) {
-    const uuid = filePath.slice(sessionsDir.length).split("/")[0];
-    return `${sessionsDir}${uuid}`;
-  }
+  const workspace = workspaceAt(filePath, sessionsDir, map);
+  if (workspace) return workspace.root;
   const fallback = path.resolve(fallbackRoot);
   const absolute = path.resolve(fallback, filePath);
   if (absolute === fallback || absolute.startsWith(`${fallback}${path.sep}`)) {
@@ -182,6 +186,26 @@ export function groupByProjectRoot(
     groups.set(root, members);
   }
   return groups;
+}
+
+/** Keep the recorded root and the diagnostic paths in the same namespace. */
+export function typecheckProjects(
+  files: string[],
+  sessionsDir: string,
+  fallbackRoot: string,
+  map: WorkspacePathMapper = mapWorkspacePath
+) {
+  const unverified: string[] = [];
+  const verified: string[] = [];
+  for (const file of files) {
+    const logical = map(file, sessionsDir);
+    if (logical) verified.push(logical);
+    else unverified.push(file);
+  }
+  const roots = groupByProjectRoot(verified, (file) =>
+    projectRootFor(file, sessionsDir, fallbackRoot, hasTsconfig, (path) => path)
+  );
+  return { roots, unverified };
 }
 
 /** Total diagnostic lines shown for the edited files, split across the files that have errors. */

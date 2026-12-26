@@ -154,6 +154,17 @@ describe("cloneSessionDirRegex", () => {
 // ---------------------------------------------------------------------------
 
 describe("resolveSessionIdFromInput", () => {
+  it("applies read-only intent to a verified mount and keeps explicit IDs", () => {
+    const cwd = `/a/state/minsky/clove/mounts/${SESSION_ID}/repo/src`;
+    const input = makeInput({ cwd, agent_id: "worker" });
+    const map = () => `/a/state/minsky/sessions/${SESSION_ID}/src`;
+    expect(decideFromPayload(input, [makeDeclaration()], NOW, map).decision).toBe("deny");
+    expect(resolveSessionIdFromInput(input, () => undefined)).toBeNull();
+    expect(
+      resolveSessionIdFromInput(makeInput({ cwd, tool_input: { sessionId: "other" } }), map)
+    ).toBe("other");
+  });
+
   it("prefers tool_input.sessionId when present", () => {
     const input = makeInput({ tool_input: { sessionId: SESSION_ID } });
     expect(resolveSessionIdFromInput(input)).toBe(SESSION_ID);

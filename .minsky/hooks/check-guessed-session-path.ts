@@ -29,6 +29,11 @@
 
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { existsSync } from "node:fs";
+import { getSessionsDir } from "@minsky/shared/paths";
+import {
+  mapWorkspacePath,
+  type WorkspacePathMapper,
+} from "@minsky/domain/session/clove/workspace-path";
 import { collectStrings, readInput } from "./types";
 import type { ToolHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
@@ -64,7 +69,9 @@ const COMPOUND_TOKEN_RE = /[:,;|&=()<>`]/;
 const PATH_JOINER_RE = /[:,;|&=<>]+/;
 
 /** One absolute session path; `(`, `)` and a backtick mean it is not a single path. */
-const SINGLE_SESSION_PATH_RE = /^(\/[^()`]*\/state\/minsky\/sessions\/)([A-Za-z0-9_.#%-]+)/;
+const WORKSPACE_REF_RE = /([^\s'"]*\/minsky\/(?:sessions|clove\/mounts)\/)([A-Za-z0-9_.#%-]+)/g;
+const SINGLE_SESSION_PATH_RE =
+  /^(\/[^()`]*\/minsky\/(?:sessions|clove\/mounts)\/)([A-Za-z0-9_.#%-]+)/;
 
 export interface MissingSessionRef {
   /** The session-workspace directory path that does not exist. */
@@ -85,13 +92,14 @@ export interface MissingSessionRef {
  */
 export function findMissingSessionPaths(
   text: string,
-  exists: (p: string) => boolean = existsSync
+  exists: (p: string) => boolean = existsSync,
+  map: WorkspacePathMapper = mapWorkspacePath
 ): MissingSessionRef[] {
   const missing: MissingSessionRef[] = [];
   if (!text) return missing;
   const seen = new Set<string>();
-  // Fresh regex per call to avoid shared lastIndex state across invocations.
-  const re = new RegExp(SESSION_DIR_RE.source, "g");
+  // Extend the scanner only. A physical path string cannot confer a dispatch ID.
+  const re = new RegExp(WORKSPACE_REF_RE.source, "g");
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
     const rawParent = m[1] ?? "";
@@ -99,16 +107,20 @@ export function findMissingSessionPaths(
     if (!parent.startsWith("/")) continue; // only check absolute paths
     // `A=/a;B=/b` or `--to=host:/a` cannot be read reliably: fail open.
     if (parent !== rawParent && COMPOUND_TOKEN_RE.test(parent)) continue;
-    // SESSION_DIR_RE reads `/a;/b` as one path, so check each part (mt#6067).
+    // WORKSPACE_REF_RE reads `/a;/b` as one path, so check each part (mt#6067).
     for (const part of `${parent}${m[2] ?? ""}`.split(PATH_JOINER_RE)) {
       const single = SINGLE_SESSION_PATH_RE.exec(part);
       // Trailing dots are sentence punctuation; this also drops `.` and `..`.
       const sessionId = (single?.[2] ?? "").replace(/\.+$/, "");
       if (!single || !sessionId) continue;
-      const fullPath = `${single[1]}${sessionId}`;
+      const mounted = single[1]?.endsWith("/clove/mounts/");
+      const fullPath = `${single[1]}${sessionId}${mounted ? "/repo" : ""}`;
       if (seen.has(fullPath)) continue;
       seen.add(fullPath);
-      if (!exists(fullPath)) missing.push({ path: fullPath, sessionId });
+      const logical = map(fullPath, getSessionsDir());
+      if (!logical || !exists(fullPath) || (mounted && logical === fullPath)) {
+        missing.push({ path: fullPath, sessionId });
+      }
     }
   }
   return missing;
