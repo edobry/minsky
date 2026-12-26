@@ -546,8 +546,67 @@ export async function runGate({
   return verdict.ok ? undefined : `additional tests FAILED (fail-closed): ${verdict.reason}`;
 }
 
-if (import.meta.main) {
-  enableSynchronousStdout();
+const PUSH_GATE = {
+  passed: "passed",
+  failed: "failed",
+  skipped: "skipped",
+  mismatch: "checkout-mismatch",
+} as const;
+type PushGateResult = (typeof PUSH_GATE)[keyof typeof PUSH_GATE];
+type PushEnvironment = Record<string, string | undefined>;
+
+/** One status read ties the branch and commit to the index and worktree being tested. */
+function matchesPushCheckout(head: string, branch: string, runGit: (args: string[]) => string) {
+  try {
+    // Like changedFilesSince, include untracked paths but leave ignored build products alone.
+    const records = runGit([
+      "--no-optional-locks",
+      "status",
+      "--porcelain=v2",
+      "--branch",
+      "-z",
+      "--no-ahead-behind",
+      "--untracked-files=normal",
+      "--ignore-submodules=none",
+    ]).split("\0");
+    if (records.pop() !== "") return false;
+    // Ignore tracking metadata only. Every file, conflict or extra identity record fails closed.
+    const metadata = /^# (?:branch\.upstream \S+|branch\.ab \+(?:\d+|\?) -(?:\d+|\?)|stash \d+)$/;
+    const identity = records.filter((record) => !metadata.test(record));
+    return (
+      identity.length === 2 &&
+      identity.includes(`# branch.oid ${head}`) &&
+      identity.includes(`# branch.head ${branch}`)
+    );
+  } catch {
+    // intentional-swallow: a failed status read must refuse the push without exposing its output.
+    return false;
+  }
+}
+
+/** Guard the entire run, including test selection and cleanup. Never pass a claim to child runs. */
+export async function gatePushCheckout(
+  env: PushEnvironment | null,
+  runTests: () => Promise<boolean>,
+  runGit: (args: string[]) => string = defaultRunGit
+): Promise<PushGateResult> {
+  // Only the hook can request a skip. Direct test runs ignore the hook environment.
+  if (env === null) return (await runTests()) ? PUSH_GATE.passed : PUSH_GATE.failed;
+  const head = env.MINSKY_EXPECTED_PUSH_HEAD;
+  const branch = env.MINSKY_EXPECTED_PUSH_BRANCH;
+  delete env.MINSKY_EXPECTED_PUSH_HEAD;
+  delete env.MINSKY_EXPECTED_PUSH_BRANCH;
+
+  if (!head || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) return PUSH_GATE.mismatch;
+  if (!branch || branch === "(detached)" || branch === "HEAD") return PUSH_GATE.mismatch;
+  if (!matchesPushCheckout(head, branch, runGit)) return PUSH_GATE.mismatch;
+  const skip = env.MINSKY_SKIP_PREPUSH_TESTS === "1";
+  if (!skip && !(await runTests())) return PUSH_GATE.failed;
+  if (!matchesPushCheckout(head, branch, runGit)) return PUSH_GATE.mismatch;
+  return skip ? PUSH_GATE.skipped : PUSH_GATE.passed;
+}
+
+async function runTests(): Promise<boolean> {
   // mt#3562: scope the selection to the branch's diff. Set
   // MINSKY_PREPUSH_FULL_SUITE=1 to force the pre-change behavior.
   const forceFull = process.env.MINSKY_PREPUSH_FULL_SUITE === "1";
@@ -596,8 +655,27 @@ if (import.meta.main) {
   if (failure !== undefined) process.stderr.write(`\nrun-tests-gated.ts: ${failure}\n`);
   const cleanupFailure = finishLeftoverCheck(leftovers, failure === undefined);
   if (cleanupFailure) process.stderr.write(`${cleanupFailure}\n`);
-  if (failure !== undefined || cleanupFailure) process.exit(1);
+  return failure === undefined && !cleanupFailure;
+}
 
-  console.log("\nrun-tests-gated.ts: passed.");
+async function runTestCommand(env: PushEnvironment | null): Promise<void> {
+  enableSynchronousStdout();
+  const result = await gatePushCheckout(env, runTests);
+  if (result === PUSH_GATE.mismatch) {
+    process.stderr.write(
+      "Pre-push could not verify a clean checkout at the claimed branch and commit. " +
+        "Check the current branch, HEAD and working tree before retrying.\n"
+    );
+    process.exit(1);
+  }
+  if (result === PUSH_GATE.failed) process.exit(1);
+  if (result === PUSH_GATE.passed) console.log("\nrun-tests-gated.ts: passed.");
   process.exit(0);
 }
+
+/** The hook uses this named entry point so an older runner cannot silently ignore a claim. */
+export function runClaimedPushGate(): Promise<void> {
+  return runTestCommand(process.env);
+}
+
+if (import.meta.main) await runTestCommand(null);

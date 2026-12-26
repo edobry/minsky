@@ -327,6 +327,10 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   // who has them set. MINSKY_SKIP_PREPUSH_TESTS predates mt#3562 and was never
   // registered; added here because it is the same one-line defect as the new
   // var beside it, not as a separate change.
+  // Per-command Git configuration and pre-push checkout identity are not CLI settings.
+  MINSKY_EXPECTED_PUSH_HEAD: "tunable",
+  MINSKY_EXPECTED_PUSH_BRANCH: "tunable",
+  MINSKY_PUSH_URL: "tunable",
   MINSKY_SKIP_PREPUSH_TESTS: "operator-override", // .husky/pre-push (mt#2716) — skip the local suite entirely
   MINSKY_PREPUSH_FULL_SUITE: "tunable", // scripts/run-tests-gated.ts (mt#3562) — force the unscoped full suite
   MINSKY_SKIP_NUL_CHECK: "operator-override", // src/hooks/pre-commit.ts (mt#1824) — NUL-byte check override

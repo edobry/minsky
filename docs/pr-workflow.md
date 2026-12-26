@@ -217,8 +217,15 @@ a push. You cannot combine it with `--repair-lock`.
 Check the branch and local commit against the attempt first. A handover can move either one.
 `activity: running` means another owner still holds the push. Wait for it to finish even if
 the commit is visible. `idle` describes the local marker only. `unknown` means ownership
-could not be checked. The last attempt belongs to this local commit when available. Missing
-evidence does not establish that a push failed.
+could not be checked. The last attempt must match both the commit and the destination.
+An older record without a destination cannot establish a match. Missing evidence does
+not establish that a push failed.
+
+A claimed push uses the resolved destination for the duration of the command. Configure
+credentials separately from the remote URL. If the remote changes during a push, check
+both destinations before retrying. The pre-push hook checks the branch, commit and clean
+working tree before and after running tests. Keep that checkout dedicated to the push.
+Those checks cannot detect a change that is undone between observations.
 
 | Remote state | What the read established                                                                                                                      |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -6,6 +6,7 @@ import { createMockFilesystem } from "../../src/utils/test-utils/filesystem/mock
 import type { FsLike } from "../../scripts/find-related-tests";
 import {
   evaluateReportedRun,
+  gatePushCheckout,
   runWithBunReport,
   parseBunRunReport,
   type BunRunReport,
@@ -45,6 +46,104 @@ const fakeGit =
     if (!hit) throw new Error(`fake git: unexpected argv ${joined}`);
     return hit[1];
   };
+
+describe("claimed push checkout", () => {
+  const head = "a".repeat(40);
+  const branch = "task/publish";
+  const pins = { MINSKY_EXPECTED_PUSH_HEAD: head, MINSKY_EXPECTED_PUSH_BRANCH: branch };
+  const oid = "# branch.oid ";
+  const ref = "# branch.head ";
+  const clean = `${oid}${head}\0${ref}${branch}\0`;
+  const other = clean.replace(branch, "another-branch");
+  const mismatch = "checkout-mismatch";
+  const statusCommand = [
+    "--no-optional-locks status --porcelain=v2 --branch -z",
+    "--no-ahead-behind --untracked-files=normal --ignore-submodules=none",
+  ].join(" ");
+  const check = "check";
+  const suite = "tests";
+
+  async function run(
+    statuses: string[],
+    env: Record<string, string | undefined> | null = { ...pins },
+    testsPass = true
+  ) {
+    const steps: string[] = [];
+    const result = await gatePushCheckout(
+      env,
+      async () => {
+        steps.push(suite);
+        expect(env?.MINSKY_EXPECTED_PUSH_HEAD).toBeUndefined();
+        expect(env?.MINSKY_EXPECTED_PUSH_BRANCH).toBeUndefined();
+        return testsPass;
+      },
+      (args) => {
+        steps.push(check);
+        const status = statuses.shift();
+        if (status === undefined) throw new Error("unreadable checkout");
+        return fakeGit({ [statusCommand]: status })(args);
+      }
+    );
+    return { result, steps };
+  }
+
+  test("ordinary runs retain the test verdict without checking a push target", async () => {
+    expect(await run([], null, false)).toEqual({ result: "failed", steps: [suite] });
+    expect(await run([], null)).toEqual({ result: "passed", steps: [suite] });
+  });
+
+  test("checks the same claim around the full gate and keeps it out of child runs", async () => {
+    const upstream = `${clean}# branch.upstream origin/${branch}\0# branch.ab +? -?\0`;
+    expect(await run([clean, upstream])).toEqual({
+      result: "passed",
+      steps: [check, suite, check],
+    });
+    expect((await run([clean, clean], { ...pins }, false)).result).toBe("failed");
+  });
+
+  for (const [reason, status] of [
+    ["different branch at the same commit", other],
+    ["new commit on the same branch", clean.replace(head, "b".repeat(40))],
+    ["detached HEAD", clean.replace(branch, "(detached)")],
+    ["staged change", `${clean}1 M. N... staged.ts\0`],
+    ["unstaged change", `${clean}1 .M N... edited.ts\0`],
+    ["submodule change", `${clean}1 .M S.M. nested\0`],
+    ["untracked file", `${clean}? new\ntest.ts\0`],
+    ["unmerged path", `${clean}u UU N... conflict.ts\0`],
+    ["duplicate branch header", `${clean}${ref}${branch}\0`],
+    ["truncated status", clean.slice(0, -1)],
+    ["malformed branch metadata", `${clean}# branch.ab junk\0`],
+    ["empty status", ""],
+  ] as const) {
+    test(`detects ${reason} before or after tests`, async () => {
+      expect(await run([status])).toEqual({ result: mismatch, steps: [check] });
+      expect(await run([clean, status])).toEqual({
+        result: mismatch,
+        steps: [check, suite, check],
+      });
+    });
+  }
+
+  test("a failed read or incomplete claim cannot silently become an ordinary run", async () => {
+    expect((await run([])).result).toBe(mismatch);
+    expect((await run([clean], {})).result).toBe(mismatch);
+    expect((await run([clean])).result).toBe(mismatch);
+    expect((await run([clean], { MINSKY_EXPECTED_PUSH_HEAD: head })).result).toBe(mismatch);
+    expect((await run([clean], { MINSKY_EXPECTED_PUSH_BRANCH: branch })).result).toBe(mismatch);
+    const empty = { ...pins, MINSKY_EXPECTED_PUSH_HEAD: "" };
+    expect((await run([clean], empty)).result).toBe(mismatch);
+  });
+
+  test("the existing test skip still requires the claimed checkout", async () => {
+    const skip = { ...pins, MINSKY_SKIP_PREPUSH_TESTS: "1" };
+    expect(await run([clean, clean], { ...skip })).toEqual({
+      result: "skipped",
+      steps: [check, check],
+    });
+    expect((await run([other], { ...skip })).result).toBe(mismatch);
+    expect((await run([clean, other], { ...skip })).result).toBe(mismatch);
+  });
+});
 
 describe("resolveChangedBase (mt#3562)", () => {
   test("returns the merge base with origin/main", () => {

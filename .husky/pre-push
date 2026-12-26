@@ -1,3 +1,17 @@
+# A pin belongs to one Minsky push. A named import fails closed if a checkout
+# change leaves an older runner in place that would silently ignore the pin.
+push_pin="${MINSKY_EXPECTED_PUSH_HEAD+x}${MINSKY_EXPECTED_PUSH_BRANCH+x}"
+run_push_gate() {
+  if [ -n "$push_pin" ]; then
+    bun -e '
+      import { runClaimedPushGate } from "./scripts/run-tests-gated.ts";
+      await runClaimedPushGate();
+    '
+  else
+    bun scripts/run-tests-gated.ts
+  fi
+}
+
 # mt#2716: escape hatch for a push that must proceed despite the local suite (a
 # known flake — e.g. the mt#2712 load-timeout — or a WIP spike). Being explicit
 # is the audit; CI remains the authoritative full-suite gate and cannot be
@@ -5,6 +19,10 @@
 # bypassed wholesale (git --no-verify), which is worse than a skippable one.
 if [ "${MINSKY_SKIP_PREPUSH_TESTS:-}" = "1" ]; then
   echo "⏭️  MINSKY_SKIP_PREPUSH_TESTS=1 set — skipping the pre-push test gate. CI still runs the full suite."
+  # The existing skip covers tests only. A claimed push must still match its checkout.
+  if [ -n "$push_pin" ]; then
+    run_push_gate || exit 1
+  fi
   exit 0
 fi
 
@@ -21,7 +39,7 @@ echo "Running tests before push (truncation-safe, fail-closed)..." || true
 # summary therefore fails here, as it does in CI; a plain `bun test` passed it
 # (mt#2665). CI remains the authoritative full-suite gate (it also runs
 # test:hooks).
-if ! bun scripts/run-tests-gated.ts; then
+if ! run_push_gate; then
   echo "❌ Tests must pass before pushing"
   echo "💡 Reproduce locally: bun scripts/run-tests-gated.ts"
   exit 1

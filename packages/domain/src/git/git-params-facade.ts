@@ -10,7 +10,11 @@
 import { modularGitCommandsManager } from "./git-commands-modular";
 import type { MergePrResult } from "./merge-pr-operations";
 import type { CloneResult } from "./clone-operations";
-import { verifyRemoteRefAdvanced, type PushResult } from "./push-operations";
+import {
+  resolvePushDestination,
+  verifyRemoteRefAdvanced,
+  type PushResult,
+} from "./push-operations";
 import { inspectPush, localPushDeps, UNKNOWN_ACTIVITY } from "./push-claims";
 import type { PushEvidence } from "./status-operations";
 import type { BranchResult, PrResult } from "./types";
@@ -233,9 +237,22 @@ async function inspectOrigin(
   };
   if (!localCommit || !branch || branch === "(detached)") return unknown;
   const deps = localPushDeps(defaultExecDeps.execAsync);
-  const before = await inspectPush(workdir, branch, localCommit, deps);
-  const remote = await verify(workdir, branch, localCommit, defaultExecDeps, { exactRef: true });
-  const { generation, ...activity } = await inspectPush(workdir, branch, localCommit, deps);
+  const destination = await resolvePushDestination(workdir, "origin", defaultExecDeps);
+  if (!destination) return unknown;
+  const before = await inspectPush(workdir, branch, localCommit, deps, destination.id);
+  const remote = await verify(workdir, branch, localCommit, defaultExecDeps, {
+    exactRef: true,
+    destination,
+  });
+  const { generation, ...activity } = await inspectPush(
+    workdir,
+    branch,
+    localCommit,
+    deps,
+    destination.id
+  );
+  if ((await resolvePushDestination(workdir, "origin", defaultExecDeps))?.id !== destination.id)
+    return unknown;
   if (before.activity !== activity.activity || before.generation !== generation)
     return { ...unknown, ...activity };
   return {

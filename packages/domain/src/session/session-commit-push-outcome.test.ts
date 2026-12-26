@@ -52,7 +52,12 @@ import { tmpdir } from "os";
 /* eslint-enable custom/no-real-fs-in-tests */
 import { join } from "path";
 import { execSync } from "child_process";
+import { execAsync, safeShellQuote } from "@minsky/shared/exec";
+import { createPushClaimer } from "../git/push-claims";
+import { pushWithConfirmation } from "../git/push-operations";
+import { git as fixtureGit } from "../git/test-utils/push-fixture";
 import {
+  DEFAULT_PUSH_PHASE_TIMEOUT_MS,
   sessionCommit,
   raceAgainstTimeout,
   SessionCommitPhaseTimeoutError,
@@ -62,6 +67,7 @@ import { writeFreshnessMarker } from "./freshness-marker";
 import { FakeSessionProvider } from "./fake-session-provider";
 import type { SessionRecord } from "./types";
 import {
+  makeTmpCleanGitRepo,
   makeTmpDirtyGitRepo as makeSharedDirtyGitRepo,
   addLocalRemote,
 } from "./test-utils/git-repo-fixtures";
@@ -245,6 +251,126 @@ describe("sessionCommit push-failure structured partial outcome (mt#3049 AT1)", 
 // ---------------------------------------------------------------------------
 // sessionCommit: resumable push (AT2)
 // ---------------------------------------------------------------------------
+
+describe("sessionCommit clean resume verification", () => {
+  const branch = "topic";
+  const session = "clean-resume";
+  const movedBranch = "handover";
+  const unconfirmed = {
+    success: false,
+    pushed: false,
+    pushState: "unknown",
+    pushUnconfirmed: true,
+  };
+  const params = { session, message: "do not create a commit" };
+
+  async function syncedCheckout() {
+    const workdir = await makeTmpCleanGitRepo({
+      prefix: "minsky-clean-resume-",
+      branch,
+      disableGpgSign: true,
+    });
+    tmpDirs.push(workdir);
+    const bare = addLocalRemote(workdir);
+    tmpDirs.push(bare);
+    const provider = makeSessionProvider(makeSessionRecord({ sessionId: session }), workdir);
+    const head = () => fixtureGit(workdir, "rev-parse", "HEAD");
+    return { workdir, bare, provider, head, commit: head() };
+  }
+
+  test.each(["commit", "branch"])(
+    "a matching ls-remote cannot confirm a checkout that changed %s during the lookup",
+    async (movement) => {
+      const { workdir, bare, provider, head, commit } = await syncedCheckout();
+      const observations: string[] = [];
+      // Run the actual claim and verification. Delay delivery of ls-remote's
+      // matching answer until another caller has moved the local checkout.
+      const result = await sessionCommit(params, provider, undefined, undefined, (push, config) =>
+        pushWithConfirmation(
+          { repoPath: push.repo, remote: push.remote, authToken: push.authToken },
+          {
+            claimPush: createPushClaimer(execAsync),
+            requireClaim: true,
+            execAsync: async (command, options) => {
+              const response = await execAsync(command, options);
+              if (command.includes(" ls-remote ")) {
+                observations.push(response.stdout.trim());
+                if (movement === "commit") {
+                  fixtureGit(workdir, "commit", "--allow-empty", "-qm", "moved");
+                } else {
+                  fixtureGit(workdir, "switch", "--quiet", "--create", movedBranch);
+                }
+              }
+              return response;
+            },
+          },
+          config
+        )
+      );
+
+      expect(result).toMatchObject(unconfirmed);
+      expect(observations).toEqual([`${commit}\trefs/heads/${branch}`]);
+      const current = fixtureGit(workdir, "branch", "--show-current");
+      expect(current).toBe(movement === "branch" ? movedBranch : branch);
+      if (movement === "commit") expect(head()).not.toBe(commit);
+      else expect(head()).toBe(commit);
+      expect(fixtureGit(bare, "rev-parse", `refs/heads/${branch}`)).toBe(commit);
+    }
+  );
+
+  test("does not switch to a new commit that arrived during fetch", async () => {
+    const { workdir, bare, provider, head, commit } = await syncedCheckout();
+    const local = `git -C ${safeShellQuote(workdir)}`;
+    // Only the first fetch changes HEAD. Further requests use the normal local transport.
+    fixtureGit(
+      workdir,
+      "config",
+      "remote.origin.uploadpack",
+      [
+        `${local} config --unset remote.origin.uploadpack || exit 1`,
+        `${local} commit --allow-empty -qm moved || exit 1`,
+        "exec git upload-pack",
+      ].join("\n")
+    );
+
+    const result = await sessionCommit(params, provider);
+
+    expect(head()).not.toBe(commit);
+    expect(result).toMatchObject(unconfirmed);
+    expect(fixtureGit(bare, "rev-parse", `refs/heads/${branch}`)).toBe(commit);
+  });
+
+  test("an unreachable origin cannot produce a successful no-op", async () => {
+    const { workdir, provider } = await syncedCheckout();
+    fixtureGit(workdir, "remote", "set-url", "origin", join(workdir, "missing.git"));
+
+    expect(await sessionCommit(params, provider)).toMatchObject(unconfirmed);
+  });
+
+  test("a competing owner takes precedence over the matching remote ref", async () => {
+    const { workdir, provider, commit } = await syncedCheckout();
+    const owner = await createPushClaimer(execAsync)({
+      workdir,
+      remote: "origin",
+      branch,
+      commit,
+      limitMs: DEFAULT_PUSH_PHASE_TIMEOUT_MS,
+      requireClaim: true,
+    });
+    if (!owner.claimed) throw new Error("The isolated branch already has an owner");
+    try {
+      const result = await sessionCommit(params, provider);
+
+      expect(result).toMatchObject({
+        pushed: false,
+        pushState: "in-flight",
+        runningPush: { branch, commit },
+      });
+    } finally {
+      owner.claim.release();
+    }
+  });
+});
 
 describe("sessionCommit resumable push (mt#3049 AT2)", () => {
   test("a repeat call on a clean tree with a pending push completes it", async () => {

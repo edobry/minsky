@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "crypto";
 import { validateGitError } from "../schemas/error";
 import { validateProcess } from "../schemas/runtime";
 import { raceAgainstTimeout } from "@minsky/shared/timeout";
@@ -10,7 +11,12 @@ import type { ClaimPush, PushClaim, PushClaimResult, RunningPush } from "./push-
  * Session resolution must be done before calling pushImpl — pass resolved repoPath.
  */
 export interface PushOptions {
-  claimedTarget?: { branch: string; expectedSha: string };
+  claimedTarget?: {
+    branch: string;
+    expectedSha: string;
+    destination?: Destination;
+    isOwner?: () => boolean;
+  };
   repoPath?: string;
   remote?: string;
   force?: boolean;
@@ -262,7 +268,21 @@ export async function pushImpl(options: PushOptions, deps: PushDependencies): Pr
     pushCmd += ` -c credential.helper= -c http.https://github.com/.extraheader=${safeShellQuote(`AUTHORIZATION: basic ${encoded}`)}`;
   }
 
-  pushCmd += ` push ${qRemote} ${qBranch}`;
+  const destination = target?.destination;
+  if (destination && target) {
+    // Git updates tracking refs from the push remote's fetch refspecs. Preserve
+    // that mapping for our invocation-local alias without changing repository config.
+    const mapping = await trackingConfig(workdir, remote, destination.alias, deps);
+    const current = await resolvePushDestination(workdir, remote, deps);
+    if (current?.id !== destination.id) throw new Error("Push destination changed before launch");
+    const checkout = await resolveVerificationTarget(workdir, deps, {});
+    if (checkout?.branch !== target.branch || checkout.expectedSha !== target.expectedSha)
+      throw new Error("Checkout changed before push");
+    if (target.isOwner && !target.isOwner())
+      throw new Error("Push ownership changed before launch");
+    pushCmd += destinationConfig(destination) + mapping;
+  }
+  pushCmd += ` push ${destination ? safeShellQuote(destination.alias) : qRemote} ${qBranch}`;
   if (options.force) {
     pushCmd += " --force";
   }
@@ -270,6 +290,16 @@ export async function pushImpl(options: PushOptions, deps: PushDependencies): Pr
   // 4. Execute push
   try {
     await deps.execAsync(pushCmd, {
+      ...(destination && target
+        ? {
+            env: {
+              ...process.env,
+              MINSKY_PUSH_URL: destination.url,
+              MINSKY_EXPECTED_PUSH_HEAD: target.expectedSha,
+              MINSKY_EXPECTED_PUSH_BRANCH: target.branch,
+            },
+          }
+        : {}),
       ...(options.stopSignal ? { stopSignal: options.stopSignal } : {}),
       ...(options.onStart ? { onStart: options.onStart } : {}),
     });
@@ -335,20 +365,96 @@ export interface RemoteRefVerification {
   timedOut?: boolean;
 }
 
-/** ls-remote uses the fetch URL. Never put a resolved URL in argv or diagnostics. */
+type Destination = { url: string; id: string; alias: string };
+
+async function readDestination(
+  read: (push: boolean) => Promise<string>,
+  timeoutMs = DEFAULT_REMOTE_VERIFY_TIMEOUT_MS
+): Promise<string | undefined> {
+  try {
+    const result = await raceAgainstTimeout(Promise.all([read(false), read(true)]), timeoutMs);
+    if (result.timedOut) return undefined;
+    const [url, pushUrl] = result.value.map((value) => value.replace(/\n$/, ""));
+    if (!url || /[\r\n]/.test(url) || url !== pushUrl) return undefined;
+    // Git passes the URL to hooks and helpers. Require credentials out of band.
+    if (url.includes("://")) {
+      const parsed = new URL(url);
+      if (
+        parsed.password ||
+        (parsed.username && parsed.protocol !== "ssh:") ||
+        parsed.search ||
+        parsed.hash ||
+        !["ssh:", "https:", "http:", "git:", "file:"].includes(parsed.protocol)
+      )
+        return undefined;
+    }
+    return url;
+  } catch {
+    // intentional-swallow: failed or invalid URL reads make verification inconclusive.
+    return undefined;
+  }
+}
+
 export async function samePushDestination(
   read: (push: boolean) => Promise<string>,
   timeoutMs = DEFAULT_REMOTE_VERIFY_TIMEOUT_MS
 ): Promise<boolean> {
+  return !!(await readDestination(read, timeoutMs));
+}
+
+export async function resolvePushDestination(
+  workdir: string,
+  remote: string,
+  deps: PushDependencies,
+  timeoutMs?: number
+): Promise<Destination | undefined> {
+  const prefix = `git -C ${safeShellQuote(workdir)} remote get-url`;
+  const url = await readDestination(
+    async (push) =>
+      (await deps.execAsync(`${prefix}${push ? " --push" : ""} --all ${safeShellQuote(remote)}`))
+        .stdout,
+    timeoutMs
+  );
+  if (!url) return undefined;
+  return {
+    url,
+    id: createHash("sha256").update(url).digest("hex"),
+    alias: `minsky-${randomUUID()}`,
+  };
+}
+
+async function trackingConfig(
+  workdir: string,
+  remote: string,
+  alias: string,
+  deps: PushDependencies
+): Promise<string> {
+  let refs: string;
   try {
-    const result = await raceAgainstTimeout(Promise.all([read(false), read(true)]), timeoutMs);
-    if (result.timedOut) return false;
-    const [fetchUrl, pushUrl] = result.value.map((value) => value.replace(/\n$/, ""));
-    return !!fetchUrl && !/[\r\n]/.test(fetchUrl) && fetchUrl === pushUrl;
-  } catch {
-    // intentional-swallow: a failed URL lookup makes verification inconclusive.
-    return false;
+    refs = (
+      await deps.execAsync(
+        `git -C ${safeShellQuote(workdir)} config --null --get-all ${safeShellQuote(`remote.${remote}.fetch`)}`
+      )
+    ).stdout;
+  } catch (error) {
+    // git config exits 1 when this remote has no tracking mapping.
+    if (error instanceof Error && "code" in error && error.code === 1) return "";
+    throw error;
   }
+  return refs
+    .split("\0")
+    .filter(Boolean)
+    .map((ref) => ` -c ${safeShellQuote(`remote.${alias}.fetch=${ref}`)}`)
+    .join("");
+}
+
+// An invocation-local alias keeps Git from resolving the mutable name again.
+// Do not persist the URL or interpolate it into a shell command.
+function destinationConfig(destination: Destination): string {
+  const key = `remote.${destination.alias}`;
+  return ["url", "pushurl"]
+    .map((field) => ` ${safeShellQuote(`--config-env=${key}.${field}=MINSKY_PUSH_URL`)}`)
+    .join("");
 }
 
 /**
@@ -370,38 +476,46 @@ export async function verifyRemoteRefAdvanced(
   branch: string,
   expectedSha: string,
   deps: PushDependencies,
-  options: { remote?: string; timeoutMs?: number; exactRef?: boolean } = {}
+  options: {
+    remote?: string;
+    timeoutMs?: number;
+    exactRef?: boolean;
+    destination?: Destination;
+  } = {}
 ): Promise<RemoteRefVerification> {
   const remote = options.remote ?? "origin";
   const timeoutMs = options.timeoutMs ?? DEFAULT_REMOTE_VERIFY_TIMEOUT_MS;
   const qWorkdir = safeShellQuote(workdir);
   const qRemote = safeShellQuote(remote);
   const qRef = safeShellQuote(`refs/heads/${branch}`);
-  if (
-    options.exactRef &&
-    !(await samePushDestination(
-      async (push) =>
-        (
-          await deps.execAsync(
-            push
-              ? `git -C ${qWorkdir} remote get-url --push --all ${qRemote}`
-              : `git -C ${qWorkdir} remote get-url --all ${qRemote}`
-          )
-        ).stdout,
-      timeoutMs
-    ))
-  ) {
-    return {
-      confirmed: false,
-      checkError: "Push destination is unavailable or differs from fetch.",
-    };
-  }
+  const destination =
+    options.destination ??
+    (options.exactRef ? await resolvePushDestination(workdir, remote, deps, timeoutMs) : undefined);
+  const unavailable = {
+    confirmed: false,
+    checkError: "Push destination is unavailable or differs from fetch.",
+  };
+  if (options.exactRef && !destination) return unavailable;
 
   try {
     const raced = await raceAgainstTimeout(
-      deps.execAsync(`git -C ${qWorkdir} ls-remote ${qRemote} ${qRef}`),
+      destination
+        ? deps.execAsync(
+            [
+              `git -C ${qWorkdir}`,
+              destinationConfig(destination),
+              ` ls-remote ${safeShellQuote(destination.alias)} ${qRef}`,
+            ].join(""),
+            { env: { ...process.env, MINSKY_PUSH_URL: destination.url } }
+          )
+        : deps.execAsync(`git -C ${qWorkdir} ls-remote ${qRemote} ${qRef}`),
       timeoutMs
     );
+    if (
+      destination &&
+      (await resolvePushDestination(workdir, remote, deps, timeoutMs))?.id !== destination.id
+    )
+      return unavailable;
     if (raced.timedOut) {
       return {
         confirmed: false,
@@ -542,6 +656,7 @@ export interface PushWithConfirmationResult extends PushResult {
 export interface PushWithConfirmationConfig {
   /** A clean-tree retry must recheck origin after obtaining the claim. */
   resume?: boolean;
+  beforePush?: () => Promise<void>;
   /** HEAD on which the caller checked the retry gates. */
   expectedSha?: string;
   /** Bound for the underlying push call itself. Default `DEFAULT_PUSH_CONFIRM_TIMEOUT_MS`. */
@@ -780,6 +895,16 @@ export async function pushWithConfirmation(
   if (config.expectedSha !== undefined && config.expectedSha !== target?.expectedSha) {
     return uncertain();
   }
+  const destination =
+    target && (deps.requireClaim || config.resume)
+      ? await resolvePushDestination(
+          workdir,
+          options.remote ?? "origin",
+          deps,
+          config.verifyTimeoutMs
+        )
+      : undefined;
+  if ((deps.requireClaim || config.resume) && !destination) return uncertain();
   let claim: PushClaim | undefined;
   if (target) {
     const { branch, expectedSha: commit } = target;
@@ -794,6 +919,7 @@ export async function pushWithConfirmation(
         commit,
         limitMs,
         requireClaim: deps.requireClaim || config.resume,
+        destinationId: destination?.id,
       });
     } catch {
       // intentional-swallow: an unreadable or unavailable claim prevents a new launch.
@@ -815,6 +941,7 @@ export async function pushWithConfirmation(
         remote,
         timeoutMs: config.verifyTimeoutMs,
         exactRef: true,
+        destination,
       });
       // A handover can change the checkout while origin is answering. Read both
       // values again, without the caller's cached branch, before accepting or launching.
@@ -823,6 +950,10 @@ export async function pushWithConfirmation(
       });
       if (current?.branch !== branch || current.expectedSha !== commit) {
         claimed.claim.release();
+        return uncertain();
+      }
+      if (claim.isOwner && !claim.isOwner()) {
+        claim.release();
         return uncertain();
       }
       if (check.confirmed) {
@@ -844,8 +975,17 @@ export async function pushWithConfirmation(
 
   let run: PushRun;
   try {
+    if (config.resume) await config.beforePush?.();
+    if (claim?.isOwner && !claim.isOwner()) {
+      claim.release();
+      return uncertain();
+    }
     run = await runPush(
-      { ...options, claimedTarget: target, onStart: (command) => claim?.started(command) },
+      {
+        ...options,
+        claimedTarget: target && { ...target, destination, isOwner: claim?.isOwner },
+        onStart: (command) => claim?.started(command),
+      },
       deps,
       {
         pushTimeoutMs,
@@ -870,6 +1010,22 @@ export async function pushWithConfirmation(
   else claim?.release(run.by === "limit" ? "timed-out" : "cancelled");
 
   if (run.end === "pushed") {
+    if (
+      destination &&
+      (
+        await resolvePushDestination(
+          workdir,
+          options.remote ?? "origin",
+          deps,
+          config.verifyTimeoutMs
+        )
+      )?.id !== destination.id
+    )
+      return {
+        ...uncertain(),
+        pushDetail:
+          "Push completed but the configured destination changed or could not be confirmed.",
+      };
     return { workdir: run.workdir, pushed: true, pushState: "landed", ...timing() };
   }
   if (run.end === "error") {
@@ -888,6 +1044,7 @@ export async function pushWithConfirmation(
     ? await verifyRemoteRefAdvanced(workdir, target.branch, target.expectedSha, deps, {
         remote: options.remote,
         exactRef: deps.requireClaim,
+        destination,
         timeoutMs: config.verifyTimeoutMs,
       })
     : undefined;

@@ -61,10 +61,12 @@ export interface RunningPush {
 }
 
 interface PushMarker extends RunningPush {
+  destinationId?: string;
   token: string;
 }
 
 export interface PushClaim {
+  isOwner?(): boolean;
   /** Records the push's own process, so that the marker stays true if this process is killed. */
   started(command: StartedCommand): void;
   /** The push has ended. */
@@ -85,6 +87,7 @@ export interface PushClaimRequest {
   /** How long the push may run. */
   limitMs: number;
   requireClaim?: boolean;
+  destinationId?: string;
 }
 
 export type ClaimPush = (request: PushClaimRequest) => Promise<PushClaimResult>;
@@ -141,12 +144,14 @@ const outcome = z.enum([
 export type PushOutcome = z.infer<typeof outcome>;
 const sha = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
 const receipt = z.object({
+  destinationId: sha.optional(),
   generation: z.string().optional(),
   commit: sha,
   startedAt: z.string().datetime(),
   result: outcome,
 });
 const markerSchema = z.object({
+  destinationId: sha.optional(),
   branch: z.string(),
   remote: z.string(),
   commit: sha,
@@ -213,14 +218,16 @@ export async function inspectPush(
   workdir: string,
   branch: string,
   commit: string,
-  deps: PushClaimDeps
+  deps: PushClaimDeps,
+  destinationId?: string
 ): Promise<PushActivity & { generation?: string }> {
   try {
     const { path, resultPath } = await claimPaths(workdir, "origin", branch, deps.execAsync);
     const marker = loadActive(path, branch, "origin");
     if (marker) {
       const status = readPushStatus(marker, deps, (t) => ownTokens.has(t));
-      if (status === "ended") return UNKNOWN_ACTIVITY;
+      if (status === "ended" || !destinationId || marker.destinationId !== destinationId)
+        return UNKNOWN_ACTIVITY;
       return {
         generation: marker.token,
         activity: "running",
@@ -235,7 +242,7 @@ export async function inspectPush(
       runningCommit: null,
       generation: last?.generation ?? last?.startedAt,
       lastAttempt:
-        last?.commit === commit
+        destinationId && last?.destinationId === destinationId && last.commit === commit
           ? { commit: last.commit, startedAt: last.startedAt, result: last.result }
           : null,
     };
@@ -298,6 +305,7 @@ function makeClaim(path: string, marker: PushMarker, resultPath: string): PushCl
     }
   };
   return {
+    isOwner: () => readMarker(path)?.token === marker.token,
     started(command) {
       current = { ...current, command };
       attempt("update", () => writeMarker(path, current));
@@ -311,6 +319,7 @@ function makeClaim(path: string, marker: PushMarker, resultPath: string): PushCl
             draft,
             JSON.stringify({
               generation: marker.token,
+              destinationId: marker.destinationId,
               commit: marker.commit,
               startedAt: marker.startedAt,
               result,
@@ -356,6 +365,7 @@ export async function claimPush(
         return { claimed: false, running: { ...running, ownerPid } };
       }
       const marker: PushMarker = {
+        destinationId: request.destinationId,
         branch,
         remote,
         commit,

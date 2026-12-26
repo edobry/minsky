@@ -37,6 +37,7 @@ import {
   type PushFixture,
 } from "./test-utils/push-fixture";
 
+const REF_NAME_FORMAT = "--format=%(refname)";
 const FAR_LIMIT_MS = 60_000;
 
 // A child does not load the test preload, and it judges times that this process judges too.
@@ -154,6 +155,15 @@ describe("a push that is stopped", () => {
 describe("observing a push after a lost reply", () => {
   const observe = (fixture: PushFixture) =>
     statusFromParams({ repo: fixture.work, pushEvidence: true }).then((r) => r.pushEvidence);
+
+  test("a pinned push updates the configured tracking ref for the published branch", async () => {
+    const fixture = await makePushFixture();
+    letHooksGo(fixture);
+    expect((await push(fixture)).pushed).toBe(true);
+    expect(
+      git(fixture.work, "for-each-ref", "--format=%(objectname)", `refs/remotes/origin/${BRANCH}`)
+    ).toBe(git(fixture.work, "rev-parse", "HEAD"));
+  }, 40000);
 
   test("reports the active hook and the exact landed commit without another launch", async () => {
     const fixture = await makePushFixture();
@@ -293,7 +303,7 @@ describe("observing a push after a lost reply", () => {
     expect(remoteHead(fixture)).toBeNull();
   }, 40000);
 
-  test("a checkout move after validation cannot change the claimed source or destination", async () => {
+  test("a checkout move after validation prevents publication of either commit", async () => {
     const fixture = await makePushFixture();
     const commit = git(fixture.work, "rev-parse", "HEAD");
     letHooksGo(fixture);
@@ -315,9 +325,116 @@ describe("observing a push after a lost reply", () => {
       { resume: true }
     );
     expect(moved).toBe(true);
-    expect(result.pushed).toBe(true);
+    // A pinned ref alone still permits the hook to test the wrong checkout.
+    expect(git(fixture.work, "rev-parse", "HEAD")).not.toBe(commit);
+    expect(result.pushed).toBe(false);
+    expect(pidsIn(fixture.hookRuns)).toEqual([]);
+    expect(remoteHead(fixture)).toBeNull();
+    expect(git(fixture.remote, "branch", REF_NAME_FORMAT)).toBe("");
+  }, 40000);
+
+  test("a retarget invalidates the receipt for the same local commit", async () => {
+    const fixture = await makePushFixture();
+    letHooksGo(fixture);
+    expect((await push(fixture)).pushed).toBe(true);
+    const other = join(fixture.root, "new.git");
+    git(fixture.root, "init", "--bare", other);
+    git(fixture.work, "remote", "set-url", "origin", other);
+    expect(await observe(fixture)).toMatchObject({ remoteState: "absent", lastAttempt: null });
+  }, 40000);
+
+  test.each(["before", "after"])(
+    "a retarget %s the remote read cannot redirect a retry",
+    async (when) => {
+      const fixture = await makePushFixture();
+      letHooksGo(fixture);
+      const other = join(fixture.root, "replacement.git");
+      git(fixture.root, "init", "--bare", other);
+      let changed = false;
+      const result = await pushWithConfirmation(
+        { repoPath: fixture.work },
+        {
+          requireClaim: true,
+          claimPush: createPushClaimer(execAsync),
+          execAsync: async (command, options) => {
+            if (changed || !command.includes(" ls-remote ")) return execAsync(command, options);
+            const reply = when === "after" ? await execAsync(command, options) : undefined;
+            git(fixture.work, "remote", "set-url", "origin", other);
+            changed = true;
+            return reply ?? execAsync(command, options);
+          },
+        },
+        { resume: true }
+      );
+      expect(changed).toBe(true);
+      expect(result).toMatchObject({ pushed: false, pushUnconfirmed: true });
+      expect(pidsIn(fixture.hookRuns)).toEqual([]);
+      expect(remoteHead(fixture)).toBeNull();
+      expect(git(other, "branch", REF_NAME_FORMAT)).toBe("");
+    },
+    40000
+  );
+
+  test("a retarget at Git launch cannot redirect the pinned source and destination", async () => {
+    const fixture = await makePushFixture();
+    letHooksGo(fixture);
+    const commit = git(fixture.work, "rev-parse", "HEAD");
+    const other = join(fixture.root, "redirect.git");
+    git(fixture.root, "init", "--bare", other);
+    let pins: unknown;
+    const result = await pushWithConfirmation(
+      { repoPath: fixture.work },
+      {
+        requireClaim: true,
+        claimPush: createPushClaimer(execAsync),
+        execAsync: async (command, options) => {
+          if (command.includes(" push ")) {
+            const env = options?.env as Record<string, string>;
+            pins = [env.MINSKY_EXPECTED_PUSH_BRANCH, env.MINSKY_EXPECTED_PUSH_HEAD];
+            git(fixture.work, "remote", "set-url", "origin", other);
+          }
+          return execAsync(command, options);
+        },
+      },
+      { resume: true }
+    );
+    expect(pins).toEqual([BRANCH, commit]);
+    expect(result).toMatchObject({ pushed: false, pushUnconfirmed: true });
     expect(remoteHead(fixture)).toBe(commit);
-    expect(git(fixture.remote, "branch", "--format=%(refname)")).toBe(`refs/heads/${BRANCH}`);
+    expect(git(fixture.remote, "branch", REF_NAME_FORMAT)).toBe(`refs/heads/${BRANCH}`);
+    expect(git(other, "branch", REF_NAME_FORMAT)).toBe("");
+    expect(await observe(fixture)).toMatchObject({ remoteState: "absent", lastAttempt: null });
+  }, 40000);
+
+  test("a replaced owner during final checkout verification prevents the hook", async () => {
+    const fixture = await makePushFixture();
+    letHooksGo(fixture);
+    let replaced = false;
+    const result = await pushWithConfirmation(
+      { repoPath: fixture.work },
+      {
+        requireClaim: true,
+        claimPush: createPushClaimer(execAsync),
+        execAsync: async (command, options) => {
+          if (!replaced && command.endsWith(" remote")) {
+            const [marker] = markers(fixture);
+            if (!marker) throw new Error("Missing fixture owner");
+            writeFileSync(
+              marker,
+              JSON.stringify({ ...JSON.parse(readFileSync(marker, "utf8")), token: "replacement" })
+            );
+            replaced = true;
+          }
+          return execAsync(command, options);
+        },
+      },
+      { resume: true }
+    );
+    expect(replaced).toBe(true);
+    expect(result.pushed).toBe(false);
+    expect(pidsIn(fixture.hookRuns)).toEqual([]);
+    expect(remoteHead(fixture)).toBeNull();
+    expect(markers(fixture)).toHaveLength(1);
   }, 40000);
 
   test("a completed hook between observations invalidates an earlier absence", async () => {
