@@ -198,12 +198,23 @@ The script streams the top-level JSONL files. It excludes worker transcripts und
 The two subsets overlap the primary classes. A range counts if one previous request for that
 path covered its entire requested line interval, including an equal interval. An omitted limit
 leaves the requested interval open. The harness can truncate what it actually returns.
-The saved-result subset counts a repeat if the harness had already returned a JSON preview
-notice under `tool-results/` for any matching call. A second call can produce the first such
-notice. It then counts toward later reruns, while a parallel call issued before the notice
-arrived remains outside the subset.
-A size limit can prevent a subsequent `Read` of that file even with a requested range, so a
-rerun can reflect a failed retrieval. This count cannot identify the reason for a rerun.
+The saved-result row above counts JSON notices only (`byClass.persisted`). A repeat qualifies
+when the harness has already returned a matching save notice under `tool-results/`. A second
+call can produce the first such notice. Later repeats qualify, but a parallel call issued
+before the notice arrived does not. The reader checks the first filename in the notice,
+ignores paths in the preview itself and never opens the saved file.
+
+On 2026-12-26 the original and extended readers processed identical inputs for 1,020 parent
+conversations and agreed on every existing field. Of **258,530 calls**, one repeat followed a
+JSON notice (2,261 bytes) and two followed text notices (`byClass.persistedText`, 6,792 bytes).
+None qualified under both. The union (`byClass.persistedAny`) counts each repeat once even
+when both formats appeared earlier. Those three calls returned 9,053 bytes, already included
+in the 22,715,127 bytes from 3,104 repeats. Each share uses all calls in that run. Bytes measure
+the later replies, not the saved files.
+
+These counts exclude repeats of `memory_search`, which is a separate comparison below.
+A size limit can prevent a subsequent `Read` of a saved file even with a requested range, so
+a rerun can reflect a failed retrieval. This count cannot identify the reason for a rerun.
 
 Search covers `Grep`, `Glob`, `repo_search` and `session_grep_search`. Minsky reads cover
 `tasks_spec_get`, `memory_get`, `session_read_file` and `tasks_get`. Object key order is

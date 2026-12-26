@@ -33,7 +33,8 @@ interface Call {
   memory: boolean;
   merge: boolean;
   bytes: number | null;
-  sawSavedResult: boolean;
+  sawSavedJson: boolean;
+  sawSavedText: boolean;
 }
 interface Repeat {
   kind: Kind;
@@ -42,6 +43,7 @@ interface Repeat {
   resultBytes: number | null;
   crossedCompaction: boolean;
   persisted: boolean;
+  persistedText: boolean;
   contained: boolean;
 }
 
@@ -91,12 +93,14 @@ function textParts(content: unknown): string[] {
 }
 
 // A path in normal source output is not evidence that the harness stored the result.
-function isPreview(content: unknown): boolean {
+function previewFormat(content: unknown): "json" | "text" | undefined {
   const parts = textParts(content);
-  if (!/^\s*<persisted-output>/.test(parts[0] ?? "")) return false;
-  // Only the first file named by the notice matters. Its preview may mention other files.
-  const file = /[\\/]tool-results[\\/]([^\s\\/<>"]+)/.exec(parts.join(""))?.[1];
-  return file?.endsWith(".json") ?? false;
+  if (!/^\s*<persisted-output>/.test(parts[0] ?? "")) return;
+  // Only inspect the notice. Paths quoted inside the preview belong to the result.
+  const [notice = ""] = parts.join("").split(/<\/persisted-output>|^[ \t]*Preview\b/im, 1);
+  const file = /[\\/]tool-results[\\/]([^\s\\/<>"]+)/.exec(notice)?.[1];
+  if (file?.endsWith(".json")) return "json";
+  if (file?.endsWith(".txt")) return "text";
 }
 
 function confirmsMerge(text: string): boolean {
@@ -119,7 +123,7 @@ export function measureConversation(raw: TranscriptSource) {
   const calls = new Map<string, Call>();
   // Save notices are evidence only after arrival. Snapshot membership at each use
   // so a later result cannot retroactively classify another call in its batch.
-  const saved = new Set<string>();
+  const saved = { json: new Set<string>(), text: new Set<string>() };
   let merged = false;
   let reads = 0;
   let resultBytes = 0;
@@ -139,7 +143,8 @@ export function measureConversation(raw: TranscriptSource) {
         memory: tool === MEMORY,
         merge: BOUNDARY_TOOLS[name] === "merge",
         bytes: null,
-        sawSavedResult: keyed !== undefined && saved.has(keyed.key),
+        sawSavedJson: keyed !== undefined && saved.json.has(keyed.key),
+        sawSavedText: keyed !== undefined && saved.text.has(keyed.key),
       });
     },
     result(id, bytes, content, isError) {
@@ -151,7 +156,10 @@ export function measureConversation(raw: TranscriptSource) {
       }
       call.bytes = (call.bytes ?? 0) + bytes;
       if (call.memory) memorySearchBytes += bytes;
-      if (call.target && isPreview(content)) saved.add(call.target.key);
+      if (call.target) {
+        const format = previewFormat(content);
+        if (format) saved[format].add(call.target.key);
+      }
       if (call.merge && !isError && textParts(content).some(confirmsMerge)) merged = true;
     },
   });
@@ -187,7 +195,8 @@ export function measureConversation(raw: TranscriptSource) {
       originalBytes: original.bytes,
       resultBytes: call.bytes,
       crossedCompaction: original.compactions < call.compactions,
-      persisted: call.sawSavedResult,
+      persisted: call.sawSavedJson,
+      persistedText: call.sawSavedText,
       contained,
     });
   }
@@ -221,6 +230,8 @@ export function summarize(conversations: Iterable<ReturnType<typeof measureConve
     command: tally(),
     minskyRead: tally(),
     persisted: tally(),
+    persistedText: tally(),
+    persistedAny: tally(),
   };
   const distances: number[] = [];
   let total = 0;
@@ -257,10 +268,12 @@ export function summarize(conversations: Iterable<ReturnType<typeof measureConve
         mergedBytes += bytes;
         mergedCalls++;
       }
-      // The last two categories overlap primary classes. Never sum them into the total.
+      // Saved formats can overlap each other and the primary classes. Count the union once.
       const categories = [byClass[repeat.kind]];
       if (repeat.contained) categories.push(byClass.contained);
       if (repeat.persisted) categories.push(byClass.persisted);
+      if (repeat.persistedText) categories.push(byClass.persistedText);
+      if (repeat.persisted || repeat.persistedText) categories.push(byClass.persistedAny);
       for (const row of categories) {
         row.calls++;
         row.bytes += bytes;
