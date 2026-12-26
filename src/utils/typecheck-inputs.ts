@@ -1,5 +1,12 @@
 /** Inputs to a full native TypeScript invocation, independent of Git's index and ignore rules. */
-import { lstatSync, readdirSync, readFileSync, realpathSync, type Dirent } from "node:fs";
+import {
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  type Dirent,
+} from "node:fs";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import type { ProofStore, TypecheckRequest } from "./typecheck-proof";
@@ -139,23 +146,47 @@ function interpreter(root: string): string {
 }
 
 /**
- * Check the selected interpreter and ancestor package lookups on both sides
- * of validation and each scan. A retargeted link or removed lookup could
- * otherwise leave no stamp in the final inventory. Other entries in the
- * parent include Minsky's own changing state.
+ * Validation gives /usr/bin/env only the selected directory. Recheck every
+ * component of that path and its symlinks around the child and the scan.
+ * These directory stamps need not match between separate commands.
  */
-export function ancestorInputs(root: string): string {
-  const loader = interpreter(root);
+function interpreterInputs(loader: string): string[] {
   const names = [realpathSync(loader)];
-  function remember(path: string) {
-    const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-    if (entry) names.push(`${path}:${entry.dev}:${entry.ino}:${entry.ctimeNs}`);
+  const pending = [loader];
+  const visited = new Set<string>();
+  const links = new Set<string>();
+  for (const candidate of pending) {
+    for (let path = candidate; !visited.has(path); path = dirname(path)) {
+      visited.add(path);
+      const entry = lstatSync(path, { bigint: true });
+      const id = `${entry.dev}:${entry.ino}`;
+      names.push(`${path}:${id}:${entry.ctimeNs}`);
+      // Keep ".." intact until the filesystem has followed links. A relative
+      // link resolves from its own containing directory, even with hard links.
+      if (!entry.isSymbolicLink()) continue;
+      const parent = realpathSync(dirname(path));
+      const link = `${parent}/${id}`;
+      if (links.has(link)) continue;
+      links.add(link);
+      const target = readlinkSync(path);
+      pending.push(isAbsolute(target) ? target : `${parent}/${target}`);
+    }
   }
-  // The original link may have been restored after the child started.
-  remember(loader);
+  return names;
+}
+
+/** Recheck the interpreter and ancestor package lookups around validation and each scan. */
+export function ancestorInputs(root: string) {
+  const loader = interpreter(root);
+  const names = interpreterInputs(loader);
   for (let parent = dirname(root); ; parent = dirname(parent)) {
-    for (const name of [MODULES, PACKAGE]) remember(join(parent, name));
-    if (dirname(parent) === parent) return JSON.stringify(names);
+    for (const name of [MODULES, PACKAGE]) {
+      const path = join(parent, name);
+      const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      if (entry) names.push(`${path}:${entry.dev}:${entry.ino}:${entry.ctimeNs}`);
+    }
+    if (dirname(parent) === parent)
+      return { directory: dirname(loader), identity: JSON.stringify(names) };
   }
 }
 
@@ -288,6 +319,6 @@ function typecheckFingerprint(
     const current = lstatSync(path, { bigint: true });
     if (`${current.dev}:${current.ino}:${current.ctimeNs}` !== identity) return undefined;
   }
-  if (ancestors !== ancestorInputs(root)) return undefined;
+  if (ancestors.identity !== ancestorInputs(root).identity) return undefined;
   return hash.digest("hex");
 }

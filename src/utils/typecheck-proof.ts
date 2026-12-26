@@ -37,7 +37,10 @@ interface Output {
   stderr: string;
 }
 
-export type RecordPass = (output: Output) => void;
+export interface RecordPass {
+  directory?: string;
+  save(output: Output): void;
+}
 
 export interface ProofStore {
   lock(
@@ -48,7 +51,7 @@ export interface ProofStore {
   read(key: string): string;
   write(key: string, proof: string): void;
   now(): number;
-  ancestors?: () => string;
+  ancestors?: () => ReturnType<typeof ancestorInputs>;
   fingerprint(input: TypecheckRequest, files: string[], started: number): string | undefined;
 }
 
@@ -113,6 +116,9 @@ export function localTypecheckStore(
     return undefined;
   }
   try {
+    // Only the installed env-based wrapper has this launch contract.
+    const wrapper = join(root, "node_modules", "@typescript", "native-preview", "bin/tsgo.js");
+    if (realpathSync(checker) !== wrapper) return undefined;
     const { homedir, uid } = account();
     const base = join(homedir, ".local", "state", "minsky", "typecheck-results");
     if (!homedir || base.startsWith(`${root}/`) || base === root || realpathSync(root) !== root) {
@@ -214,8 +220,8 @@ export async function runWithProof(
   const project = args.indexOf("-p");
   const config = project < 0 ? undefined : args[project + 1];
   if (!ALWAYS_CHECKED.some(({ tsconfig }) => tsconfig === config)) return run();
-  // Older proofs may have recorded the parent process's interpreter.
-  const key = digest([6, root, checker, args, LIST_INPUTS]);
+  // Older checks could launch an interpreter from a temporary earlier search entry.
+  const key = digest([8, root, checker, args, LIST_INPUTS]);
   let release: (() => void) | undefined;
   try {
     release = await store.lock(key, waitUntil, (ms) => request.onWait?.(ms));
@@ -235,21 +241,24 @@ export async function runWithProof(
     // the ordinary check completes.
     if (request.caller === "commit") return run();
     const started = store.now();
-    let ancestors: string | undefined;
+    let ancestors: ReturnType<typeof ancestorInputs> | undefined;
     try {
       ancestors = store.ancestors?.();
     } catch {
       return await run();
     }
     let output: Output | undefined;
-    await run((pass) => {
-      output = pass;
+    await run({
+      directory: ancestors?.directory,
+      save(pass) {
+        output = pass;
+      },
     });
     if (!output || output.stderr) return;
     const { files, diagnostics, trace } = splitTypecheckOutput(output.stdout);
     if (diagnostics || !isList(files, root) || !trace || !localLookups(root, trace)) return;
     try {
-      if (store.ancestors?.() !== ancestors) return;
+      if (store.ancestors?.().identity !== ancestors?.identity) return;
       const value = store.fingerprint(request, files, started);
       if (value !== undefined) {
         store.write(

@@ -8,6 +8,7 @@ import {
   chmodSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -36,6 +37,8 @@ const root = join(base, "checkout with spaces");
 const checker = join(root, TSGO_BIN_RELATIVE);
 const targets = [{ label: "root" }];
 const compiler = "node_modules/@typescript/native-preview";
+const platformPackage = `${compiler}-${process.platform}-${process.arch}`;
+const nativePath = join(platformPackage, "lib/tsgo");
 const consumer = "src/consumer.ts";
 const source = [
   'import { value } from "local-dep";',
@@ -76,7 +79,7 @@ function put(path: string, content: string) {
 
 async function smoke() {
   for (const [path, content] of Object.entries(initial)) put(path, content);
-  for (const name of [compiler, `${compiler}-${process.platform}-${process.arch}`]) {
+  for (const name of [compiler, platformPackage]) {
     cpSync(name, join(root, name), { recursive: true });
   }
   mkdirSync(dirname(checker), { recursive: true });
@@ -91,6 +94,8 @@ async function smoke() {
     return execAsync(command, options);
   };
   const places = machineTypecheckPlaces();
+  const native = () =>
+    runTypecheckTargets(targets, join(root, nativePath), root, execAsync, places && { places });
   const check = (fresh = false, proof = openStore()) =>
     runTypecheckTargets(
       targets,
@@ -129,6 +134,7 @@ async function smoke() {
 
   assert.deepEqual(await check(true), [], "the ordinary shell must launch the same checker");
   assert.equal(calls, 1);
+  assert.deepEqual(await native(), []);
   console.log("PASS direct and shell invocations agree with spaces in the checkout path");
 
   const manifest = `${compiler}/package.json`;
@@ -160,10 +166,7 @@ async function smoke() {
   assert(originalLoader);
   const bin = "relative-interpreter";
   const interpreter = join(bin, "node");
-  put(
-    interpreter,
-    `#!/bin/sh\nshift\nexec "$PWD/${compiler}-${process.platform}-${process.arch}/lib/tsgo" "$@"\n`
-  );
+  put(interpreter, `#!/bin/sh\nshift\nexec "$PWD/${nativePath}" "$@"\n`);
   chmodSync(join(root, interpreter), 0o755);
   try {
     process.env.PATH = `${bin}${delimiter}${search}`;
@@ -202,6 +205,53 @@ async function smoke() {
     onEnd = undefined;
     assert.deepEqual(await check(), reference);
     console.log("PASS interpreter link restored during validation");
+
+    // A second external bin comes first. Its node is absent before and
+    // after the check, while the ordinary interpreter always fails.
+    const earlier = join(base, "earlier-bin");
+    const shadow = join(earlier, "node");
+    mkdirSync(earlier);
+    process.env.PATH = [earlier, other, search].join(delimiter);
+    const transient = async (file: string) => {
+      assert.deepEqual(await check(true), reference);
+      onStart = () => symlinkSync(originalLoader, file);
+      onEnd = () => rmSync(file);
+      // The validation wrapper must keep using the originally selected directory.
+      // A temporary earlier interpreter cannot turn a failed launch into a pass.
+      const result = await validate.execute({ workspace: root }, { interface: "cli" } as never);
+      const validation = result as { status: string; errors: { code: string; message: string }[] };
+      assert.equal(validation.status, "fail");
+      assert.equal(validation.errors[0]?.code, "TSGO_RUNNER");
+      assert.match(validation.errors[0]?.message ?? "", /interpreter changed/);
+      onStart = undefined;
+      onEnd = undefined;
+      assert.deepEqual(await check(true), reference);
+      assert.deepEqual(await check(), reference);
+    };
+    await transient(shadow);
+    console.log("PASS transient earlier interpreter");
+
+    // A dangling link can become executable without changing the PATH
+    // directory, the link, or the eventual interpreter.
+    const linked = join(base, "linked-bin");
+    mkdirSync(linked);
+    const target = join(linked, "tool");
+    symlinkSync(target, shadow);
+    await transient(target);
+    console.log("PASS transient linked interpreter");
+
+    // Two hard links to one relative symlink resolve from different parents.
+    rmSync(shadow);
+    const second = join(base, "second-bin");
+    mkdirSync(join(earlier, "private"));
+    mkdirSync(join(second, "private"), { recursive: true });
+    symlinkSync("private/tool", shadow);
+    // link(2) follows the source on macOS. ln -P links the symlink itself.
+    await execAsync("ln -P earlier-bin/node second-bin/node", { cwd: base });
+    assert.equal(lstatSync(shadow).ino, lstatSync(join(second, "node")).ino);
+    process.env.PATH = [earlier, second, other, search].join(delimiter);
+    await transient(join(second, "private/tool"));
+    console.log("PASS relative symlink under different search directories");
   } finally {
     process.env.PATH = search;
     rmSync(join(root, bin), { recursive: true });
@@ -271,6 +321,17 @@ async function smoke() {
   const relinked = await check();
   assert.match(relinked[0]?.output ?? "", /error TS2322/);
   assert.deepEqual(relinked, await check(true));
+  // The command embedded in each failure label names the invoked binary.
+  const direct = await native();
+  assert.ok(direct[0]?.label.includes(join(root, nativePath)));
+  assert.deepEqual(
+    relinked,
+    direct.map(({ label, output }) => ({
+      label: label.replace(join(root, nativePath), checker),
+      output,
+    }))
+  );
+  console.log("PASS wrapper and direct native diagnostics agree");
   rmSync(join(root, manifestPath));
   renameSync(join(root, backing), join(root, manifestPath));
   put(manifestPath, initial[manifestPath] ?? "");

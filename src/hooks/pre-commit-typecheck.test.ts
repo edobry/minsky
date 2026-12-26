@@ -193,7 +193,7 @@ describe("validation followed by pre-commit", () => {
     "",
   ].join("\n");
   const stdout = `${trace}${input}\nFiles: 1\nLines: 2\nTotal time: 0.01s\n`;
-  const env = { CI: "false" };
+  const env = { CI: "false", PATH: "/earlier:/verified" };
   const targets = [{ label: "root" }, { label: "web", tsconfig: WEB }];
 
   function fixture() {
@@ -209,6 +209,7 @@ describe("validation followed by pre-commit", () => {
       fingerprint: (_request, names) => JSON.stringify(names.map((name) => files.get(name))),
     };
     const launched: string[][] = [];
+    const environments: Array<Record<string, string | undefined> | undefined> = [];
     const validate = (exitCode = 0, signalCode: "SIGKILL" | null = null) =>
       runChecksInPlaces(
         targets.map(({ label, tsconfig }) => ({
@@ -222,7 +223,8 @@ describe("validation followed by pre-commit", () => {
               tsconfig,
               {
                 env,
-                spawn: (argv) => {
+                spawn: (argv, options) => {
+                  environments.push(options.env);
                   launched.push(argv);
                   return {
                     stdout: new Blob([stdout]).stream(),
@@ -242,8 +244,21 @@ describe("validation followed by pre-commit", () => {
       committed.push(cmd);
       return { stdout, stderr: "" };
     }) as Exec;
-    return { validate, store, files, exec, committed, launched };
+    return { validate, store, files, exec, committed, launched, environments };
   }
+
+  test("restricts only a proof-producing validation to its verified interpreter directory", async () => {
+    const { validate, store, environments } = fixture();
+    const directory = "/verified";
+    store.ancestors = () => ({ directory, identity: "unchanged" });
+    expect((await validate()).errors).toEqual([]);
+    expect(environments).toEqual(targets.map(() => ({ ...env, PATH: directory })));
+    expect(env.PATH).toBe("/earlier:/verified");
+
+    store.lock = async () => undefined;
+    expect((await validate()).errors).toEqual([]);
+    expect(environments.slice(targets.length)).toEqual(targets.map(() => undefined));
+  });
 
   test("reports the wait for a shared pass in both callers without taking a machine place", async () => {
     const { validate, store, exec, committed, launched } = fixture();

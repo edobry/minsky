@@ -42,7 +42,7 @@ function fixture() {
   function run(input = request, report: typeof output | null = output) {
     return runWithProof(store, input, async (record) => {
       checks.push(Boolean(record));
-      if (report) record?.(report);
+      if (report) record?.save(report);
     });
   }
   return {

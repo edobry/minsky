@@ -463,10 +463,13 @@ every merge waits for it. On CI (`CI=true` or `CI=1`) nothing is limited.
   in the same checkout when the compiler, flags, project settings, installed
   packages, module search paths and source inputs (including ignored files) match.
   The checker must resolve the same interpreter throughout validation and reuse.
-  A missing `PATH`, an empty or relative entry, or custom loading through
-  `NODE_OPTIONS` or `NODE_PATH` turns off reuse. A match needs no checker
-  process or machine place. Changed inputs, incomplete
-  evidence, unsupported projects and unavailable storage mean a full check.
+  When recording a result, validation gives the installed wrapper only the
+  selected interpreter directory. An executable appearing earlier in the search
+  path cannot take its place. A missing `PATH`, an empty or
+  relative entry, or custom loading through `NODE_OPTIONS` or `NODE_PATH`
+  turns off reuse. A match needs no checker process or machine place. Changed
+  inputs, incomplete evidence, unsupported projects and unavailable storage
+  mean a full check.
   Pre-commit never collects an inventory. On a miss it runs the ordinary command.
   Other projects and CI run in full whenever selected.
 - **Waiting.** A check can first wait for another check of the same project to
