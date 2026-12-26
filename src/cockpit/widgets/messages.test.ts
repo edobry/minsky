@@ -28,6 +28,7 @@ import {
 import { agentTranscriptTurnsTable } from "@minsky/domain/storage/schemas/agent-transcript-turns-schema";
 import { agentToolCallProjectionTable } from "@minsky/domain/storage/schemas/agent-tool-call-projection-schema";
 import { agentTranscriptsTable } from "@minsky/domain/storage/schemas/agent-transcripts-schema";
+import { agentTranscriptAttachmentsTable } from "@minsky/domain/storage/schemas/agent-transcript-attachments-schema";
 import { transcriptLinesTable } from "@minsky/domain/storage/schemas/transcript-lines-schema";
 import type { ScopeResolverDb } from "@minsky/domain/project/scope-resolver";
 import type { WidgetContext } from "../types";
@@ -111,6 +112,7 @@ interface Fixture {
     endedAt: string | null;
   }>;
   peerTurns?: Array<{ agentSessionId: string; turnIndex: number }>;
+  queuedRefs?: Array<{ agentSessionId: string }>;
   lines?: Array<{ agentSessionId: string; lineOrdinal: number; line: unknown }>;
   transcripts?: Array<{ agentSessionId: string; projectId: string | null }>;
 }
@@ -140,6 +142,9 @@ function makeDb(fixture: Fixture): MessagesDb {
         }
         if (table === agentTranscriptsTable) {
           return { where: () => Promise.resolve(fixture.transcripts ?? []) };
+        }
+        if (table === agentTranscriptAttachmentsTable) {
+          return { where: () => Promise.resolve(fixture.queuedRefs ?? []) };
         }
         if (table === transcriptLinesTable) {
           return { where: () => Promise.resolve(fixture.lines ?? []) };
@@ -422,5 +427,121 @@ describe("messagesWidget — project scope", () => {
       makeScopeResolverDb([{ id: PROJECT_A_ID, slug: PROJECT_A_SLUG }])
     );
     expect(payload.status).toBe("no-data");
+  });
+});
+
+describe("messagesWidget — queued peer records", () => {
+  const receiver = "only-queued";
+  const desktop = "local_41ea7118-90fa-48f1-9ae1-e4226ca36208";
+  function queueLine(from: string | null = desktop) {
+    return {
+      type: "attachment",
+      uuid: "queued-uuid",
+      timestamp: RECEIVED_AT,
+      attachment: { type: "queued_command", origin: { kind: "peer", from, body: BODY } },
+    };
+  }
+  function queuedOnly(): Fixture {
+    return {
+      transcripts: [{ agentSessionId: receiver, projectId: PROJECT_A_ID }],
+      queuedRefs: [{ agentSessionId: receiver }],
+      lines: [{ agentSessionId: receiver, lineOrdinal: 12, line: queueLine() }],
+    };
+  }
+
+  test("a conversation with only a queued delivery appears without a peer turn or a send", async () => {
+    const payload = await payloadOf(makeDb(queuedOnly()));
+    if (payload.status !== "ok") throw new Error("missing queued delivery");
+    expect(payload.feed.entries).toHaveLength(1);
+    expect(payload.feed.entries[0]).toMatchObject({
+      key: "received:only-queued:12",
+      direction: "received",
+      at: RECEIVED_AT,
+      fromKind: "session",
+      body: BODY,
+      counterpartSessionId: null,
+    });
+    expect(payload.coverage).toMatchObject({
+      peerTurns: 0,
+      envelopesRead: 0,
+      envelopesMissing: 0,
+      queuedRecords: 1,
+      queuedMissing: 0,
+      duplicateReceipts: 0,
+    });
+  });
+
+  test("only the scoped project contributes receipts and queued coverage", async () => {
+    const fixture = queuedOnly();
+    fixture.queuedRefs?.push({ agentSessionId: "elsewhere" });
+    fixture.transcripts?.push({ agentSessionId: "elsewhere", projectId: PROJECT_B_ID });
+    fixture.lines?.push({ agentSessionId: "elsewhere", lineOrdinal: 46, line: queueLine() });
+    const payload = await payloadOf(
+      makeDb(fixture),
+      PROJECT_A_SLUG,
+      makeScopeResolverDb([{ id: PROJECT_A_ID, slug: PROJECT_A_SLUG }])
+    );
+    if (payload.status !== "ok") throw new Error("expected scoped receipt");
+    expect(payload.feed.entries.map((e) => e.agentSessionId)).toEqual([receiver]);
+    expect(payload.coverage.queuedRecords).toBe(1);
+  });
+
+  test("a queued copy and its direct record count once, keeping the original row key", async () => {
+    const fixture = queuedOnly();
+    fixture.peerTurns = [{ agentSessionId: receiver, turnIndex: 2 }];
+    fixture.lines?.push({
+      agentSessionId: receiver,
+      lineOrdinal: 48,
+      line: {
+        ...peerLine({ origin: { from: desktop, msg_id: null } }),
+        uuid: "queued-uuid",
+      },
+    });
+    const payload = await payloadOf(makeDb(fixture));
+    if (payload.status !== "ok") throw new Error("expected delivery");
+    expect(payload.feed.entries.map((e) => e.key)).toEqual(["received:only-queued:48"]);
+    expect(payload.coverage).toMatchObject({
+      peerTurns: 1,
+      envelopesRead: 1,
+      envelopesMissing: 0,
+      queuedRecords: 1,
+      queuedMissing: 0,
+      duplicateReceipts: 1,
+    });
+  });
+
+  test("neither a queued delivery nor an extra envelope in a different chat hides a user-line gap", async () => {
+    const fixture = queuedOnly();
+    fixture.peerTurns = [
+      { agentSessionId: receiver, turnIndex: 3 },
+      { agentSessionId: "other", turnIndex: 1 },
+    ];
+    fixture.transcripts?.push({ agentSessionId: "other", projectId: PROJECT_A_ID });
+    fixture.lines?.push(
+      { agentSessionId: "other", lineOrdinal: 1, line: peerLine() },
+      { agentSessionId: "other", lineOrdinal: 2, line: peerLine({ origin: { msg_id: "another" } }) }
+    );
+    const payload = await payloadOf(makeDb(fixture));
+    expect(payload.coverage).toMatchObject({
+      peerTurns: 2,
+      envelopesRead: 2,
+      envelopesMissing: 1,
+      queuedRecords: 1,
+      queuedMissing: 0,
+    });
+  });
+
+  test("a missing raw record and a peer with no address remain visible in queued coverage", async () => {
+    const fixture = queuedOnly();
+    fixture.queuedRefs?.push({ agentSessionId: receiver });
+    fixture.lines = [{ agentSessionId: receiver, lineOrdinal: 22, line: queueLine(null) }];
+    const payload = await payloadOf(makeDb(fixture));
+    expect(payload.status).toBe("no-data");
+    expect(payload.coverage).toMatchObject({
+      queuedRecords: 2,
+      queuedMissing: 2,
+      peerTurns: 0,
+      envelopesMissing: 0,
+    });
   });
 });

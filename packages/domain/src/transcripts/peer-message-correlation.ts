@@ -5,7 +5,7 @@
  * Sibling of {@link ./peer-message-origin}, which projects ONE delivered
  * message off its `origin` object. This module joins the two HALVES of a
  * cross-session message: the sender's `tool_use` block and the receiver's
- * `user` line, which live in different conversations and share no identifier.
+ * user line or queued command, which live in different conversations and share no identifier.
  *
  * ## Neither of the obvious keys exists on both sides
  *
@@ -104,7 +104,7 @@ export interface SentPeerMessage {
   endedAtMs: number | null;
 }
 
-/** One delivered message, as read off a receiver's raw `user` line. */
+/** One delivered message, from a user line or a queued command. */
 export interface ReceivedPeerMessage {
   /** The conversation the message was delivered INTO. */
   agentSessionId: string;
@@ -112,6 +112,49 @@ export interface ReceivedPeerMessage {
   /** The line's own timestamp, in epoch ms; null when it carried none. */
   receivedAtMs: number | null;
   origin: PeerMessageOrigin;
+}
+
+/** Identity evidence used only before matching, never exported to the feed. */
+export interface PeerReceipt extends ReceivedPeerMessage {
+  queued: boolean;
+  lineUuid: string | null;
+}
+
+/**
+ * A queued command can be written again as a user line. Prefer a readable
+ * copy, then the direct record to retain its key and timestamp. Neither
+ * the body nor the time identifies a send. Missing IDs leave both candidates
+ * visible, so an ambiguous match cannot become a pair by guessing.
+ */
+export function distinctPeerReceipts(records: readonly PeerReceipt[]): PeerReceipt[] {
+  const ordered = [...records].sort(
+    (a, b) =>
+      Number(a.origin.body === null) - Number(b.origin.body === null) ||
+      Number(a.queued) - Number(b.queued) ||
+      a.lineOrdinal - b.lineOrdinal
+  );
+  const seen = new Map<string, Set<string | null>>();
+  return ordered.filter(({ agentSessionId, origin, lineUuid }) => {
+    // The IDs are local to a sender and recipient. A line UUID and a peer
+    // message ID belong to different namespaces even when the strings agree.
+    const keys: string[] = [];
+    if (lineUuid) keys.push(JSON.stringify([agentSessionId, origin.from, "line", lineUuid]));
+    if (origin.msgId)
+      keys.push(JSON.stringify([agentSessionId, origin.from, "message", origin.msgId]));
+    // Different text is conflicting evidence, even with a reused ID. Do not
+    // learn additional aliases from a record we have already discarded.
+    if (
+      keys.some((key) => (origin.body === null ? seen.has(key) : seen.get(key)?.has(origin.body)))
+    ) {
+      return false;
+    }
+    for (const key of keys) {
+      const bodies = seen.get(key) ?? new Set<string | null>();
+      bodies.add(origin.body);
+      seen.set(key, bodies);
+    }
+    return true;
+  });
 }
 
 /**

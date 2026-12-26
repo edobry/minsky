@@ -28,8 +28,8 @@
  *
  * ## Volume is a design constraint, not a caveat
  *
- * 12 deliveries and ~348 sends in the entire corpus. This is a page that must
- * be honest when empty, not one that assumes a stream.
+ * The transcript index covers both regular turns and deliveries queued during
+ * other work. Report gaps per source, including when nothing can be read.
  *
  * @see mt#4874 — this page
  * @see ../../widgets/messages.ts — payload shape + the coverage accounting
@@ -38,6 +38,8 @@
 import { EntityRef } from "../components/EntityRef";
 import { useMessages } from "../hooks/useMessages";
 import { relativeTime } from "../lib/format";
+import { useState } from "react";
+import { Button } from "../components/ui/button";
 import type { MessagesCoverage } from "../hooks/useMessages";
 import type {
   PeerCorrelation,
@@ -56,36 +58,43 @@ import type {
  * means no traffic or no coverage.
  */
 export function CoverageNotice({ coverage }: { coverage: MessagesCoverage }) {
+  const { queuedRecords, queuedMissing = 0, duplicateReceipts = 0 } = coverage;
   return (
     <section
       className="mb-4 rounded-md border border-border bg-card p-3"
       data-testid="messages-coverage"
     >
-      <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1.5">
-        What this view can and cannot see
-      </h2>
-      <ul className="text-xs text-muted-foreground space-y-1 list-disc pl-4">
-        <li>
-          <span className="text-foreground">Local transcripts only.</span> A message appears here
-          only if at least one endpoint is a conversation ingested on this machine. Two remote or
-          cloud sessions messaging each other are invisible.
-        </li>
-        <li>
-          <span className="text-foreground">Not real-time.</span> Latency is the transcript
-          watcher&apos;s debounce plus ingest, so a message sent seconds ago may not be here yet.
-        </li>
-        <li>
-          <span className="text-foreground">Held and refused messages never arrive at all.</span>{" "}
-          They exist only on the sender&apos;s side, so they appear here as a send with no delivery
-          record — not as a delivery.
-        </li>
+      <p className="text-xs text-muted-foreground">
+        <span className="font-medium text-foreground">Local transcripts only.</span> Sender labels
+        are unverified.{" "}
+        {queuedRecords === undefined ? (
+          <span className="text-warn-amber">Queued coverage unavailable.</span>
+        ) : (
+          <span>
+            {queuedRecords} queued {queuedRecords === 1 ? "record" : "records"} found.
+          </span>
+        )}{" "}
+        {duplicateReceipts > 0 && (
+          <span>
+            {duplicateReceipts} repeat {duplicateReceipts === 1 ? "record" : "records"} counted
+            once.
+          </span>
+        )}
+      </p>
+      <ul className="text-xs text-muted-foreground space-y-1 list-disc pl-4 empty:hidden mt-1">
+        {queuedMissing > 0 && queuedRecords !== undefined && (
+          <li className="text-warn-amber">
+            {queuedMissing} of {queuedRecords} queued records{" "}
+            {queuedMissing === 1 ? "lacks" : "lack"} a readable sender or transcript line.
+          </li>
+        )}
         {coverage.envelopesMissing > 0 ? (
           <li data-testid="messages-envelope-gap">
             <span className="text-warn-amber">
               {coverage.envelopesMissing} of {coverage.peerTurns} known deliveries
             </span>{" "}
-            have no indexed envelope, so they cannot be shown in detail. This is transcript-line
-            coverage, not a lost message.
+            on regular turns {coverage.envelopesMissing === 1 ? "lacks" : "lack"} a readable sender
+            or transcript line. Queued records are counted separately.
           </li>
         ) : null}
         {coverage.senderTurnsWithoutSend > 0 ? (
@@ -93,18 +102,30 @@ export function CoverageNotice({ coverage }: { coverage: MessagesCoverage }) {
             <span className="text-warn-amber">
               {coverage.senderTurnsWithoutSend} of {coverage.senderTurnsNamed} turns
             </span>{" "}
-            named by the tool-call index carry no send when read — the index has drifted from the
-            transcripts it derives from (mt#4892). Sends it FAILED to name are not detectable from
-            here, so the real sent count may be higher than shown.
+            listed as sends have no send in the transcript. The index can also omit sends, so the
+            real sent count may be higher than shown (mt#4892).
           </li>
         ) : null}
         {coverage.senderScanTruncated ? (
           <li data-testid="messages-scan-truncated">
-            <span className="text-warn-amber">Older sends are not shown.</span> This view reads the
-            newest {coverage.senderScanLimit} sends; the corpus now has more.
+            <span className="text-warn-amber">Older sends may be missing.</span> This view reads the
+            newest {coverage.senderScanLimit} sends before filtering by project.
           </li>
         ) : null}
       </ul>
+      <details className="mt-1 text-xs text-muted-foreground">
+        <summary className="w-fit cursor-pointer py-1">How messages are counted</summary>
+        <p>
+          Incoming messages require an indexed peer turn
+          {queuedRecords === undefined ? "." : " or queued peer record."} Messages outside these
+          transcripts and recent activity awaiting import may be missing.
+        </p>
+        <p className="mt-1">
+          Copies with a shared record or message ID count once per sender and receiving chat unless
+          their text conflicts. Without those IDs, repeated text can represent separate deliveries.
+          A send can have no matching receipt, including when it was held or refused.
+        </p>
+      </details>
     </section>
   );
 }
@@ -127,26 +148,44 @@ function DirectionBadge({ direction }: { direction: PeerMessageFeedEntry["direct
   );
 }
 
-/**
- * SC8 — a session peer and an in-session agent are NOT the same thing, and
- * `origin.kind` is `peer` for both. Merging them would present a subagent's
- * message as if it came from another of the operator's terminals.
- */
+/** The address format is independent of whether a matching send was found. */
 function PeerKindBadge({ fromKind }: { fromKind: NonNullable<PeerMessageFeedEntry["fromKind"]> }) {
-  const isSession = fromKind === "session";
+  const kind = {
+    session: {
+      label: "Chat peer",
+      title: "Reported Desktop or socket address for another chat",
+      tone: "bg-primary/10 text-primary",
+    },
+    agent: {
+      label: "Agent",
+      title: "Reported worker name within a conversation",
+      tone: "bg-muted text-foreground",
+    },
+    unknown: {
+      label: "Sender type unknown",
+      title: "Unrecognized sender address",
+      tone: "bg-warn-amber/15 text-warn-amber",
+    },
+  }[fromKind];
   return (
     <span
-      className={`rounded px-1.5 py-px text-[10px] font-medium uppercase tracking-wide ${
-        isSession ? "bg-primary/10 text-primary" : "bg-warn-amber/15 text-warn-amber"
-      }`}
+      className={`rounded px-1.5 py-px text-[10px] font-medium uppercase tracking-wide ${kind.tone}`}
       data-testid={`messages-peer-kind-${fromKind}`}
-      title={
-        isSession
-          ? "Another Claude Code session on this machine, over a Unix socket"
-          : "A teammate or subagent inside one session"
-      }
+      title={kind.title}
     >
-      {isSession ? "Session peer" : "In-session agent"}
+      {kind.label}
+    </span>
+  );
+}
+
+/** Paired counts in the wire format include each end of a match. */
+function MatchedReceipts({ entries }: { entries: PeerMessageFeedEntry[] }) {
+  const count = entries.filter(
+    (e) => e.direction === "received" && e.correlation.state === "paired"
+  ).length;
+  return (
+    <span>
+      {count} matched {count === 1 ? "receipt" : "receipts"}
     </span>
   );
 }
@@ -187,7 +226,7 @@ function CorrelationBadge({
 export function MessageRow({ entry }: { entry: PeerMessageFeedEntry }) {
   return (
     <li
-      className="border-b border-border/50 last:border-0 py-2"
+      className="border-b border-border/50 last:border-0 py-2 [overflow-wrap:anywhere]"
       data-testid={`messages-row-${entry.key}`}
     >
       <div className="flex flex-wrap items-center gap-2 mb-1">
@@ -224,7 +263,7 @@ export function MessageRow({ entry }: { entry: PeerMessageFeedEntry }) {
             the guess SC5 forbids, relocated into the UI. */}
         {entry.counterpartSessionId !== null ? (
           <span
-            className="flex items-center gap-x-2"
+            className="flex flex-wrap items-center gap-x-2"
             data-testid="messages-counterpart-conversation"
           >
             <span className="text-muted-foreground">
@@ -271,6 +310,39 @@ export function MessageRow({ entry }: { entry: PeerMessageFeedEntry }) {
 // Page
 // ---------------------------------------------------------------------------
 
+// Match Cockpit’s 50-row lists. The feed and pair counts still use all records.
+const FEED_BATCH = 50;
+
+function MessageRows({ entries }: { entries: PeerMessageFeedEntry[] }) {
+  const [limit, setLimit] = useState<number | null>(FEED_BATCH);
+  const shown = Math.min(limit ?? entries.length, entries.length);
+  const next = Math.min(FEED_BATCH, entries.length - shown);
+  return (
+    <>
+      {entries.length > FEED_BATCH && (
+        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span aria-live="polite">
+            {shown} of {entries.length} rows · newest first
+          </span>
+          <Button variant="link" size="sm" onClick={() => setLimit(next ? null : FEED_BATCH)}>
+            {next ? "Show all" : `Show latest ${FEED_BATCH}`}
+          </Button>
+        </div>
+      )}
+      <ul className="rounded-md border border-border px-3" data-testid="messages-feed">
+        {entries.slice(0, shown).map((entry) => (
+          <MessageRow key={entry.key} entry={entry} />
+        ))}
+      </ul>
+      {next > 0 && (
+        <Button variant="ghost" className="mt-1 w-full" onClick={() => setLimit(shown + next)}>
+          Show {next} older {next === 1 ? "row" : "rows"}
+        </Button>
+      )}
+    </>
+  );
+}
+
 export function MessagesPage() {
   const { data, isLoading, isError, error } = useMessages();
 
@@ -310,12 +382,15 @@ export function MessagesPage() {
       {data?.status === "no-data" ? (
         <div className="rounded-md border border-border bg-card p-4" data-testid="messages-empty">
           <div className="text-sm font-medium text-foreground mb-1">
-            No cross-session messages in this project
+            {data.coverage.envelopesMissing ||
+            data.coverage.queuedMissing ||
+            data.coverage.queuedRecords === undefined
+              ? "No readable messages in this project"
+              : "No cross-session messages in this project"}
           </div>
           <p className="text-xs text-muted-foreground">
-            This is the expected state for most projects. Messages appear here once one of this
-            project&apos;s sessions sends to another with the <code>SendMessage</code> tool, or
-            receives one — subject to the coverage limits above.
+            This feed includes recorded sends and readable receipts from the project’s
+            conversations.
           </p>
         </div>
       ) : null}
@@ -328,18 +403,19 @@ export function MessagesPage() {
           >
             <span>{data.feed.counts.sent} sent</span>
             <span>{data.feed.counts.received} delivered</span>
-            <span>{data.feed.counts.paired} correlated</span>
+            <MatchedReceipts entries={data.feed.entries} />
             {data.feed.counts.ambiguous > 0 ? (
               <span className="text-warn-amber">{data.feed.counts.ambiguous} ambiguous</span>
             ) : null}
-            <span>{data.feed.counts.sentUnmatched} sends with no delivery record</span>
+            {data.feed.counts.sentUnmatched > 0 && (
+              <span>
+                {data.feed.counts.sentUnmatched}{" "}
+                {data.feed.counts.sentUnmatched === 1 ? "send" : "sends"} with no delivery record
+              </span>
+            )}
           </div>
 
-          <ul className="rounded-md border border-border px-3" data-testid="messages-feed">
-            {data.feed.entries.map((entry) => (
-              <MessageRow key={entry.key} entry={entry} />
-            ))}
-          </ul>
+          <MessageRows entries={data.feed.entries} />
         </>
       ) : null}
     </div>

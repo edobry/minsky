@@ -15,6 +15,7 @@
 import { describe, test, expect } from "bun:test";
 import {
   correlatePeerMessages,
+  distinctPeerReceipts,
   receivedKey,
   sentKey,
   PEER_PAIRING_WINDOW_MS,
@@ -274,5 +275,61 @@ describe("correlatePeerMessages — the feed itself (SC4, SC8)", () => {
     // A sent entry has no envelope to read a kind off, and says so rather than
     // defaulting to one of the two.
     expect(correlatePeerMessages([makeSent()], []).entries[0]?.fromKind).toBeNull();
+  });
+});
+
+describe("distinctPeerReceipts — identity before matching", () => {
+  const first = { ...makeReceived(), queued: false, lineUuid: "direct-record" };
+  const queued = { ...first, queued: true, lineOrdinal: 12, lineUuid: "queue-record" };
+
+  test("the same peer message in both shapes keeps the direct receipt in either order", () => {
+    expect(distinctPeerReceipts([queued, first])).toEqual([first]);
+    expect(distinctPeerReceipts([first, queued])).toEqual([first]);
+  });
+
+  test("a shared line UUID resolves a copy without a message ID", () => {
+    const raw = { ...first, origin: makeOrigin({ msgId: null }) };
+    const copy = { ...raw, queued: true, lineOrdinal: 13 };
+    expect(distinctPeerReceipts([copy, raw])).toEqual([raw]);
+  });
+
+  test("a copy with no text does not double the one readable receipt", () => {
+    const bare = { ...first, origin: makeOrigin({ body: null }) };
+    expect(distinctPeerReceipts([bare, queued])).toEqual([queued]);
+    expect(distinctPeerReceipts([queued, bare])).toEqual([queued]);
+    expect(distinctPeerReceipts([bare])).toEqual([bare]);
+  });
+
+  test("body and time alone cannot merge two unkeyed receipts", () => {
+    const unkeyed = { ...first, origin: makeOrigin({ msgId: null }), lineUuid: null };
+    const another = { ...unkeyed, queued: true, lineOrdinal: 13 };
+    const receipts = distinctPeerReceipts([unkeyed, another]);
+    const feed = correlatePeerMessages([makeSent()], receipts);
+    expect(feed.counts).toMatchObject({ received: 2, ambiguous: 3, paired: 0 });
+  });
+
+  test("a repeated message ID from another sender or in another conversation stays distinct", () => {
+    const otherSender = { ...queued, origin: makeOrigin({ from: "worker" }) };
+    const otherReceiver = { ...queued, agentSessionId: "another-receiver" };
+    expect(distinctPeerReceipts([first, otherSender, otherReceiver])).toHaveLength(3);
+  });
+
+  test("a reused ID cannot discard a different body or let a copy claim a later ID", () => {
+    const independent = { ...queued, origin: makeOrigin({ body: "A separate delivery" }) };
+    expect(distinctPeerReceipts([first, independent])).toHaveLength(2);
+    const sameUuid = {
+      ...queued,
+      origin: makeOrigin({ msgId: "second-message" }),
+      lineUuid: first.lineUuid,
+    };
+    const later = { ...queued, origin: makeOrigin({ msgId: "second-message" }), lineOrdinal: 13 };
+    expect(distinctPeerReceipts([first, sameUuid, later])).toEqual([first, later]);
+  });
+
+  test("two sends cannot claim the same receipt even with a duplicate in the queue", () => {
+    const receipts = distinctPeerReceipts([first, queued]);
+    const feed = correlatePeerMessages([makeSent(), makeSent({ ordinal: 1 })], receipts);
+    expect(feed.counts).toMatchObject({ sent: 2, received: 1, ambiguous: 3, paired: 0 });
+    expect(feed.entries.every((e) => e.counterpartSessionId === null)).toBe(true);
   });
 });
