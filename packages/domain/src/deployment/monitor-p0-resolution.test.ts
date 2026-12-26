@@ -59,6 +59,14 @@ const MONITOR_AUTHORED_BODY = [
 ].join("\n");
 
 describe("observedRecoveredClasses", () => {
+  test("an in-flight image cannot resolve a digest or check failure", () => {
+    const digest: CheckSummary = { outcome: "pending", detail: "BUILDING", problem: false };
+    const recovered = observedRecoveredClasses(summary({ digest }));
+    expect(recovered).not.toContain("digest-lag");
+    expect(recovered).not.toContain("check-failed");
+    expect(recovered).toContain("health-down");
+  });
+
   // AT1 (recovery half) — a healthy observation for a service.
   test("AT1: a fully passing service reports every class recovered", () => {
     const expected: AlertClass[] = [
