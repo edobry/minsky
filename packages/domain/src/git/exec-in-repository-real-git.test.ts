@@ -7,8 +7,11 @@ import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { execAsync } from "@minsky/shared/exec";
 import { getSessionsDir } from "@minsky/shared/paths";
 import { GitService, checkoutFromParams, mergeFromParams } from "../git";
+import { analyzeConflictFiles, autoResolveDeleteConflicts } from "./conflict-analysis-operations";
+import { ConflictDetectionService } from "./conflict-detection";
 import { ConflictType } from "./conflict-detection-types";
 import { readCurrentBranch } from "../context/components/project-context";
 import { checkWorkspaceForUnsavedChanges } from "../session/session-cleanup";
@@ -130,7 +133,7 @@ describe("previews leave the caller's folder alone (mt#6163)", () => {
   });
 
   /** `other` changes tracked.txt; the caller has staged, unstaged and untracked work. */
-  function prepare(): void {
+  function prepare(dirty = true): void {
     git(repo, "checkout", "-b", "other");
     writeFileSync(join(repo, "tracked.txt"), "other\n");
     writeFileSync(join(repo, "other.txt"), "other\n");
@@ -140,11 +143,283 @@ describe("previews leave the caller's folder alone (mt#6163)", () => {
     writeFileSync(join(repo, "own.txt"), "own\n");
     git(repo, "add", "-A");
     git(repo, "commit", "-m", "own work");
+    if (!dirty) return;
     writeFileSync(join(repo, "staged.txt"), "staged\n");
     git(repo, "add", "staged.txt");
     writeFileSync(join(repo, "own.txt"), "unsaved\n");
     writeFileSync(join(repo, "untracked.txt"), "untracked\n");
   }
+
+  function deleteTrackedFile() {
+    git(repo, "rm", "--quiet", "tracked.txt");
+    git(repo, "commit", "-m", "delete the file", "--", "tracked.txt");
+  }
+
+  it("refuses automatic deletion resolution without consuming unrelated staged work", async () => {
+    prepare();
+    deleteTrackedFile();
+    const before = snapshot();
+
+    await expect(
+      mergeFromParams({ repo, sourceBranch: "other", autoResolve: true })
+    ).rejects.toThrow("clean index");
+
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("retains our deletion and takes clean incoming edits in a two-parent merge", async () => {
+    prepare(false);
+    deleteTrackedFile();
+    const ours = git(repo, "rev-parse", "HEAD");
+    const theirs = git(repo, "rev-parse", "other");
+
+    const result = await mergeFromParams({ repo, sourceBranch: "other", autoResolve: true });
+
+    expect(result).toMatchObject({ merged: true, conflicts: false });
+    expect(git(repo, "show", "-s", "--format=%P", "HEAD")).toBe(`${ours} ${theirs}`);
+    expect(git(repo, "ls-files", "--", "tracked.txt")).toBe("");
+    expect(read("other.txt")).toBe("other\n");
+    expect(git(repo, "status", "--porcelain")).toBe("");
+  });
+
+  it("keeps a concurrent edit staged when it arrives just before the merge commit", async () => {
+    prepare(false);
+    deleteTrackedFile();
+    expect(() => git(repo, "merge", "--no-commit", "other")).toThrow();
+    const conflicts = await analyzeConflictFiles(repo);
+    const local = "own.txt";
+    const run: typeof execAsync = (command, options) => {
+      // mt#6514: another writer stages after verification, before Git starts the commit.
+      if (command === "git commit --no-edit") {
+        writeFileSync(join(repo, local), "staged by another writer\n");
+        git(repo, "add", local);
+        writeFileSync(join(repo, local), "further unstaged work\n");
+      }
+      return execAsync(command, options);
+    };
+
+    const resolved = await autoResolveDeleteConflicts(repo, conflicts, run);
+
+    expect(resolved).toBe(true);
+    expect(git(repo, "show", `HEAD:${local}`)).toBe("own");
+    expect(git(repo, "show", "HEAD:other.txt")).toBe("other");
+    expect(git(repo, "show", `:${local}`)).toBe("staged by another writer");
+    expect(read(local)).toBe("further unstaged work\n");
+    expect(git(repo, "status", "--porcelain")).toBe(`MM ${local}`);
+  });
+
+  // mt#6514: porcelain names start at the root even when --repo names a child directory.
+  it("resolves a root deletion without removing the same name under --repo", async () => {
+    prepare(false);
+    deleteTrackedFile();
+    const nested = join(repo, "nested");
+    mkdirSync(nested);
+    const peer = "nested/tracked.txt";
+    writeFileSync(join(repo, peer), "unrelated\n");
+    git(repo, "add", peer);
+    git(repo, "commit", "-m", "add a nested namesake");
+
+    const result = await mergeFromParams({
+      repo: nested,
+      sourceBranch: "other",
+      autoResolve: true,
+    });
+
+    expect(result).toMatchObject({ merged: true, conflicts: false });
+    expect(git(repo, "ls-files", "--", "tracked.txt", peer)).toBe(peer);
+    expect(read(peer)).toBe("unrelated\n");
+    expect(git(repo, "status", "--porcelain")).toBe("");
+  });
+
+  it("checks staged work outside a subdirectory even with relative diffs configured", async () => {
+    prepare(false);
+    deleteTrackedFile();
+    const nested = join(repo, "nested");
+    mkdirSync(nested);
+    git(repo, "config", "diff.relative", "true");
+    expect(() => git(repo, "merge", "--no-commit", "other")).toThrow();
+    const conflicts = await analyzeConflictFiles(repo);
+    const head = git(repo, "rev-parse", "HEAD");
+    writeFileSync(join(repo, "own.txt"), "new staged work\n");
+    git(repo, "add", "own.txt");
+    const index = git(repo, "ls-files", "--stage");
+
+    await expect(autoResolveDeleteConflicts(nested, conflicts)).rejects.toThrow();
+
+    expect(git(repo, "rev-parse", "HEAD")).toBe(head);
+    expect(git(repo, "ls-files", "--stage")).toBe(index);
+  });
+
+  const ignoredName = "other.txt";
+  const privateWork = "ignored local work\n";
+  function writeIgnoredWork(name: string) {
+    writeFileSync(join(repo, ".git/info/exclude"), `${name}\n`);
+    writeFileSync(join(repo, name), privateWork);
+    expect(git(repo, "status", "--porcelain")).toBe("");
+  }
+
+  async function expectIgnoredWorkPreserved(merge: () => Promise<unknown>) {
+    writeIgnoredWork(ignoredName);
+    const head = git(repo, "rev-parse", "HEAD");
+
+    const outcome = await merge().catch((error: unknown) => error);
+
+    expect(read(ignoredName)).toBe(privateWork);
+    expect(outcome).toBeInstanceOf(Error);
+    expect(git(repo, "rev-parse", "HEAD")).toBe(head);
+    expect(git(repo, "status", "--porcelain")).toBe("");
+  }
+
+  it("keeps ignored work when the caller forces literal pathspecs", async () => {
+    prepare(false);
+
+    await expectIgnoredWorkPreserved(() =>
+      new ConflictDetectionService().mergeWithConflictPrevention(repo, "other", "HEAD", {
+        autoResolveDeleteConflicts: true,
+        env: { GIT_LITERAL_PATHSPECS: "1" },
+      })
+    );
+  });
+
+  it.each(["GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS"])(
+    "resolves the exact root path under %s",
+    async (key) => {
+      prepare(false);
+      deleteTrackedFile();
+
+      const result = await new ConflictDetectionService().mergeWithConflictPrevention(
+        repo,
+        "other",
+        "HEAD",
+        { autoResolveDeleteConflicts: true, env: { [key]: "1" } }
+      );
+
+      expect(result).toMatchObject({ merged: true, conflicts: false });
+      expect(git(repo, "ls-files", "--", "tracked.txt")).toBe("");
+      expect(read(ignoredName)).toBe("other\n");
+    }
+  );
+
+  it("keeps a staged case variant when the caller forces case-insensitive pathspecs", async () => {
+    prepare(false);
+    git(repo, "checkout", "other");
+    deleteTrackedFile();
+    git(repo, "checkout", "task/mt-6040");
+    writeFileSync(join(repo, "tracked.txt"), "ours\n");
+    git(repo, "commit", "-m", "modify locally", "--", "tracked.txt");
+    expect(() => git(repo, "merge", "--no-commit", "other")).toThrow();
+    const conflicts = await analyzeConflictFiles(repo);
+    // Stage the case variant directly so this works on a case-insensitive volume.
+    git(repo, "config", "core.ignorecase", "false");
+    const blob = git(repo, "rev-parse", "HEAD:own.txt");
+    git(repo, "update-index", "--add", "--cacheinfo", `100644,${blob},TRACKED.txt`);
+    const index = git(repo, "ls-files", "--stage");
+    const head = git(repo, "rev-parse", "HEAD");
+
+    await expect(
+      autoResolveDeleteConflicts(repo, conflicts, undefined, { GIT_ICASE_PATHSPECS: "1" })
+    ).rejects.toThrow();
+
+    expect(git(repo, "ls-files", "--stage")).toBe(index);
+    expect(git(repo, "rev-parse", "HEAD")).toBe(head);
+  });
+
+  it.each(["clean", "mixed", "deletion", "skipped"])(
+    "preserves ignored work on a %s prediction with automatic resolution",
+    async (prediction) => {
+      prepare(false);
+      if (prediction === "mixed" || prediction === "deletion") deleteTrackedFile();
+      if (prediction === "mixed") {
+        git(repo, "checkout", "other");
+        writeFileSync(join(repo, "own.txt"), "conflicting addition\n");
+        git(repo, "add", "own.txt");
+        git(repo, "commit", "-m", "add a second conflict");
+        git(repo, "checkout", "task/mt-6040");
+      }
+
+      await expectIgnoredWorkPreserved(() =>
+        ConflictDetectionService.mergeWithConflictPrevention(repo, "other", "HEAD", {
+          autoResolveDeleteConflicts: true,
+          skipConflictCheck: prediction === "skipped",
+        })
+      );
+    }
+  );
+
+  it.each(["clean", "deletion"])(
+    "merges a %s prediction alongside unrelated ignored work",
+    async (prediction) => {
+      prepare(false);
+      if (prediction === "deletion") deleteTrackedFile();
+      const localName = "other.txt.local";
+      writeIgnoredWork(localName);
+
+      const result = await mergeFromParams({ repo, sourceBranch: "other", autoResolve: true });
+
+      expect(result).toMatchObject({ merged: true, conflicts: false });
+      expect(read(localName)).toBe(privateWork);
+      expect(read(ignoredName)).toBe("other\n");
+      expect(git(repo, "status", "--porcelain")).toBe("");
+    }
+  );
+
+  it.each(["private.txt", "checked-in.txt"])(
+    "checks for collisions within ignored directories containing %s",
+    async (name) => {
+      prepare(false);
+      git(repo, "checkout", "other");
+      const folder = "output";
+      mkdirSync(join(repo, folder));
+      const incoming = `${folder}/checked-in.txt`;
+      git(repo, "mv", ignoredName, incoming);
+      git(repo, "commit", "-m", "move into output");
+      git(repo, "checkout", "task/mt-6040");
+      mkdirSync(join(repo, folder));
+      const local = `${folder}/${name}`;
+      writeFileSync(join(repo, ".git/info/exclude"), `${folder}/\n`);
+      writeFileSync(join(repo, local), privateWork);
+
+      const merge = mergeFromParams({ repo, sourceBranch: "other", autoResolve: true });
+
+      if (local === incoming) {
+        await expect(merge).rejects.toThrow("overwrite ignored work");
+      } else {
+        expect(await merge).toMatchObject({ merged: true, conflicts: false });
+        expect(read(incoming)).toBe("other\n");
+      }
+      expect(read(local)).toBe(privateWork);
+    }
+  );
+
+  it("refuses to replace an ignored directory containing private work with a file", async () => {
+    prepare(false);
+    mkdirSync(join(repo, ignoredName));
+    const local = `${ignoredName}/private.txt`;
+    writeIgnoredWork(local);
+
+    await expect(
+      mergeFromParams({ repo, sourceBranch: "other", autoResolve: true })
+    ).rejects.toThrow("overwrite ignored work");
+
+    expect(read(local)).toBe(privateWork);
+    expect(git(repo, "status", "--porcelain")).toBe("");
+  });
+
+  it("preserves ignored work on a fast-forward update with automatic resolution", async () => {
+    const current = branchOf(repo);
+    git(repo, "checkout", "-b", "incoming");
+    writeFileSync(join(repo, ignoredName), "incoming\n");
+    git(repo, "add", ignoredName);
+    git(repo, "commit", "-m", "track previously ignored name");
+    git(repo, "push", "origin", "HEAD:main");
+    git(repo, "checkout", current);
+
+    await expectIgnoredWorkPreserved(() =>
+      ConflictDetectionService.smartSessionUpdate(repo, current, "main", {
+        autoResolveConflicts: true,
+      })
+    );
+  });
 
   it("checkout --preview", async () => {
     prepare();
