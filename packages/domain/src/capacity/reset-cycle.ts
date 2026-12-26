@@ -32,6 +32,8 @@ export interface ResetJournal {
   noticeStatus?: ResetOffer["status"] | null;
   deadline: number | null;
   frames: readonly PairedFrame[];
+  /** One matched contradiction per retained sample. Never a refill or a new frame. */
+  reportConflicts?: readonly ResetObservation[];
   /** All active limits observed together. A later viewer cannot drop a short limit. */
   windows: readonly ResetObservation[];
   host: ResetHostSample | null;

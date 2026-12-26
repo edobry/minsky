@@ -3,7 +3,7 @@ import { conductorLoops } from "../src/commands/ops/conductor";
 import { OPS_LOCAL_DAEMON_PORT } from "../src/commands/ops/local-daemon";
 import type { ResetReports } from "@minsky/domain/capacity/reset-report";
 import { parseReportBook, parseSupervisorReceipt } from "@minsky/domain/capacity/reset-receipts";
-import { projectResetOutlook } from "@minsky/domain/capacity/reset-journal";
+import { parseResetJournal, projectResetOutlook } from "@minsky/domain/capacity/reset-journal";
 import { currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
 import { matchResetInterval } from "@minsky/domain/capacity/reset-interval";
 import { describe, expect, test } from "bun:test";
@@ -163,54 +163,116 @@ function allowanceReceipt(oldDeadline: number, receivedAt: number, monthlyFeeUsd
 }
 
 describe("enrolled private reset assessment", () => {
+  function correctionReplay(duration: number, receiptAt: number, editDeadline = false) {
+    const { io, writes } = example();
+    const future = deadline + 3 * minute;
+    const receipt = allowanceReceipt(editDeadline ? future + minute : future, receiptAt, 200);
+    const books: ResetReports[] = [];
+    const failure = { onSave: false };
+    const source = { ...active, notice: { ...post, deadline: future } };
+    async function read(at: number, observedAt: number, corrected = false, paired = true) {
+      const limits = [10080, 1440, 300].map((durationMinutes) => ({
+        ...row,
+        observedAt,
+        receivedAt: at,
+        durationMinutes,
+        resetAt: periodEnd,
+        usedPercent: durationMinutes === 10080 ? (at === now ? 34 : 40) : at === now ? 21 : 25,
+      }));
+      const passive = limits.map((r) =>
+        corrected && r.durationMinutes === duration ? { ...r, usedPercent: r.usedPercent - 1 } : r
+      );
+      await enrolledTick({
+        ...io,
+        now: () => at,
+        source: async () =>
+          editDeadline && at >= receiptAt
+            ? { ...source, notice: { ...source.notice, deadline: future + minute } }
+            : source,
+        previous: async () =>
+          writes.length ? parseResetJournal(JSON.parse(JSON.stringify(writes.at(-1)))) : null,
+        match: matchResetInterval,
+        direct: async () => ({
+          matched: true,
+          plan: row.planType,
+          localPlan: row.planType,
+          availableResetCredits: 0,
+          direct: (paired ? passive : limits).map((p) => ({ ...p, observedAt: at })),
+        }),
+        passive: async () => passive,
+        host: async () => ({ at, cores: 16, loadOne: 8, pressure: 2, idle: 1, swapouts: 82 }),
+        reports: {
+          limit: 64 * 1024,
+          receipt: async () => (at === receiptAt ? receipt : null),
+          book: async () => (books.length ? parseReportBook(structuredClone(books.at(-1))) : null),
+          save: async (r) => {
+            if (failure.onSave) throw new Error("Interrupted correction");
+            books.push(parseReportBook(r));
+          },
+        },
+      });
+    }
+    return { read, writes, books, failure };
+  }
+
+  test("editing a deadline keeps a disputed sample out of a newly dated receipt", async () => {
+    const receiptAt = deadline + 2 * minute;
+    const { read, writes, books } = correctionReplay(10080, receiptAt, true);
+    await read(now, now);
+    await read(deadline, deadline);
+    await read(deadline + 1000, deadline, true);
+    await read(deadline + minute, deadline + minute);
+    expect(books).toHaveLength(0);
+    await read(receiptAt, receiptAt);
+    const saved = books.at(-1)?.entries[0]?.summary;
+    expect(saved).toMatchObject({ activity: "push", deadline: deadline + 4 * minute });
+    expect(writes.at(-1)?.frames.some((f) => f.passiveAt === deadline)).toBe(true);
+    expect(saved?.windows[0]).toMatchObject({
+      accelerated: null,
+      incrementalPoints: null,
+      planValueUsd: null,
+    });
+    expect(saved?.windows[1]?.accelerated?.consumedPoints).toBe(4);
+  });
+
+  test.each([10080, 1440, 300])(
+    "a corrected %i minute sample survives a new clock before the initial receipt",
+    async (duration) => {
+      const receiptAt = deadline + 2 * minute;
+      const { read, writes, books } = correctionReplay(duration, receiptAt);
+      await read(now, now);
+      await read(deadline, deadline);
+      const frames = writes.at(-1)?.frames;
+      if (frames?.length !== 2) throw new Error("Missing stop sample");
+      await read(deadline + 1000, deadline, true);
+      expect(writes.at(-1)?.frames).toEqual(frames);
+      await read(deadline + minute, deadline + minute);
+      expect(books).toHaveLength(0);
+      await read(receiptAt, receiptAt);
+      expect(books).toHaveLength(1);
+      const saved = books.at(-1)?.entries[0]?.summary;
+      expect(saved).toMatchObject({
+        state: "inconclusive",
+        activity: "push",
+        work: { completed: 1 },
+      });
+      const idx = [10080, 1440, 300].indexOf(duration);
+      expect(saved?.windows[idx]).toMatchObject({
+        accelerated: null,
+        incrementalPoints: null,
+        planValueUsd: null,
+      });
+      expect(saved?.windows.map((w) => w.accelerated?.consumedPoints ?? null)).toEqual(
+        [6, 4, 4].map((v, i) => (i === idx ? null : v))
+      );
+      expect(writes.at(-1)?.decision.end).toBeNull();
+    }
+  );
+
   test.each([10080, 1440, 300])(
     "matched corrections for %i minutes withdraw only that gain without counting a refill",
     async (duration) => {
-      const { io, writes } = example();
-      const future = deadline + 3 * minute;
-      const receipt = allowanceReceipt(future, deadline, 200);
-      const books: ResetReports[] = [];
-      let failSave = false;
-      const source = { ...active, notice: { ...post, deadline: future } };
-      async function read(at: number, observedAt: number, corrected = false, paired = true) {
-        const limits = [10080, 1440, 300].map((durationMinutes) => ({
-          ...row,
-          observedAt,
-          receivedAt: at,
-          durationMinutes,
-          resetAt: periodEnd,
-          usedPercent: durationMinutes === 10080 ? (at === now ? 34 : 40) : at === now ? 21 : 25,
-        }));
-        const passive = limits.map((r) =>
-          corrected && r.durationMinutes === duration ? { ...r, usedPercent: r.usedPercent - 1 } : r
-        );
-        await enrolledTick({
-          ...io,
-          now: () => at,
-          source: async () => source,
-          previous: async () => structuredClone(writes.at(-1) ?? null),
-          match: matchResetInterval,
-          direct: async () => ({
-            matched: true,
-            plan: row.planType,
-            localPlan: row.planType,
-            availableResetCredits: 0,
-            direct: (paired ? passive : limits).map((p) => ({ ...p, observedAt: at })),
-          }),
-          passive: async () => passive,
-          host: async () => ({ at, cores: 16, loadOne: 8, pressure: 2, idle: 1, swapouts: 82 }),
-          reports: {
-            limit: 64 * 1024,
-            receipt: async () => (at === deadline ? receipt : null),
-            book: async () =>
-              books.length ? parseReportBook(structuredClone(books.at(-1))) : null,
-            save: async (r) => {
-              if (failSave) throw new Error("Interrupted correction");
-              books.push(parseReportBook(r));
-            },
-          },
-        });
-      }
+      const { read, writes, books, failure } = correctionReplay(duration, deadline);
       await read(now, now);
       await read(deadline, deadline);
       const prior = books.at(-1)?.entries[0]?.summary;
@@ -221,11 +283,11 @@ describe("enrolled private reset assessment", () => {
       await read(deadline + 1000, deadline, true, false);
       expect(books).toHaveLength(1);
       if (duration === 10080) {
-        failSave = true;
+        failure.onSave = true;
         await expect(read(deadline + 2000, deadline, true)).rejects.toThrow(
           "Conductor child failed"
         );
-        failSave = false;
+        failure.onSave = false;
       } else {
         await read(deadline + 2000, deadline, true);
       }

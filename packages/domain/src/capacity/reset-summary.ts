@@ -63,6 +63,33 @@ function sameSample(a: ResetObservation, b: ResetObservation) {
   );
 }
 
+/** A supervisor report can arrive several ticks after the work ends. Keep
+ * disagreements with its potential endpoints for exactly as long as those
+ * samples remain in the private journal. An agreeing replay cannot erase one. */
+export function retainReportConflicts(
+  saved: ResetJournal,
+  prior: ResetJournal | null
+): ResetJournal {
+  // A deadline edit invalidates the old receipt, but does not establish a
+  // discarded balance when the same account sample survives the edit.
+  const same =
+    prior &&
+    prior.binding === saved.binding &&
+    prior.post === saved.post &&
+    prior.decision.outlook.asOf <= saved.decision.outlook.asOf;
+  const candidates = same
+    ? [...(prior.reportConflicts ?? []), ...prior.windows, ...saved.windows]
+    : saved.windows;
+  const conflicts: ResetObservation[] = [];
+  for (const sample of oldResetObservations(saved)) {
+    const dispute = candidates.find(
+      (p) => sameSample(sample, p) && p.usedPercent !== sample.usedPercent
+    );
+    if (dispute && !conflicts.some((p) => sameSample(p, dispute))) conflicts.push(dispute);
+  }
+  return conflicts.length ? { ...saved, reportConflicts: conflicts } : saved;
+}
+
 /** A repeated clock cannot advance refill detection. Recheck any such balance
  * before overwriting the journal in case the previous report write failed. */
 export function hasUnframedBalance(saved: ResetJournal) {

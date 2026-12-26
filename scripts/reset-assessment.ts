@@ -2,6 +2,7 @@
 import {
   reconcileSavedReset,
   hasUnframedBalance,
+  retainReportConflicts,
   oldResetObservations,
   type ReportIO,
 } from "@minsky/domain/capacity/reset-summary";
@@ -113,7 +114,10 @@ export async function assessAnnouncedReset(io: ResetInputs) {
       io.match
     )
   );
-  const final = changed ? record : withSupervisorPace(record, instruction);
+  const final = retainReportConflicts(
+    changed ? record : withSupervisorPace(record, instruction),
+    prior
+  );
   // A previous assessment may have committed just before interruption.
   // Do not overwrite the only local evidence for its receipts on the next launch.
   if (prior?.binding === binding && prior.post) {
@@ -149,7 +153,7 @@ async function closeReports(
       return {
         account: saved.binding,
         observations: oldResetObservations(saved),
-        matched: saved.windows,
+        matched: [...(saved.reportConflicts ?? []), ...saved.windows],
         replacing: previous?.replacing ?? false,
         event: saved.post,
         deadline: saved.deadline,

@@ -13,6 +13,8 @@ const percent = z.number().min(0).max(100);
 const pace = z.enum(RESET_PACES);
 const minutesPerHour = z.int().min(0).max(60);
 const rate = z.number().nonnegative().nullable();
+const MAX_FRAMES = 5;
+const MAX_LIMITS = 16;
 const windowPoint = z.strictObject({
   observedAt: stamp,
   durationMinutes: z.int().positive().max(WEEK_MINUTES),
@@ -20,7 +22,10 @@ const windowPoint = z.strictObject({
   resetAt: stamp,
 });
 const observation = z.strictObject({
-  shorter: z.array(windowPoint).max(15).optional(),
+  shorter: z
+    .array(windowPoint)
+    .max(MAX_LIMITS - 1)
+    .optional(),
   passiveAt: stamp,
   observedAt: stamp,
   receivedAt: stamp,
@@ -67,8 +72,12 @@ const schema = z.strictObject({
   noticeStatus: z.enum(["scheduled", "uncertain", "confirmed", "cancelled"]).nullable().optional(),
   deadline: stamp.nullable(),
   host: host.nullable(),
-  frames: z.array(observation).max(5),
-  windows: z.array(windowPoint).max(16),
+  frames: z.array(observation).max(MAX_FRAMES),
+  reportConflicts: z
+    .array(windowPoint)
+    .max(MAX_FRAMES * MAX_LIMITS)
+    .optional(),
+  windows: z.array(windowPoint).max(MAX_LIMITS),
   decision: z.strictObject({
     version: z.literal(1),
     stage: z.enum(["prepare", "accelerate", "reduce", "verify", "ended"]),
@@ -113,6 +122,13 @@ export function parseResetJournal(raw: unknown): ResetJournal {
         (summary.status !== "scheduled" && summary.status !== "uncertain"))) ||
     (summary.appliedMinutesPerHour !== undefined &&
       (summary.appliedAt === undefined || summary.applied !== "reduced")) ||
+    value.reportConflicts?.some(
+      (p) =>
+        p.observedAt > asOf ||
+        p.observedAt >= p.resetAt ||
+        !summary.announcedAt ||
+        p.observedAt < summary.announcedAt
+    ) ||
     value.windows.some(
       (w) => w.observedAt > asOf || w.observedAt !== value.windows[0]?.observedAt
     ) ||
