@@ -1,0 +1,40 @@
+{
+  "base": {
+    "bytes": 33262,
+    "sha256": "5e46831d5b02d2cc37fcb243aedbd418d512ad57a98700e872d243f85fac8aec"
+  },
+  "candidate": {
+    "bytes": 34023,
+    "sha256": "d07ea0e2e0a4541a1fba97f58120dc15c764f3007d3b89a94db9d9e6b6b966a5"
+  },
+  "long": {
+    "bytes": 144325,
+    "sha256": "211e99d2dab9f55ed6c7312a247ed2fbe99d03400df4e83994c2b4f50afd1433"
+  },
+  "short": {
+    "bytes": 32650,
+    "sha256": "c691038b35c65168a8923de6e51c6dc0710c1aeea1774f9651c387c32595e9f1"
+  },
+  "rules": {
+    "files": 54,
+    "sha256": "273da0bbca2a0679be56617a0cf68c9185f7c2e3efdc1bb8f9d33dc559d38cb4"
+  },
+  "skills": {
+    "files": 77,
+    "sha256": "211c5c17f7f3b5ef66f283f15f25237097decefb49992015291940cfead356e0"
+  },
+  "replace_line": {
+    "32": "- Before filing, if his answer gates all remaining work or Claude will act, check `waiterId` on create, wait and list and `claim` on wait. Missing? Reconnect and recheck. Still missing? Pause and report. Pass a fresh UUID (`bun -e 'console.log(crypto.randomUUID())'`) to `asks_create` as `waiterId`. Keep the original id and receipt. Never refile, even if unsure. On create timeout call `asks_list` once with only the receipt. Require one `matched` id or stop and report.\n- For blocking Asks on Codex or without `waitCommand`, set `blocking: true` and stay active. Leave it off for notifications and independent work. If an async Ask later blocks work, wait with both IDs. While `wait.status` is `pending` renew immediately via `asks_wait-for-response` (Codex `asks_wait_for_response`) with the original id and receipt. On `ready` call it with both and `claim: true`. Only the owner acts once on a claimed choice. Honor refusals and all authorization checks. Ignore duplicate wakes. Wakes and timeouts never authorize. Missing receipt, lost claim reply or unarmed wait? Stop. Read by id only to report. Require a successful claim or his separate explicit confirmation. A request to apply an answer does not confirm it.",
+    "47": "- Tools call a workspace (one clone and branch per task) a session. In new text, names and UI use workspace, conversation, drive or transport session, never bare \"session\". Keep `session_*` tools, parameters, columns and paths. Keep `minsky://session` for workspace links so old links work.",
+    "48": "- Search memory first for nontrivial conversations (`memory_search`). Save lasting findings unavailable elsewhere (`memory_create`). Use the Minsky DB only. The DB overrides old memory files. Never resave them. File a bug for code writing `~/.claude/projects/.../memory/`. Use `memory_patch` for one section. Reserve `memory_update` for tags, scope, description or whole rewrites because it can drop sections.",
+    "58": "- On compaction keep task ID, workspace path, paths of edited files, each decision and its basis, test failure details, causes ruled out and how, and the plan. Keep what he typed about goals, directions, limits and approvals verbatim with dates, the chat note path (/smart-compact) and what awaits him. Summarize tool outputs. Drop debugging steps whose results are recorded elsewhere and long errors already fixed.",
+    "131": "- When you will act on an answer, even alongside other work, leave blocking off. Start the returned `waitCommand` once in Bash with `run_in_background: true`. Continue or end the turn. On wake read its output. Restart on timeout. On failure retry once then renew as above."
+  },
+  "insert_before": {
+    "If someone is there,": "Reads, previews and the filer’s immediate spec edit after creation do not claim work. Only writes can claim it. A fresh claim outranks a stale transcript. An unconfirmed ID means an unknown actor. Do not redispatch on it. Check the worker’s own transcript or message the worker. ",
+    "- Measure what something costs:": "- Before seeking approval for high-stakes shared or production work, lead with a ranked Risk / Magnitude / State / Evidence table if the operator is unsure or two or more apply (irreversible, shared or production, multi-party).\n",
+    "- \"Not found\" holds": "- A script may send operator data only with authorization, including through third-party SDKs. Disclosure alone is insufficient.\n",
+    "Check a missing field": "Missing log line? Check another output before ruling out a code path. ",
+    "- Before starting, continuing": "- In memories, skills, rules, specs and code comments, temporary mechanisms, workarounds, interim measures and escape hatches need a retiring task and escalation threshold (count or window). Omit task IDs from reader-facing docs.\n"
+  }
+}

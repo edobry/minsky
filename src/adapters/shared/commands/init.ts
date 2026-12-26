@@ -163,13 +163,18 @@ export function formatInitMessage(
    * Which files are the project's own and which are generated, and what could not be generated.
    * In the message for the same reason as the summary: it is all a tool call reads.
    */
-  generated: { fileOwnership?: FileOwnershipReport; compileFailures?: CompileFailure[] } = {}
+  generated: {
+    fileOwnership?: FileOwnershipReport;
+    compileFailures?: CompileFailure[];
+    ruleNotice?: string;
+  } = {}
 ): string {
   const failures = generated.compileFailures ?? [];
   const ownership = generated.fileOwnership ? describeFileOwnership(generated.fileOwnership) : [];
   const headline = [
     "Project initialized successfully.",
     ...(summary === undefined ? [] : [summary]),
+    ...(generated.ruleNotice ? [generated.ruleNotice] : []),
     ...(ownership.length > 0 ? ["", ...ownership] : []),
     ...(failures.length > 0
       ? [
@@ -394,22 +399,14 @@ export function registerInitCommands() {
           // Use the backend selected by the user (or provided via CLI parameter)
           const domainBackend = backend;
 
-          // mt#4872 SC4: apply the non-interactive selection BEFORE init runs.
-          // Order is load-bearing — init reads the committed selection to decide
-          // what to scaffold and then compiles from it, so applying the flags
-          // first means one pass produces the right rules AND the right compiled
-          // output. Applying them afterwards would need a second compile, and
-          // would leave the intermediate state emitting rules the caller had
-          // just declined. `enableRule` / `disableRule` are the same functions
-          // `minsky rules enable|disable` calls, so the flags and the
-          // conversation write identical config (AT4); they also validate the
-          // id, so a typo fails here rather than persisting into the config.
-          for (const ruleId of parseRuleIds(params.enable as string | string[] | undefined)) {
-            await enableRule(repoPath, ruleId);
-          }
-          for (const ruleId of parseRuleIds(params.disable as string | string[] | undefined)) {
-            await disableRule(repoPath, ruleId);
-          }
+          // Validate file ownership before these flags can create a config. Apply them
+          // before scaffolding so the compile never includes a rule the user declined.
+          const enabled = parseRuleIds(params.enable as string | string[] | undefined);
+          const disabled = parseRuleIds(params.disable as string | string[] | undefined);
+          const applyRuleSelection = async (): Promise<void> => {
+            for (const id of enabled) await enableRule(repoPath, id);
+            for (const id of disabled) await disableRule(repoPath, id);
+          };
 
           const initResult = await initializeProjectFromParams(
             {
@@ -428,7 +425,10 @@ export function registerInitCommands() {
             // principal named as the first-ten-minutes blocker. Threaded through
             // to `performSetup`'s seam in Phase 2. Guarded by the parity test in
             // `setup-daemon-injection.test.ts`.
-            { ensureLocalDaemon: ensureLocalDaemonForSetup }
+            {
+              ensureLocalDaemon: ensureLocalDaemonForSetup,
+              ...(enabled.length || disabled.length ? { applyRuleSelection } : {}),
+            }
           );
 
           // TODO: Handle GitHub-specific configuration when github-issues backend is selected
@@ -460,6 +460,7 @@ export function registerInitCommands() {
           return {
             success: true,
             message: formatInitMessage(declinable, plan.summary, {
+              ruleNotice: initResult.ruleNotice,
               fileOwnership: initResult.fileOwnership,
               compileFailures: initResult.compileFailures,
             }),

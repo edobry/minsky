@@ -27,6 +27,24 @@ The `SessionPathResolver` class provides robust path validation:
 - Handles edge cases like symlinks, special characters, and complex path structures
 - Provides clear error messages for invalid path attempts
 
+## Rules that apply to a file
+
+`session_read_file`, `session_write_file`, `session_edit_file` and
+`session_search_replace` can include a `scopedRules` field in their answers.
+It lists the matching rules, their paths and the patterns that selected them.
+Long rules and rules that do not fit come with a pointer. `session_grep_search`
+returns pointers only. Read each referenced rule before editing. The shell and
+`session_exec` do not attach rules.
+
+For a Codex project that declares `agents.md` without `claude-rules`, the generated
+`AGENTS.md` names the file-specific sources under `.minsky/rules/`. The tools
+can match selected Markdown files (`.mdc`) from the committed sources even in a
+fresh clone before the guide exists. For a TypeScript rule, they use the patterns
+saved in the generated guide and point to `<name>/rule.ts`. Read it as text.
+The tools do not execute the module. Run `minsky setup` before launching Codex in
+a fresh clone and `minsky compile` after changing the rules so that the guide
+and the TypeScript patterns are current.
+
 ## Available Tools
 
 ### 1. session_read_file

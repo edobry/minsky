@@ -127,6 +127,11 @@ export async function readRuleSelectionConfig(
     };
   }
 
+  return ruleSelectionFromConfig(raw);
+}
+
+/** Share the selection rules with the synchronous file-tool reader in a fresh clone. */
+export function ruleSelectionFromConfig(raw: Record<string, unknown>): RuleSelectionConfig {
   const rules = (raw?.rules as Record<string, unknown>) ?? {};
   return {
     presets: asStringArray(rules.presets),
