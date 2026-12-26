@@ -8,7 +8,6 @@ export function sizingFrom(getProvider?: () => PersistenceProvider): SizingReade
     const provider = getProvider?.();
     if (!isSqlCapable(provider)) throw new Error("No SQL sizing source");
     const db = await provider.getDatabaseConnection();
-    if (!db) throw new Error("No sizing database connection");
     return readSizingInputs(db, ids);
   };
 }

@@ -10,7 +10,7 @@
  * semantics are pinned here, where the provider is supplied rather than assumed.
  */
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 import { getTranscriptCoverage, type TranscriptCoverageDeps } from "./transcript-coverage";
 
 /** A provider with no `getDatabaseConnection` — the not-SQL-capable branch. */
@@ -43,10 +43,12 @@ describe("getTranscriptCoverage", () => {
   });
 
   test("returns null when the provider is SQL-capable but has no connection", async () => {
+    const getDatabaseConnection = mock(async () => null);
     const deps: TranscriptCoverageDeps = {
-      getProvider: async () => ({ getDatabaseConnection: async () => null }),
+      getProvider: async () => ({ capabilities: { sql: true }, getDatabaseConnection }),
     };
     expect(await getTranscriptCoverage(deps)).toBeNull();
+    expect(getDatabaseConnection).toHaveBeenCalledTimes(1);
   });
 
   test("returns null — not a throw — when the provider fails", async () => {

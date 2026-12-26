@@ -291,15 +291,7 @@ const getCachedAskRepo = createEpochKeyedCache(async (): Promise<AskRepository> 
       throw new Error(`AskRepository unavailable — ${describePersistenceUnavailability(provider)}`);
     }
 
-    // No cast — `isSqlCapable` narrowed (PR #3324 R1).
     const db = await provider.getDatabaseConnection();
-    if (!db) {
-      // Same class as the capability check above, and just as cause-free before
-      // mt#3661 — a null connection from a provider that CLAIMED SQL capability.
-      throw new Error(
-        `AskRepository unavailable — getDatabaseConnection returned null. ${describePersistenceUnavailability(provider)}`
-      );
-    }
     return new DrizzleAskRepository(db);
   }
 });

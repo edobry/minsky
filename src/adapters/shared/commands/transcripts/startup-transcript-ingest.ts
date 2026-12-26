@@ -9,9 +9,8 @@
  * no-ops at the DB layer. This achieves ≥95% coverage of recent JSONL sessions
  * without requiring manual `transcripts_ingest --all` invocations.
  *
- * DI readiness: on stdio cold start, container.initialize() runs in the
- * background. getDatabaseConnection() may return null before init completes.
- * This function retries once after a delay to coordinate with the init signal.
+ * The PostgreSQL provider throws before initialization. This entry point also
+ * accepts structural providers and retries once if one returns no connection.
  *
  * @see mt#2051 — this file (indexing gap fix)
  * @see mt#1351 — AgentTranscriptIngestService

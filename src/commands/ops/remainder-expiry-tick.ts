@@ -25,7 +25,6 @@
 
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { isSqlCapable } from "@minsky/domain/persistence/types";
-import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
 import { describePersistenceUnavailability } from "@minsky/domain/persistence/unconfigured-provider";
 import { ALL_PROJECTS } from "@minsky/domain/project/scope";
 import { log } from "@minsky/shared/logger";
@@ -64,13 +63,7 @@ export async function remainderExpiryOpsTick(
       `remainder_expiry: not SQL-capable — ${describePersistenceUnavailability(persistence)}`
     );
   }
-  const sqlPersistence: SqlCapablePersistenceProvider = persistence;
-  const db = await sqlPersistence.getDatabaseConnection();
-  if (!db) {
-    throw new Error(
-      `remainder_expiry: getDatabaseConnection() returned null — ${describePersistenceUnavailability(persistence)}`
-    );
-  }
+  const db = await persistence.getDatabaseConnection();
 
   const execute = deps.executeOverride ?? envFlag("REMAINDER_EXPIRY_EXECUTE");
   const cap =

@@ -24,7 +24,6 @@
 
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { isSqlCapable } from "@minsky/domain/persistence/types";
-import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
 import { describePersistenceUnavailability } from "@minsky/domain/persistence/unconfigured-provider";
 import { log } from "@minsky/shared/logger";
 import { envFlag } from "./env";
@@ -56,13 +55,7 @@ export async function packageLifecycleOpsTick(
       `package_lifecycle: not SQL-capable — ${describePersistenceUnavailability(persistence)}`
     );
   }
-  const sqlPersistence: SqlCapablePersistenceProvider = persistence;
-  const db = await sqlPersistence.getDatabaseConnection();
-  if (!db) {
-    throw new Error(
-      `package_lifecycle: getDatabaseConnection() returned null — ${describePersistenceUnavailability(persistence)}`
-    );
-  }
+  const db = await persistence.getDatabaseConnection();
 
   const execute = deps.executeOverride ?? envFlag("PACKAGE_LIFECYCLE_EXECUTE");
   const staleHours =

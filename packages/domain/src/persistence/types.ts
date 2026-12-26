@@ -6,6 +6,7 @@
  */
 
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import type { GuardedRawSql } from "./raw-sql-pooler-guard";
 import type { VectorStorage } from "../storage/vector/types";
 import type { VectorDomain } from "../storage/schemas/embeddings-schema-factory";
 
@@ -55,13 +56,18 @@ export interface BasePersistenceProvider {
  */
 export interface SqlCapablePersistenceProvider extends BasePersistenceProvider {
   capabilities: PersistenceCapabilities & { sql: true };
-  getDatabaseConnection(): Promise<PostgresJsDatabase | null>;
   /**
-   * Pooler-guarded raw SQL access (mt#2773): `.unsafe()` is capped at
+   * Returns a non-null Drizzle client. Throws if the provider is not initialized
+   * or the database connection is unavailable.
+   */
+  getDatabaseConnection(): Promise<PostgresJsDatabase>;
+  /**
+   * Returns a non-null, pooler-guarded client. Throws if the provider is not
+   * initialized or the raw connection is unavailable. `.unsafe()` is capped at
    * pool-max in-flight queries and returns plain rows (no PendingQuery
    * chaining). See raw-sql-pooler-guard.ts.
    */
-  getRawSqlConnection?(): Promise<import("./raw-sql-pooler-guard").GuardedRawSql | null>;
+  getRawSqlConnection?(): Promise<GuardedRawSql>;
   /**
    * Returns a session-mode-capable Sql instance, suitable for LISTEN/NOTIFY (mt#1852).
    *
@@ -74,11 +80,8 @@ export interface SqlCapablePersistenceProvider extends BasePersistenceProvider {
    * config (env: MINSKY_POSTGRES_SESSION_URL); falls back to a Supavisor port-swap
    * auto-derive (:6543 → :5432) from the transaction-pool URL when unset.
    *
-   * Contract: returns a non-null Sql instance on success; throws when the provider
-   * is not initialized or the underlying connection cannot be created. Never
-   * returns null (unlike the pre-existing `getDatabaseConnection`/`getRawSqlConnection`
-   * whose `| null` declarations are out of mt#1852's scope but never returned null
-   * in practice — alignment tracked separately as mt#1858).
+   * Returns a non-null Sql instance. Throws if the provider is not initialized
+   * or the underlying connection cannot be created.
    */
   getListenCapableSqlConnection?(): Promise<ReturnType<typeof import("postgres")>>;
 }
@@ -102,11 +105,11 @@ export abstract class PersistenceProvider implements BasePersistenceProvider {
   abstract close(): Promise<void>;
   abstract getConnectionInfo(): string;
 
-  // Optional capability methods — implemented by SQL/vector-capable subclasses.
-  // Returns `unknown` at the base because subclasses return different concrete DB
-  // types; callers that need typed connections should narrow via SqlCapablePersistenceProvider.
-  getDatabaseConnection?(): Promise<unknown>;
-  getRawSqlConnection?(): Promise<unknown>;
+  // Accessors are optional. Implementations return a connection object or throw
+  // if uninitialized or unavailable. Narrow to SqlCapablePersistenceProvider
+  // for the concrete SQL client types.
+  getDatabaseConnection?(): Promise<object>;
+  getRawSqlConnection?(): Promise<object>;
   /** Session-mode-capable connection for LISTEN/NOTIFY (mt#1852). */
   getListenCapableSqlConnection?(): Promise<ReturnType<typeof import("postgres")>>;
   /** Routes to the correct embeddings table per domain */

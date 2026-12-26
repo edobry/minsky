@@ -1842,7 +1842,7 @@ class ScriptedPersistenceProvider extends PersistenceProvider {
   };
   private callCount = 0;
 
-  constructor(private readonly behaviors: Array<() => Promise<unknown>>) {
+  constructor(private readonly behaviors: Array<() => Promise<object>>) {
     super();
   }
 
@@ -1860,7 +1860,7 @@ class ScriptedPersistenceProvider extends PersistenceProvider {
     return this.callCount;
   }
 
-  async getDatabaseConnection(): Promise<unknown> {
+  async getDatabaseConnection(): Promise<object> {
     const index = Math.min(this.callCount, this.behaviors.length - 1);
     const behavior = this.behaviors[index];
     this.callCount++;
@@ -1916,7 +1916,7 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
       async () => {
         throw new Error("transient connection hiccup");
       },
-      async () => ({}) as unknown, // "healthy" connection on the second attempt
+      async () => ({}), // "healthy" connection on the second attempt
     ]);
     const container = makeContainer(persistence) as AppContainerInterface;
 
@@ -1959,7 +1959,7 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
     // has a chance to resolve -- correctness here doesn't depend on how
     // fast/slow getDatabaseConnection() resolves (mt#3044 R1 NON-BLOCKING:
     // removes the timing dependency entirely rather than tuning a sleep).
-    const persistence = new ScriptedPersistenceProvider([async () => ({}) as unknown]);
+    const persistence = new ScriptedPersistenceProvider([async () => ({})]);
     const container = makeContainer(persistence) as AppContainerInterface;
 
     const first = wireSubagentDispatchTrackerWithRetry(container);
@@ -1982,7 +1982,7 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
         connectionAsked.resolve();
         return new Promise(() => {}); // never resolves — simulates a hung connection attempt
       },
-      async () => ({}) as unknown, // healthy on the next attempt
+      async () => ({}), // healthy on the next attempt
     ]);
     const container = makeContainer(persistence) as AppContainerInterface;
 
@@ -2011,7 +2011,7 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
     // call, so it keeps running in the background and could, without the
     // guard, call setInstance a second time once it finally resolves.
     const connectionAsked = Promise.withResolvers<void>();
-    const staleConnection = Promise.withResolvers<unknown>();
+    const staleConnection = Promise.withResolvers<object>();
     const stalePersistence = new ScriptedPersistenceProvider([
       () => {
         connectionAsked.resolve();
@@ -2034,7 +2034,7 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
     // A second, independent (newer) attempt succeeds and wires the
     // singleton -- simulating a subsequent retry winning the race while the
     // stale attempt above is still silently pending.
-    const freshPersistence = new ScriptedPersistenceProvider([async () => ({}) as unknown]);
+    const freshPersistence = new ScriptedPersistenceProvider([async () => ({})]);
     const freshContainer = makeContainer(freshPersistence) as AppContainerInterface;
     const freshResult = await wireSubagentDispatchTrackerWithRetry(freshContainer);
     expect(freshResult).toBe(true);
@@ -2046,7 +2046,7 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
     // Without the R1 BLOCKING #1 guard in buildSubagentDispatchTracker, this
     // would call setInstance again and silently replace the newer,
     // already-wired instance with a redundant one.
-    staleConnection.resolve({} as unknown);
+    staleConnection.resolve({});
     // `true` says that it got as far as the guard: every earlier way out is `false`.
     expect(await staleAttempt).toBe(true);
 
