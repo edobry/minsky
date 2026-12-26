@@ -39,6 +39,8 @@ import { clockShiftSource } from "../tests/clock-shift";
 const REQUIRES_DIAGNOSIS = "requires-diagnosis";
 const UNEXPECTED = "unexpected-command" as const;
 const VERSION_WAIT = "version-wait";
+const SIGNALLED = "signalled";
+const EXPIRED = "expired";
 const TOOL = resolve(import.meta.dir, "refresh-claude-usage.ts");
 const BUILT_FILE = "checker.js";
 const FAKE_FILE = "fake-claude";
@@ -198,6 +200,8 @@ interface RunOptions {
    * or never. Left out, the real clock decides.
    */
   usageEnds?: "after-output" | typeof VERSION_WAIT | "never";
+  /** Record version deadlines. Only the signal control holds the real clock still. */
+  versionClock?: "real" | "held";
   /**
    * When the `exitGraceMs` deadline passes: as soon as the grace begins, or never, and then the
    * client is let go as the grace begins. Left out, the real clock decides.
@@ -227,7 +231,7 @@ globalThis.clearTimeout = (handle) => {
 const placeholder = () => realSetTimeout(() => {}, 60_000);
 function armHeld(fn, ms) {
   if (usageEnds !== null && ms === ${opts.usageMs}) {
-    const handle = usageEnds === "${VERSION_WAIT}"
+    const handle = usageEnds === "${VERSION_WAIT}" && ${opts.versionClock !== "held"}
       ? realSetTimeout(() => { if (afterOutput.delete(handle)) fn(); }, ms)
       : placeholder();
     if (usageEnds !== "never") afterOutput.set(handle, fn);
@@ -240,10 +244,11 @@ function armHeld(fn, ms) {
   }
   return null;
 }
-function expireHeld() {
+function expireHeld(source) {
   for (const [handle, fn] of [...afterOutput]) {
     clearTimeout(handle);
-    fn();
+    if (usageEnds === "${VERSION_WAIT}") fn(source);
+    else fn();
   }
 }
 const realSpawn = Bun.spawn;
@@ -255,10 +260,15 @@ Bun.spawn = (...args) => {
     const child = realSpawn(command, { ...options, stderr: "pipe" });
     const reader = child.stderr.getReader();
     reader.read().then(({ value }) => {
-      if (value && new TextDecoder().decode(value) === "V") expireHeld();
+      if (value && new TextDecoder().decode(value) === "V") expireHeld(ready);
     }, () => {
       // intentional-swallow: a closed signal pipe leaves the real deadline in place.
-    }).finally(() => reader.releaseLock());
+    }).finally(() => {
+      reader.releaseLock();
+      // Advance the control's clock after delivery. Even a broken handler can now finish,
+      // but a deadline that fired by this route is not a readiness result.
+      if (${opts.versionClock === "held"}) expireHeld();
+    });
     return child;
   }
   const child = realSpawn(...args);
@@ -302,13 +312,15 @@ const { runRefresh } = await import(
   const snippet = `
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 ${SHIFT_CLOCK}${load}
+const ready = Symbol();
 const realSetTimeout = globalThis.setTimeout;${held ? heldDeadlines(opts) : ""}
 globalThis.setTimeout = ((fn, ms, ...rest) => {
   appendFileSync(process.env.HOME + "/timers", String(ms) + "\\n");
   // Only the short version probes need to distinguish a timeout from an early crash.
-  const callback = ${opts.usageMs === SHORT_READ_MS} ? (...args) => {
-    appendFileSync(process.env.HOME + "/expired", String(ms) + "\\n");
-    return fn(...args);
+  const callback = ${opts.versionClock !== undefined} ? (source) => {
+    const file = source === ready ? "/${SIGNALLED}" : "/${EXPIRED}";
+    appendFileSync(process.env.HOME + file, String(ms) + "\\n");
+    return fn(...rest);
   } : fn;
   return ${held ? "armHeld(callback, ms) ?? " : ""}realSetTimeout(callback, ms, ...rest);
 });
@@ -938,15 +950,28 @@ function recoverAndRearm() {
   expect(ledger()).toMatchObject({ halted: null, enabled: true });
 }
 
+function failWithChangedPin() {
+  haltedAfterSuccess();
+  const original = readFileSync(opsPath(), "utf8");
+  const ops = JSON.parse(original);
+  ops.pin[1] = "1-2-3-4";
+  writePrivate(opsPath(), JSON.stringify(ops));
+  expect(run(["--diagnose"]).json).toMatchObject({ result: "halted", reason: "client-changed" });
+  writePrivate(opsPath(), original);
+}
+
+function seedDiagnosis(
+  at: number,
+  result: { termination: string; output: string; cache: string },
+  pending?: number
+) {
+  const records = [{ at, source: "diagnosis", ...result, fields: [] }];
+  writePrivate(diagPath, JSON.stringify({ records, pending }));
+}
+
 describe("the requirement survives failed, interrupted and foreign diagnoses", () => {
   test("a pin failure during diagnosis, then the pin restored: rearm still needs a diagnosis", () => {
-    haltedAfterSuccess();
-    const original = readFileSync(join(state, "ops.json"), "utf8");
-    const ops = JSON.parse(original);
-    ops.pin[1] = "1-2-3-4";
-    writePrivate(join(state, "ops.json"), JSON.stringify(ops));
-    expect(run(["--diagnose"]).json).toMatchObject({ result: "halted", reason: "client-changed" });
-    writePrivate(join(state, "ops.json"), original);
+    failWithChangedPin();
     const rearm = run(["--rearm"]);
     expect(rearm.json).toMatchObject({ result: REQUIRES_DIAGNOSIS });
     // The ledger keeps the gated halt; the failed check is reported, not stored as the halt.
@@ -968,22 +993,7 @@ describe("the requirement survives failed, interrupted and foreign diagnoses", (
     haltedAfterSuccess();
     const at = Date.now() - 30 * 60_000;
     editLedger({ halted: "incomplete", attempts: [at] });
-    writePrivate(
-      diagPath,
-      JSON.stringify({
-        records: [
-          {
-            at,
-            source: "diagnosis",
-            termination: "not-run",
-            output: "none",
-            fields: [],
-            cache: "unverified",
-          },
-        ],
-        pending: at - 60_000,
-      })
-    );
+    seedDiagnosis(at, { termination: "not-run", output: "none", cache: "unverified" }, at - 60_000);
     expect(run(["--rearm"]).json).toMatchObject({ result: REQUIRES_DIAGNOSIS });
     expect(ledger()).toMatchObject({ halted: "incomplete" });
     recoverAndRearm();
@@ -1076,13 +1086,7 @@ describe("the ledger alone carries the requirement", () => {
   };
 
   test("a pin failure, then the log removed and the pin restored", () => {
-    haltedAfterSuccess();
-    const original = readFileSync(join(state, "ops.json"), "utf8");
-    const ops = JSON.parse(original);
-    ops.pin[1] = "1-2-3-4";
-    writePrivate(join(state, "ops.json"), JSON.stringify(ops));
-    expect(run(["--diagnose"]).json).toMatchObject({ result: "halted", reason: "client-changed" });
-    writePrivate(join(state, "ops.json"), original);
+    failWithChangedPin();
     refusedWithoutLog();
     recoverAndRearm();
   });
@@ -1163,21 +1167,7 @@ await runRefresh(["--diagnose"], () => ({ success: true, stdout: Buffer.from("fi
   test("a forged verified record for a different attempt never verifies", () => {
     haltedAfterSuccess();
     const latest = Math.max(...(ledger().attempts as number[]));
-    writePrivate(
-      diagPath,
-      JSON.stringify({
-        records: [
-          {
-            at: latest - 1,
-            source: "diagnosis",
-            termination: "exit-0",
-            output: "local",
-            fields: [],
-            cache: "advanced",
-          },
-        ],
-      })
-    );
+    seedDiagnosis(latest - 1, { termination: "exit-0", output: "local", cache: "advanced" });
     expect(run(["--rearm"]).json).toMatchObject({ result: REQUIRES_DIAGNOSIS });
     expect(ledger()).toMatchObject({ halted: UNEXPECTED });
   });
@@ -1436,18 +1426,25 @@ const LATER = "2.1.358";
 const SUFFIXED = "2.1.357-beta";
 const SLOW_VERSION = "version-slow";
 const SHORT_READ_MS = 500;
-/** A scheduled pass whose version read waits `SHORT_READ_MS` at most. */
-function shortPass(pin: string[], usageEnds?: typeof VERSION_WAIT): Run {
+/** The checker still requests a short read when its clock is controlled by the test. */
+function shortPass(
+  pin: string[],
+  usageEnds?: typeof VERSION_WAIT,
+  versionClock: "real" | "held" = "real"
+): Run {
   const before = timers().length;
-  const fired = timers("expired").length;
+  const fired = timers(EXPIRED).length;
+  const ready = timers(SIGNALLED).length;
   const result = run(["--tick", ...pin], {
     ops: true,
     usageMs: SHORT_READ_MS,
+    versionClock,
     ...(usageEnds ? { usageEnds } : {}),
   });
   // Observe the deadline the checker actually armed for this pass.
   expect(timers().slice(before)).toEqual([500]);
-  expect(timers("expired").slice(fired)).toEqual([500]);
+  const signal = timers(SIGNALLED).slice(ready);
+  expect([...timers(EXPIRED).slice(fired), ...signal]).toEqual([500]);
   return result;
 }
 /**
@@ -1466,6 +1463,15 @@ function clientStarts(): number {
 }
 
 describe("a changed program whose version read settles nothing", () => {
+  test("the ready signal alone ends a held version read exactly once", () => {
+    const started = useLinkedClient();
+    updateClient(NEWER);
+    setMode(SLOW_VERSION);
+    expect(shortPass(started, VERSION_WAIT, "held").code).toBe(0);
+    expect(timers(SIGNALLED)).toEqual([SHORT_READ_MS]);
+    expect(ledger()).toMatchObject({ halted: null, pin: started, unsettled: 1 });
+  });
+
   test.each([
     // A client that gives no answer is ended by the checker, perhaps before it wrote its
     // `launches` line: none of the three lines is certain.
@@ -1514,6 +1520,7 @@ describe("a changed program whose version read settles nothing", () => {
     setMode(SLOW_VERSION);
     // Keep one real version timeout. The three-pass case above also has a ready signal.
     expect(shortPass(started).code).toBe(0);
+    expect(timers(EXPIRED)).toEqual([SHORT_READ_MS]);
     expect(ledger()).toMatchObject({ halted: null, pin: started, unsettled: 1 });
     // The slow pass started one client and ended it. Whether that client had written its
     // `launches` line by then depends on how fast it started, so the line count is taken here
