@@ -360,6 +360,8 @@ export interface MemoryServiceDeps {
   db: MemoryServiceDb;
   vectorStorage: VectorStorage;
   embeddingService: EmbeddingService;
+  /** Observe degradation without needing a global logger in a caller or test. */
+  embeddingWarnings?: { warn(message: string, fields: Record<string, unknown>): void };
   /**
    * Batched task-status lookup used to decide whether a memory's own retirement clause has
    * already been met (mt#1709). Given task ids, return a map from id to current status;
@@ -1037,8 +1039,12 @@ export class MemoryService implements MemoryServiceSurface {
 
     try {
       queryVector = await this.deps.embeddingService.generateEmbedding(query, "memory-search");
-    } catch (err) {
-      log.warn("[memory.search] Embedding service unavailable; returning empty results", { err });
+    } catch {
+      // Provider errors can include the original query in their message or cause.
+      (this.deps.embeddingWarnings ?? log).warn(
+        "[memory.search] Embedding service unavailable. Returning empty results.",
+        { operation: "memory-search" }
+      );
       return { results: [], backend: "none", degraded: true };
     }
 
@@ -1559,8 +1565,12 @@ export class MemoryService implements MemoryServiceSurface {
     try {
       const vector = await this.deps.embeddingService.generateEmbedding(content, "memory-index");
       await this.deps.vectorStorage.store(id, vector, { memoryId: id });
-    } catch (err) {
-      log.warn("[memory.create] Embedding failed; record stored without vector", { id, err });
+    } catch {
+      // The provider may echo the memory body. The id identifies the row for repair.
+      (this.deps.embeddingWarnings ?? log).warn(
+        "[memory.create] Embedding failed. Record stored without vector.",
+        { operation: "memory-index", id }
+      );
     }
   }
 }
