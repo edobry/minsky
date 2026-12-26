@@ -276,18 +276,20 @@ function TabOverflowMenu({
         <div className="max-h-64 overflow-y-auto">
           {tabs.map((tab) => {
             const Icon = resolveKindIcon(tab.kind);
+            const rowLabel = labels.get(tab.path) ?? tab.label;
             return (
               <Link
                 key={tab.path}
                 to={tab.path}
                 onClick={close}
+                title={rowLabel}
                 className={cn(
                   "flex items-center gap-2 rounded px-2 py-1 text-xs hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                   tab.path === activePath ? "text-foreground" : "text-muted-foreground"
                 )}
               >
                 <Icon aria-hidden className="h-3.5 w-3.5 flex-shrink-0" />
-                <span className="truncate">{labels.get(tab.path) ?? tab.label}</span>
+                <span className="min-w-0 [overflow-wrap:anywhere]">{rowLabel}</span>
               </Link>
             );
           })}

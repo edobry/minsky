@@ -237,8 +237,12 @@ describe("TabBar overflow labels", () => {
       reply.resolve(jsonResponse({ tasks: [{ id: "mt#2", title: "Prune trees" }] }));
       await expectTitle("mt#2 · Prune trees");
 
-      client.setQueryData(TASK_INDEX_QUERY_KEY, [{ id: "mt#2", title: "Plant trees" }]);
-      await expectTitle("mt#2 · Plant trees");
+      const longTitle = "Plant trees along the east boundary beyond the old garden gate";
+      const fullLabel = `mt#2 · ${longTitle}`;
+      client.setQueryData(TASK_INDEX_QUERY_KEY, [{ id: "mt#2", title: longTitle }]);
+      await expectTitle(fullLabel);
+      const menu = within(screen.getByRole("dialog"));
+      expect(menu.getByRole("link", { name: fullLabel }).getAttribute("title")).toBe(fullLabel);
 
       // A new query observer would fetch on mount once the cache is stale.
       await client.invalidateQueries({ queryKey: TASK_INDEX_QUERY_KEY, refetchType: "none" });
