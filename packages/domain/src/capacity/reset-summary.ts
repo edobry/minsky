@@ -139,13 +139,14 @@ export function summarizeReset(
   // While waiting, only an existing record needs new observations if the
   // supervisor's receipt has rotated. Never open an event on a sample alone.
   const prior = book?.entries.find((entry) => entry.event === event);
-  // An edit cannot reprice a published push or advance its refill clock. A
-  // contradiction of the very same account observation still invalidates it,
-  // even if the correction first arrives after the edited journal was saved.
+  // The post and account still identify the same refill after a deadline edit.
+  // Keep the original authorization, including after a refill inside the push
+  // has forced the totals to be withheld. An edited receipt cannot restore them.
   const old = prior?.summary;
   if (
     prior &&
-    old?.activity === "push" &&
+    old &&
+    old.reportedAt !== null &&
     old.announcedAt === announcedAt &&
     old.deadline !== deadline
   ) {
@@ -154,7 +155,11 @@ export function summarizeReset(
         p.observedAt <= Math.min(at, old.asOf) &&
         prior.observations?.some((f) => sameSample(f, p) && f.usedPercent !== p.usedPercent)
     );
-    if (!disputed.length) return book;
+    // A correction alone never advances the clock. Only an independently
+    // confirmed account renewal can close this earlier measurement.
+    const confirmed = refill !== null && old.firstRefillAt === null && at >= old.asOf;
+    const original = receipt?.deadline === old.deadline ? receipt : null;
+    if (!disputed.length && !confirmed && !original) return book;
     return reconcileResetReport(
       book,
       {
@@ -162,12 +167,12 @@ export function summarizeReset(
         event,
         announcedAt,
         deadline: old.deadline,
-        firstRefillAt: old.firstRefillAt,
+        firstRefillAt: confirmed ? refill : old.firstRefillAt,
         observations: disputed,
-        observedAt: old.asOf,
-        state: old.state,
+        observedAt: confirmed ? at : old.asOf,
+        state: confirmed ? "confirmed" : old.state,
       },
-      null,
+      original,
       now
     );
   }

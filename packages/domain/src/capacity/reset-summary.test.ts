@@ -233,6 +233,61 @@ describe("private reset report handoff", () => {
     await reconcileSavedReset({ ...io, binding: async () => "a".repeat(64) });
     expect(read()).toEqual({ reads: 0, writes: 0, previous: null });
   });
+  test("a local refill inside an earlier push withholds its totals across a deadline edit", () => {
+    const original = parseSupervisorReceipt({
+      ...control,
+      kind: "push",
+      start: NOW - 8 * MINUTE,
+      stop: NOW - 2 * MINUTE,
+      windows: [],
+      work: [
+        {
+          receiptId: "earlier",
+          startMs: NOW - 7 * MINUTE,
+          endMs: NOW - 6 * MINUTE,
+          outcome: "finished",
+          retries: 0,
+        },
+      ],
+      usage: [],
+      localTotalTokens: 0,
+    });
+    const before = parseReportBook(summarizeReset(null, tick, original, NOW));
+    expect(before.entries[0]?.summary).toMatchObject({ activity: "push", work: { started: 1 } });
+    const confirmed: EpisodeTick = {
+      ...tick,
+      status: "confirmed",
+      at: NOW + MINUTE,
+      deadline: NOW + 2 * MINUTE,
+      refill: NOW - 4 * MINUTE,
+    };
+    const disputed = parseSupervisorReceipt({ ...original, deadline: confirmed.deadline });
+
+    const split = summarizeReset(before, confirmed, disputed, confirmed.at);
+    expect(split?.entries[0]?.summary).toMatchObject({
+      state: "confirmed",
+      firstRefillAt: confirmed.refill,
+      activity: "unknown",
+      deadline,
+      reportedAt: original.reportedAt,
+      tokens: null,
+      work: null,
+      windows: [],
+    });
+    // An edited authorization cannot supply the missing totals on the next read either.
+    const retry = { ...confirmed, at: confirmed.at + MINUTE };
+    expect(summarizeReset(parseReportBook(split), retry, disputed, retry.at)).toEqual(split);
+    // Only the original authorization can identify work before that refill.
+    const replay = summarizeReset(parseReportBook(split), retry, original, retry.at);
+    expect(replay?.entries[0]?.summary).toMatchObject({
+      state: "confirmed",
+      deadline,
+      firstRefillAt: confirmed.refill,
+      activity: "push",
+      work: { started: 1, completed: 1 },
+    });
+  });
+
   test("an edited deadline cannot reuse an existing supervisor decision", () => {
     const changed = { ...tick, deadline: deadline + 1 };
     const report = summarizeReset(null, changed, control, NOW);

@@ -174,6 +174,7 @@ describe("enrolled private reset assessment", () => {
     );
     const books: ResetReports[] = [];
     const failure = { onSave: false, onJournal: false };
+    const rollover = { at: Infinity };
     const source = { ...active, notice: { ...post, deadline: future } };
     async function read(at: number, observedAt: number, corrected = false, paired = true) {
       const limits = [10080, 1440, 300].map((durationMinutes) => ({
@@ -184,6 +185,12 @@ describe("enrolled private reset assessment", () => {
         resetAt: periodEnd,
         usedPercent: durationMinutes === 10080 ? (at === now ? 34 : 40) : at === now ? 21 : 25,
       }));
+      if (observedAt >= rollover.at) {
+        const week = limits.find((p) => p.durationMinutes === 10080);
+        if (!week) throw new Error("No weekly window");
+        week.usedPercent = observedAt === rollover.at ? 0 : 1;
+        week.resetAt = rollover.at + 7 * 24 * 60 * minute;
+      }
       const passive = limits.map((r) =>
         corrected && r.durationMinutes === duration ? { ...r, usedPercent: r.usedPercent - 1 } : r
       );
@@ -221,7 +228,7 @@ describe("enrolled private reset assessment", () => {
         },
       });
     }
-    return { read, writes, books, failure };
+    return { read, writes, books, failure, rollover };
   }
 
   test.each([10080, 1440, 300])(
@@ -301,6 +308,46 @@ describe("enrolled private reset assessment", () => {
     expect(revised?.deadline).toBe(original.deadline);
     expect(revised?.firstRefillAt).toBeNull();
   });
+
+  test.each([false, true])(
+    "a verified refill closes the original push after a deadline edit (correction %s)",
+    async (corrected) => {
+      const edited = deadline + minute;
+      const { read, writes, books, rollover } = correctionReplay(10080, deadline, edited);
+      await read(now, now);
+      await read(deadline, deadline);
+      const original = books.at(-1)?.entries[0]?.summary;
+      const weekly = original?.windows[0]?.accelerated;
+      if (original?.activity !== "push" || !weekly) throw new Error("Missing initial measurement");
+      expect(original.state).toBe("inconclusive");
+      expect(weekly.consumedPoints).toBe(6);
+      await read(edited, deadline, corrected);
+      expect(writes.at(-1)?.deadline).toBe(deadline + 4 * minute);
+      expect(books.at(-1)?.entries[0]?.summary.firstRefillAt).toBeNull();
+
+      // Only the original tick supplied a receipt. Each read decodes the saved book again.
+      rollover.at = edited + 4 * minute;
+      await read(rollover.at, rollover.at);
+      expect(writes.at(-1)?.decision.outlook.confirmation).toBe("pending");
+      expect(books.at(-1)?.entries[0]?.summary.firstRefillAt).toBeNull();
+      const confirmed = rollover.at + minute;
+      await read(confirmed, confirmed);
+      expect(writes.at(-1)?.decision.end).toEqual({ id: post.id, by: rollover.at });
+      expect(books.at(-1)?.entries).toHaveLength(1);
+      const result = books.at(-1)?.entries[0]?.summary;
+      expect(result).toMatchObject({
+        state: "confirmed",
+        deadline: original.deadline,
+        firstRefillAt: rollover.at,
+        activity: "push",
+        work: original.work,
+        tokens: original.tokens,
+        reportedAt: original.reportedAt,
+      });
+      expect(result?.windows[0]?.accelerated).toEqual(corrected ? null : weekly);
+      expect(result?.windows[1]?.accelerated?.consumedPoints).toBe(4);
+    }
+  );
 
   test("editing a deadline keeps a disputed sample out of a newly dated receipt", async () => {
     const receiptAt = deadline + 2 * minute;
