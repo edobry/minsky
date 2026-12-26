@@ -486,6 +486,22 @@ describe("MinskyTaskBackend.setTaskStatusIfUnchanged", () => {
     expect(params).toEqual([id, expected.status, expected.kind, ...(projectId ? [projectId] : [])]);
   });
 
+  test("a stored NULL status matches only NULL and preserves the kind and project guards", async () => {
+    const { backend, updates } = recordingBackend(1);
+
+    await backend.setTaskStatusIfUnchanged(
+      id,
+      { ...expected, status: null, projectId: project },
+      next
+    );
+
+    const { sql, params } = dialect.sqlToQuery(updates[0]?.where as never);
+    expect(sql).toContain(
+      '"tasks"."status" is null and "tasks"."kind" = $2 and "tasks"."project_id" = $3'
+    );
+    expect(params).toEqual([id, expected.kind, project]);
+  });
+
   test.each([0, 2])("reports %i affected rows without a second write", async (rows) => {
     const { backend, updates } = recordingBackend(rows);
 

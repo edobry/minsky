@@ -66,6 +66,13 @@ describe("mt#4872 SC2 — the declinable set reaches the operator", () => {
     expect(withoutRules).toBe(`Project initialized successfully.\n${summary}`);
   });
 
+  it("includes the reason Codex rules were left out for both CLI and MCP callers", () => {
+    const ruleNotice = "This project's compile.targets excludes agents.md.";
+    const message = formatInitMessage([], undefined, { ruleNotice });
+
+    expect(message).toContain(ruleNotice);
+  });
+
   it("says nothing extra when there is nothing to decline", () => {
     // A project that already declined everything declinable is a real state,
     // not a failure. Emitting an empty "0 optional rules" block would train the

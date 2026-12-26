@@ -7,7 +7,7 @@ import { A2_STALE_INFLIGHT_TTL_MS } from "../widgets/reviewer-bot-status";
 import { headKey, passKey, type activity, type Pass } from "./activity";
 import type { QueuePull } from "./github";
 
-type Activity = Awaited<ReturnType<typeof activity>>;
+type Activity = Awaited<ReturnType<typeof activity>>["records"];
 type RecordForHead = ReturnType<Activity["get"]>;
 
 const priority = {

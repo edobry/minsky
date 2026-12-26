@@ -111,9 +111,23 @@ const identity = z.object({
   pr: number,
   sha: head,
 });
+// Drizzle leaves PostgreSQL timestamptz values as text. Convert only its explicit
+// numeric offsets (through ±15:59) and let the ISO schema check the calendar and clock.
+const postgresTimestamp =
+  /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?)([+-](?:0\d|1[0-5]))(:\d{2})?$/;
+const timestampText = z
+  .string()
+  .transform((value) => {
+    const match = postgresTimestamp.exec(value);
+    if (!match) return value;
+    const [, date, time, hours, minutes = ":00"] = match;
+    return `${date}T${time}${hours}${minutes}`;
+  })
+  .pipe(z.string().datetime({ offset: true }))
+  .pipe(z.coerce.date());
 const timestamp = z
-  .union([z.date(), z.string().datetime({ offset: true })])
-  .transform((v) => new Date(v).toISOString())
+  .union([z.date(), timestampText])
+  .transform((date) => date.toISOString())
   .nullable();
 const finding = z.object({
   file: z.string(),
@@ -180,15 +194,15 @@ export async function activity(
   repositories: readonly ChangesetRepoRef[]
 ) {
   const records = new Map<string, Evidence>();
-  if (!pulls.length) return records;
+  let unavailable = false;
+  if (!pulls.length) return { records, unavailable };
   try {
     const query = await load();
     const wanted = pulls.flatMap((pull) => activityKeys(pull, repositories));
-    let failed = false;
     const rows = await query(activityQuery, [JSON.stringify(wanted), since], () => {
-      failed = true;
+      unavailable = true;
     });
-    if (failed) return records;
+    if (unavailable) return { records, unavailable };
     const duplicates = new Set<string>();
     for (const row of rows) {
       const parsed = evidence.safeParse(row);
@@ -199,10 +213,11 @@ export async function activity(
     }
     for (const key of duplicates) records.delete(key);
   } catch {
-    // intentional-swallow: caller reports activity unavailable. Never expose SQL diagnostics.
+    // intentional-swallow: report a failed batch separately without exposing SQL diagnostics.
     records.clear();
+    unavailable = true;
   }
-  return records;
+  return { records, unavailable };
 }
 
 const count = z.number().int().nonnegative();
