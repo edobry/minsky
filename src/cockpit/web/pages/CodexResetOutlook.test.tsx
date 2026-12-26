@@ -186,3 +186,68 @@ test("usable room rounds down without understating a measured rate", () => {
   expect(region().textContent).toContain("Up to 0.1% of the Codex week");
   expect(region().textContent).toContain("Recent use · 0.2");
 });
+
+const uncertain = {
+  ...announcement,
+  status: "uncertain",
+  recommended: "normal",
+  applied: "reduced",
+} as const;
+const receipt = { ...uncertain, appliedAt: now - hour / 2, appliedMinutesPerHour: 25 };
+test("uncertain timing keeps both paces visible on older responses without inventing receipt details", () => {
+  render(<CodexResetOutlook view={uncertain} now={now} lane={lane} />);
+  for (const label of ["In use Slower", "Recommended Normal"]) {
+    expect(screen.getByText((_, el) => el?.textContent === label).closest("details")).toBeNull();
+  }
+  expect(region().textContent).not.toMatch(
+    /Instruction issued|min\/hour|before the announced reset|9% of/
+  );
+});
+test("shows the actual hourly instruction and issue time independently of the recommendation", () => {
+  const { rerender } = render(<CodexResetOutlook view={receipt} now={now} />);
+  const issued = new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(receipt.appliedAt);
+  expect(region().textContent).toContain("25 min/hour for background work");
+  expect(region().textContent).toContain("Instruction issued " + issued);
+  rerender(<CodexResetOutlook view={receipt} now={receipt.expiresAt} />);
+  expect(region().textContent).toContain("Last confirmed pace · Slower");
+  expect(region().textContent).not.toMatch(/min\/hour|Recommended Normal/);
+});
+test("unmatched or future evidence cannot assert a current hourly allowance", () => {
+  const { rerender } = render(<CodexResetOutlook view={receipt} now={now} />);
+  for (const patch of [
+    { applied: null },
+    { applied: "normal" as const },
+    { appliedAt: null },
+    { appliedAt: now + 1 },
+  ]) {
+    rerender(<CodexResetOutlook view={{ ...receipt, ...patch }} now={now} />);
+    expect(region().textContent).not.toContain("min/hour");
+  }
+  expect(region().textContent).toContain("In use Unconfirmed");
+});
+
+test("only instructions between announcement and assessment can supply an hourly allowance", () => {
+  const { rerender } = render(<CodexResetOutlook view={receipt} now={now} />);
+  for (const appliedAt of [receipt.announcedAt - 1, receipt.asOf + 1]) {
+    rerender(<CodexResetOutlook view={{ ...receipt, appliedAt }} now={now + 2} />);
+    expect(region().textContent).toContain("In use Unconfirmed");
+    expect(region().textContent).not.toMatch(/Instruction issued|min\/hour/);
+  }
+});
+test("observed resets retain their summary when the allowance expires or its deadline passes", () => {
+  const observed = { ...receipt, confirmation: "observed", status: "confirmed" } as const;
+  const { rerender } = render(<CodexResetOutlook view={observed} now={now} />);
+  expect(region().textContent).toContain("25 min/hour");
+  for (const expired of [{ expiresAt: now }, { deadline: now }]) {
+    rerender(<CodexResetOutlook view={{ ...observed, ...expired }} now={now} />);
+    expect(region().textContent).toContain("Reset confirmed on this account");
+    expect(region().textContent).toContain("Recommended Normal");
+    expect(region().textContent).not.toContain("min/hour");
+  }
+});
