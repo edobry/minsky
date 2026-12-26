@@ -1,7 +1,8 @@
 # Context bandwidth: what a long session actually costs
 
-Measured over 662 local session transcripts and 683 subagent transcripts for this
-project. Everything below is reproducible:
+The original bandwidth measurement covers 662 local parent transcripts and 683 subagent
+transcripts for this project. The [repeat count](#how-often-a-parent-conversation-repeats-a-tool-call)
+uses a later snapshot and has its own command. To reproduce the original measurement, run
 
 ```bash
 bun scripts/measure-context-bandwidth.ts --project ~/.claude/projects/-Users-edobry-Projects-minsky
@@ -165,6 +166,68 @@ worth its own pass.
 > 23.9%. A measurement that silently drops its densest payload class understates its own denominator
 > and every share computed from it, including the share the RTK verdict below rests on.
 
+## How often a parent conversation repeats a tool call
+
+After a compaction, **39 of 465 reads (8.39%)** requested a path the conversation had read
+before its most recent compaction. The denominator includes every `Read` after the first
+`compact_boundary`. If an agent first opens a file after a boundary, reading it again counts
+toward this figure only once a later boundary has passed. Reopening a file may be necessary to
+check an edit. This measures recurrence, without attributing it to lost context.
+
+The local count on 2026-12-25 covered 1,020 parent transcripts, 235,617 requests and 258,522
+tool calls. Reproduce it from the project root with `bun scripts/measure-tool-output-redundancy.ts`.
+For another checkout of the same project, point to the original transcript directory explicitly.
+
+```bash
+bun --smol scripts/measure-tool-output-redundancy.ts --project ~/.claude/projects/-Users-edobry-Projects-minsky
+```
+
+The script streams the top-level JSONL files. It excludes worker transcripts under
+`subagents/` and prints aggregate counts only. This is a later snapshot than the tables above.
+
+| Repeat class                                     | Calls | Share of all calls | Result bytes |
+| ------------------------------------------------ | ----: | -----------------: | -----------: |
+| Same `Read` path                                 |   666 |            0.2576% |   16,708,275 |
+| Same search and arguments                        |     0 |                 0% |            0 |
+| Same shell tool and command                      | 2,004 |            0.7752% |    1,027,084 |
+| Same Minsky read tool and arguments              |   434 |            0.1679% |    4,979,768 |
+| **Total**                                        | 3,104 |            1.2007% |   22,715,127 |
+| Subset with a previously covered `Read` range    |   167 |            0.0646% |   14,381,724 |
+| Subset after a matching result was saved as JSON |     1 |            0.0004% |        2,261 |
+
+The two subsets overlap the primary classes. A range counts if one previous request for that
+path covered its entire requested line interval, including an equal interval. An omitted limit
+leaves the requested interval open. The harness can truncate what it actually returns.
+The saved-result subset counts a repeat if the harness had already returned a JSON preview
+notice under `tool-results/` for any matching call. A second call can produce the first such
+notice. It then counts toward later reruns, while a parallel call issued before the notice
+arrived remains outside the subset.
+A size limit can prevent a subsequent `Read` of that file even with a requested range, so a
+rerun can reflect a failed retrieval. This count cannot identify the reason for a rerun.
+
+Search covers `Grep`, `Glob`, `repo_search` and `session_grep_search`. Minsky reads cover
+`tasks_spec_get`, `memory_get`, `session_read_file` and `tasks_get`. Object key order is
+irrelevant. For `Bash` and `session_exec`, only the tool and the exact command string must
+match. A repeat can return different content. All other calls count as fresh under these
+definitions (255,418 fresh calls in total).
+
+Distance from the first matching call was 14 requests at the median, 151 at p90, 614 at p99
+and 2,941 at most. Calls on the same `message.id` are zero requests apart. A compaction
+separated 286 repeats from the original call.
+
+The 3,104 repeats returned **22,715,127 of 700,599,777 result bytes (3.24%)**. Bytes come from
+the later result joined by `tool_use_id`, including serialized images. The instrument separately
+records the original size. There were 37 calls without results and 136,357 result bytes without a
+matching call. The pre-registered comparison uses only the 700,463,420 matched bytes. Repeats
+accounted for 3.243%, **below** the 5.116% from `memory_search` (35,834,304 bytes), the comparison
+chosen because it is a single high-volume channel.
+
+For the completed-task estimate, the 696 conversations with at least one confirmed merge
+contained 2,926 repeats returning 20,607,618 bytes. That is **4.20 repeats and 29,609 repeat bytes
+per completed task**. The proxy counts a conversation once even if it merged several pull
+requests. A merge requires a successful result from the Minsky or GitHub merge tool. This
+excludes shell-only merges and unconfirmed attempts. The byte count excludes later re-uploads.
+
 ## Verdicts on the two external mitigations
 
 Each mitigation gets an explicit recommend/reject with a stated basis.
@@ -194,11 +257,12 @@ materially, which the script above will show.
 Headroom is a local proxy behind `ANTHROPIC_BASE_URL` that rewrites tool results in flight. Three
 independent reasons, in order of weight:
 
-1. **The quality evidence is against it for this workload.** Factory.ai's evaluation — the only
-   independent study of the class, over 36,611 production SWE messages — found **artifact trail the
-   weakest dimension for every compression method tested, 2.19–2.45 out of 5.0**: compressed agents
-   lose track of which files they already modified, re-read them, and make conflicting edits. That
-   is precisely this repo's long-implementation-session shape.
+1. **Local evidence sets the comparison.** The parent conversations above already revisit
+   pre-compaction files in 8.39% of subsequent reads. A controlled comparison would have to
+   show how Headroom affects that rate and the cost per completed task. Factory.ai's study of
+   36,611 production SWE messages found artifact tracking the weakest dimension for each
+   compression method (2.19–2.45 out of 5). That quality score and a local reread rate measure
+   different things.
 2. **The vendor's accuracy numbers are measured on the wrong distribution.** Its published set is
    GSM8K, TruthfulQA, SQuAD and BFCL — none a long-horizon coding-agent task. Its own repo
    separately claims ~20% token reduction for coding agents against a 60–95% headline for JSON, so
@@ -209,10 +273,10 @@ independent reasons, in order of weight:
 Reason 3 makes adoption a principal decision regardless of the other two; this document records the
 evaluation, not an adoption.
 
-**A framing correction from Factory that applies to both, and to us:** _"The right optimization
-target is not tokens per request. It is tokens per task."_ Compression that induces a re-read costs
-a full re-upload of the re-read content plus its tail, which can exceed what it saved. Any future
-measurement here should use bytes per completed task as the denominator.
+Judge any future redirect or compression layer against the [local baseline](#how-often-a-parent-conversation-repeats-a-tool-call).
+Compare the 8.39% reread rate and 29,609 repeat bytes per completed task on equivalent work,
+then measure total bytes per completed task with the re-upload tail included. A change that
+saves bytes on one request may cost more across the task if it prompts another fetch.
 
 ## What is not measured here
 

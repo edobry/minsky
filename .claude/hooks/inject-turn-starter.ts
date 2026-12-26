@@ -16,11 +16,9 @@
 //
 // ## Where "who started it" comes from
 //
-// The prompt that fires the hook is usually NOT in the transcript yet (mt#3280),
-// so for the current turn it is read from the envelope at the very start of the
-// hook's `prompt` field. Every earlier line carries `origin.kind`. At its next
-// run the guard compares its last decision with the `origin` the transcript holds
-// by then and logs a mismatch, so a changed envelope shows up in the log.
+// The prompt may arrive before its transcript line (mt#3280). Use the envelope
+// when the app's forwarding marks are unavailable. Check the preceding decision
+// against the stored origin and marks on the next run (mt#6425).
 //
 // ## Do no harm
 //
@@ -37,6 +35,10 @@ import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import {
+  classifyUserLineOrigin,
+  OTHER_CHAT_ORIGIN,
+} from "../../packages/domain/src/transcripts/user-line-origin";
 import type { ClaudeHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 
@@ -64,6 +66,12 @@ export interface TurnStarterDecision {
   kind: Exclude<Starter, "unknown">;
   /** Hash of the prompt, so no message text is stored. */
   promptHash: string;
+  /** Only for submissions carrying a prompt id. Never persist the id itself. */
+  promptIdHash?: string;
+  /** Earliest possible transcript index for this prompt. Older records have only the hash. */
+  promptFrom?: number;
+  /** Lines already on disk at submission cannot belong to a later prompt. */
+  transcriptLength?: number;
 }
 
 export interface TurnStarterIo {
@@ -140,6 +148,7 @@ export interface Line {
   timestamp?: string;
   isSidechain?: boolean;
   uuid?: string;
+  promptId?: string;
   origin?: { kind?: string };
   message?: { id?: string; model?: string; stop_reason?: string; content?: unknown };
   attachment?: { type?: string; origin?: { kind?: string }; prompt?: unknown };
@@ -168,43 +177,75 @@ export function textOf(content: unknown): string {
     .join("\n");
 }
 
-/** A line that delivered a message to the agent: who sent it, and its text. */
+function isForwarded(source: unknown): boolean {
+  return classifyUserLineOrigin(source) === OTHER_CHAT_ORIGIN;
+}
+
+/** Use the same effective origin for the current turn, history and reconciliation. */
 export function incoming(line: Line): { origin: string | undefined; text: string } | null {
   if (line.isSidechain === true) return null;
-  if (line.type === "user") {
-    const text = textOf(line.message?.content);
-    return text ? { origin: line.origin?.kind, text } : null;
-  }
-  const attachment = line.type === "attachment" ? line.attachment : undefined;
-  if (attachment?.type !== "queued_command") return null;
-  return { origin: attachment.origin?.kind, text: textOf(attachment.prompt) };
+  const queued = line.type === "attachment" ? line.attachment : undefined;
+  if (line.type !== "user" && queued?.type !== "queued_command") return null;
+  const text = textOf(queued ? queued.prompt : line.message?.content);
+  if (!text && !queued) return null;
+  const forwarded = isForwarded(line) || (queued && isForwarded(queued));
+  const origin = forwarded ? OTHER_CHAT_ORIGIN : (queued ?? line).origin?.kind;
+  return { origin, text };
 }
 
 function hashPrompt(text: string): string {
   return createHash("sha256").update(stripReminders(text)).digest("hex").slice(0, 16);
 }
 
-/**
- * Index of Eugene's last message before the current turn, or -1.
- *
- * The current prompt is sometimes written to the transcript before the hook
- * reads it. A last message with the same text and no assistant line after it is
- * that prompt, and is skipped.
- */
-function lastEugeneIndex(lines: Line[], currentHash: string): number {
-  let answered = false;
-  let mayBeCurrent = true;
+interface Submission extends ClaudeHookInput {
+  prompt_id?: string;
+  fromConnector?: boolean;
+  textNotTyped?: boolean;
+}
+
+/** A prompt may arrive while another submission with identical text is unanswered. */
+function currentTurn(
+  lines: Line[],
+  promptHash: string,
+  input: Submission,
+  previous: TurnStarterDecision | null
+): { before: number; forwarded: boolean; ambiguous?: boolean } {
+  const pending = { before: lines.length, forwarded: isForwarded(input) };
+  const hasMarks = input.fromConnector === true || input.textNotTyped === true;
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
-    if (!line) continue;
-    if (line.type === "assistant" && line.isSidechain !== true) answered = true;
+    if (!line || line.isSidechain) continue;
+    if (line.type === "assistant") break;
     const message = incoming(line);
-    if (message?.origin !== "human") continue;
-    if (mayBeCurrent && !answered && hashPrompt(message.text) === currentHash) {
-      mayBeCurrent = false;
-      continue;
+    if (!message) continue;
+    if (hashPrompt(message.text) !== promptHash) break;
+    const forwarded = message.origin === OTHER_CHAT_ORIGIN;
+    if (input.prompt_id && line.promptId) {
+      if (input.prompt_id !== line.promptId) break;
+      return { before: i, forwarded: pending.forwarded || forwarded };
     }
-    return i;
+    // Without an id, never reuse an already seen line or contradict explicit input.
+    const seen = previous?.transcriptLength ?? 0;
+    if (seen <= lines.length && i < seen) break;
+    if (hasMarks && pending.forwarded !== forwarded) break;
+    if (
+      previous?.promptHash === promptHash &&
+      previousMessage(lines, i + 1, previous)?.index === i
+    ) {
+      // Only one line has appeared for two submissions. Reconcile the old decision
+      // against it, but do not issue another note on that evidence alone.
+      return { ...pending, ambiguous: !hasMarks };
+    }
+    return { before: i, forwarded };
+  }
+  return pending;
+}
+
+/** Index of the last direct message before the current turn, or -1. */
+function lastEugeneIndex(lines: Line[], before: number): number {
+  for (let i = before - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line && incoming(line)?.origin === "human") return i;
   }
   return -1;
 }
@@ -227,18 +268,35 @@ function countClosing(lines: Line[], from: number): number {
   return ids.size;
 }
 
-/** The origin to log when the last decision does not match the transcript, else null. */
-function mismatchedOrigin(lines: Line[], decision: TurnStarterDecision): string | null {
-  for (let i = lines.length - 1; i >= 0; i--) {
+/** Match the previous decision strictly before this turn, newest first for legacy records. */
+function previousMessage(lines: Line[], before: number, decision: TurnStarterDecision) {
+  const step = decision.promptFrom === undefined ? -1 : 1;
+  for (let i = decision.promptFrom ?? before - 1; i >= 0 && i < before; i += step) {
     const line = lines[i];
-    const message = line ? incoming(line) : null;
+    if (!line) continue;
+    const message = incoming(line);
     if (!message || hashPrompt(message.text) !== decision.promptHash) continue;
-    // A line without an origin says nothing either way.
-    if (message.origin === undefined) return null;
-    const fromEugene = message.origin === "human";
-    return fromEugene === (decision.kind === "eugene") ? null : message.origin;
+    if (
+      decision.promptIdHash &&
+      typeof line.promptId === "string" &&
+      hashPrompt(line.promptId) !== decision.promptIdHash
+    ) {
+      continue;
+    }
+    return { index: i, origin: message.origin };
   }
   return null;
+}
+
+/** The origin to log when the last decision does not match the transcript, else null. */
+function mismatchedOrigin(
+  lines: Line[],
+  before: number,
+  decision: TurnStarterDecision
+): string | null {
+  const origin = previousMessage(lines, before, decision)?.origin;
+  if (origin === undefined) return null;
+  return (origin === "human") === (decision.kind === "eugene") ? null : origin;
 }
 
 // ---------------------------------------------------------------------------
@@ -251,10 +309,13 @@ export function formatDuration(ms: number): string {
   return hours > 0 ? `${hours} h ${minutes % 60} min` : `${minutes} min`;
 }
 
-export function formatAwayNote(since: string, waiting: number): string {
+export function formatAwayNote(since: string, waiting: number, forwarded = false): string {
+  const source = forwarded
+    ? `[${GUARD_NAME}] The app forwarded this message. The reader is unknown. `
+    : "This turn was started by a worker, another chat or a background job, not by Eugene. ";
   return (
-    "This turn was started by a worker, another chat or a background job, not by Eugene. " +
-    `Eugene last wrote here ${since} ago, and ${waiting} closing messages are waiting for them. ` +
+    `${source}Eugene last wrote here ${since} ago, and ${waiting} closing messages are ` +
+    "waiting for them. " +
     "Close with one or two short sentences: what changed, and whether work goes on, waits " +
     "(for what), or is done. Write it in full only if it is the result of Eugene's last " +
     "request, if something now needs Eugene or is broken, or if it would surprise them."
@@ -323,7 +384,7 @@ export const realIo: TurnStarterIo = {
 // ---------------------------------------------------------------------------
 
 export function run(
-  input: ClaudeHookInput,
+  input: Submission,
   _ctx?: DispatchContext,
   deps: TurnStarterDeps = { io: realIo, now: Date.now, env: process.env }
 ): GuardOutcome | null {
@@ -360,26 +421,50 @@ export function run(
     return { auditLines };
   }
 
+  const promptHash = hashPrompt(prompt);
+  const promptIdHash =
+    typeof input.prompt_id === "string" && input.prompt_id
+      ? hashPrompt(input.prompt_id)
+      : undefined;
   const previous = io.readDecision(conversationId);
+  const { before, forwarded: viaApp, ambiguous } = currentTurn(lines, promptHash, input, previous);
+  const starter = ambiguous ? "unknown" : viaApp ? "machine" : classifyPrompt(prompt);
+
   if (previous) {
-    const origin = mismatchedOrigin(lines, previous);
+    // Only an exact id can make this same visible line a replay of the prior submission.
+    const replay = promptIdHash && previous.promptIdHash === promptIdHash;
+    const origin = mismatchedOrigin(lines, replay ? lines.length : before, previous);
     if (origin !== null) log("origin-mismatch", { decided: previous.kind, origin });
+    // An unknown prompt won't replace the old decision below. Correct it once.
+    if (origin !== null && starter === "unknown") {
+      io.writeDecision(conversationId, {
+        ...previous,
+        kind: origin === "human" ? "eugene" : "machine",
+        transcriptLength: lines.length,
+      });
+    }
   }
 
-  const starter = classifyPrompt(prompt);
-  const promptHash = hashPrompt(prompt);
   let note: string | undefined;
   if (starter !== "unknown") {
-    io.writeDecision(conversationId, { kind: starter, promptHash });
+    io.writeDecision(conversationId, {
+      kind: starter,
+      promptHash,
+      ...(promptIdHash ? { promptIdHash } : {}),
+      promptFrom: before,
+      transcriptLength: lines.length,
+    });
 
-    const from = lastEugeneIndex(lines, promptHash);
+    const from = lastEugeneIndex(lines, before);
     const waiting = from < 0 ? 0 : countClosing(lines, from);
     const wroteAt = Date.parse(lines[from]?.timestamp ?? "");
     const due = starter === "machine" || waiting >= MANY_WAITING || nowMs - wroteAt >= MIN_AWAY_MS;
     if (waiting >= MIN_WAITING && Number.isFinite(wroteAt) && due) {
       const since = formatDuration(nowMs - wroteAt);
       note =
-        starter === "machine" ? formatAwayNote(since, waiting) : formatReturnNote(since, waiting);
+        starter === "machine"
+          ? formatAwayNote(since, waiting, viaApp)
+          : formatReturnNote(since, waiting);
       log("note", { starter, waiting });
     }
   }

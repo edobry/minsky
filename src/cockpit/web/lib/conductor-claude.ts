@@ -1,3 +1,4 @@
+import { z } from "zod";
 // Client for the private Conductor reading endpoints. The server projects
 // the reading to the fields parseAssessment accepts. Only a confirmed stop
 // warrants a notice. Enabled cannot establish that checks are succeeding.
@@ -12,9 +13,16 @@ export type BoostNotice =
   | { kind: "dated"; endsAt: number; maxFactor: number }
   | { kind: "wording"; text: string };
 
-export type ReadingResult =
+const refreshSchema = z.object({
+  state: z.enum(["current", "updating", "waiting", "unavailable"]),
+  earliestAt: z.int().min(0).max(8_640_000_000_000_000).nullable(),
+});
+export type Refresh = z.infer<typeof refreshSchema>;
+
+export type ReadingResult = { refresh?: Refresh } & (
   | { status: "ok"; text: string; checksStopped?: true; notice?: BoostNotice }
-  | { status: "unavailable"; reason: ReadingReason };
+  | { status: "unavailable"; reason: ReadingReason }
+);
 
 export type ClaudeUnavailableReason = ReadingReason;
 export type ClaudeFetch = ReadingResult;
@@ -67,9 +75,10 @@ const REQUEST_TIMEOUT_MS = 10_000;
 export function fetchClaudeReading(
   fetchImpl: typeof fetch = fetch,
   signal?: AbortSignal,
-  timeoutMs = REQUEST_TIMEOUT_MS
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  visit = false
 ) {
-  return fetchReading("claude", fetchImpl, signal, timeoutMs);
+  return fetchReading("claude", fetchImpl, signal, timeoutMs, visit);
 }
 export function fetchCodexReading(
   fetchImpl: typeof fetch = fetch,
@@ -82,14 +91,18 @@ async function fetchReading(
   provider: "claude" | "codex",
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
-  timeoutMs: number
+  timeoutMs: number,
+  visit = false
 ): Promise<ReadingResult> {
   let res: Response;
   const bound = AbortSignal.timeout(timeoutMs);
   try {
     res = await fetchImpl(`/api/conductor/${provider}-reading`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(provider === "claude" && visit ? { "X-Minsky-Conductor-Refresh": "visit" } : {}),
+      },
       body: "{}",
       cache: "no-store",
       signal: signal ? AbortSignal.any([signal, bound]) : bound,
@@ -110,6 +123,11 @@ async function fetchReading(
   }
   if (typeof body === "object" && body !== null) {
     const { status, reading, reason, automaticChecks, notice } = body as Record<string, unknown>;
+    const refresh =
+      provider === "claude"
+        ? refreshSchema.safeParse((body as Record<string, unknown>).refresh).data
+        : undefined;
+    const extra = refresh ? { refresh } : {};
     if (res.ok && status === "ok" && reading !== undefined) {
       const text = JSON.stringify(reading);
       if (provider !== "claude") return { status: "ok", text };
@@ -117,12 +135,13 @@ async function fetchReading(
       return {
         status: "ok",
         text,
+        ...extra,
         ...(automaticChecks === "stopped" && { checksStopped: true }),
         ...(boost && { notice: boost }),
       };
     }
     if (typeof reason === "string" && REASONS.has(reason)) {
-      return { status: "unavailable", reason: reason as ReadingReason };
+      return { status: "unavailable", reason: reason as ReadingReason, ...extra };
     }
   }
   return { status: "unavailable", reason: "unavailable" };

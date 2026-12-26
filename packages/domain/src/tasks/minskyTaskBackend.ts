@@ -1,4 +1,4 @@
-import { eq, not, and, like, inArray, type SQL } from "drizzle-orm";
+import { eq, not, and, like, inArray, isNull, type SQL } from "drizzle-orm";
 import { TaskStatus } from "./taskConstants";
 import { DEFAULT_HIDDEN_STATUSES } from "./workflows";
 // Remove configuration import - dependencies should be injected
@@ -19,6 +19,7 @@ import type {
   BackendCapabilities,
   TaskMetadata,
   StatusWriteOutcome,
+  TaskStatusSnapshot,
 } from "./types";
 import type { TaskSpecContentResult } from "./taskService";
 import type { TaskOrigin } from "../provenance/types";
@@ -225,6 +226,34 @@ export class MinskyTaskBackend implements TaskBackend {
         updatedAt: new Date(),
       })
       .where(eq(tasksTable.id, id))
+      .returning({ id: tasksTable.id });
+    return { recordsAffected: updated.length };
+  }
+
+  /**
+   * A second reader can win even after our caller's last check. Make the observed
+   * status, kind and project part of the write itself. The backend owns the write
+   * timestamp, which has no bearing on whether this transition is allowed.
+   */
+  async setTaskStatusIfUnchanged(
+    taskId: string,
+    expected: TaskStatusSnapshot,
+    status: TaskStatus,
+    now: Date = new Date()
+  ): Promise<StatusWriteOutcome> {
+    const updated = await this.db
+      .update(tasksTable)
+      .set({ status, updatedAt: now })
+      .where(
+        and(
+          eq(tasksTable.id, taskId),
+          eq(tasksTable.status, expected.status),
+          eq(tasksTable.kind, expected.kind),
+          expected.projectId === null
+            ? isNull(tasksTable.projectId)
+            : eq(tasksTable.projectId, expected.projectId)
+        )
+      )
       .returning({ id: tasksTable.id });
     return { recordsAffected: updated.length };
   }

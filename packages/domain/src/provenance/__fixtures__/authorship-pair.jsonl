@@ -1,0 +1,12 @@
+{"type":"assistant","message":{"content":"I used a queue."}}
+{"type":"attachment"}
+{"type":"system"}
+{"type":"queue-operation"}
+{"type":"last-prompt"}
+{"type":"permission-mode"}
+{"type":"unknown"}
+{"type":"constructor"}
+{"type":""}
+{"type":null}
+{}
+{"type":"user","message":{"content":"no, use Postgres instead"}}

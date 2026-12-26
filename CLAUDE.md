@@ -520,7 +520,7 @@ path.
   pre-fix); render-path `MINSKY_SKIP_RENDER_PATH_EVIDENCE` (a render change carries a URL or
   image); consumer-account (removing or newly guarding a signal-producing call needs a `Consumer account:`
   section), only warns, no override.
-- **Deploy-verification** (`deploy-verification-merge-gate`) — deploy-surface w/o commit; tray usability-claim. `[no-deploy-impact]`; `MINSKY_SKIP_DEPLOY_VERIFY`/`_USABILITY_CLAIM_CHECK`.
+- **Deploy-verification** (`deploy-verification-merge-gate`) — For deployment files, `[no-deploy-impact]` in the title bypasses verification. Otherwise an unquoted body claim conflicts with those files and blocks the merge. Tray usability requires rebuild and reinstall. `MINSKY_SKIP_DEPLOY_VERIFY`/`_USABILITY_CLAIM_CHECK`.
 - **Growth-justification** (`growth-justification-merge-gate`) — CLAUDE.md aggregate growth w/o justif; also denies a PR pushing a rule past the 15K per-rule ceiling. `MINSKY_SKIP_SIZE_JUSTIFICATION`.
 - **Pre-commit steps** — NUL/conflict-marker/workspace-COPY/deploy-domain/immutable+collision/fast-tests/migration-guard/duplicate-generated-content/adr-numbering-collision. `MINSKY_SKIP_*`.
   Conflict-marker (`conflict-marker-precommit-guard`) blocks staged git conflict markers,

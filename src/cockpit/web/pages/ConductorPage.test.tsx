@@ -1,9 +1,27 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  focusManager,
+  onlineManager,
+} from "@tanstack/react-query";
 import type { ComponentProps, ReactElement } from "react";
 import { ConductorPage as Page } from "./ConductorPage";
 import type { ClaudeFetch } from "../lib/conductor-claude";
+import {
+  CLAUDE_NOW,
+  claudeText,
+  CODEX_TEXT,
+  usable,
+  sequence,
+  ok,
+  staleClaudeText,
+  codexSample,
+  stopped,
+  type Limit,
+  assessmentOf,
+} from "../lib/conductor-reading.fixtures";
 import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
 
 // Isolate the local Codex integration unless a test provides its own source. These tests are
@@ -23,8 +41,31 @@ afterEach(() => {
   focusManager.setFocused(undefined);
 });
 
-test("tries a smaller workload without sacrificing the final review", () => {
-  renderPage(<ConductorPage loadClaude={null} />);
+// The page now accepts only automatic readings. Supply the previous calculator
+// scenario through that same path, entering only hypothetical costs in the UI.
+const automatic = (text: string) => async (): Promise<ClaudeFetch> => ({ status: "ok", text });
+async function workload() {
+  const resetAt = CLAUDE_NOW + 48 * HOURS;
+  showReading(
+    assessmentOf("anthropic", [
+      { left: 68, minutes: 300, run: 14, resetAt: CLAUDE_NOW + HOURS },
+      { left: 57, run: 6, resetAt },
+      { left: 40, run: 12, scope: "model:fable", resetAt },
+    ])
+  );
+  await screen.findByText(/Claude: last observed/);
+  for (const [label, value] of [
+    ["All models · 5h", "12"],
+    ["All models weekly", "6"],
+    ["Fable weekly", "12"],
+  ]) {
+    fireEvent.change(screen.getByLabelText(label + " final review"), { target: { value } });
+  }
+  fireEvent.click(screen.getByRole("button", { name: "3 research runs" }));
+  fireEvent.change(screen.getByLabelText("Additional Fable points"), { target: { value: "20" } });
+}
+test("tries a smaller workload without sacrificing the final review", async () => {
+  await workload();
   expect(screen.getByRole("status").textContent).toContain("8 points short");
   fireEvent.click(screen.getByRole("button", { name: "2 research runs" }));
   expect(screen.getByRole("status").textContent).toContain("2 runs fit");
@@ -32,15 +73,16 @@ test("tries a smaller workload without sacrificing the final review", () => {
   expect(screen.getByRole("status").textContent).toContain("estimate");
 });
 
-test("compares a hypothetical reset without changing the current plan", () => {
-  renderPage(<ConductorPage loadClaude={null} />);
+test("compares a hypothetical reset without changing the current plan", async () => {
+  await workload();
   fireEvent.click(screen.getByRole("checkbox", { name: /Compare/ }));
-  expect(screen.getByText(/6 runs would fit/)).toBeDefined();
+  // A weekly reset leaves the five-hour allowance at 68. After review, 56 points buy four runs.
+  expect(screen.getByText(/4 runs would fit/)).toBeDefined();
   expect(screen.getByRole("status").textContent).toContain("8 points short");
 });
 
-test("keeps final review visible when the optional work estimate is missing", () => {
-  renderPage(<ConductorPage loadClaude={null} />);
+test("keeps final review visible when the optional work estimate is missing", async () => {
+  await workload();
   fireEvent.change(screen.getByLabelText("Fable weekly per run"), { target: { value: "" } });
   expect(screen.getByText(/9.33 pts per run/)).toBeDefined();
   fireEvent.change(screen.getByLabelText("Fable weekly final review"), { target: { value: "45" } });
@@ -73,11 +115,9 @@ test("keeps advising on an aging reading and states what it is based on", async 
       },
     ],
   });
-  renderPage(<ConductorPage loadClaude={null} now={() => time} />);
-  fireEvent.click(screen.getByRole("button", { name: "Open assessment" }));
-  fireEvent.change(screen.getByLabelText("Local assessment"), {
-    target: { files: [new File([assessment], "local.json")] },
-  });
+  renderPage(
+    <ConductorPage loadClaude={null} loadCodex={automatic(assessment)} now={() => time} />
+  );
   const input = await screen.findByLabelText("Codex weekly final review");
   fireEvent.change(input, { target: { value: "20" } });
   expect(screen.getByRole("status").textContent).toContain("2 runs fit");
@@ -92,10 +132,9 @@ test("keeps advising on an aging reading and states what it is based on", async 
   expect((input as HTMLInputElement).value).toBe("20");
 });
 
-test("compares renewal schedules across imports and never treats a missing session window as free", async () => {
+test("compares renewal schedules across sources and never treats a missing session window as free", async () => {
   const time = Date.parse("2026-12-20T09:00:00Z");
-  renderPage(<ConductorPage loadClaude={null} now={() => time} />);
-  for (const provider of ["openai", "anthropic"]) {
+  const source = (provider: string) => {
     const codex = provider === "openai";
     const assessment = JSON.stringify({
       kind: "assessment",
@@ -123,12 +162,13 @@ test("compares renewal schedules across imports and never treats a missing sessi
         },
       ],
     });
-    fireEvent.click(screen.getByRole("button", { name: "Open assessment" }));
-    fireEvent.change(screen.getByLabelText("Local assessment"), {
-      target: { files: [new File([assessment], "sample.json")] },
-    });
-    await screen.findByLabelText(codex ? "Codex weekly per run" : "All models · 5h per run");
-  }
+    return automatic(assessment);
+  };
+  renderPage(
+    <ConductorPage loadClaude={source("anthropic")} loadCodex={source("openai")} now={() => time} />
+  );
+  await screen.findByLabelText("All models · 5h per run");
+  await screen.findByText(/Codex: last observed/);
   expect(screen.getByText(/Codex did not report a five-hour/)).toBeDefined();
   expect(screen.getByText("6 pts/h")).toBeDefined();
   expect(screen.getByText("12 pts/h")).toBeDefined();
@@ -138,15 +178,15 @@ test("compares renewal schedules across imports and never treats a missing sessi
   expect(screen.getByLabelText("Codex weekly per run")).toBeDefined();
 });
 
-test("never promises no-cost runs when the cost is entered as zero", () => {
-  renderPage(<ConductorPage loadClaude={null} />);
+test("never promises no-cost runs when the cost is entered as zero", async () => {
+  await workload();
   fireEvent.change(screen.getByLabelText("Fable weekly per run"), { target: { value: "0" } });
   fireEvent.click(screen.getByRole("button", { name: "6 research runs" }));
   expect(screen.getByRole("status").textContent).toContain("positive");
 });
 
-test("distinguishes upcoming renewals from weekly constraints and optional thresholds", () => {
-  renderPage(<ConductorPage loadClaude={null} />);
+test("distinguishes upcoming renewals from weekly constraints and optional thresholds", async () => {
+  await workload();
   expect(screen.getByText(/weekly allowances remain/i)).toBeDefined();
   const summary = screen.getByText("How fast would I have to spend to run out?");
   const details = summary.closest("details");
@@ -158,8 +198,8 @@ test("distinguishes upcoming renewals from weekly constraints and optional thres
   expect(screen.getByText(/Nothing is scheduled to renew in the next 30 min/)).toBeDefined();
 });
 
-test("shows the tradeoff before any calculator and treats reset availability as an assumption", () => {
-  renderPage(<ConductorPage loadClaude={null} />);
+test("shows the tradeoff before any calculator and treats reset availability as an assumption", async () => {
+  await workload();
   expect(screen.getByText("If a reset is available")).toBeDefined();
   expect(screen.getByText(/10 more shared points/)).toBeDefined();
   fireEvent.click(screen.getByRole("button", { name: "Expires first" }));
@@ -170,10 +210,8 @@ test("shows the tradeoff before any calculator and treats reset availability as 
   expect(screen.getByText("Research runs").closest("details")?.open).toBe(false);
 });
 
-test("pasting an assessment replaces the demo with that client's terms and discards raw text", async () => {
+test("the automatic assessment uses that client's terms and discards raw text", async () => {
   const at = Date.parse("2026-12-20T12:00:00Z");
-  renderPage(<ConductorPage loadClaude={null} now={() => at} />);
-  const input = screen.getByLabelText("Paste local reading");
   const reading = JSON.stringify({
     kind: "assessment",
     provider: "anthropic",
@@ -196,7 +234,7 @@ test("pasting an assessment replaces the demo with that client's terms and disca
       gaps: ["missing-demand"],
     })),
   });
-  fireEvent.paste(input, { clipboardData: { getData: () => reading } });
+  renderPage(<ConductorPage loadClaude={automatic(reading)} now={() => at} />);
   expect(await screen.findByText(/Fable accounts for about 5 of the 40/)).toBeDefined();
   expect(screen.queryByText("Example only")).toBeNull();
   expect(screen.queryByText(/never display/)).toBeNull();
@@ -205,7 +243,6 @@ test("pasting an assessment replaces the demo with that client's terms and disca
 
 test("leads with the shared constraint if it leaves less room than the Fable allowance", async () => {
   const at = Date.parse("2026-12-20T10:00:00Z");
-  renderPage(<ConductorPage loadClaude={null} now={() => at} />);
   const reading = JSON.stringify({
     kind: "assessment",
     provider: "anthropic",
@@ -227,67 +264,10 @@ test("leads with the shared constraint if it leaves less room than the Fable all
       gaps: ["missing-demand"],
     })),
   });
-  fireEvent.paste(screen.getByLabelText("Paste local reading"), {
-    clipboardData: { getData: () => reading },
-  });
+  renderPage(<ConductorPage loadClaude={automatic(reading)} now={() => at} />);
   expect(
     await screen.findByRole("heading", { name: /shared week limits Fable to 10 more points/ })
   ).toBeDefined();
-});
-
-const CLAUDE_NOW = Date.parse("2026-12-21T12:00:00Z");
-
-function claudeText(at: number, extra: Record<string, unknown> = {}) {
-  return JSON.stringify({
-    kind: "assessment",
-    provider: "anthropic",
-    assessedAt: at,
-    collection: { status: "collected" },
-    ...extra,
-    observations: ["all", "model:fable"].map((scope, i) => ({
-      allowance: { limitId: "claude", scope, durationMinutes: 10080 },
-      share: i ? 0.25 : null,
-      observedAt: at,
-      expiresAt: at + 90000,
-      resetAt: at + 86400000,
-      freshness: "fresh",
-      availability: "answered",
-      applicability: "applies",
-      reported: true,
-      headroomPercent: i ? 80 : 60,
-      usedPercent: i ? 20 : 40,
-      demandPercentPoints: null,
-      gaps: ["missing-demand"],
-    })),
-  });
-}
-
-const CODEX_TEXT = JSON.stringify({
-  kind: "assessment",
-  provider: "openai",
-  assessedAt: CLAUDE_NOW,
-  collection: { status: "collected" },
-  observations: [
-    {
-      allowance: { limitId: "codex", scope: "none", durationMinutes: 10080 },
-      observedAt: CLAUDE_NOW,
-      expiresAt: CLAUDE_NOW + 90000,
-      resetAt: null,
-      availability: "answered",
-      freshness: "fresh",
-      applicability: "applies",
-      reported: true,
-      headroomPercent: 48,
-      usedPercent: 52,
-      demandPercentPoints: null,
-      gaps: [],
-    },
-  ],
-});
-
-const usable = (at: number) => async (): Promise<ClaudeFetch> => ({
-  status: "ok",
-  text: claudeText(at),
 });
 
 test("loads the Claude limits on open without any paste and hides the example", async () => {
@@ -307,9 +287,9 @@ test.each([
   ["not-signed-in", /isn’t signed in/],
   ["no-reading", /hasn’t recorded a usage reading/],
   ["denied", /isn’t verified as the owner/],
-] as const)("falls back to the example and says why (%s)", async (reason, copy) => {
+] as const)("withholds the calculator and says why (%s)", async (reason, copy) => {
   renderPage(<ConductorPage loadClaude={async () => ({ status: "unavailable", reason })} />);
-  expect(await screen.findByText("Example only")).toBeDefined();
+  expect(await screen.findByText("No automatic readings available")).toBeDefined();
   expect(screen.getByText(copy)).toBeDefined();
 });
 
@@ -321,13 +301,13 @@ test("a failed request says why instead of staying on loading", async () => {
       }}
     />
   );
-  expect(await screen.findByText("Example only")).toBeDefined();
+  expect(await screen.findByText("No automatic readings available")).toBeDefined();
   expect(screen.getByText(/unavailable right now/)).toBeDefined();
 });
 
 test("an unreadable automatic reading is reported as unavailable, never shown", async () => {
   renderPage(<ConductorPage loadClaude={async () => ({ status: "ok", text: "{}" })} />);
-  expect(await screen.findByText("Example only")).toBeDefined();
+  expect(await screen.findByText("No automatic readings available")).toBeDefined();
   expect(screen.getByText(/unavailable right now/)).toBeDefined();
 });
 
@@ -353,66 +333,41 @@ test("an aging reading keeps every comparison and dates it", async () => {
   expect(screen.queryByText(/90 seconds|comparisons resume/)).toBeNull();
 });
 
-test("a Codex import leaves the loaded Claude rows alone and works when Claude is unavailable", async () => {
+test("a Codex read leaves the loaded Claude rows alone and works when Claude is unavailable", async () => {
   const at = CLAUDE_NOW;
-  renderPage(<ConductorPage loadClaude={usable(at)} now={() => at} />);
+  renderPage(
+    <ConductorPage loadClaude={usable(at)} loadCodex={automatic(CODEX_TEXT)} now={() => at} />
+  );
   await screen.findByText(/Claude: last observed/);
-  fireEvent.paste(screen.getByLabelText("Paste local reading"), {
-    clipboardData: { getData: () => CODEX_TEXT },
-  });
   expect(await screen.findByText(/Codex: last observed/)).toBeDefined();
   expect(screen.getByText(/Claude: last observed/)).toBeDefined();
 });
 
-test("Codex import still works and Claude's reason stays visible when Claude is unavailable", async () => {
+test("Codex reading still works and Claude's reason stays visible when Claude is unavailable", async () => {
   const at = CLAUDE_NOW;
   renderPage(
     <ConductorPage
+      loadCodex={automatic(CODEX_TEXT)}
       loadClaude={async () => ({ status: "unavailable", reason: "not-signed-in" })}
       now={() => at}
     />
   );
-  await screen.findByText("Example only");
-  fireEvent.paste(screen.getByLabelText("Paste local reading"), {
-    clipboardData: { getData: () => CODEX_TEXT },
-  });
   expect(await screen.findByText(/Codex: last observed/)).toBeDefined();
   expect(screen.queryByText("Example only")).toBeNull();
   expect(screen.getByText(/isn’t signed in/)).toBeDefined();
 });
 
-test("a late automatic response never replaces a Claude reading the user imported", async () => {
-  startFakeClock();
-  let release: (value: ClaudeFetch) => void = () => {};
-  const late = new Promise<ClaudeFetch>((resolve) => {
-    release = resolve;
-  });
-  renderPage(<ConductorPage loadClaude={() => late} now={() => CLAUDE_NOW} />);
-  fireEvent.paste(screen.getByLabelText("Paste local reading"), {
-    clipboardData: { getData: () => claudeText(CLAUDE_NOW, { explanation: "manual" }) },
-  });
-  await screen.findByText(/Claude: last observed/);
-  release({ status: "ok", text: claudeText(CLAUDE_NOW + 1000) });
-  await passTime(20);
-  const stamps = screen.getAllByText(/Claude: last observed/);
-  expect(stamps).toHaveLength(1);
-  expect(stamps[0]?.textContent).toContain(
-    new Date(CLAUDE_NOW).toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-      second: "2-digit",
-    })
+test("an unavailable account has no manual override or fabricated balance", async () => {
+  renderPage(
+    <ConductorPage loadClaude={async () => ({ status: "unavailable", reason: "no-reading" })} />
+  );
+  await screen.findByText("No automatic readings available");
+  expect(document.querySelector('input[type="file"]')).toBeNull();
+  expect(screen.queryByLabelText("Paste local reading")).toBeNull();
+  expect(document.body.textContent).not.toMatch(
+    /Import limits|Import manually|capacity assess|Example only|Research runs/
   );
 });
-
-test("offers Codex import under its own label and names the exact command", () => {
-  renderPage(<ConductorPage loadClaude={null} />);
-  expect(screen.getByText("Import limits from Codex")).toBeDefined();
-  expect(screen.getByText("minsky observability capacity assess openai")).toBeDefined();
-});
-
 test("never commits the example between a successful load and showing the reading", async () => {
   startFakeClock();
   let sawExample = false;
@@ -428,51 +383,10 @@ test("never commits the example between a successful load and showing the readin
   expect(document.body.textContent).not.toContain("Only imported readings");
 });
 
-test("clearing imports keeps the automatically loaded Claude reading", async () => {
-  renderPage(<ConductorPage loadClaude={usable(CLAUDE_NOW)} now={() => CLAUDE_NOW} />);
-  await screen.findByText(/Claude: last observed/);
-  expect(screen.queryByRole("button", { name: "Clear imported readings" })).toBeNull();
-  fireEvent.paste(screen.getByLabelText("Paste local reading"), {
-    clipboardData: { getData: () => CODEX_TEXT },
-  });
-  await screen.findByText(/Codex: last observed/);
-  fireEvent.click(screen.getByRole("button", { name: "Clear imported readings" }));
-  expect(screen.queryByText(/Codex: last observed/)).toBeNull();
-  expect(screen.getByText(/Claude: last observed/)).toBeDefined();
-  expect(screen.queryByText("Example only")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Clear imported readings" })).toBeNull();
-});
-
-test("clearing a manual Claude import brings back the automatic reading, not the example", async () => {
-  renderPage(<ConductorPage loadClaude={usable(CLAUDE_NOW)} now={() => CLAUDE_NOW} />);
-  await screen.findByText(/Claude: last observed/);
-  fireEvent.paste(screen.getByLabelText("Paste local reading"), {
-    clipboardData: { getData: () => claudeText(CLAUDE_NOW) },
-  });
-  fireEvent.click(await screen.findByRole("button", { name: "Clear imported readings" }));
-  expect(screen.getByText(/Claude: last observed/)).toBeDefined();
-  expect(screen.queryByText("Example only")).toBeNull();
-});
-
 // Automatic upkeep of the visible Claude reading (mt#5632).
 const AGED_SECONDS = 141;
 const REFRESH_MS = 20;
 const FRESH_COMPARISON = /Fable accounts for about 5 of the 40/;
-
-function sequence(responses: ClaudeFetch[]) {
-  const calls = { count: 0 };
-  const load = async (): Promise<ClaudeFetch> => {
-    const response = responses[Math.min(calls.count, responses.length - 1)] as ClaudeFetch;
-    calls.count++;
-    return response;
-  };
-  return { calls, load };
-}
-
-const ok = (at: number, extra: Record<string, unknown> = {}): ClaudeFetch => ({
-  status: "ok",
-  text: claudeText(at, extra),
-});
 
 test("an old successful reading is used for planning with its age stated", async () => {
   const aged = CLAUDE_NOW - AGED_SECONDS * 1000;
@@ -525,6 +439,7 @@ test("a failed re-read keeps the last observed balances with a failure note", as
   renderPage(<ConductorPage loadClaude={load} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
   await screen.findByText(/Claude: last observed/);
   expect(await screen.findByText(/couldn’t be requested/)).toBeDefined();
+  expect(screen.getByRole("region", { name: "Work outlook" }).textContent).toContain("Last 60%");
   expect(screen.getByText(/Claude: last observed/)).toBeDefined();
 });
 
@@ -564,12 +479,13 @@ test("a new response with unchanged observations does not reset planner edits", 
   expect((screen.getByLabelText(/Fable weekly per run/) as HTMLInputElement).value).toBe("3");
 });
 
-test("manual imports are never polled and stay put when automatic reads are disabled", async () => {
+test("does not poll when automatic reads are disabled", async () => {
   startFakeClock();
   const { calls, load } = sequence([ok(CLAUDE_NOW)]);
   renderPage(<ConductorPage loadClaude={null} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
   await passTime(REFRESH_MS * 3);
   expect(calls.count).toBe(0);
+  expect(screen.queryByRole("group", { name: activityName })).toBeNull();
   expect(load).toBeDefined();
 });
 
@@ -613,17 +529,6 @@ test("a passed renewal still says to check it", async () => {
     />
   );
   expect((await screen.findAllByText("Check renewal")).length).toBeGreaterThan(0);
-});
-
-test("an aged imported reading does not claim to refresh by itself", async () => {
-  renderPage(<ConductorPage loadClaude={null} now={() => CLAUDE_NOW} />);
-  const aged = claudeText(CLAUDE_NOW - 141_000);
-  fireEvent.paste(screen.getByLabelText("Paste local reading"), {
-    clipboardData: { getData: () => aged },
-  });
-  const stamp = await screen.findByText(/Claude: last observed/);
-  expect(stamp.textContent).not.toMatch(/checked in the background/);
-  expect(stamp.textContent).toMatch(/Imported readings don’t update on their own/);
 });
 
 test("an aged automatic reading says it is checked in the background", async () => {
@@ -706,27 +611,6 @@ test("an aged reading with a genuine issue names it and dates the rest", async (
   expect(screen.getByRole("status").textContent).toContain("Unavailable");
 });
 
-// The shape live Claude readings really have once old (mt#5632 live verification).
-function staleClaudeText(observedAt: number, assessedAt: number) {
-  const reading = JSON.parse(claudeText(observedAt)) as {
-    assessedAt: number;
-    observations: {
-      freshness: string;
-      gaps: string[];
-      expiresAt: number;
-      headroomPercent: number;
-      usedPercent: number;
-    }[];
-  };
-  reading.assessedAt = assessedAt;
-  for (const obs of reading.observations) {
-    obs.freshness = "stale";
-    obs.gaps = ["stale-evidence", "missing-demand"];
-    obs.expiresAt = observedAt + 90_000;
-  }
-  return JSON.stringify(reading);
-}
-
 test("an old stale Claude observation shows quiet balances, not Incomplete or Out of date", async () => {
   const observedAt = CLAUDE_NOW - 141_000;
   renderPage(
@@ -800,34 +684,6 @@ const findBalance = async (text: string) => {
   const section = await screen.findByRole("region", { name: "Subscription capacity" });
   return within(section).findByText(text);
 };
-function codexSample(usedPercent = 17, observedAt = CLAUDE_NOW): ClaudeFetch {
-  return {
-    status: "ok",
-    text: JSON.stringify({
-      kind: "assessment",
-      provider: "openai",
-      assessedAt: CLAUDE_NOW,
-      collection: { status: "collected" },
-      observations: [
-        {
-          allowance: { limitId: "codex", scope: "none", durationMinutes: 10080 },
-          observedAt,
-          expiresAt: observedAt + 90000,
-          resetAt: CLAUDE_NOW + 86400000,
-          usedPercent,
-          headroomPercent: 100 - usedPercent,
-          reported: true,
-          availability: "answered",
-          applicability: "applies",
-          freshness: "fresh",
-          demandPercentPoints: null,
-          gaps: ["missing-demand"],
-        },
-      ],
-    }),
-  };
-}
-
 test("loads weekly Codex limits automatically while Claude is unavailable", async () => {
   renderPage(
     <ConductorPage
@@ -838,7 +694,7 @@ test("loads weekly Codex limits automatically while Claude is unavailable", asyn
   );
   expect(screen.queryByText("Example only")).toBeNull();
   expect(await findBalance("83% left")).toBeDefined();
-  expect(screen.getByText("Import manually")).toBeDefined();
+  expect(screen.queryByText("Import manually")).toBeNull();
   expect(screen.getByText(/Codex did not report a five-hour/)).toBeDefined();
   expect(screen.queryByText("Example only")).toBeNull();
 });
@@ -883,28 +739,6 @@ test("a refused Codex reread clears its balances without removing Claude", async
   expect(screen.getByText(/Claude: last observed/)).toBeDefined();
 });
 
-test("a manual Codex reading overrides automatic updates until cleared", async () => {
-  startFakeClock();
-  renderPage(
-    <ConductorPage
-      loadClaude={null}
-      loadCodex={async () => codexSample()}
-      refreshMs={REFRESH_MS}
-      now={() => CLAUDE_NOW}
-    />
-  );
-  await findBalance("83% left");
-  const manual = codexSample(35);
-  if (manual.status !== "ok") throw new Error("missing sample");
-  fireEvent.change(screen.getByLabelText("Local assessment"), {
-    target: { files: [new Blob([manual.text])] },
-  });
-  await findBalance("65% left");
-  await passTime(REFRESH_MS * 3);
-  expect(screen.queryByText("83% left")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Clear imported readings" }));
-  expect(await findBalance("83% left")).toBeDefined();
-});
 test("a quiet Claude interval still leads with its dated balances", async () => {
   renderPage(
     <ConductorPage
@@ -959,6 +793,10 @@ test("a Codex outage clears the observation but restores estimates and the count
   await screen.findByText(/Codex limits will update/);
   expect(screen.queryByText("83% left")).toBeNull();
   expect(screen.queryByLabelText(run)).toBeNull();
+  const overview = screen.getByRole("region", { name: "Work outlook" });
+  expect(overview.textContent).toContain("Last 83%");
+  expect(overview.textContent).toContain("Dec");
+  expect(overview.textContent).not.toContain("Codex has room");
   sample = codexSample(29);
   await findBalance("71% left");
   expect((screen.getByLabelText(run) as HTMLInputElement).value).toBe("7");
@@ -969,11 +807,6 @@ test("a Codex outage clears the observation but restores estimates and the count
 });
 
 const stoppedNotice = "Automatic Claude checks have stopped.";
-const stopped = (at: number): ClaudeFetch => ({
-  status: "ok",
-  text: claudeText(at),
-  checksStopped: true,
-});
 
 test("a stopped checker is visible even with recent balances and clears on the same reading", async () => {
   startFakeClock();
@@ -999,12 +832,6 @@ test("stopped checks leave dated balances visible without suggesting an automati
   expect(screen.getByText(/Claude: last observed/).textContent).not.toMatch(
     /checked in the background|comparisons resume/
   );
-  fireEvent.paste(screen.getByLabelText("Paste local reading"), {
-    clipboardData: { getData: () => claudeText(CLAUDE_NOW, { automaticChecks: "running" }) },
-  });
-  await screen.findByText(/Claude: last observed.*Imported/);
-  // Host collection status remains visible independently of the imported balances.
-  expect(screen.getByText(stoppedNotice)).toBeDefined();
 });
 
 test("a stopped checker preserves overdue and incomplete reading details", async () => {
@@ -1116,64 +943,35 @@ describe("balances observed at different times", () => {
 });
 
 // Renewal summary, run count, fractional reset points and field order (mt#5774).
-interface Limit {
-  scope?: string;
-  minutes?: number;
-  left?: number;
-  resetAt: number | null;
-  run?: number;
-  availability?: "offline";
-}
-
-function assessmentOf(provider: "openai" | "anthropic", limits: Limit[], observedAt = CLAUDE_NOW) {
-  const codex = provider === "openai";
-  return JSON.stringify({
-    kind: "assessment",
-    provider,
-    assessedAt: CLAUDE_NOW,
-    collection: { status: "collected" },
-    observations: limits.map((limit) => ({
-      allowance: {
-        limitId: codex ? "codex" : "claude",
-        scope: limit.scope ?? (codex ? "none" : "all"),
-        durationMinutes: limit.minutes ?? 10080,
-      },
-      share: limit.scope === "model:fable" ? 0.5 : null,
-      observedAt,
-      expiresAt: observedAt + 90_000,
-      resetAt: limit.resetAt,
-      freshness: "fresh",
-      availability: limit.availability ?? "answered",
-      applicability: "applies",
-      reported: true,
-      headroomPercent: limit.left ?? 50,
-      usedPercent: 100 - (limit.left ?? 50),
-      demandPercentPoints: limit.run ?? null,
-      gaps: limit.run === undefined ? ["missing-demand"] : [],
-    })),
-  });
-}
-
-function paste(text: string) {
-  fireEvent.paste(screen.getByLabelText("Paste local reading"), {
-    clipboardData: { getData: () => text },
-  });
+function showReading(text: string) {
+  const isCodex = JSON.parse(text).provider === "openai";
+  renderPage(
+    <ConductorPage
+      loadClaude={isCodex ? null : automatic(text)}
+      loadCodex={isCodex ? automatic(text) : null}
+      now={() => CLAUDE_NOW}
+    />
+  );
 }
 
 const HOURS = 3_600_000;
 const renewals = () =>
   screen.getByRole("region", { name: "Renewal comparison", hidden: true }).textContent;
 
-async function importBoth(claude: Limit[], codex: Limit[], observedAt = CLAUDE_NOW) {
-  renderPage(<ConductorPage loadClaude={null} now={() => CLAUDE_NOW} />);
-  paste(assessmentOf("anthropic", claude, observedAt));
+async function loadBoth(claude: Limit[], codex: Limit[], observedAt = CLAUDE_NOW) {
+  renderPage(
+    <ConductorPage
+      loadClaude={automatic(assessmentOf("anthropic", claude, observedAt))}
+      loadCodex={automatic(assessmentOf("openai", codex, observedAt))}
+      now={() => CLAUDE_NOW}
+    />
+  );
   await screen.findByText(/Claude: last observed/);
-  paste(assessmentOf("openai", codex, observedAt));
   await screen.findByText(/Codex: last observed/);
 }
 
 test("a passed renewal beside a later one is never summarised as no known renewals", async () => {
-  await importBoth(
+  await loadBoth(
     [{ minutes: 300, resetAt: CLAUDE_NOW - 1000 }, { resetAt: CLAUDE_NOW + 72 * HOURS }],
     [{ resetAt: CLAUDE_NOW + 144 * HOURS }],
     CLAUDE_NOW - 120_000
@@ -1184,7 +982,7 @@ test("a passed renewal beside a later one is never summarised as no known renewa
 });
 
 test("names the renewals scheduled in the look-ahead and the next one outside it", async () => {
-  await importBoth(
+  await loadBoth(
     [
       { resetAt: CLAUDE_NOW + 14 * HOURS },
       { scope: "model:fable", resetAt: CLAUDE_NOW + 14 * HOURS },
@@ -1200,7 +998,7 @@ test("names the renewals scheduled in the look-ahead and the next one outside it
 });
 
 test("the headline's next renewal is the earliest across providers", async () => {
-  await importBoth(
+  await loadBoth(
     [{ minutes: 300, resetAt: CLAUDE_NOW + 2 * HOURS }],
     [{ resetAt: CLAUDE_NOW + 144 * HOURS }]
   );
@@ -1210,8 +1008,7 @@ test("the headline's next renewal is the earliest across providers", async () =>
 });
 
 test("accepts a large run count, states how many fit and charts the entered count", async () => {
-  renderPage(<ConductorPage loadClaude={null} now={() => CLAUDE_NOW} />);
-  paste(assessmentOf("openai", [{ left: 86, run: 1, resetAt: CLAUDE_NOW + 48 * HOURS }]));
+  showReading(assessmentOf("openai", [{ left: 86, run: 1, resetAt: CLAUDE_NOW + 48 * HOURS }]));
   fireEvent.change(await screen.findByLabelText("Codex weekly final review"), {
     target: { value: "20" },
   });
@@ -1243,15 +1040,13 @@ test("accepts a large run count, states how many fit and charts the entered coun
 });
 
 test("compares a fraction of a Fable point and fills the exact usable amount", async () => {
-  renderPage(<ConductorPage loadClaude={null} now={() => CLAUDE_NOW} />);
   const resetAt = CLAUDE_NOW + 48 * HOURS;
-  paste(
+  showReading(
     assessmentOf("anthropic", [
       { left: 23.1, resetAt },
       { scope: "model:fable", left: 1.9, resetAt },
     ])
   );
-  // The example has its own field, so wait for the import to replace it.
   await screen.findByText(/Claude: last observed/);
   const field = screen.getByRole("spinbutton", {
     name: "Additional Fable points",
@@ -1265,8 +1060,7 @@ test("compares a fraction of a Fable point and fills the exact usable amount", a
 });
 
 test("points at the final review field without a direction and names fields in order", async () => {
-  renderPage(<ConductorPage loadClaude={null} now={() => CLAUDE_NOW} />);
-  paste(assessmentOf("openai", [{ left: 86, resetAt: CLAUDE_NOW + 48 * HOURS }]));
+  showReading(assessmentOf("openai", [{ left: 86, resetAt: CLAUDE_NOW + 48 * HOURS }]));
   await screen.findByLabelText("Codex weekly final review");
   expect(screen.getByText("Enter a final review estimate")).toBeDefined();
   expect(document.body.textContent).not.toContain("estimate below");
@@ -1276,8 +1070,7 @@ test("points at the final review field without a direction and names fields in o
 });
 
 async function planCodex(left: number, run: number, review: string, entered: string) {
-  renderPage(<ConductorPage loadClaude={null} now={() => CLAUDE_NOW} />);
-  paste(assessmentOf("openai", [{ left, run, resetAt: CLAUDE_NOW + 48 * HOURS }]));
+  showReading(assessmentOf("openai", [{ left, run, resetAt: CLAUDE_NOW + 48 * HOURS }]));
   fireEvent.change(await screen.findByLabelText("Codex weekly final review"), {
     target: { value: review },
   });
@@ -1320,8 +1113,8 @@ test("offers no run count past the limit and says more than that fit", async () 
 
 const marks = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)];
 
-test("draws the example reset as its own marks above 12 runs, inside the plot", () => {
-  renderPage(<ConductorPage loadClaude={null} />);
+test("draws a hypothetical reset as its own marks above 12 runs, inside the plot", async () => {
+  await workload();
   fireEvent.click(screen.getByRole("checkbox", { name: /Compare/ }));
   expect(marks("[data-reset-mark]")).toHaveLength(0);
   expect(document.body.textContent).toContain("Dashed line");
@@ -1347,8 +1140,7 @@ test("draws the example reset as its own marks above 12 runs, inside the plot", 
 
 test("lists a schedule from a reading with a problem as not verified", async () => {
   const resetAt = CLAUDE_NOW + 1 * HOURS;
-  renderPage(<ConductorPage loadClaude={null} now={() => CLAUDE_NOW} />);
-  paste(
+  showReading(
     assessmentOf("anthropic", [
       { resetAt: CLAUDE_NOW + 14 * HOURS },
       { scope: "model:fable", resetAt, availability: "offline" },
@@ -1364,8 +1156,9 @@ test("lists a schedule from a reading with a problem as not verified", async () 
 });
 
 test("never says there are no renewals when the only dates are unverified", async () => {
-  renderPage(<ConductorPage loadClaude={null} now={() => CLAUDE_NOW} />);
-  paste(assessmentOf("anthropic", [{ resetAt: CLAUDE_NOW + HOURS, availability: "offline" }]));
+  showReading(
+    assessmentOf("anthropic", [{ resetAt: CLAUDE_NOW + HOURS, availability: "offline" }])
+  );
   await screen.findByText(/Claude: last observed/);
   expect(renewals()).toContain("Last reported, not verified: Claude · All models weekly");
   expect(renewals()).not.toMatch(/No renewal times|Nothing is scheduled|Scheduled to renew/);
@@ -1526,15 +1319,12 @@ describe("usable Fable under the shared week (mt#5798)", () => {
   test("quotes Claude's shared week when a ChatGPT account is listed first", async () => {
     renderPage(
       <ConductorPage
-        loadClaude={null}
+        loadClaude={automatic(text({}))}
         loadCodex={async () => codexSample()}
         now={() => CLAUDE_NOW}
       />
     );
     await screen.findByText(/Codex: last observed/);
-    fireEvent.paste(screen.getByLabelText("Paste local reading"), {
-      clipboardData: { getData: () => text({}) },
-    });
     await screen.findByText(/Claude: last observed/);
     expect(headline()).toContain("The shared Claude limit has 40% left.");
     expect(headline()).not.toContain("83%");
@@ -1582,7 +1372,7 @@ describe("usable Fable under the shared week (mt#5798)", () => {
   });
 });
 
-test("shows weekly Codex alone ahead of the collapsed forecast", async () => {
+test("shows weekly Codex alone with the forecast expanded", async () => {
   renderPage(
     <ConductorPage
       now={() => CLAUDE_NOW}
@@ -1595,7 +1385,8 @@ test("shows weekly Codex alone ahead of the collapsed forecast", async () => {
   const codex = within(overview.getByRole("group", { name: "Codex" }));
   await codex.findByText("83%");
   expect(codex.queryByText("5 hours")).toBeNull();
-  expect(screen.getByText("Forecast and pace").closest("details")?.open).toBe(false);
+  // The forecast now opens by default on phones and desktops.
+  expect(screen.getByText("Claude usage forecast").closest("details")?.open).toBe(true);
 });
 
 test("marks the last Codex balance stale separately from missing Claude data", async () => {
@@ -1609,4 +1400,178 @@ test("marks the last Codex balance stale separately from missing Claude data", a
   const overview = within(screen.getByRole("region", { name: "Remaining allowance" }));
   await overview.findByText(/Stale/);
   expect(overview.getByText("No reading")).toBeDefined();
+});
+
+test("an earliest Claude check is not an update in progress", async () => {
+  renderPage(
+    <ConductorPage
+      loadClaude={async () => ({
+        ...ok(CLAUDE_NOW),
+        refresh: { state: "waiting", earliestAt: CLAUDE_NOW + 60000 },
+      })}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  expect(await screen.findByText(/Next check possible/)).toBeDefined();
+  expect(screen.queryByText(/Updating/)).toBeNull();
+});
+test.each(["pending", "settled"])(
+  "a return during a %s passive Claude read marks just the visit",
+  async (state) => {
+    startFakeClock();
+    const visits: boolean[] = [];
+    const cadence = 30000;
+    let release: (reading: ClaudeFetch) => void = () => {};
+    const pending = new Promise<ClaudeFetch>((resolve) => {
+      release = resolve;
+    });
+    renderPage(
+      <ConductorPage
+        loadClaude={async (_signal, visit) => {
+          visits.push(visit === true);
+          return state === "pending" && visits.length === 2 ? pending : ok(CLAUDE_NOW);
+        }}
+        now={() => CLAUDE_NOW}
+        refreshMs={cadence}
+      />
+    );
+    await screen.findByText(/Claude: last observed/);
+    await passTime(cadence);
+    expect(visits).toEqual([true, false]);
+    focusManager.setFocused(false);
+    await passTime(cadence);
+    focusManager.setFocused(true);
+    await waitFor(() => expect(visits).toEqual([true, false, true]));
+    release(ok(CLAUDE_NOW));
+    expect(visits).toEqual([true, false, true]);
+    await passTime(cadence);
+    expect(visits).toEqual([true, false, true, false]);
+  }
+);
+
+const checking = "Checking for updates";
+const standby = "Last check";
+const activityName = "Reading activity";
+const liveInterval = 5_000;
+
+test("checks stored balances on an open page and shows all outstanding reads", async () => {
+  startFakeClock();
+  const claude = Promise.withResolvers<ClaudeFetch>();
+  const codex = Promise.withResolvers<ClaudeFetch>();
+  const visits: boolean[] = [];
+  let codexChecks = 0;
+  let planChecks = 0;
+  let groupChecks = 0;
+  renderPage(
+    <ConductorPage
+      loadClaude={async (_signal, visit) => {
+        visits.push(!!visit);
+        return visits.length === 1 ? ok(CLAUDE_NOW) : claude.promise;
+      }}
+      loadCodex={async () => (++codexChecks === 1 ? codexSample() : codex.promise)}
+      loadAntigravity={async () => {
+        groupChecks++;
+        return { observedAt: CLAUDE_NOW, groups: [] };
+      }}
+      loadPlan={async () => {
+        planChecks++;
+        return { state: "cant-tell", reason: "network", detail: null };
+      }}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  await findBalance("83% left");
+  await screen.findByText(standby, { exact: false });
+  await passTime(liveInterval);
+  expect(visits).toEqual([true, false]);
+  expect(codexChecks).toBe(2);
+  expect(groupChecks).toBe(1);
+  expect(planChecks).toBe(1);
+  expect(await screen.findByText(checking)).toBeDefined();
+  expect(await findBalance("83% left")).toBeDefined();
+  await passTime(liveInterval);
+  expect(visits).toEqual([true, false]);
+  expect(codexChecks).toBe(2);
+  codex.resolve(codexSample(26));
+  expect(await findBalance("74% left")).toBeDefined();
+  expect(screen.getByText(checking)).toBeDefined();
+  claude.resolve({ status: "unavailable", reason: "network" });
+  await screen.findByText(standby, { exact: false });
+  expect(screen.queryByText(checking)).toBeNull();
+});
+
+test("the last automatic check advances without redating an unchanged reading", async () => {
+  startFakeClock();
+  let now = CLAUDE_NOW;
+  renderPage(<ConductorPage loadClaude={async () => ok(CLAUDE_NOW)} now={() => now} />);
+  const activity = await screen.findByRole("group", { name: activityName });
+  const checkedAt = () => activity.querySelector("time")?.getAttribute("datetime");
+  await waitFor(() => expect(checkedAt()).toBe(new Date(now).toISOString()));
+  const observed = screen.getByText(/Claude: last observed/).textContent?.split(" · ")[0] ?? "";
+  expect(observed).toContain("last observed");
+  now += liveInterval;
+  await passTime(liveInterval);
+  await waitFor(() => expect(checkedAt()).toBe(new Date(now).toISOString()));
+  expect(screen.getByText(/Claude: last observed/).textContent?.split(" · ")[0]).toBe(observed);
+  expect(activity.getAttribute("aria-busy")).toBe("false");
+});
+
+test("losing the connection leaves an outstanding check busy until it settles", async () => {
+  startFakeClock();
+  const online = onlineManager.isOnline();
+  const held = Promise.withResolvers<ClaudeFetch>();
+  try {
+    onlineManager.setOnline(true);
+    renderPage(<ConductorPage loadClaude={() => held.promise} />);
+    const activity = await screen.findByRole("group", { name: activityName });
+    await screen.findByText(checking);
+    onlineManager.setOnline(false);
+    await passTime(0);
+    expect(activity.textContent).toContain(checking);
+    expect(activity.getAttribute("aria-busy")).toBe("true");
+    held.resolve(ok(CLAUDE_NOW));
+    await screen.findByText("Waiting for connection");
+    expect(activity.getAttribute("aria-busy")).toBe("false");
+  } finally {
+    held.resolve(ok(CLAUDE_NOW));
+    onlineManager.setOnline(online);
+  }
+});
+
+test("an offline page waits, reconnects without a reload and cancels on unmount", async () => {
+  startFakeClock();
+  const online = onlineManager.isOnline();
+  const queued = Promise.withResolvers<ClaudeFetch>();
+  const signals: (AbortSignal | undefined)[] = [];
+  try {
+    onlineManager.setOnline(false);
+    const { unmount } = renderPage(
+      <ConductorPage
+        loadClaude={async (signal) => {
+          signals.push(signal);
+          return signals.length === 1 ? ok(CLAUDE_NOW) : queued.promise;
+        }}
+        now={() => CLAUDE_NOW}
+      />
+    );
+    const activity = screen.getByRole("group", { name: activityName });
+    expect(activity.textContent).toContain("Waiting for connection");
+    expect(activity.getAttribute("aria-busy")).toBe("false");
+    expect(signals).toHaveLength(0);
+    onlineManager.setOnline(true);
+    await screen.findByText(/Claude: last observed/);
+    await screen.findByText(standby, { exact: false });
+    expect(signals).toHaveLength(1);
+    await passTime(liveInterval);
+    await screen.findByText(checking);
+    expect(activity.getAttribute("aria-busy")).toBe("true");
+    expect(signals).toHaveLength(2);
+    unmount();
+    expect(signals[1]?.aborted).toBe(true);
+    await passTime(liveInterval * 2);
+    expect(signals).toHaveLength(2);
+  } finally {
+    onlineManager.setOnline(online);
+    queued.resolve(ok(CLAUDE_NOW));
+  }
 });

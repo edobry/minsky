@@ -709,6 +709,7 @@ describe("validate.lint and validate.typecheck — the folder each one checks", 
         ran.typecheckIn.push({ cwd, label });
         return [];
       },
+      lintPlaces: () => undefined,
       machinePlaces: () => undefined,
     };
     const registered = new Map<string, CommandDefinition<CommandParameterMap>>();
