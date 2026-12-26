@@ -93,3 +93,10 @@ class FrozenPlan(unittest.TestCase):
         data["inputs"][0]["checkout_at"] = "2026-12-25T16:59:30Z"
         with self.assertRaises(ValueError):
             assign(json.dumps(data))
+
+    def test_snapshot_must_predate_the_request_even_if_it_predates_task_start(self):
+        for instant in ("16:59:00", "16:59:30"):
+            data = json.loads(manifest())
+            data["inputs"][0]["corpus_at"] = f"2026-12-25T{instant}Z"
+            with self.subTest(instant=instant), self.assertRaises(ValueError):
+                assign(json.dumps(data))

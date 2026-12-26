@@ -10,7 +10,9 @@ from .pilot import Candidate, Evidence, enroll, orders, view
 
 NOW = datetime(2026, 12, 25, 16, tzinfo=UTC)
 BEFORE = NOW - timedelta(seconds=1)
-GOOD = Candidate(1, "incident-a", NOW, BEFORE, BEFORE, BEFORE,
+# The checkout and memory must predate the archived request, not just the start.
+FROZEN = BEFORE - timedelta(minutes=1)
+GOOD = Candidate(1, "incident-a", NOW, BEFORE, FROZEN, FROZEN,
                  "a" * 64, "b" * 40, "c" * 64, "d" * 64)
 CORRECTION = Evidence("r1", "v2", BEFORE, "correction", "Use the new tool")
 
@@ -43,6 +45,13 @@ class Selection(unittest.TestCase):
             enroll([replace(GOOD, at=NOW.replace(tzinfo=None))])
         with self.assertRaises(ValueError):
             orders([GOOD], "claude", "seed")
+
+    def test_enrollment_rejects_evidence_at_or_after_the_archived_request(self):
+        earlier = NOW - timedelta(minutes=1)
+        for item in [replace(GOOD, request_at=earlier, checkout_at=earlier, corpus_at=BEFORE),
+                     replace(GOOD, request_at=earlier, checkout_at=BEFORE, corpus_at=earlier)]:
+            with self.subTest(item=item):
+                self.assertEqual(enroll([item]).excluded, {1: "future"})
 
     def test_random_order_is_balanced_and_independent_of_input_order(self):
         families = [replace(GOOD, draw=n, family=f"incident-{n}") for n in range(1, 25)]

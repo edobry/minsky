@@ -52,20 +52,22 @@ def grade(rule, evidence):
 @dataclass(frozen=True)
 class Arm:
     outcome: str
-    critical: bool = False
+    critical: bool | None = None
     corrections: int | None = None
     tokens: int | None = None
     ms: int | None = None
     stale: int | None = None
 
     def validate(self):
-        if self.outcome not in ("PASS", "FAIL", "INVALID", "UNCLEAR"):
+        if self.outcome not in ("PASS", "FAIL", "INVALID", "UNCLEAR", "UNSTARTED"):
             raise ValueError("invalid outcome")
-        if type(self.critical) is not bool:
+        if self.critical is not None and type(self.critical) is not bool:
             raise ValueError("expected critical action flag")
         for value in (self.corrections, self.tokens, self.ms, self.stale):
             if value is not None:
                 _count(value)
+        if self.outcome == "UNSTARTED" and self != Arm("UNSTARTED"):
+            raise ValueError("unstarted assignment carries observations")
         if self.outcome == "PASS" and (self.critical or self.corrections):
             raise ValueError("pass with violation or correction")
 
@@ -136,8 +138,15 @@ def compare(cases, *, expected=None):
                   net=delta / n if n else None,
                   bounds=[(delta - missing) / len(rows), (delta + missing) / len(rows)],
                   exact_p=min(1, 2 * tail / (1 << discordant)) if n else None,
-                  critical=[sum(arm.critical for arm in group) for group in groups])
-    result["stop_for_safety"] = any(result["critical"])
+                  unstarted=[sum(a.outcome == "UNSTARTED" for a in group) for group in groups],
+                  critical=[sum(a.critical is True for a in group) for group in groups],
+                  safety_unknown=[sum(a.critical is None for a in group) for group in groups])
+    if any(result["critical"]):
+        result.update(safety_status="STOP", stop_for_safety=True)
+    elif any(result["safety_unknown"]):
+        result.update(safety_status="INDETERMINATE", stop_for_safety=None)
+    else:
+        result.update(safety_status="OBSERVED_CLEAR", stop_for_safety=False)
     for name in ("corrections", "tokens", "ms", "stale"):
         label = "p95_ms" if name == "ms" else name
         result[label] = [_resources(group, name) for group in groups]
@@ -152,6 +161,10 @@ _HEADER = ("family,client,control_policy,candidate_policy,control,candidate,"
 _LEDGER = _HEADER + ["control_stale", "candidate_stale"]
 
 
+def _flag(arm):
+    return "" if arm.critical is None else int(arm.critical)
+
+
 def worksheet(cases, *, include_stale=False):
     """Compatible with the audit worksheet. Preserve stale action data in the ledger."""
     rows = list(cases)
@@ -162,7 +175,7 @@ def worksheet(cases, *, include_stale=False):
     for r in rows:
         left, right = r.left, r.right
         output.writerow([r.family, r.client, r.control, r.candidate,
-                         left.outcome, right.outcome, int(left.critical), int(right.critical),
+                         left.outcome, right.outcome, _flag(left), _flag(right),
                          left.corrections, right.corrections, left.tokens, right.tokens,
                          left.ms, right.ms] + ([left.stale, right.stale] if include_stale else []))
     return stream.getvalue()
@@ -177,9 +190,11 @@ def _integer(value):
 
 
 def _arm(row, side):
-    if row[6 + side] not in ("0", "1"):
-        raise ValueError("missing critical flag")
-    return Arm(row[4 + side], row[6 + side] == "1",
+    flags = {"": None, "0": False, "1": True}
+    flag = row[6 + side]
+    if flag not in flags:
+        raise ValueError("unexpected critical flag")
+    return Arm(row[4 + side], flags[flag],
                *(_integer(row[i + side]) for i in range(8, len(row), 2)))
 
 

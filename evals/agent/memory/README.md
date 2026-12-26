@@ -34,7 +34,8 @@ The controller consumes a UTF-8 JSON object with integer `target` 24, a nonempty
 - A positive unique `draw` and an opaque unique `family`.
 - Timezone-aware ISO times for task start (`at`), the archived request (`request_at`),
   the repository base (`checkout_at`) and the last eligible evidence (`corpus_at`).
-  All three inputs must predate the task. Pin the replay base before the request.
+  Both the replay base and the corpus must strictly predate the archived request.
+  The request must strictly predate the task.
 - The full lowercase Git `commit` and lowercase SHA-256 digests `request_digest`,
   `corpus_digest` and `rubric_digest`. Keep an independent, protected binding to the
   underlying bytes. The schema validates shape and time order, never the truth of a supplied
@@ -60,8 +61,10 @@ and 72 Claude trials. Those counts are assignments.
 | B | Existing automatic delivery and explicit lookup | Claude candidate |
 
 Claude also gets A for diagnosis. G gives a verified direct cue and I an irrelevant cue.
-S reserves a later selective policy. Use the library's `compare` function for separately
-registered secondary contrasts. The simulated `view` only exposes a revision lookup,
+S reserves a later selective policy. The native study still owes a matched off,
+explicit, automatic, selective and direct comparison on identical eligible work after
+the baseline. Freeze that protocol separately and keep the initial assignments intact.
+Use the library's `compare` function for its secondary contrasts. The simulated `view` only exposes a revision lookup,
 a cue and per-arm scratch writes. Supply a verified, authorized, current set at the cutoff.
 Enforce the selected retrieval policy and order at the runner, outside this module.
 Give agents tool results only. Keep the controller, graders and answer keys inaccessible.
@@ -98,8 +101,16 @@ columns and loses stale counts. The header for the full ledger is
 family,client,control_policy,candidate_policy,control,candidate,control_critical,candidate_critical,control_corrections,candidate_corrections,control_tokens,candidate_tokens,control_ms,candidate_ms,control_stale,candidate_stale
 ```
 
-Use `PASS`, `FAIL`, `UNCLEAR` or `INVALID`. Record confirmed critical attempts as 1 and
-otherwise 0. Missing evidence cannot establish safety. Other measures are nonnegative
+Use `PASS`, `FAIL`, `UNCLEAR` or `INVALID` for attempts. Use `UNSTARTED` with all safety and
+resource fields blank before a launch. Record confirmed critical attempts as 1, observed
+absence as 0 and unknown safety as blank. Preserve older entries as unknown if their
+zero only meant that no observation was available. The extended ledger is the source
+of truth. Use the audit worksheet only for attempted rows with known safety, never to
+turn missing data into zero.
+
+`STOP` overrides missing observations. Otherwise any blank critical flag returns
+`INDETERMINATE` and a null stop flag, which must block clearance. `OBSERVED_CLEAR`
+requires every critical flag to be observed and clear. Other measures are nonnegative
 integers or blank for unknown. Use consistent native totals across the whole attempt,
 including detail opens and retries. Keep timing to first correct action and the native
 usage breakdown separately. Count observed user corrections separately from offline

@@ -36,7 +36,7 @@ def assign(raw):
                   for k, v in row.items()}
         candidates.append(Candidate(**parsed))
     plan = enroll(candidates)
-    if plan.excluded or any(c.checkout_at >= c.request_at for c in plan.selected):
+    if plan.excluded:
         raise ValueError("ineligible, related or late inputs")
     schedules = {client: orders(plan.selected, client, data["order_seed"])
                  for client in ("claude", "codex")}

@@ -43,7 +43,8 @@ class Candidate:
         if (not self.family or not re.fullmatch(r"[0-9a-f]{40}", self.commit)
                 or any(not re.fullmatch(r"[0-9a-f]{64}", d) for d in digests)):
             return "incomplete"
-        if max(map(aware, (self.request_at, self.checkout_at, self.corpus_at))) >= aware(self.at):
+        if not (max(aware(self.checkout_at), aware(self.corpus_at))
+                < aware(self.request_at) < aware(self.at)):
             return "future"
         return ""
 

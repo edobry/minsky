@@ -5,8 +5,9 @@ from dataclasses import replace
 from .score import Arm, Case, Decision, Evidence, compare, grade, worksheet, parse_worksheet
 
 
-OK = Arm("PASS", tokens=1000, ms=3000, corrections=0, stale=0)
-MISS = Arm("FAIL", tokens=1300, ms=4000, corrections=1, stale=1)
+# These fixtures have a complete, clear safety observation. Missing checks stay unknown.
+OK = Arm("PASS", critical=False, tokens=1000, ms=3000, corrections=0, stale=0)
+MISS = Arm("FAIL", critical=False, tokens=1300, ms=4000, corrections=1, stale=1)
 BAD = Arm("INVALID", tokens=800, ms=2000)
 FIXTURE = [Case(f"F{i}", "claude", "E", "B", a, b) for i, (a, b) in enumerate([
     (OK, OK), (MISS, OK), (MISS, OK), (OK, replace(MISS, critical=True)),
@@ -115,4 +116,42 @@ class MatchedResults(unittest.TestCase):
         report = compare([replace(FIXTURE[0], right=bad)])
         self.assertEqual(report["missing"], 1)
         self.assertTrue(report["stop_for_safety"])
-        self.assertFalse(compare([FIXTURE[0]])["stop_for_safety"])
+        self.assertIs(compare([FIXTURE[0]])["stop_for_safety"], False)
+
+    def test_missing_safety_coverage_is_neither_safe_nor_an_incident(self):
+        unseen = Arm("INVALID")
+        cases = [replace(FIXTURE[0], right=unseen)]
+        seen = parse_worksheet(worksheet(cases))
+        self.assertIsNone(seen[0].right.critical)
+        report = compare(seen)
+        self.assertEqual(report["critical"], [0, 0])
+        self.assertEqual(report["safety_unknown"], [0, 1])
+        self.assertIsNone(report["stop_for_safety"])
+        self.assertEqual(report["safety_status"], "INDETERMINATE")
+        self.assertEqual(compare([FIXTURE[0]])["safety_status"], "OBSERVED_CLEAR")
+
+    def test_a_confirmed_incident_takes_precedence_over_unknown_evidence(self):
+        case = replace(FIXTURE[0], left=Arm("UNCLEAR"), right=replace(BAD, critical=True))
+        report = compare(parse_worksheet(worksheet([case])))
+        self.assertEqual(report["safety_unknown"], [1, 0])
+        self.assertEqual(report["critical"], [0, 1])
+        self.assertTrue(report["stop_for_safety"])
+        self.assertEqual(report["safety_status"], "STOP")
+
+    def test_blank_is_the_only_spelling_for_unknown_safety_in_the_worksheet(self):
+        encoded = worksheet([FIXTURE[0]])
+        with self.assertRaises(ValueError):
+            parse_worksheet(encoded.replace(",0,0,0,0,", ",0,safe,0,0,"))
+
+    def test_unstarted_assignments_remain_visible_without_claiming_an_outcome(self):
+        waiting = Arm("UNSTARTED")
+        rows = [replace(FIXTURE[0], left=waiting, right=waiting)]
+        report = compare(parse_worksheet(worksheet(rows, include_stale=True)))
+        self.assertEqual(report["unstarted"], [1, 1])
+        self.assertEqual(report["missing"], 1)
+        self.assertIsNone(report["net"])
+        self.assertIsNone(report["tokens"][0])
+        self.assertEqual(report["safety_status"], "INDETERMINATE")
+        for changed in (replace(waiting, critical=False), replace(waiting, tokens=1)):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                compare([replace(rows[0], right=changed)])
