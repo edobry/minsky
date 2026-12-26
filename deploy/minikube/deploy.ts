@@ -332,6 +332,7 @@ export class Deploy {
     }
     const before = pending ? pending.before : running;
     let active = pending;
+    let expectedNote = pending;
     // Zero asks kubectl to choose a previous version, possibly an untested one.
     const rollbackRevision = (revision: string | undefined) => {
       if (!revision || !/^[1-9]\d*$/.test(revision) || !Number.isSafeInteger(Number(revision)))
@@ -377,13 +378,36 @@ export class Deploy {
       // Bind replace to the object just checked. Until it succeeds either image can be live.
       manifest.metadata.resourceVersion = resourceVersion;
       world.say(`The trial start worked after ${seconds(began)} s. Swapping now.`);
-      world.remember(pending ? { ...active, replacing: { image: running, generation } } : active);
+      expectedNote = pending ? { ...active, replacing: { image: running, generation } } : active;
+      world.remember(expectedNote);
       await this.run(this.kubectl("replace", "-f", "-"), JSON.stringify(manifest));
     }
     const swapped = world.now();
     const grace = live.spec.template.spec.terminationGracePeriodSeconds ?? 30;
     const answer = await this.arrives(grace);
     if (answer) {
+      // Health is answered by service name. An independent replacement can answer too.
+      // For a legacy note the only identity we can pin is the one at retry start.
+      const healthy = await this.read<Deployment>("deployment", service);
+      const generation = healthy?.metadata.generation;
+      if (
+        !active ||
+        !healthy ||
+        !Bun.deepEquals(world.unfinished(), expectedNote) ||
+        differences(healthy.spec, next.spec).length > 0 ||
+        !live.metadata.uid ||
+        healthy.metadata.uid !== live.metadata.uid ||
+        !generation ||
+        (!active.rollout && generation !== live.metadata.generation) ||
+        healthy.status?.observedGeneration !== generation ||
+        healthy.status.updatedReplicas !== 1 ||
+        healthy.status.readyReplicas !== 1 ||
+        imageOf(healthy.spec.template.spec) !== image ||
+        !stillPending(active, healthy)
+      )
+        throw new Error(
+          `Cannot confirm the healthy rollout of ${service}. Keeping the note and images.`
+        );
       world.remember(undefined);
       world.say(
         `${service} runs ${image} (commit ${answer.commit ?? "unknown"}) after ` +

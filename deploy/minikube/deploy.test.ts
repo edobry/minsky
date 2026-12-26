@@ -23,6 +23,7 @@ function cluster(options: { replicas?: number; revision?: string } = {}) {
     onHistory: undefined as (() => void) | undefined,
     restoredRevision: undefined as number | undefined,
     afterReplace: undefined as (() => void) | undefined,
+    onAnswer: undefined as (() => void) | undefined,
     observed: undefined as number | undefined,
     version: "v1",
     onTrial: undefined as (() => void) | undefined,
@@ -186,6 +187,7 @@ function cluster(options: { replicas?: number; revision?: string } = {}) {
       }
       if (verb === "exec") {
         const up = kind === "reviewer-trial" ? !s.crashesInTrial : works();
+        if (up && kind === "deployment/reviewer") s.onAnswer?.();
         return up ? ok({ service: "minsky-reviewer", commit: "abc" }) : bad;
       }
       return ok();
@@ -279,6 +281,79 @@ async function interruptedSwap(to: string) {
   lab.cutOffAt = "";
   return lab;
 }
+
+const HEALTHY_DRIFT = "healthy rollout";
+
+test.each(["image", "uid"])("rejects a healthy replacement with a different %s", async (change) => {
+  const lab = cluster();
+  lab.afterReplace = () => {
+    if (change === "image") lab.swap(renderService("reviewer", OLDER));
+    else lab.uid = "replacement";
+  };
+
+  await expect(lab.deploy()).rejects.toThrow(HEALTHY_DRIFT);
+  expect(lab.note?.image).toBe(NEW);
+  expect(lab.commands.some((line) => line.includes("minikube image"))).toBe(false);
+});
+
+test.each(["image", "uid", "generation", "observed", "readiness", "spec", "note"])(
+  "a healthy retry rechecks %s after the answer",
+  async (change) => {
+    const lab = await interruptedSwap(NEW);
+    lab.onAnswer = () => {
+      if (change === "image") lab.swap(renderService("reviewer", OLDER));
+      if (change === "uid") lab.uid = "replacement";
+      if (change === "generation") {
+        lab.generation++;
+        lab.revision++;
+      }
+      if (change === "observed") lab.observed = 1;
+      if (change === "readiness") lab.silent = true;
+      if (change === "spec") {
+        lab.generation++;
+        lab.live.spec.replicas = 2;
+      }
+      if (change === "note") lab.note = { image: OLDER, before: OLD, revision: "1" };
+    };
+
+    await expect(lab.deploy()).rejects.toThrow(HEALTHY_DRIFT);
+    expect(lab.note?.image).toBe(change === "note" ? OLDER : NEW);
+    expect(lab.commands.some((line) => line.includes("minikube image"))).toBe(false);
+  }
+);
+
+test("a legacy retry must still belong to the original Deployment after health", async () => {
+  const lab = await interruptedSwap(NEW);
+  lab.note = { image: NEW, before: OLD, revision: "0" };
+  lab.onAnswer = () => {
+    lab.uid = "replacement";
+  };
+  await expect(lab.deploy()).rejects.toThrow(HEALTHY_DRIFT);
+  expect(lab.note?.image).toBe(NEW);
+  expect(lab.commands.some((line) => line.includes("minikube image"))).toBe(false);
+});
+
+test("the controller can advance generation without changing a healthy revision", async () => {
+  const lab = await interruptedSwap(NEW);
+  lab.onAnswer = () => {
+    lab.generation++;
+  };
+  expect(await lab.deploy()).toBe(true);
+  expect(lab.note).toBeUndefined();
+  expect(lab.images).toContain(OLD);
+});
+
+test("a healthy retry can finish the earlier side of an interrupted replacement", async () => {
+  const lab = await interruptedSwap(OLDER);
+  lab.cutOffAt = "replace -f";
+  await expect(lab.deploy()).rejects.toThrow("cut off");
+  lab.cutOffAt = "";
+  expect(await lab.deploy(true, OLDER)).toBe(true);
+  expect(lab.swaps).toEqual([OLDER]);
+  expect(lab.images).toContain(OLD);
+  expect(lab.images).toContain(OLDER);
+  expect(lab.note).toBeUndefined();
+});
 
 test("a second version after an unfinished one goes back to the last that worked", async () => {
   const lab = await interruptedSwap(OLDER);
