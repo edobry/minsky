@@ -398,6 +398,17 @@ test("reads several native parent specs with one query and omits absent IDs", as
 describe("MinskyTaskBackend.listTasks kind filter (mt#2762)", () => {
   const dialect = new PgDialect();
 
+  test("bounds DONE parent reads while including unknown timestamps", async () => {
+    const { db, getCapturedWhere } = makeListTasksRecordingDb();
+    const backend = new MinskyTaskBackend({ db, workspacePath: "/tmp/ws" } as never);
+    const updatedSince = new Date(Date.UTC(2026, 11, 11));
+    await backend.listTasks({ status: "DONE", updatedSince });
+    const query = dialect.sqlToQuery(getCapturedWhere() as never);
+    expect(query.sql).toMatch(/"updated_at" >= \$\d+ or "tasks"\."updated_at" is null/i);
+    expect(query.params).toContain(updatedSince.toISOString());
+    expect(query.params).toContain("DONE");
+  });
+
   test("selects only candidate titles ignoring case in one backend query", async () => {
     const { db, getCapturedWhere } = makeListTasksRecordingDb();
     const backend = new MinskyTaskBackend({ db, workspacePath: "/tmp/ws" } as never);

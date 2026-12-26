@@ -200,6 +200,8 @@ export interface TaskBackend {
 export interface TaskListOptions {
   /** Exact case-insensitive matches. Empty selects nothing. Unsupported backends must reject. */
   exactTitles?: readonly string[];
+  /** Inclusive lower bound. Keep tasks with unknown timestamps. */
+  updatedSince?: Date;
   status?: string;
   backend?: string;
   all?: boolean;

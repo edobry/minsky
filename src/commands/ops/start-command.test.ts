@@ -391,9 +391,10 @@ describe("adoptionSweeperTick spec coverage", () => {
       }
       return texts;
     });
+    const listTasks = mock(() => tasks);
     const container = makeFakeContainer({
       getWorkspacePath: () => REPO_ROOT,
-      listTasks: () => tasks,
+      listTasks,
       getTaskSpecTexts: read,
     });
     const run = adoptionSweeperTick(container, {
@@ -410,17 +411,18 @@ describe("adoptionSweeperTick spec coverage", () => {
       }),
       emitEvent: collectingEmitEvent(events),
     });
-    return { run, events, read };
+    return { run, events, read, listTasks };
   }
 
   test("reads recent native and ISO parents together and skips historical parents", async () => {
     const recent = new Date(nowMs);
     const old = new Date(0);
-    const { run, read, events } = sweep(
+    const { run, read, events, listTasks } = sweep(
       ["", "", "", ""],
       [recent, old, recent.toISOString(), old.toISOString()]
     );
     await run;
+    expect(listTasks).toHaveBeenCalledWith({ status: "DONE", updatedSince: expect.any(Date) });
     expect(read).toHaveBeenCalledTimes(1);
     expect(read).toHaveBeenCalledWith(["mt#1", "mt#3"]);
     expect(events).toEqual([]);

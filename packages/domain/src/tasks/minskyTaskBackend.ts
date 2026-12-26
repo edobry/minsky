@@ -1,4 +1,4 @@
-import { eq, not, and, like, inArray, isNull, sql, type SQL } from "drizzle-orm";
+import { eq, not, and, like, inArray, isNull, sql, gte, or, type SQL } from "drizzle-orm";
 import { isValidTaskStatus, TaskStatus } from "./taskConstants";
 import { DEFAULT_HIDDEN_STATUSES, isKnownKind } from "./workflows";
 // Remove configuration import - dependencies should be injected
@@ -150,6 +150,13 @@ export class MinskyTaskBackend implements TaskBackend {
 
   async listTasks(options?: TaskListOptions): Promise<Task[]> {
     const conditions: SQL[] = [];
+    if (options?.updatedSince) {
+      const updated = tasksTable.updatedAt;
+      const recent = or(gte(updated, options.updatedSince), isNull(updated));
+      if (!recent) throw new Error("Could not build task update cutoff");
+      conditions.push(recent);
+    }
+
     if (options?.exactTitles) {
       if (!options.exactTitles.length) return [];
       conditions.push(

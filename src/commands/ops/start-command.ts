@@ -724,7 +724,7 @@ export async function adoptionSweeperTick(
 
   let tasks;
   try {
-    tasks = await taskService.listTasks({ status: "DONE" });
+    tasks = await taskService.listTasks({ status: "DONE", updatedSince: new Date(sinceMs) });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     log.error("adoption_sweeper.list_error", {

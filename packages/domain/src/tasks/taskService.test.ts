@@ -49,6 +49,15 @@ describe("conditional status changes", () => {
     return { service, backend, advance };
   }
 
+  test("includes unknown and boundary timestamps but excludes older tasks", async () => {
+    const updatedSince = new Date(Date.UTC(2026, 11, 11));
+    const old = fixture({ updatedAt: new Date(updatedSince.getTime() - 1) });
+    expect(await old.service.listTasks({ updatedSince })).toEqual([]);
+    for (const { service } of [fixture(), fixture({ updatedAt: updatedSince })]) {
+      expect((await service.listTasks({ updatedSince })).map((task) => task.id)).toEqual([id]);
+    }
+  });
+
   test("forwards exact title filters to the registered backend", async () => {
     const { service } = fixture();
     expect(await service.listTasks({ exactTitles: ["Plan extra"] })).toEqual([]);
