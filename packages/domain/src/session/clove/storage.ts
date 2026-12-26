@@ -360,6 +360,65 @@ async function proveIdle(owner: Owner, paths: GenerationPaths) {
   }
 }
 
+interface MountEntry {
+  dev: bigint;
+  ino: bigint;
+  isDirectory(): boolean;
+}
+
+interface MountProbe {
+  stat(path: string): MountEntry | undefined;
+  canonical(path: string): string;
+  empty(path: string): boolean;
+}
+
+const mountProbe: MountProbe = {
+  stat: (path) => lstatSync(path, { bigint: true, throwIfNoEntry: false }),
+  canonical: realpathSync,
+  empty: (path) => readdirSync(path).length === 0,
+};
+
+export function observeMountpoint(path: string, probe: MountProbe = mountProbe) {
+  function snapshot() {
+    const parentPath = dirname(path);
+    const parent = probe.stat(parentPath);
+    if (!parent?.isDirectory() || probe.canonical(parentPath) !== parentPath) {
+      throw new Error("Invalid Clove mountpoint parent");
+    }
+    const mount = probe.stat(path);
+    if (
+      mount &&
+      (!mount.isDirectory() ||
+        probe.canonical(path) !== path ||
+        (mount.dev === parent.dev && !probe.empty(path)))
+    ) {
+      throw new Error("Occupied Clove mountpoint");
+    }
+    return {
+      parentDev: parent.dev,
+      parentIno: parent.ino,
+      mountDev: mount?.dev,
+      mountIno: mount?.ino,
+    };
+  }
+
+  const before = snapshot();
+  const device = before.mountDev !== before.parentDev ? before.mountDev : undefined;
+  function check() {
+    if (!Bun.deepEquals(before, snapshot())) throw new Error("Clove mountpoint changed");
+  }
+
+  return {
+    device,
+    check,
+    runDetached<T>(start: () => T) {
+      if (device !== undefined) throw new Error("Unexpected Clove attachment");
+      check();
+      return start();
+    },
+  };
+}
+
 function localLifecycle(
   initial: Owner,
   root: string,
@@ -368,6 +427,7 @@ function localLifecycle(
 ): LifecycleHost {
   let owner = initial;
   let published: GitEvidence | undefined;
+  let inspected: ReturnType<typeof observeMountpoint> | undefined;
   const {
     id,
     generation,
@@ -419,15 +479,21 @@ function localLifecycle(
   }
 
   // No await before run: the caller has just checked the disk and the tool.
-  function invokeVerified(...args: string[]) {
+  function invokeVerified(command: "config" | "mount" | "remove", ...args: string[]) {
     identity();
     checkRegistration(owner, paths);
-    return run(cloveBinary, [...args, "--json"]).then(decode);
+    const start = () => run(cloveBinary, [command, ...args, "--json"]).then(decode);
+    if (command === "config") return start();
+    if (!inspected) throw new Error("Unverified Clove mountpoint");
+    // Neither CLI command may start on a mountpoint changed during tool checks.
+    const point = inspected;
+    inspected = undefined;
+    return point.runDetached(start);
   }
 
-  async function clove(...args: string[]) {
+  async function clove(command: "config" | "mount", ...args: string[]) {
     await verifyClove();
-    return invokeVerified(...args);
+    return invokeVerified(command, ...args);
   }
 
   async function controls() {
@@ -474,24 +540,19 @@ function localLifecycle(
   }
 
   async function inspect() {
+    // Only a mount or eject we actually start may change the observation.
+    identity();
+    const point = inspected ?? observeMountpoint(mountPath);
     const admin = await controls();
-    const mount = noEntry(mountPath);
-    const parent = lstatSync(dirname(mountPath));
-    if (!mount || parent.dev === mount.dev) {
+    point.check();
+    const { device } = point;
+    if (device === undefined) {
       checkDetached(await images(), owner);
-      if (
-        mount &&
-        (!mount.isDirectory() ||
-          realpathSync(mountPath) !== mountPath ||
-          readdirSync(mountPath).length)
-      ) {
-        throw new Error("Occupied Clove mountpoint");
-      }
+      identity();
       checkRegistration(owner, paths);
+      point.check();
+      inspected = point;
       return undefined;
-    }
-    if (!mount.isDirectory() || realpathSync(mountPath) !== mountPath) {
-      throw new Error("Redirected Clove mount");
     }
     const plist = await run(DISK, ["info", "-plist", mountPath]);
     const field = async (name: string) =>
@@ -507,13 +568,15 @@ function localLifecycle(
       actual.volumeUUID !== owner.volumeUUID ||
       realpathSync(owner.logicalPath) !== repoPath ||
       read(join(mountPath, GIT_DIR)) !== `gitdir: ${admin}\n` ||
-      owned(repoPath, "dir").dev !== mount.dev ||
-      owned(join(repoPath, GIT_DIR), "dir").dev !== mount.dev ||
+      BigInt(owned(repoPath, "dir").dev) !== device ||
+      BigInt(owned(join(repoPath, GIT_DIR), "dir").dev) !== device ||
       (await run("/sbin/mount", [])).includes(` on ${mountPath}/`)
     )
       throw new Error("Clove mount identity changed");
     identity();
     checkRegistration(owner, paths);
+    point.check();
+    inspected = point;
     return actual.device;
   }
 
@@ -522,6 +585,7 @@ function localLifecycle(
     check: inspect,
     transition(next, device = owner.device) {
       identity();
+      inspected?.check();
       if (next === "releasing" || next === "attaching") create(mutation, id);
       const updated = { ...owner, state: next, device };
       replaceOwner(recordPath, owner, updated);
@@ -560,6 +624,9 @@ function localLifecycle(
     async eject() {
       identity();
       checkRegistration(owner, paths);
+      if (inspected?.device === undefined) throw new Error("Unverified Clove device");
+      inspected.check();
+      inspected = undefined;
       // Clove unmount stops daemons. Use only its backend's non-forced eject.
       await run(DISK, ["eject", mountPath]);
     },
@@ -569,7 +636,10 @@ function localLifecycle(
     },
     async checkGone() {
       identity();
+      const point = observeMountpoint(mountPath);
       checkDetached(await images(), owner);
+      identity();
+      point.check();
       const trash = join(state, "trash");
       if (
         !absent(clone) ||
@@ -579,9 +649,11 @@ function localLifecycle(
       ) {
         throw new Error("Unconfirmed Clove release");
       }
+      inspected = point;
     },
     unlink() {
       identity();
+      inspected?.check();
       if (validateLink(owner, true)) {
         unlinkSync(owner.logicalPath);
         sync(dirname(owner.logicalPath));

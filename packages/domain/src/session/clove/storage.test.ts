@@ -5,6 +5,7 @@ import {
   checkGitConfig,
   checkManifest,
   checkOwner,
+  observeMountpoint,
   checkRepository,
 } from "./storage";
 import { isManagedPath, type PathProbe } from "../../utils/managed-workspace-path";
@@ -67,6 +68,72 @@ function paths() {
   };
   return { links, entries, probe };
 }
+
+describe("Clove mountpoint identity", () => {
+  const parent = { dev: 1n, ino: 7n, isDirectory: () => true };
+  const empty = { ...parent, ino: 8n };
+  const mounted = { ...empty, dev: 2n };
+  const link = { ...empty, isDirectory: () => false };
+
+  function fixture(initial?: typeof empty) {
+    const state = { parent, mount: initial, occupied: false, redirected: false };
+    const point = observeMountpoint(MOUNT.mountPath, {
+      stat: (path) => (path === MOUNT.mountPath ? state.mount : state.parent),
+      canonical: (path) => (state.redirected ? "/other" : path),
+      empty: () => !state.occupied,
+    });
+    return { state, point };
+  }
+
+  for (const operation of ["purge", "remount"]) {
+    test(`does not start ${operation} when an absent mountpoint appears during the disk probe`, async () => {
+      for (const replacement of [empty, mounted, link]) {
+        const { point, state } = fixture();
+        const started: string[] = [];
+        // Remount starts with a successful detached check, then verifies the tool.
+        if (operation === "remount") point.check();
+        await Promise.resolve().then(() => {
+          state.mount = replacement;
+        });
+        expect(() => point.check()).toThrow();
+        expect(() => point.runDetached(() => started.push(operation))).toThrow();
+        expect(started).toEqual([]);
+      }
+    });
+  }
+
+  test("retains the mountpoint when either directory changes during inspection", () => {
+    for (const change of [
+      { mount: mounted },
+      { mount: link },
+      { mount: undefined },
+      { mount: { ...empty, ino: 9n } },
+      { parent: { ...parent, ino: 10n } },
+      { parent: { ...parent, dev: 3n } },
+      { parent: link },
+      { parent: undefined },
+      { occupied: true },
+      { redirected: true },
+    ]) {
+      const { state, point } = fixture(empty);
+      Object.assign(state, change);
+      let purged = false;
+      expect(() => point.runDetached(() => (purged = true))).toThrow();
+      expect(purged).toBe(false);
+    }
+  });
+
+  test("accepts only unchanged absent or empty mountpoints for a detached command", () => {
+    for (const initial of [undefined, empty]) {
+      const { point } = fixture(initial);
+      expect(point.runDetached(() => "started")).toBe("started");
+    }
+    const { point, state } = fixture(mounted);
+    expect(() => point.runDetached(() => "unexpected")).toThrow();
+    state.mount = empty;
+    expect(() => point.check()).toThrow();
+  });
+});
 
 describe("recursive deletion exclusion", () => {
   test("protects managed parents, children, renamed entries and custom database paths", () => {
