@@ -96,8 +96,13 @@ Never turn a missing memo into evidence of absence.
 ## 3. Synthesize
 
 Read the plan and account for every question, including gaps. Reopen the primary
-evidence for each material claim. Try to disprove the leading interpretation.
-When sources conflict, compare their scope, dates, definitions and measurements.
+evidence for each material claim. If you cannot verify a claim, mark it as
+unverified where it appears or omit it. Say what evidence is missing, and make
+any recommendation that depends on it conditional. Never count a repeated
+assertion as independent corroboration.
+
+Try to disprove the leading interpretation. When sources conflict, compare
+their scope, dates, definitions and measurements.
 Explain which evidence decides the issue or leave it open. A collector's confidence
 alone cannot establish a fact.
 
