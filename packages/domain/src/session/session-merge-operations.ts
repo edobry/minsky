@@ -815,7 +815,7 @@ export async function mergeSessionPr(
       // still known here, and its open boxes are shown all the same.
       taskId: sessionRecord.taskId,
     },
-    { sessionDB, taskService }
+    { sessionDB, taskService, persistenceProvider: deps.persistenceProvider }
   );
 
   // mt#4381: ONE interpretation of the sync result, used by both surfaces. The JSON

@@ -39,10 +39,8 @@
  * (mt#3188).
  */
 
-import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 interface SessionRow {
   agentSessionId: string;
-  label: string;
   /**
    * Sort key for candidate selection. This used to be `scrubGateOk`, which
    * ADR-040 / mt#3268 removed from the route's row along with the gate itself
@@ -62,15 +60,6 @@ interface SessionRow {
  * `verify-session-film-panes.ts`'s MAX_CANDIDATES for the same reason.
  */
 const MAX_CANDIDATES = 6;
-
-interface SemanticEventShape {
-  schemaVersion: string;
-  tStart: string;
-  actor: { kind: string };
-  verb: string;
-  target: { realm: string; id: string };
-  adapterVersion: string;
-}
 
 /** Matches the cockpit daemon's own default (`DEFAULT_PORT` in `src/commands/cockpit/start-command.ts`). */
 const DEFAULT_PORT = 3737;
@@ -100,7 +89,7 @@ function parseArgs(argv: string[]): {
       if (!next) usageError("--port requires a value.");
       const parsed = Number(next);
       if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
-        usageError(`--port must be an integer between 1 and 65535, got "${next}".`);
+        usageError("--port must be an integer between 1 and 65535.");
       }
       port = parsed;
       i++;
@@ -110,10 +99,10 @@ function parseArgs(argv: string[]): {
       try {
         const parsedUrl = new URL(next);
         if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
-          usageError(`--base-url must use http:// or https://, got "${next}".`);
+          usageError("--base-url must use http:// or https://.");
         }
       } catch {
-        usageError(`--base-url is not a valid URL: "${next}".`);
+        usageError("--base-url is not a valid URL.");
       }
       baseUrl = next;
       i++;
@@ -124,144 +113,126 @@ function parseArgs(argv: string[]): {
   return { conversationId, port, baseUrl };
 }
 
-type VerifyOutcome =
-  | { kind: "pass"; count: number; ingestedAt: string | null }
-  | { kind: "no-events" }
-  | { kind: "fail"; reason: string };
+// These diagnostics are captured. Only describe the expected shape, never the
+// received value, the request URL or an exception that may contain either.
+function fail(reason: string): never {
+  console.error(`FAIL: ${reason}`);
+  process.exit(1);
+}
 
-/**
- * Assert the events endpoint's contract for ONE conversation.
- *
- * Returns an outcome rather than exiting, so the caller can distinguish the two
- * cases that used to be conflated: `no-events` is a property of THAT
- * conversation (it can be listed and still have nothing the adapter emitted),
- * so the caller tries the next candidate; `fail` is a property of the ENDPOINT
- * and stops the run.
- */
-async function verifyConversation(base: string, row: SessionRow): Promise<VerifyOutcome> {
-  const res = await fetch(
-    `${base}/api/cockpit/session-film/events?conversationId=${encodeURIComponent(row.agentSessionId)}`
-  );
-  if (!res.ok) {
-    return { kind: "fail", reason: `/events returned HTTP ${res.status}: ${await res.text()}` };
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function fetchRows(
+  base: string,
+  route: "sessions" | "events",
+  conversationId?: string
+): Promise<unknown[]> {
+  let response: Response;
+  try {
+    const query = conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : "";
+    response = await fetch(`${base}/api/cockpit/session-film/${route}${query}`);
+  } catch {
+    if (route === "sessions") {
+      console.error("SKIP: could not reach cockpit daemon.");
+      process.exit(0);
+    }
+    fail("/events request failed.");
+  }
+  if (!response.ok) fail(`/${route} returned HTTP ${response.status}`);
+
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch (error) {
+    if (error instanceof SyntaxError) fail(`/${route} returned invalid JSON.`);
+    fail(`/${route} response could not be read.`);
   }
 
-  const body = (await res.json()) as { events: SemanticEventShape[]; ingestedAt: string | null };
-  const events = body.events;
-  if (events.length === 0) return { kind: "no-events" };
+  const rows = isRecord(body) ? body[route] : undefined;
+  if (!Array.isArray(rows)) fail(`/${route} expected a ${route} array.`);
+  return rows;
+}
 
+function readSession(row: unknown, index: number, automatic: boolean): SessionRow {
+  if (!isRecord(row)) fail(`/sessions[${index}] must be an object.`);
+  const { agentSessionId } = row;
+  if (typeof agentSessionId !== "string" || !agentSessionId.trim()) {
+    fail(`/sessions[${index}].agentSessionId must be a non-empty string.`);
+  }
+  // An explicit request uses only the key, even if a recording has malformed metadata.
+  const ingestedAt = automatic ? row.ingestedAt : null;
+  if (ingestedAt != null && typeof ingestedAt !== "string") {
+    fail(`/sessions[${index}].ingestedAt must be a string or null.`);
+  }
+  return { agentSessionId, ingestedAt: ingestedAt ?? null };
+}
+
+function verifyEvents(events: unknown[]): void {
   let prevT = -Infinity;
   for (const [i, event] of events.entries()) {
-    if (typeof event.schemaVersion !== "string" || typeof event.verb !== "string") {
-      return {
-        kind: "fail",
-        reason: `event[${i}] missing expected SemanticEvent fields: ${JSON.stringify(event)}`,
-      };
+    if (!isRecord(event)) fail(`event[${i}] must be an object.`);
+    for (const field of ["schemaVersion", "verb", "adapterVersion"]) {
+      if (typeof event[field] !== "string") fail(`event[${i}].${field} must be a string.`);
     }
-    if (typeof event.actor?.kind !== "string") {
-      return { kind: "fail", reason: `event[${i}].actor.kind must be a string` };
+    if (!isRecord(event.actor) || typeof event.actor.kind !== "string") {
+      fail(`event[${i}].actor.kind must be a string.`);
     }
-    if (typeof event.adapterVersion !== "string") {
-      return { kind: "fail", reason: `event[${i}].adapterVersion must be a string` };
+    if (!isRecord(event.target) || typeof event.target.realm !== "string") {
+      fail(`event[${i}].target.realm must be a string.`);
     }
-    if (
-      !event.target ||
-      typeof event.target.realm !== "string" ||
-      typeof event.target.id !== "string"
-    ) {
-      return {
-        kind: "fail",
-        reason: `event[${i}] missing target.realm/id: ${JSON.stringify(event)}`,
-      };
-    }
-    const t = Date.parse(event.tStart);
-    if (Number.isNaN(t)) {
-      return { kind: "fail", reason: `event[${i}] has an unparsable tStart: ${event.tStart}` };
-    }
-    if (t < prevT) {
-      return {
-        kind: "fail",
-        reason: `events are not ordered — event[${i}].tStart (${event.tStart}) precedes a prior event's tStart.`,
-      };
-    }
+    if (typeof event.target.id !== "string") fail(`event[${i}].target.id must be a string.`);
+
+    const t = typeof event.tStart === "string" ? Date.parse(event.tStart) : NaN;
+    if (Number.isNaN(t)) fail(`event[${i}].tStart must be a parseable timestamp.`);
+    if (t < prevT) fail(`events are not ordered — event[${i}].tStart precedes a prior event.`);
     prevT = t;
   }
-
-  return { kind: "pass", count: events.length, ingestedAt: body.ingestedAt };
 }
 
 async function main(): Promise<void> {
   const { conversationId: explicitId, port, baseUrl } = parseArgs(process.argv.slice(2));
   const base = baseUrl ?? `http://127.0.0.1:${port}`;
 
-  console.error(`Probing ${base}/api/cockpit/session-film/sessions ...`);
-  let sessionsRes: Response;
-  try {
-    sessionsRes = await fetch(`${base}/api/cockpit/session-film/sessions`);
-  } catch (err) {
-    console.error(`SKIP: could not reach cockpit daemon at ${base} (${String(err)}).`);
-    process.exit(0);
-  }
-
-  if (!sessionsRes.ok) {
-    console.error(`FAIL: /sessions returned HTTP ${sessionsRes.status}`);
-    process.exit(1);
-  }
-
-  const sessionsBody = (await sessionsRes.json()) as { sessions: SessionRow[] };
+  console.error("Probing /api/cockpit/session-film/sessions ...");
+  const rows = await fetchRows(base, "sessions");
+  const sessions = rows.map((row, index) => readSession(row, index, explicitId === undefined));
   let candidates: SessionRow[];
   if (explicitId) {
-    const requested = sessionsBody.sessions.find((s) => s.agentSessionId === explicitId);
-    if (!requested) {
-      console.error(
-        `FAIL: Requested recording unavailable (${sessionsBody.sessions.length} listed).`
-      );
-      process.exit(1);
-    }
+    const requested = sessions.find((s) => s.agentSessionId === explicitId);
+    if (!requested) fail(`Requested recording unavailable (${sessions.length} listed).`);
     candidates = [requested];
   } else {
-    if (sessionsBody.sessions.length === 0) {
+    if (sessions.length === 0) {
       console.error("SKIP: The filtered Film picker is empty.");
-      process.exit(0);
+      return;
     }
-    candidates = [...sessionsBody.sessions]
-      .sort((a, b) => String(b.ingestedAt ?? "").localeCompare(String(a.ingestedAt ?? "")))
+    candidates = sessions
+      .sort((a, b) => (b.ingestedAt ?? "").localeCompare(a.ingestedAt ?? ""))
       .slice(0, MAX_CANDIDATES);
   }
 
-  const emptied: string[] = [];
-  for (const row of candidates) {
-    console.error(`Verifying conversationId=${row.agentSessionId} ("${row.label}") ...`);
-    const outcome = await verifyConversation(base, row);
-
-    if (outcome.kind === "pass") {
-      console.error(
-        `PASS: ${outcome.count} ordered SemanticEvent(s) returned for ` +
-          `conversationId=${row.agentSessionId} (ingestedAt=${outcome.ingestedAt ?? "null"}).`
-      );
-      return;
+  for (const [index, row] of candidates.entries()) {
+    const position = `candidate ${index + 1}/${candidates.length}`;
+    console.error(`Verifying ${position} (${sessions.length} listed) ...`);
+    const events = await fetchRows(base, "events", row.agentSessionId);
+    if (events.length === 0) {
+      console.error(`  no events for ${position}.`);
+      continue;
     }
-    if (outcome.kind === "fail") {
-      console.error(`FAIL: ${outcome.reason}`);
-      process.exit(1);
-    }
-
-    emptied.push(row.agentSessionId);
-    console.error(`  no events for ${row.agentSessionId} — trying the next candidate`);
+    verifyEvents(events);
+    console.error(`PASS: ${events.length} ordered SemanticEvent(s) returned for ${position}.`);
+    return;
   }
 
-  // Deliberately FAIL, not SKIP: /sessions listed a non-empty corpus, so
-  // "nothing to verify" is not an honest description of this state.
-  console.error(
-    `FAIL: none of the ${candidates.length} candidate conversation(s) returned any events ` +
-      `(tried ${emptied.join(", ")}), though /sessions listed ${sessionsBody.sessions.length}.`
+  // A nonempty picker that yields no events is a failed check, even with an explicit ID.
+  fail(
+    `none of the ${candidates.length} candidate conversation(s) returned any events ` +
+      `though /sessions listed ${sessions.length}.`
   );
-  process.exit(1);
 }
 
 if (import.meta.main) {
-  main().catch((err) => {
-    console.error(getLoggableErrorSummary(err));
-    process.exit(1);
-  });
+  main().catch(() => fail("Unexpected verifier error."));
 }
