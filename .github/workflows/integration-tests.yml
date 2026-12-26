@@ -62,6 +62,7 @@ on:
       - "services/reviewer/migrations/**"
       # A step below runs this script, and `scripts/**` is not listed.
       - "scripts/verify-transcript-attachment-ingest.ts"
+      - "scripts/review-disposers.ts"
       - "package.json"
       - "bun.lock"
       - ".github/workflows/integration-tests.yml"
@@ -249,6 +250,7 @@ jobs:
             tests/integration/transcript-check.integration.test.ts \
             tests/integration/transcript-queued-message.integration.test.ts \
             tests/integration/postgres-client-bounded-socket.integration.test.ts \
+            tests/integration/disposer-registry.integration.test.ts \
             tests/integration/engprod-ledger-suppression-verdict.integration.test.ts \
             tests/integration/transcript-divergence-verdict-update.integration.test.ts \
             tests/integration/transcript-attachment-parent-row.integration.test.ts
