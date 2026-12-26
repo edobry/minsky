@@ -20,10 +20,14 @@ compile:
 | `true`              | short               | short                | the rules in `.minsky/rules/always-loaded/switch.yaml`, with file scopes |
 
 Other values stop compilation. The setting does not change which targets a project selects.
-With `codex`, existing file-specific Markdown rules still apply through Minsky's file tools.
-Before switching, verify separately that Codex receives the rules listed in `switch.yaml` when
-it works on matching files. The guide switch alone cannot deliver those rules. When using
-native file tools, follow the short guide's explicit reading instructions.
+With `codex`, the [workspace file tools](session-workspace-tools.md#rules-that-apply-to-a-file)
+use the caller's client to choose rules. Claude keeps its usual compiled rules. A Codex caller
+with the generated short guide gets matching Markdown rules from the selected sources, including
+the extra file scopes in `switch.yaml`. Changing the setting does not replace a stale guide.
+Run `minsky compile` and check delivery on a matching file before relying on it.
+
+Codex's native file tools and the shell attach no rules. Before using them, open the rules
+listed for the job in section 8 of the short guide. Follow pointers to the full text.
 
 ## The source
 
