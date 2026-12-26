@@ -15,7 +15,7 @@ const period = `10080:${resetAt}`;
 const verified = [
   { observedAt: START, usedPercent: 50, resetAt, durationMinutes: 10080 },
   { observedAt: LAST, usedPercent: 73, resetAt, durationMinutes: 10080 },
-];
+] as const;
 const span = (from: number, to: number, a: number, b: number): ResetGainWindow => ({
   start: { at: from, usedPercent: a, period },
   end: { at: to, usedPercent: b, period },
@@ -288,6 +288,53 @@ describe("private reset reports across ticks", () => {
     expect(updateResetReports(late, { ...input, push: null })).toEqual(late);
     expect(updateResetReports(late, { ...input, push: null, asOf: END + 2 * S })).toEqual(late);
     expect(JSON.stringify(late?.entries[0]?.summary)).not.toContain("private-");
+  });
+
+  test("a bounded history keeps verified endpoints while later samples rotate", () => {
+    const original = closeout();
+    const input = { ...original, state: "expired" as const, firstRefillAt: null };
+    const first = updateResetReports(null, input);
+    let book = first;
+    for (let i = 1; i <= 100; i++) {
+      const at = END + i * S;
+      const evidence = { ...verified[1], observedAt: at };
+      book = updateResetReports(book, { ...input, asOf: at, observations: [evidence] });
+    }
+    const last = book?.entries[0];
+    expect(last?.observations?.length).toBeLessThanOrEqual(80);
+    expect(last?.observations).toEqual(expect.arrayContaining(verified));
+    expect(last?.summary.windows[0]?.incrementalPoints ?? null).toEqual(
+      first?.entries[0]?.summary.windows[0]?.incrementalPoints ?? null
+    );
+    expect(last?.summary.windows[0]?.accelerated?.consumedPoints).toBe(23);
+  });
+
+  test("an absent receipt cannot evict the last pre-deadline observation during a long delay", () => {
+    const input = { ...closeout(), deadline: LAST, state: "expired" as const, firstRefillAt: null };
+    const pending = { ...input, push: null };
+    let book = updateResetReports(null, pending);
+    for (let i = 1; i <= 100; i++) {
+      const at = END + i * S;
+      const sample = { ...verified[1], observedAt: at };
+      book = updateResetReports(book, { ...pending, asOf: at, observations: [sample] });
+    }
+    const amended = updateResetReports(book, { ...input, asOf: END + 101 * S, observations: [] });
+    expect(amended?.entries[0]?.observations?.length).toBeLessThanOrEqual(80);
+    expect(amended?.entries[0]?.summary.windows[0]?.accelerated?.consumedPoints).toBe(23);
+  });
+
+  test("disagreement with an older matched sample cannot create a measured gain", () => {
+    const input = closeout();
+    const first = updateResetReports(null, input);
+    const repeated = updateResetReports(first, {
+      ...input,
+      observations: [verified[0], { ...verified[1], usedPercent: 72 }],
+      push: {
+        ...input.push,
+        windows: [{ ...input.push.windows[0], accelerated: span(START, LAST, 50, 72) }],
+      },
+    });
+    expect(repeated?.entries[0]?.summary.windows[0]?.incrementalPoints).toBeNull();
   });
 
   test("a later local confirmation can refine expiry, without a late frame undoing it", () => {

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  MAX_RESET_OBSERVATIONS,
   updateResetReports,
   type RecordedPush,
   type ResetCloseout,
@@ -303,7 +304,7 @@ const observations = z
       durationMinutes: count.positive(),
     })
   )
-  .max(5 * 16);
+  .max(MAX_RESET_OBSERVATIONS);
 const reports = z.strictObject({
   account,
   entries: z.array(

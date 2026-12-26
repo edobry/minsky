@@ -111,17 +111,19 @@ async function enrolledTick(input: ResetInputs) {
 
 describe("enrolled private reset assessment", () => {
   test.each([
-    { order: "interruption at expiry", late: false },
-    { order: "replacement before expiry and late receipt", late: true },
+    { order: "interruption at expiry", late: false, rotate: false },
+    { order: "replacement before expiry and late receipt", late: true, rotate: false },
+    { order: "rotation before replay", late: false, rotate: true },
+    { order: "rotation before receipt", late: true, rotate: true },
   ])(
     "an outgoing episode survives a restart with a new announcement after $order",
-    async ({ late }) => {
+    async ({ late, rotate }) => {
       const { io, writes } = example();
       let prior: ResetReports | null = null;
-      let interrupted = !late;
-      const oldDeadline = late ? deadline + 3 * minute : deadline;
+      let interrupted = !late && !rotate;
+      const oldDeadline = late && !rotate ? deadline + 3 * minute : deadline;
       const previousNotice = { ...active, notice: { ...post, deadline: oldDeadline } };
-      const replacementAt = deadline + minute;
+      const replacementAt = deadline + (rotate ? 5 : 1) * minute;
       const receivedAt = late ? replacementAt + minute : deadline;
       const nextPost = {
         ...post,
@@ -232,7 +234,23 @@ describe("enrolled private reset assessment", () => {
         };
       }
       await enrolledTick(inputs(now, previousNotice));
-      if (late) {
+      if (rotate) {
+        for (let offset = 0; offset <= 4; offset++) {
+          await enrolledTick(inputs(deadline + offset * minute, previousNotice));
+        }
+        const frames = writes.at(-1)?.frames;
+        expect(frames).toHaveLength(5);
+        expect(frames?.some((frame) => frame.passiveAt === deadline)).toBe(false);
+        const saved = parseReportBook(prior).entries[0];
+        expect(saved?.observations).toContainEqual({
+          observedAt: deadline,
+          resetAt: periodEnd,
+          usedPercent: 40,
+          durationMinutes: 10080,
+        });
+        if (!late)
+          expect(saved?.summary.windows[0]?.incrementalPoints).toEqual({ low: 4, high: 5 });
+      } else if (late) {
         await enrolledTick(inputs(deadline, previousNotice));
       } else {
         await expect(enrolledTick(inputs(deadline, previousNotice))).rejects.toThrow(
@@ -240,7 +258,7 @@ describe("enrolled private reset assessment", () => {
         );
       }
       expect(writes.at(-1)?.post).toBe(post.id);
-      expect(prior).toBeNull();
+      if (!rotate) expect(prior).toBeNull();
       interrupted = false;
       await enrolledTick(inputs(replacementAt, newNotice));
       expect(writes.at(-1)?.post).toBe(nextPost.id);
@@ -249,9 +267,13 @@ describe("enrolled private reset assessment", () => {
         expect(pending).toHaveLength(1);
         expect(pending[0]).toMatchObject({
           event: post.id,
-          summary: { activity: "unknown", state: "inconclusive", deadline: oldDeadline },
+          summary: {
+            activity: "unknown",
+            state: rotate ? "expired" : "inconclusive",
+            deadline: oldDeadline,
+          },
         });
-        expect(pending[0]?.observations).toHaveLength(6);
+        expect(pending[0]?.observations).toHaveLength(rotate ? 18 : 6);
         await enrolledTick(inputs(receivedAt, newNotice));
         expect(writes.at(-1)?.post).toBe(nextPost.id);
       }

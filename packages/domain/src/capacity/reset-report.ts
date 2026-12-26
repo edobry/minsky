@@ -259,6 +259,66 @@ function advanceObservation(old: Summary, next: Summary): Summary {
   };
 }
 
+// The private journal admits five frames of up to sixteen allowances. Keep
+// the same per-event bound independently of the journal's rolling selection.
+export const MAX_RESET_OBSERVATIONS = 5 * 16;
+
+function retainedObservations(
+  prior: ResetReports["entries"][number] | undefined,
+  input: ResetCloseout
+) {
+  if (!input.observations?.length) return prior?.observations;
+  type SampleGroup = [ResetObservation, ...ResetObservation[]];
+  const samples = new Map<string, SampleGroup>();
+  for (const point of [...(prior?.observations ?? []), ...input.observations]) {
+    const key = `${point.observedAt}:${point.durationMinutes}:${point.resetAt}`;
+    const group = samples.get(key);
+    if (!group) samples.set(key, [point]);
+    // A conflicting pair is sufficient to rule out a match. Never retain
+    // just one side of the conflict when making room for newer evidence.
+    else if (group.length === 1 && group[0].usedPercent !== point.usedPercent) group.push(point);
+  }
+  const groups = [...samples.values()];
+  const all = groups.flat();
+  if (all.length <= MAX_RESET_OBSERVATIONS) return all;
+
+  const measured = new Set<number>();
+  for (const { accelerated } of prior?.summary.windows ?? []) {
+    if (accelerated) {
+      measured.add(accelerated.startAt);
+      measured.add(accelerated.endAt);
+    }
+  }
+  const requested = new Set<number>();
+  for (const { accelerated } of input.push?.windows ?? []) {
+    if (accelerated) {
+      requested.add(accelerated.start.at);
+      requested.add(accelerated.end.at);
+    }
+  }
+  // Before a receipt arrives, retain each allowance's first observation and
+  // last pre-deadline reading even when the account takes hours to refill.
+  const first = new Map<number, number>();
+  const cutoff = new Map<number, number>();
+  for (const { durationMinutes: duration, observedAt: at } of all) {
+    first.set(duration, Math.min(first.get(duration) ?? at, at));
+    if (at <= input.deadline) cutoff.set(duration, Math.max(cutoff.get(duration) ?? at, at));
+  }
+  function priority([{ observedAt: at, durationMinutes: duration }]: SampleGroup) {
+    if (measured.has(at)) return 0;
+    if (requested.has(at)) return 1;
+    if (first.get(duration) === at || cutoff.get(duration) === at) return 2;
+    return 3;
+  }
+  const kept: ResetObservation[] = [];
+  for (const group of groups.sort(
+    (a, b) => priority(a) - priority(b) || b[0].observedAt - a[0].observedAt
+  )) {
+    if (kept.length + group.length <= MAX_RESET_OBSERVATIONS) kept.push(...group);
+  }
+  return kept.sort((a, b) => a.observedAt - b.observedAt);
+}
+
 /** The reader supplies the authenticated account and a complete snapshot, not deltas.
  * Repeated notices replace one slot. Keep a local confirmation across late old frames.
  * The on-disk adapter limits the serialized history to its bounded private file. */
@@ -271,11 +331,7 @@ export function updateResetReports(
   const prior = book?.entries.find((row) => row.event === event);
   const reuse =
     prior?.summary.announcedAt === input.announcedAt && prior.summary.deadline === input.deadline;
-  const observations = input.observations?.length
-    ? input.observations
-    : reuse
-      ? prior.observations
-      : undefined;
+  const observations = retainedObservations(reuse ? prior : undefined, input);
   let summary = assembleResetReport({ ...input, observations });
   if (!summary) return book;
   const entries = book?.entries ?? [];
