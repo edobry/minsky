@@ -116,6 +116,60 @@ describe("OpenAI embedding usage", () => {
     expect(events[0]).not.toHaveProperty("data");
   });
 
+  const reportedTokens = 9;
+  function withResponse(data: unknown, tokens = reportedTokens) {
+    const events: InternalUsageEvent[] = [];
+    const service = new OpenAIEmbeddingService(
+      TEST_API_KEY,
+      TEST_BASE_URL,
+      TEST_MODEL,
+      undefined,
+      undefined,
+      {
+        meter: new InternalUsageMeter(
+          (event) => events.push(event),
+          () => 123
+        ),
+        send: async () =>
+          Response.json({ data, usage: { prompt_tokens: tokens, total_tokens: tokens } }),
+      }
+    );
+    return { events, service };
+  }
+
+  it("counts a shorter returned batch once as a successful result", async () => {
+    const { service, events } = withResponse([{ embedding: [0.3] }]);
+
+    expect(await service.generateEmbeddings([prompt, "second"], operation)).toEqual([[0.3]]);
+    expect(events).toMatchObject([
+      {
+        successful: true,
+        retry: false,
+        inputs: 2,
+        inputTokens: reportedTokens,
+        totalTokens: reportedTokens,
+      },
+    ]);
+  });
+
+  it("counts a single result that reads only the first vector as successful", async () => {
+    const { service, events } = withResponse([{ embedding: [0.3] }, { embedding: [0.7] }]);
+
+    expect(await service.generateEmbedding(prompt, operation)).toEqual([0.3]);
+    expect(events).toMatchObject([
+      { successful: true, retry: false, inputs: 1, inputTokens: reportedTokens },
+    ]);
+  });
+
+  it("retains usage when mapping a batch throws without retrying", async () => {
+    const { service, events } = withResponse([null]);
+
+    await expect(service.generateEmbeddings([prompt], operation)).rejects.toBeInstanceOf(TypeError);
+    expect(events).toMatchObject([
+      { successful: false, retry: false, inputs: 1, inputTokens: reportedTokens },
+    ]);
+  });
+
   it("records a rejected attempt, then a successful request with missing usage", async () => {
     const events: InternalUsageEvent[] = [];
     let calls = 0;
@@ -152,21 +206,7 @@ describe("OpenAI embedding usage", () => {
   });
 
   it("keeps usage for an invalid response and preserves the existing error", async () => {
-    const events: InternalUsageEvent[] = [];
-    const service = new OpenAIEmbeddingService(
-      TEST_API_KEY,
-      TEST_BASE_URL,
-      TEST_MODEL,
-      undefined,
-      undefined,
-      {
-        meter: new InternalUsageMeter(
-          (event) => events.push(event),
-          () => 123
-        ),
-        send: async () => Response.json({ data: [], usage: { prompt_tokens: 0 } }),
-      }
-    );
+    const { service, events } = withResponse([], 0);
 
     await expect(service.generateEmbedding(prompt, operation)).rejects.toThrow(
       "Invalid embedding response"

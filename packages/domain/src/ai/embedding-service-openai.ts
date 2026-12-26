@@ -106,18 +106,22 @@ export class OpenAIEmbeddingService implements EmbeddingService {
 
   async generateEmbedding(content: string, operation?: UsageOperation): Promise<number[]> {
     const bounded = await truncateEmbeddingInput(content, this.model, "openai");
-    const resp = await this.requestWithRetry([bounded], operation);
-    if (!resp.data?.[0]?.embedding) throw new Error("Invalid embedding response");
-    return resp.data[0].embedding;
+    return this.requestWithRetry([bounded], operation, (resp) => {
+      if (!resp.data?.[0]?.embedding) throw new Error("Invalid embedding response");
+      return resp.data[0].embedding;
+    });
   }
 
   async generateEmbeddings(contents: string[], operation?: UsageOperation): Promise<number[][]> {
     const bounded = await truncateEmbeddingInputs(contents, this.model, "openai");
-    const resp = await this.requestWithRetry(bounded, operation);
-    return resp.data.map((d) => d.embedding);
+    return this.requestWithRetry(bounded, operation, (resp) => resp.data.map((d) => d.embedding));
   }
 
-  private async requestWithRetry(inputs: string[], operation?: UsageOperation) {
+  private async requestWithRetry<T>(
+    inputs: string[],
+    operation: UsageOperation | undefined,
+    mapResult: (response: OpenAIEmbeddingResponse) => T
+  ): Promise<T> {
     const finish = this.io.meter.recorder({
       operation,
       kind: "embedding",
@@ -126,20 +130,12 @@ export class OpenAIEmbeddingService implements EmbeddingService {
       model: this.model,
       inputs: inputs.length,
     });
+    let response: OpenAIEmbeddingResponse;
     try {
-      const result = await this.retryService.execute(
+      response = await this.retryService.execute(
         async () => {
           try {
-            const response = await this.request(inputs);
-            const complete =
-              Array.isArray(response?.data) &&
-              response.data.length === inputs.length &&
-              response.data.every((item) => Array.isArray(item?.embedding));
-            finish(complete, {
-              inputTokens: response?.usage?.prompt_tokens,
-              totalTokens: response?.usage?.total_tokens,
-            });
-            return response;
+            return await this.request(inputs);
           } catch (error) {
             finish(false);
             throw error;
@@ -149,7 +145,6 @@ export class OpenAIEmbeddingService implements EmbeddingService {
         "openai-embeddings"
       );
       EmbeddingsHealthTracker.getInstance().recordRecovery();
-      return result;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       // `timeout` is checked FIRST and by error name: a stalled request is a
@@ -167,6 +162,20 @@ export class OpenAIEmbeddingService implements EmbeddingService {
               : "unknown";
       await EmbeddingsHealthTracker.getInstance().recordError("openai", errorCode, msg);
       throw err;
+    }
+
+    // Mapping stays outside retries and health tracking. A batch returns whatever vectors
+    // arrived, while a single call rejects a missing first vector.
+    let successful = false;
+    try {
+      const result = mapResult(response);
+      successful = true;
+      return result;
+    } finally {
+      finish(successful, {
+        inputTokens: response?.usage?.prompt_tokens,
+        totalTokens: response?.usage?.total_tokens,
+      });
     }
   }
 

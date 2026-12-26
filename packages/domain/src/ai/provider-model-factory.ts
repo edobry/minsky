@@ -177,6 +177,10 @@ export async function resolveLanguageModel(
   return model;
 }
 
+// The client retains the endpoint chosen at creation even if the config changes. Keep only
+// the route label for its lifetime without changing the caller's model cache or cache keys.
+const modelRoutes = new WeakMap<LanguageModel, ReturnType<typeof apiRoute>>();
+
 /** Preserve the configured provider name even for a shared SDK transport (Morph uses OpenAI). */
 export async function resolveModelAndProvider(
   configService: DefaultAIConfigurationService,
@@ -203,7 +207,9 @@ export async function resolveModelAndProvider(
   let model = providerModels.get(cacheKey);
   if (!model) {
     model = createLanguageModel(resolvedProvider, resolvedModel, providerConfig);
+    modelRoutes.set(model, apiRoute(providerConfig.baseURL));
     providerModels.set(cacheKey, model);
   }
-  return { model, provider: resolvedProvider, route: apiRoute(providerConfig.baseURL) };
+  // A caller can supply a model we did not create, whose endpoint we cannot infer.
+  return { model, provider: resolvedProvider, route: modelRoutes.get(model) ?? "unknown" };
 }
