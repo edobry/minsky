@@ -35,20 +35,12 @@
  * Or: bun run test:integration:docker (adjust the script's file target, or
  * invoke this file directly as shown above).
  *
- * If the container fails to start with a "Log message ... Started ... not
- * received" error, that is testcontainers' own Ryuk reaper sidecar failing to
- * come up in time (a one-time per-process bootstrap, unrelated to the
- * no-op wait strategy below) — observed intermittently in a heavily-loaded
- * local Docker environment. Workaround: set `TESTCONTAINERS_RYUK_DISABLED=true`
- * (accepts the tradeoff of no auto-cleanup on an unclean process exit, fine
- * for an ephemeral local test run).
- *
  * @see mt#3005 — this file's originating task
  * @see mt#2966 / mt#2967 — the PRs whose tests missed this gap
  */
 
 import { afterAll, describe, test, expect } from "bun:test";
-import { GenericContainer, type WaitStrategy } from "testcontainers";
+import { startPostgresContainer } from "./postgres-container";
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
@@ -70,29 +62,6 @@ import type { SessionRecord } from "@minsky/domain/session/types";
 import { MemoryService } from "@minsky/domain/memory/memory-service";
 import { PostgresVectorStorage } from "@minsky/domain/storage/vector/postgres-vector-storage";
 import type { EmbeddingService } from "@minsky/domain/ai/embeddings/types";
-
-// No-op wait strategy — see postgres-pool-saturation.testcontainer.integration.test.ts
-// for the full rationale (every built-in testcontainers wait strategy hangs
-// under Bun; readiness is determined by our own SQL probe instead).
-function makeNoOpWaitStrategy(defaultTimeoutMs: number): WaitStrategy {
-  let storedTimeoutMs: number | undefined;
-  const strategy: WaitStrategy = {
-    async waitUntilReady() {
-      // Intentionally empty — readiness is determined by the SQL probe below.
-    },
-    withStartupTimeout(timeoutMs: number) {
-      storedTimeoutMs = timeoutMs;
-      return strategy;
-    },
-    isStartupTimeoutSet() {
-      return storedTimeoutMs !== undefined;
-    },
-    getStartupTimeout() {
-      return storedTimeoutMs ?? defaultTimeoutMs;
-    },
-  };
-  return strategy;
-}
 
 // pgvector image: the memories/tasks/rules/etc. embeddings tables declare a
 // `vector(...)` column type, so migrations replay needs the `vector`
@@ -129,16 +98,14 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
 
   let container;
   try {
-    container = await new GenericContainer(POSTGRES_IMAGE)
-      .withEnvironment({
+    container = await startPostgresContainer({
+      image: POSTGRES_IMAGE,
+      environment: {
         POSTGRES_PASSWORD: "postgres",
         POSTGRES_USER: "postgres",
         POSTGRES_DB: "postgres",
-      })
-      .withExposedPorts(5432)
-      .withWaitStrategy(makeNoOpWaitStrategy(120_000))
-      .withStartupTimeout(120_000)
-      .start();
+      },
+    });
   } catch (err) {
     process.stdout.write(
       `[short-id-conflict/testcontainer] container start FAILED: ${err instanceof Error ? err.message : String(err)}\n`

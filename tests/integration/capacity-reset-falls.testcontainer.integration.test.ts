@@ -10,7 +10,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import postgres from "postgres";
-import { GenericContainer, type StartedTestContainer, type WaitStrategy } from "testcontainers";
+import { startPostgresContainer, type StartedPostgres } from "./postgres-container";
 import {
   evaluatePromotions,
   foldPromotions,
@@ -42,14 +42,6 @@ const MIGRATIONS = [
   "0124_capacity_native_identity",
   "0125_capacity_plan_evidence",
 ];
-
-// Every built-in wait strategy of testcontainers hangs under Bun; the SQL probe below decides.
-const noWait: WaitStrategy = {
-  waitUntilReady: async () => {},
-  withStartupTimeout: () => noWait,
-  isStartupTimeoutSet: () => true,
-  getStartupTimeout: () => 60_000,
-};
 
 /**
  * Every weekly reading from `from` to `END`. Fable climbs to 98% each week and the shared week to
@@ -110,7 +102,7 @@ function usesIn(readings: readonly WeekReading[], confirmedAt: number) {
 }
 
 describe.skipIf(!ENABLED)("capacity reset history on real Postgres", () => {
-  let container: StartedTestContainer;
+  let container: StartedPostgres;
   let client: ReturnType<typeof postgres>;
   let queries = 0;
   const sql: RecentSql = (strings, ...values) => {
@@ -136,11 +128,10 @@ describe.skipIf(!ENABLED)("capacity reset history on real Postgres", () => {
   }
 
   beforeAll(async () => {
-    container = await new GenericContainer("pgvector/pgvector:pg17")
-      .withEnvironment({ POSTGRES_PASSWORD: "fixture", POSTGRES_DB: "minsky" })
-      .withExposedPorts(5432)
-      .withWaitStrategy(noWait)
-      .start();
+    container = await startPostgresContainer({
+      image: "pgvector/pgvector:pg17",
+      environment: { POSTGRES_PASSWORD: "fixture", POSTGRES_DB: "minsky" },
+    });
     client = postgres({
       host: container.getHost(),
       port: container.getMappedPort(5432),

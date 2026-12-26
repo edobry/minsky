@@ -26,7 +26,7 @@
  */
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { GenericContainer, type StartedTestContainer, type WaitStrategy } from "testcontainers";
+import { startPostgresContainer, type StartedPostgres } from "./postgres-container";
 import postgres from "postgres";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
@@ -51,24 +51,7 @@ const MARK = '["main-goal:Area supervisor"]';
 /** Far outside the window after which other delivered rows are removed. */
 const LONG_AGO_MS = WAKE_PENDING_DELIVERED_RETENTION_MS + 30 * DAY_MS;
 
-/**
- * No-op wait strategy: every built-in testcontainers strategy hangs under Bun. Readiness is the
- * SQL probe below. Copied from the sibling harnesses on purpose, not shared.
- */
-function makeNoOpWaitStrategy(defaultTimeoutMs: number): WaitStrategy {
-  let storedTimeoutMs: number | undefined;
-  const strategy: WaitStrategy = {
-    async waitUntilReady(): Promise<void> {},
-    getStartupTimeout: () => storedTimeoutMs ?? defaultTimeoutMs,
-    withStartupTimeout(ms: number) {
-      storedTimeoutMs = ms;
-      return strategy;
-    },
-  } as unknown as WaitStrategy;
-  return strategy;
-}
-
-let container: StartedTestContainer | undefined;
+let container: StartedPostgres | undefined;
 let sql: ReturnType<typeof postgres> | undefined;
 
 function conn(): ReturnType<typeof postgres> {
@@ -79,8 +62,7 @@ function conn(): ReturnType<typeof postgres> {
 afterAll(async () => {
   await sql?.end({ timeout: 5 });
   await container?.stop().catch(() => {
-    // intentional-swallow: a container that failed to stop cannot fail the run, and Docker
-    // reaps it anyway.
+    // intentional-swallow: leave the exit cleanup armed for this fixture.
   });
 });
 
@@ -95,11 +77,10 @@ async function getDb(): Promise<PostgresJsDatabase> {
 }
 
 async function bringUp(): Promise<PostgresJsDatabase> {
-  container = await new GenericContainer("postgres:16-alpine")
-    .withEnvironment({ POSTGRES_PASSWORD: "test", POSTGRES_USER: "test", POSTGRES_DB: "test" })
-    .withExposedPorts(5432)
-    .withWaitStrategy(makeNoOpWaitStrategy(120_000))
-    .start();
+  container = await startPostgresContainer({
+    image: "postgres:16-alpine",
+    environment: { POSTGRES_PASSWORD: "test", POSTGRES_USER: "test", POSTGRES_DB: "test" },
+  });
 
   const url = `postgres://test:test@${container.getHost()}:${container.getMappedPort(5432)}/test`;
   sql = postgres(url, { max: 4, onnotice: () => {} });
