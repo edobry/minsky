@@ -118,7 +118,7 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
   "Pre-narration": ["pre-narration-detector"],
   "Two-strikes record": ["two-strikes-record"],
   "Warn main-workspace mutation": ["warn-main-workspace-mutation"],
-  "Standalone duplicate matcher": ["standalone-duplicate-matcher"],
+  "Standalone duplicate matcher": ["standalone-duplicate-matcher", "duplicate-check-result"],
   "Post-merge unasked-direction scan": ["post-merge-unasked-direction-scan"],
   "Bridge-memory retirement": ["bridge-memory-retirement"],
   "Deploy-verification after merge": ["deploy-verification-after-merge"],

@@ -62,6 +62,30 @@ afterEach(() => {
 // computeGuardHealthSummary — pure aggregation
 // ---------------------------------------------------------------------------
 
+describe("standalone duplicate skip diagnostics", () => {
+  test("counts failures per guard independently of which call received a warning", () => {
+    const skipped = {
+      timestamp: "2026-07-14T00:00:00.000Z",
+      toolName: "mcp__minsky__tasks_create",
+      guardName: "standalone-duplicate-matcher",
+      kind: "check-skip" as const,
+      event: "PreToolUse",
+      message: "probe unavailable",
+    };
+    const unrelated = [
+      { ...skipped, guardName: "other" },
+      { ...skipped, toolName: "mcp__minsky__tasks_dispatch" },
+      { ...skipped, event: "PostToolUse" },
+      { ...skipped, kind: "error" as const },
+      { ...skipped, sessionId: "other" },
+      { ...skipped, sessionId: "same" },
+    ];
+    const summary = computeGuardHealthSummary([skipped, ...unrelated], new Date(skipped.timestamp));
+    expect(summary.byGuard[skipped.guardName]?.failureCount24h).toBe(6);
+    expect(summary.byGuard.other?.failureCount24h).toBe(1);
+  });
+});
+
 describe("computeGuardHealthSummary", () => {
   test("no events -> escalation none", () => {
     const summary = computeGuardHealthSummary([]);

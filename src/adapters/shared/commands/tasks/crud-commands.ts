@@ -987,9 +987,16 @@ export class TasksCreateCommand extends BaseTaskCommand<typeof tasksCreateParams
       });
       if (directions) message += `\n${renderDirectionsField(directions)}`;
 
+      const skipped =
+        ctx.interface === "mcp" && !params.parent && params.duplicateProbeSkip === "skipped";
+      if (skipped) {
+        message +=
+          "\nDuplicate check skipped. Search for an existing task before relying on this one.";
+      }
       return this.formatResult(
         this.createSuccessResult(result.id, message, {
           task: result,
+          ...(skipped && { duplicateCheck: "skipped" }),
           ...(directions && { directions }),
           ...(depsAdded.length > 0 && { depsAdded }),
           ...(depsWarnings.length > 0 && { depsWarnings }),
