@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
@@ -7,9 +7,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ProjectProvider, useProject } from "../lib/project-context";
 import { MINSKY_PROJECT, projectsStubResponse, TEST_PROJECTS } from "../lib/test-support/projects";
 import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
+import type { HistoryRequest } from "../widgets/reviewer-history-query";
 import { TRACKED_CHANGESETS_FRESH_MS } from "./ChangesetsPage";
 import { ReviewerPage } from "./ReviewerPage";
 
+// The queue, history and health sections settle independently. Keep pending
+// notifications local even when a test only needs one section to finish.
+beforeEach(startFakeClock);
 afterEach(() => {
   cleanup();
   stopFakeClock();
@@ -29,7 +33,12 @@ async function showReviewer(
   db: unknown,
   changesets: unknown[] | null,
   queue: (url: string) => Response | Promise<Response> = () => new Response(null, { status: 503 }),
-  options: { cached?: unknown; nowMs?: () => number; switchProject?: boolean } = {}
+  options: {
+    cached?: unknown;
+    nowMs?: () => number;
+    switchProject?: boolean;
+    history?: HistoryRequest;
+  } = {}
 ) {
   const health = {
     ok: false,
@@ -70,7 +79,11 @@ async function showReviewer(
         <MemoryRouter>
           <ProjectProvider>
             {options.switchProject && <SelectProject />}
-            <ReviewerPage request={request} nowMs={options.nowMs ?? (() => Date.parse(at))} />
+            <ReviewerPage
+              request={request}
+              nowMs={options.nowMs ?? (() => Date.parse(at))}
+              historyRequest={options.history ?? (async () => new Response(null, { status: 404 }))}
+            />
           </ProjectProvider>
         </MemoryRouter>
       </QueryClientProvider>
@@ -180,6 +193,61 @@ const row = {
   ],
 };
 const snapshot = { at, unavailable: [], rows: [row] };
+
+test("jump to trends and history and change periods without refreshing or collapsing the queue", async () => {
+  const queue: string[] = [];
+  const periods: (string | number | undefined)[] = [];
+  await showReviewer(
+    null,
+    [],
+    (url) => {
+      queue.push(url);
+      return Response.json(
+        url.includes("repository=") ? { at, sha, threads: null, ci: null } : snapshot
+      );
+    },
+    {
+      history: async (_path, params) => {
+        periods.push(params.period);
+        return new Response(null, { status: 404 });
+      },
+    }
+  );
+  const expand = await screen.findByRole("button", { name: /Details for team\/project#7/ });
+  fireEvent.click(expand);
+  await screen.findByRole("link", { name: "Bot review" });
+  const original = queue.slice();
+  const user = userEvent.setup({ document, advanceTimers: passTime });
+  for (const title of ["Trends", "History"]) {
+    const jump = screen.getByRole("button", { name: title });
+    jump.focus();
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: title }));
+  }
+
+  for (const label of ["24h", "30d"]) {
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    await screen.findByText(/does not support Reviewer history/);
+    expect(periods.at(-1)).toBe(label);
+  }
+  expect(periods).toEqual(["7d", "24h", "30d"]);
+  expect(queue).toEqual(original);
+  expect(expand.getAttribute("aria-expanded")).toBe("true");
+});
+
+test("a late queue response leaves focus where the reader moved after a jump", async () => {
+  const pending = Promise.withResolvers<Response>();
+  await showReviewer(null, [], () => pending.promise);
+  const history = await screen.findByRole("button", { name: "History" });
+  fireEvent.click(history);
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "History" }));
+  const retry = await screen.findByRole("button", { name: "Retry history" });
+  retry.focus();
+
+  pending.resolve(Response.json(snapshot));
+  await screen.findByRole("link", { name: /Keep queue evidence scoped/ });
+  expect(document.activeElement).toBe(retry);
+});
 
 test("groups common failures, shows individual retry counts and links a confirmed notice", async () => {
   const noticeUrl = "https://github.com/team/project/pull/7#pullrequestreview-9";
@@ -316,7 +384,6 @@ test("older cached evidence is withheld throughout the next list read", async ()
 });
 
 test("the snapshot deadline includes time spent reading the queue", async () => {
-  startFakeClock();
   const began = Date.now() - TRACKED_CHANGESETS_FRESH_MS + 1_000;
   let reads = 0;
   await showReviewer(
@@ -336,7 +403,6 @@ test("the snapshot deadline includes time spent reading the queue", async () => 
 });
 
 test("a slow tracked refresh withdraws a visible empty count until fresh data arrives", async () => {
-  startFakeClock();
   const pending = Promise.withResolvers<Response>();
   const stamp = () => new Date(Date.now()).toISOString();
   let reads = 0;
@@ -363,7 +429,6 @@ test("a slow tracked refresh withdraws a visible empty count until fresh data ar
 });
 
 test("a same-head refresh restores expanded evidence without another detail read", async () => {
-  startFakeClock();
   const pending = Promise.withResolvers<Response>();
   const stamp = () => new Date(Date.now()).toISOString();
   let lists = 0;
@@ -417,7 +482,7 @@ test("keyboard activation moves focus to the oldest unresolved pull request", as
   await showReviewer(null, [], () => Response.json({ ...snapshot, rows: [row, oldest] }));
   const shortcut = await screen.findByText(/Longest without activity/);
   shortcut.focus();
-  await userEvent.setup({ document }).keyboard("{Enter}");
+  await userEvent.setup({ document, advanceTimers: passTime }).keyboard("{Enter}");
   expect(document.activeElement === screen.getByRole("link", { name: /Oldest issue/ })).toBe(true);
 });
 
@@ -462,7 +527,6 @@ const overlaps = ["manual refresh", "another conflict", "project switch", "busy 
 
 for (const during of overlaps) {
   test(`a 409 during ${during} supersedes the pending list until a later read succeeds`, async () => {
-    startFakeClock();
     const two = during === "another conflict";
     const away = during === "project switch";
     const busy = during === "busy list";
@@ -553,7 +617,6 @@ for (const during of overlaps) {
 
 for (const variation of ["head", "repository", "project"] as const) {
   test(`a delayed detail conflict cannot invalidate a replacement ${variation}`, async () => {
-    startFakeClock();
     const pending = Promise.withResolvers<Response>();
     const storageKey = "cockpit.project.v1";
     const previous = localStorage.getItem(storageKey);

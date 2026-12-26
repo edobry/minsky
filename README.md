@@ -161,6 +161,24 @@ minsky setup
   generates nothing there and leaves `.gitignore` alone until `minsky init --overwrite` declares
   the list.
 
+### Setting up Codex
+
+For a new Codex project, `minsky init` generates `AGENTS.md` from installed rules
+and `.agents/skills/` from installed skills. It generates Cursor rules only if you
+choose Cursor output. Commit the sources under `.minsky/`. After a fresh clone,
+run `minsky setup` before launching Codex so it can read the generated guide.
+
+If `.minsky/config.yaml` already lists outputs under `compile.targets`, Codex
+initialization keeps that list, including any omissions. To opt in, add `agents.md`
+for rules and `codex-skills` for skills to the existing list, keeping any other
+targets you use. Then run `minsky setup`.
+
+If the project has its own `AGENTS.md`, setup reports that it could not generate
+the declared guide and leaves the file intact. To keep managing it yourself,
+remove `agents.md` from the list. To let Minsky generate it, move your guide
+aside, keep the instructions you need in the rule sources, and run `minsky setup`
+again. Minsky does not insert a block into a guide you wrote.
+
 `minsky setup` owns the database connection so most projects need zero database
 thought. It resolves `persistence.postgres.connectionString` through the config
 loader first: on a machine that already has a Minsky project configured, it finds
