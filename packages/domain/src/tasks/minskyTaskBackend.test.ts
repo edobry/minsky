@@ -12,6 +12,8 @@
 import { describe, test, expect } from "bun:test";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { MinskyTaskBackend, computeNextTaskId } from "./minskyTaskBackend";
+import { TaskStatus } from "./taskConstants";
+import type { TaskStatusSnapshot } from "./types";
 import {
   tasksTable,
   taskSpecsTable,
@@ -448,6 +450,75 @@ function makeReplaceRecordingDb(rowsWritten: number) {
   };
   return { db, updates };
 }
+
+describe("MinskyTaskBackend.setTaskStatusIfUnchanged", () => {
+  const dialect = new PgDialect();
+  const id = "mt#7";
+  const next = TaskStatus.IN_PROGRESS;
+  const project = "8897dfcd-5bd8-480d-8a56-238c76641d3e";
+  const expected: TaskStatusSnapshot = {
+    status: TaskStatus.READY,
+    kind: "implementation",
+    projectId: null,
+  };
+  const predicate =
+    '"tasks"."id" = $1 and "tasks"."status" = $2 and "tasks"."kind" = $3 and "tasks"."project_id"';
+
+  function recordingBackend(rows: number) {
+    const { db, updates } = makeReplaceRecordingDb(rows);
+    const backend = new MinskyTaskBackend({ db, workspacePath: "/tmp/ws" } as never);
+    return { backend, updates };
+  }
+
+  test.each([project, null])("guards all fields for project %s", async (projectId) => {
+    const { backend, updates } = recordingBackend(1);
+    const snapshot = { ...expected, projectId };
+    const now = new Date("2026-12-25T12:00:00Z");
+
+    const result = await backend.setTaskStatusIfUnchanged(id, snapshot, next, now);
+
+    expect(result).toEqual({ recordsAffected: 1 });
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.table).toBe(tasksTable);
+    expect(updates[0]?.set).toEqual({ status: next, updatedAt: now });
+    const { sql, params } = dialect.sqlToQuery(updates[0]?.where as never);
+    expect(sql).toContain(`${predicate} ${projectId === null ? "is null" : "= $4"}`);
+    expect(params).toEqual([id, expected.status, expected.kind, ...(projectId ? [projectId] : [])]);
+  });
+
+  test("a stored NULL status matches only NULL and preserves the kind and project guards", async () => {
+    const { backend, updates } = recordingBackend(1);
+
+    await backend.setTaskStatusIfUnchanged(
+      id,
+      { ...expected, status: null, projectId: project },
+      next
+    );
+
+    const { sql, params } = dialect.sqlToQuery(updates[0]?.where as never);
+    expect(sql).toContain(
+      '"tasks"."status" is null and "tasks"."kind" = $2 and "tasks"."project_id" = $3'
+    );
+    expect(params).toEqual([id, expected.kind, project]);
+  });
+
+  test.each([0, 2])("reports %i affected rows without a second write", async (rows) => {
+    const { backend, updates } = recordingBackend(rows);
+
+    const result = await backend.setTaskStatusIfUnchanged(id, expected, next);
+
+    expect(result).toEqual({ recordsAffected: rows });
+    expect(updates).toHaveLength(1);
+  });
+
+  test("the two-argument status setter remains unconditional", async () => {
+    const { backend, updates } = recordingBackend(1);
+    expect(await backend.setTaskStatus(id, TaskStatus.CLOSED)).toEqual({ recordsAffected: 1 });
+    const { sql, params } = dialect.sqlToQuery(updates[0]?.where as never);
+    expect(sql).toBe('"tasks"."id" = $1');
+    expect(params).toEqual([id]);
+  });
+});
 
 describe("MinskyTaskBackend.replaceTaskSpec", () => {
   const dialect = new PgDialect();

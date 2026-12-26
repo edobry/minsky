@@ -6,7 +6,9 @@ import type {
   CreateTaskOptions,
   DeleteTaskOptions,
   StatusWriteOutcome,
+  TaskStatusSnapshot,
 } from "./types";
+import type { TaskStatus } from "./taskConstants";
 export type { TaskBackend } from "./types";
 
 /**
@@ -21,7 +23,11 @@ export class TaskTextNotSavedError extends Error {
 }
 import type { TaskServiceInterface, TaskSpecContentResult } from "../tasks";
 import { log } from "@minsky/shared/logger";
-import { MultiBackendError, TaskBackendUnavailableError } from "./multi-backend-errors";
+import {
+  MultiBackendError,
+  TaskBackendUnavailableError,
+  TaskRoutingError,
+} from "./multi-backend-errors";
 
 /**
  * Why no task backend could be registered (mt#3636).
@@ -599,6 +605,45 @@ export class TaskServiceImpl implements TaskService {
       // intentional-swallow: cache-refresh nudge; the write's effect is in `outcome`
     }
     return outcome;
+  }
+
+  /** Both halves of a conditional write must address the same qualified task. */
+  private statusChangeBackend(taskId: string): TaskBackend {
+    this.assertBackendAvailable(`change the status of task ${taskId}`);
+    const backend = this.getBackendByPrefix(this.parsePrefixFromId(taskId));
+    if (!backend) {
+      throw new TaskRoutingError(
+        taskId,
+        "Backend not found. Use a qualified task ID from minsky tasks list."
+      );
+    }
+    return backend;
+  }
+
+  async getTaskStatusSnapshot(taskId: string): Promise<TaskStatusSnapshot | null> {
+    const backend = this.statusChangeBackend(taskId);
+    if (!backend.getTaskStatusSnapshot) {
+      throw new TaskRoutingError(
+        taskId,
+        `Backend ${backend.name} does not support stored status snapshots. Nothing was written.`
+      );
+    }
+    return backend.getTaskStatusSnapshot(taskId);
+  }
+
+  async setTaskStatusIfUnchanged(
+    taskId: string,
+    expected: TaskStatusSnapshot,
+    status: TaskStatus
+  ): Promise<StatusWriteOutcome> {
+    const backend = this.statusChangeBackend(taskId);
+    if (typeof backend.setTaskStatusIfUnchanged !== "function") {
+      throw new TaskRoutingError(
+        taskId,
+        `Backend ${backend.name} does not support conditional status changes. Nothing was written.`
+      );
+    }
+    return backend.setTaskStatusIfUnchanged(taskId, expected, status);
   }
 
   getWorkspacePath(): string {

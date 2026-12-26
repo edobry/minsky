@@ -83,3 +83,15 @@ export async function emitSystemEventFromProvider(
     return false;
   }
 }
+
+/** Manual status changes and merge completion record the same informational event. */
+export function emitTaskStatusChangedEvent(
+  provider: PersistenceProvider | undefined,
+  payload: { taskId: string; previousStatus: string | null; newStatus: string }
+): Promise<boolean> {
+  return emitSystemEventFromProvider(provider, {
+    eventType: "task.status_changed",
+    payload,
+    relatedTaskId: payload.taskId,
+  });
+}

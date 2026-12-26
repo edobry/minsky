@@ -101,3 +101,67 @@ test("unattributed hints do not become announcements", () => {
   );
   expect(screen.queryByRole("region", { name: "Codex reset" })).toBeNull();
 });
+
+test("the announcement and recommendation remain visible without an approved work budget", () => {
+  render(
+    <CodexResetOutlook
+      view={{ ...announcement, usablePoints: null, expiresAt: null, applied: null }}
+      now={now}
+    />
+  );
+  expect(region().textContent).toContain("Due by");
+  expect(region().textContent).toContain("Extra room unknown");
+  expect(region().textContent).toContain("In use Unconfirmed");
+  expect(region().textContent).toContain("Recommended Faster");
+  expect(region().textContent).toContain("Total target · 4 weekly points per hour");
+});
+
+test("slower work is distinct from a recommendation to slow down", () => {
+  const reduced = { ...announcement, recommended: "reduced" as const };
+  const { rerender } = render(<CodexResetOutlook view={reduced} now={now} />);
+  expect(region().textContent).toContain("Recommended Slower");
+  expect(region().textContent).toContain("In use Normal");
+  rerender(<CodexResetOutlook view={{ ...reduced, applied: "reduced" }} now={now} />);
+  expect(region().textContent).toContain("In use Slower");
+});
+
+const lane = {
+  route: "codex",
+  state: "available",
+  kind: "runs-out",
+  until: now + hour,
+  resetAt: now + 12 * hour,
+  durationMinutes: 10080,
+} as const;
+test("shows the gap between measured Codex exhaustion and the announced deadline", () => {
+  render(<CodexResetOutlook view={announcement} now={now} lane={lane} />);
+  expect(region().textContent).toContain("1h before the announced reset");
+});
+test("sufficient current room through the deadline is distinct from an observed refill", () => {
+  render(
+    <CodexResetOutlook view={announcement} now={now} lane={{ ...lane, until: now + 4 * hour }} />
+  );
+  expect(region().textContent).toContain("Should last through the announced reset");
+  expect(region().textContent).toContain("Awaiting account confirmation");
+});
+test("a normal renewal before the announced reset cannot establish coverage beyond it", () => {
+  render(
+    <CodexResetOutlook
+      view={announcement}
+      now={now}
+      lane={{ ...lane, kind: "on-pace", resetAt: lane.until }}
+    />
+  );
+  expect(region().textContent).not.toContain("Should last through");
+  expect(region().textContent).not.toContain("runs out");
+});
+
+test("an uncertain notice keeps its explicit announced time without authorizing extra room", () => {
+  render(
+    <CodexResetOutlook view={{ ...announcement, status: "uncertain" }} now={now} lane={lane} />
+  );
+  expect(region().textContent).toContain("Announced deadline");
+  expect(region().textContent).toContain("Timing unconfirmed");
+  expect(region().textContent).not.toContain("9% of the Codex week");
+  expect(region().textContent).not.toContain("Should last through");
+});

@@ -345,7 +345,7 @@
         },
         {
           "name": "merge",
-          "description": "Merge a branch with conflict detection",
+          "description": "Merge a branch in a named repository or workspace. Automatic deletion resolution requires a clean index and working tree and keeps our side of matching conflicts.",
           "options": [
             {
               "flags": ["--session"],
@@ -1404,6 +1404,10 @@
             {
               "flags": ["--all-projects"],
               "description": "Return tasks from all projects (disable project-scope filtering; ADR-021, mt#2416)"
+            },
+            {
+              "flags": ["--show-sizing"],
+              "description": "Include advisory pre-work scope and demand estimates, with uncertainty in JSON"
             },
             {
               "flags": ["--repo"],
@@ -2558,12 +2562,20 @@
         },
         {
           "name": "estimate",
-          "description": "Gather task context and generate an estimation prompt for complexity/effort",
+          "description": "Estimate task scope and first-worker demand and include the estimation prompt",
           "options": [
             {
               "flags": ["--similar-limit"],
               "description": "Maximum number of similar tasks to include",
               "takesValue": true
+            },
+            {
+              "flags": ["--json"],
+              "description": "Output in JSON format"
+            },
+            {
+              "flags": ["--sizing-only"],
+              "description": "Return the sizing result without the specification, prompt or child lookups"
             }
           ],
           "arguments": [

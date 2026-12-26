@@ -8,6 +8,7 @@
 
 import { resolve } from "path";
 import { z } from "zod";
+import { eslintArgs } from "../../../utils/eslint-args";
 import {
   sharedCommandRegistry,
   CommandCategory,
@@ -23,6 +24,7 @@ import {
 import {
   readPinnedTsgoVersion,
   resolveTsgoBinary,
+  tsgoCheckArgs,
   type TsgoBinaryResolution,
 } from "../../../utils/tsgo-binary";
 import {
@@ -128,12 +130,7 @@ interface LintResult extends LintPlaceReport {
   status: "pass" | "fail";
   /** The directory that was actually validated — prevents silent main-repo checks. */
   validatedWorkspace: string;
-  /**
-   * Set only when the eslint runner itself failed (non-JSON stdout) rather than
-   * reporting lint findings — carries the exit code + a stderr/stdout tail so the
-   * cause is diagnosable (missing config/plugins, cwd misrouting, spawn failure),
-   * mirroring the typecheck path's `TSGO_RUNNER` diagnostic.
-   */
+  /** Runner exit code and stderr if the process failed or returned an invalid report. */
   diagnostic?: string;
 }
 
@@ -249,16 +246,26 @@ export interface TypecheckResult {
 /**
  * ESLint JSON output file result shape (partial)
  */
-interface EslintFileResult {
-  filePath: string;
-  messages: Array<{
-    ruleId: string | null;
-    severity: number;
-    message: string;
-  }>;
-  errorCount: number;
-  warningCount: number;
-}
+const lintReport = z.array(
+  z
+    .object({
+      filePath: z.string().trim().min(1),
+      messages: z.array(
+        z.object({
+          ruleId: z.string().min(1).nullable(),
+          severity: z.union([z.literal(1), z.literal(2)]),
+          message: z.string().trim().min(1),
+        })
+      ),
+      errorCount: z.number().int().nonnegative(),
+      warningCount: z.number().int().nonnegative(),
+    })
+    .refine(
+      (file) =>
+        file.errorCount + file.warningCount === file.messages.length &&
+        file.errorCount === file.messages.filter((message) => message.severity === 2).length
+    )
+);
 
 /**
  * Resolve the workspace directory to validate against.
@@ -327,6 +334,17 @@ async function readTsgoVersion(binaryPath: string): Promise<string | null> {
   }
 }
 
+interface TypecheckRuntime {
+  env: Record<string, string | undefined>;
+  spawn: (
+    argv: string[],
+    options: { cwd: string; stdout: "pipe"; stderr: "pipe" }
+  ) => Pick<
+    Bun.Subprocess<"ignore", "pipe", "pipe">,
+    "stdout" | "stderr" | "exited" | "signalCode"
+  >;
+}
+
 /**
  * Run `tsgo --noEmit` for one target and parse its errors.
  *
@@ -343,14 +361,15 @@ async function runTypecheckTarget(
   cwd: string,
   workspaceLabel: string,
   binaryPath: string,
-  projectPath?: string
-): Promise<TypecheckError[]> {
-  const args = [binaryPath, "--noEmit"];
-  if (projectPath) {
-    args.push("-p", projectPath);
+  projectPath?: string,
+  runtime: TypecheckRuntime = {
+    env: process.env,
+    spawn: (argv, options) => Bun.spawn(argv, options),
   }
+): Promise<TypecheckError[]> {
+  const args = [binaryPath, ...tsgoCheckArgs(binaryPath, projectPath, runtime.env)];
 
-  const proc = Bun.spawn(args, {
+  const proc = runtime.spawn(args, {
     cwd,
     stdout: "pipe",
     stderr: "pipe",
@@ -467,7 +486,7 @@ export interface EslintRun {
 
 /** Run `eslint . --format json` in `cwd`. */
 async function runEslint(cwd: string): Promise<EslintRun> {
-  const proc = Bun.spawn(["bunx", "eslint", ".", "--format", "json"], {
+  const proc = Bun.spawn(["bunx", "eslint", ...eslintArgs(cwd, ["--format", "json"])], {
     cwd,
     stdout: "pipe",
     stderr: "pipe",
@@ -498,12 +517,7 @@ export interface ValidateCommandDeps {
   readTsgoVersion: (binaryPath: string) => Promise<string | null>;
   readPinnedTsgoVersion: (root: string) => string | null;
   listTypecheckProjects: (root: string) => Promise<TypecheckProjectList>;
-  runTypecheckTarget: (
-    cwd: string,
-    workspaceLabel: string,
-    binaryPath: string,
-    projectPath?: string
-  ) => Promise<TypecheckError[]>;
+  runTypecheckTarget: typeof runTypecheckTarget;
   /** Independent pools for lint and type checks. Undefined disables admission. */
   lintPlaces: () => LintPlaces;
   lintClock?: SlotClock;
@@ -572,36 +586,20 @@ export function registerValidateCommands(
         );
         const { stdout: output, stderr, exitCode } = result;
 
-        // ESLint returns non-zero when issues are found but still outputs JSON on stdout
-        let fileResults: EslintFileResult[] = [];
+        let fileResults: z.infer<typeof lintReport> = [];
+        let failure: string | undefined;
         try {
-          fileResults = JSON.parse(output) as EslintFileResult[];
+          fileResults = lintReport.parse(JSON.parse(output));
         } catch {
-          // Non-JSON stdout means the eslint RUNNER itself failed (missing config/plugins,
-          // cwd misrouting, spawn failure) — surface the exit code + a stderr/stdout tail
-          // so the cause is diagnosable, mirroring runTypecheckTarget's TSGO_RUNNER path.
-          const tail = (stderr.trim() || output.trim() || "no output").slice(0, 2000);
-          return {
-            ...admission,
-            success: false,
-            errorCount: 1,
-            warningCount: 0,
-            fileCount: 0,
-            ruleBreakdown: {},
-            status: "fail",
-            diagnostic: `ESLINT_RUNNER: eslint exited with code ${exitCode} and produced non-JSON stdout: ${tail}`,
-            validatedWorkspace: workspacePath,
-          };
+          failure = "produced invalid ESLint JSON";
         }
 
         let totalErrors = 0;
         let totalWarnings = 0;
         const ruleBreakdown: Record<string, number> = {};
-
         for (const fileResult of fileResults) {
           totalErrors += fileResult.errorCount;
           totalWarnings += fileResult.warningCount;
-
           for (const msg of fileResult.messages) {
             if (msg.ruleId) {
               ruleBreakdown[msg.ruleId] = (ruleBreakdown[msg.ruleId] ?? 0) + 1;
@@ -609,16 +607,25 @@ export function registerValidateCommands(
           }
         }
 
-        const status: "pass" | "fail" = totalErrors === 0 ? "pass" : "fail";
-
+        // A runner can fail after emitting a report. Only exit 1 with actual errors
+        // is the ordinary ESLint findings path for this invocation.
+        if (exitCode !== 0 && !(exitCode === 1 && totalErrors > 0)) {
+          failure ??= "failed while producing the report";
+        }
+        const success = !failure && totalErrors === 0;
+        // ESLint JSON may contain the entire source of a file with findings.
+        const detail = (stderr.trim() || "no stderr").slice(0, 2000);
         return {
           ...admission,
-          success: totalErrors === 0,
-          errorCount: totalErrors,
+          success,
+          errorCount: failure && !totalErrors ? 1 : totalErrors,
           warningCount: totalWarnings,
           fileCount: fileResults.length,
           ruleBreakdown,
-          status,
+          status: success ? "pass" : "fail",
+          ...(failure && {
+            diagnostic: `ESLINT_RUNNER: eslint exited with code ${exitCode} and ${failure}: ${detail}`,
+          }),
           validatedWorkspace: workspacePath,
         };
       },

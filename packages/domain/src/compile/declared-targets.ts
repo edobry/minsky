@@ -68,7 +68,11 @@ export async function readDeclaredCompileTargets(
   workspacePath: string,
   fsDeps: Pick<MinskyCompileFsDeps, "readFile"> = realFs as MinskyCompileFsDeps
 ): Promise<string[] | undefined> {
-  const parsed = await readProjectConfig(workspacePath, fsDeps);
+  return declaredCompileTargets(await readProjectConfig(workspacePath, fsDeps));
+}
+
+/** The synchronous file-tool reader uses the same validation as the compiler. */
+export function declaredCompileTargets(parsed: unknown): string[] | undefined {
   const targets = (parsed as { compile?: { targets?: unknown } } | null)?.compile?.targets;
   if (targets === undefined) return undefined;
   if (

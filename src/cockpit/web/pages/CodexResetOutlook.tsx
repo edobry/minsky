@@ -1,3 +1,5 @@
+import type { WorkLane } from "@minsky/shared/work-outlook";
+import { duration } from "./WorkTimeline";
 import type { ResetView } from "../lib/conductor-reset";
 
 const local = new Intl.DateTimeFormat(undefined, {
@@ -7,7 +9,13 @@ const local = new Intl.DateTimeFormat(undefined, {
   minute: "2-digit",
   hourCycle: "h23",
 });
-const pace = { hold: "On hold", normal: "Normal", elevated: "Faster", push: "Full push" };
+const pace = {
+  hold: "On hold",
+  reduced: "Slower",
+  normal: "Normal",
+  elevated: "Faster",
+  push: "Full push",
+};
 const amount = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 function points(value: number) {
   return value > 0 && value < 0.1 ? "<0.1" : amount.format(value);
@@ -20,10 +28,20 @@ function timing(view: ResetView, now: number) {
   if (view.status === "expired") return "Reset unconfirmed · notice expired";
   if (view.deadline !== null && view.deadline <= now) return "Reset unconfirmed · deadline passed";
   if (view.deadline === null) return "No stated deadline";
+  if (view.status === "uncertain")
+    return "Announced deadline · " + local.format(view.deadline) + " · Timing unconfirmed";
   return "Due by " + local.format(view.deadline);
 }
 
-export function CodexResetOutlook({ view, now }: { view: ResetView; now: number }) {
+export function CodexResetOutlook({
+  view,
+  now,
+  lane,
+}: {
+  view: ResetView;
+  now: number;
+  lane?: WorkLane;
+}) {
   if (
     view.status === "none" ||
     view.asOf > now ||
@@ -36,10 +54,19 @@ export function CodexResetOutlook({ view, now }: { view: ResetView; now: number 
   const current =
     view.status === "scheduled" &&
     view.confirmation !== "observed" &&
-    expiresAt !== null &&
-    expiresAt > now &&
+    (expiresAt === null || expiresAt > now) &&
     deadline !== null &&
     deadline > now;
+  const compare =
+    lane?.route === "codex" &&
+    lane.until !== null &&
+    lane.until > now &&
+    view.status === "scheduled" &&
+    view.confirmation === "pending" &&
+    deadline !== null &&
+    deadline > now &&
+    (lane.state === "available" || lane.state === "low") &&
+    (lane.kind === "runs-out" || lane.kind === "on-pace");
   const showPace = current || view.confirmation === "observed";
   return (
     <section
@@ -60,22 +87,32 @@ export function CodexResetOutlook({ view, now }: { view: ResetView; now: number 
           deadline > now &&
           " · Awaiting account confirmation"}
       </p>
-      {current && (
-        <>
-          <p className="mt-2">
-            {usablePoints === null ? (
-              "Extra room unknown"
-            ) : (
-              <>
-                <strong>{points(usablePoints)}% of the Codex week</strong> for extra work
-              </>
-            )}{" "}
-            until{" "}
-            <span className="whitespace-nowrap">
-              {local.format(Math.min(expiresAt, deadline))}.
-            </span>
+      {compare &&
+        (lane.until >= deadline ? (
+          <p className="mt-1 font-semibold">
+            Should last through the announced reset at this pace.
           </p>
-        </>
+        ) : (
+          lane.kind === "runs-out" && (
+            <p className="mt-1 font-semibold text-warn-amber">
+              At this pace, Codex runs out {duration(deadline - lane.until)} before the announced
+              reset.
+            </p>
+          )
+        ))}
+      {current && (
+        <p className="mt-2">
+          {usablePoints === null || expiresAt === null ? (
+            "Extra room unknown"
+          ) : (
+            <>
+              <strong>{points(usablePoints)}% of the Codex week</strong> for extra work until{" "}
+              <span className="whitespace-nowrap">
+                {local.format(Math.min(expiresAt, deadline))}.
+              </span>
+            </>
+          )}
+        </p>
       )}
       {showPace && (
         <>

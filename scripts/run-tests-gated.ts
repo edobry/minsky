@@ -21,10 +21,7 @@
 import { enableSynchronousStdout } from "@minsky/shared/stdout-sync";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import {
-  DEFAULT_PUSH_CONFIRM_TIMEOUT_MS,
-  DEFAULT_REMOTE_VERIFY_TIMEOUT_MS,
-} from "@minsky/domain/git/push-operations";
+import type * as PushOperations from "@minsky/domain/git/push-operations";
 import { basename, join, resolve } from "node:path";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { runsAlways } from "./merge-combination/selection";
@@ -516,6 +513,10 @@ export function startGateBudget(
   now = () => performance.now()
 ) {
   if (env.CI === "true" || env.MINSKY_PREPUSH_FULL_SUITE === "1") return undefined;
+  // Only a local gate needs Git's timeouts. The other runners also import this file
+  // for report parsing, often in a fresh process for each test suite.
+  const { DEFAULT_PUSH_CONFIRM_TIMEOUT_MS, DEFAULT_REMOTE_VERIFY_TIMEOUT_MS } =
+    require("@minsky/domain/git/push-operations") as typeof PushOperations;
   const deadline =
     now() +
     DEFAULT_PUSH_CONFIRM_TIMEOUT_MS -

@@ -1,4 +1,3 @@
-import { CodexResetOutlook } from "./CodexResetOutlook";
 import { checkGroups, ConductorAllowance, type GroupLoader } from "./ConductorAllowance";
 import { ConductorBrief, NumberField } from "./ConductorBrief";
 import { ConductorWindows } from "./ConductorWindows";
@@ -635,10 +634,11 @@ export function ConductorPage({
       {(loadClaude || loadCodex || loadPlan || loadAntigravity) && (
         <ReadingActivity checkedAt={Math.max(claude.at, codex.at)} />
       )}
-      {codex.resetOutlook && <CodexResetOutlook view={codex.resetOutlook} now={time} />}
       <ConductorAllowance
         snapshots={snapshots}
         last={[claude.last, codex.last]}
+        resetOutlook={codex.resetOutlook}
+        timings={{ claude: claude.outlook, codex: codex.outlook }}
         plan={plan.reading}
         refresh={claude.refresh}
         nowMs={time}

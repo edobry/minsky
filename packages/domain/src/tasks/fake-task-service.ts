@@ -29,7 +29,10 @@ import type {
   CreateTaskOptions,
   DeleteTaskOptions,
   StatusWriteOutcome,
+  TaskStatusSnapshot,
 } from "./types";
+import type { TaskStatus } from "./taskConstants";
+import { DEFAULT_KIND } from "./workflows";
 import type { TaskServiceInterface } from "./taskService";
 
 export class FakeTaskService implements TaskServiceInterface {
@@ -76,6 +79,25 @@ export class FakeTaskService implements TaskServiceInterface {
       // silently succeeding. A write against a task this fake does not hold
       // affects nothing, and saying so is what lets a test exercise the
       // zero-record path at all.
+      return { recordsAffected: 0 };
+    }
+    this.tasks.set(taskId, { ...task, status });
+    return { recordsAffected: 1 };
+  }
+
+  /** Keep the comparison and write synchronous, as in the single database statement. */
+  async setTaskStatusIfUnchanged(
+    taskId: string,
+    expected: TaskStatusSnapshot,
+    status: TaskStatus
+  ): Promise<StatusWriteOutcome> {
+    const task = this.tasks.get(taskId);
+    if (
+      !task ||
+      task.status !== expected.status ||
+      (task.kind ?? DEFAULT_KIND) !== expected.kind ||
+      (task.projectId ?? null) !== expected.projectId
+    ) {
       return { recordsAffected: 0 };
     }
     this.tasks.set(taskId, { ...task, status });

@@ -2,7 +2,7 @@ import { z } from "zod";
 
 const instant = z.int().positive().max(8_640_000_000_000_000);
 const points = z.number().min(0).max(100);
-const pace = z.enum(["hold", "normal", "elevated", "push"]);
+const pace = z.enum(["hold", "reduced", "normal", "elevated", "push"]);
 export const resetSchema = z.object({
   asOf: instant,
   deadline: instant.nullable(),

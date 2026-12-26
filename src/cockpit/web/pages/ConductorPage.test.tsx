@@ -1405,7 +1405,7 @@ test("marks the last Codex balance stale separately from missing Claude data", a
     />
   );
   const overview = within(screen.getByRole("region", { name: "Remaining allowance" }));
-  await overview.findByText(/Stale/);
+  expect((await overview.findByText(/Last reading ·/)).textContent).toMatch(/Dec/);
   expect(overview.getByText("No reading")).toBeDefined();
 });
 

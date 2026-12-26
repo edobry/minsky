@@ -1,4 +1,5 @@
 import { resetSchema, type ResetView } from "./conductor-reset";
+import { parseRouteTiming, type RouteTiming } from "@minsky/shared/work-outlook";
 import { z } from "zod";
 // Client for the private Conductor reading endpoints. The server projects
 // the reading to the fields parseAssessment accepts. Only a confirmed stop
@@ -20,7 +21,11 @@ const refreshSchema = z.object({
 });
 export type Refresh = z.infer<typeof refreshSchema>;
 
-export type ReadingResult = { refresh?: Refresh; resetOutlook?: ResetView } & (
+export type ReadingResult = {
+  refresh?: Refresh;
+  outlook?: RouteTiming;
+  resetOutlook?: ResetView;
+} & (
   | { status: "ok"; text: string; checksStopped?: true; notice?: BoostNotice }
   | { status: "unavailable"; reason: ReadingReason }
 );
@@ -131,16 +136,19 @@ async function fetchReading(
     const extra = refresh ? { refresh } : {};
     if (res.ok && status === "ok" && reading !== undefined) {
       const text = JSON.stringify(reading);
+      const parsed = parseRouteTiming((body as Record<string, unknown>).outlook);
+      const timing = parsed?.route === provider ? { outlook: parsed } : {};
       if (provider === "codex") {
         const resetOutlook = resetSchema.safeParse(
           (body as Record<string, unknown>).resetOutlook
         ).data;
-        return { status: "ok", text, ...(resetOutlook && { resetOutlook }) };
+        return { status: "ok", text, ...timing, ...(resetOutlook && { resetOutlook }) };
       }
       const boost = parseNotice(notice);
       return {
         status: "ok",
         text,
+        ...timing,
         ...extra,
         ...(automaticChecks === "stopped" && { checksStopped: true }),
         ...(boost && { notice: boost }),

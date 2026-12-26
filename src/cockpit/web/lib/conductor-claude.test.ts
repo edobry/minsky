@@ -196,3 +196,31 @@ test("drops untrusted announcement links while preserving the Codex reading", as
     resetOutlook: { ...valid, sourceUrl: null },
   });
 });
+
+test("a reduced Codex recommendation does not imply an applied change", async () => {
+  const resetOutlook = {
+    ...resetExample(1800000000000),
+    recommended: "reduced" as const,
+    applied: null,
+  };
+  const result = await fetchCodexReading(answer(200, { status: "ok", reading: {}, resetOutlook }));
+  expect(result.resetOutlook).toEqual(resetOutlook);
+});
+test("keeps route timing next to the balance for the matching provider only", async () => {
+  const reading = { kind: "assessment" };
+  const outlook = {
+    route: "codex",
+    assessedAt: 200,
+    windows: [
+      { durationMinutes: 10080, observedAt: 100, resetAt: 400, kind: "runs-out", runsOutAt: 300 },
+    ],
+  } as const;
+  const body = { status: "ok", reading, outlook };
+  const balance = { status: "ok", text: JSON.stringify(reading) } as const;
+  expect(await fetchCodexReading(answer(200, body))).toEqual({ ...balance, outlook });
+  expect(await fetchClaudeReading(answer(200, body))).toEqual(balance);
+  expect(await fetchCodexReading(answer(200, { ...body, outlook: {} }))).toEqual(balance);
+  expect(
+    await fetchClaudeReading(answer(200, { ...body, outlook: { ...outlook, route: "claude" } }))
+  ).toEqual({ ...balance, outlook: { ...outlook, route: "claude" } });
+});

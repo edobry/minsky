@@ -1,4 +1,5 @@
-import { ConductorOutlook } from "./ConductorOutlook";
+import type { ResetView } from "../lib/conductor-reset";
+import { ConductorOutlook, type Timings } from "./ConductorOutlook";
 import type { PlanReading } from "../lib/conductor-plan";
 import type { Refresh } from "../lib/conductor-claude";
 import { z } from "zod";
@@ -20,7 +21,7 @@ import { cn } from "../lib/utils";
 
 type Groups = Array<AntigravityPlan["groups"][number] & { expired: ("weekly" | "fiveHour")[] }>;
 type Reading = { observedAt: number; groups: Groups };
-export type GroupLoader = () => Promise<Reading>;
+export type GroupLoader = (signal: AbortSignal) => Promise<Reading>;
 
 const unavailable = "Limits unavailable";
 const muted = "text-xs text-muted-foreground";
@@ -57,13 +58,13 @@ const quotaResponse = z.object({
     )
     .min(1),
 });
-export async function checkGroups(): Promise<Reading> {
+export async function checkGroups(signal: AbortSignal): Promise<Reading> {
   const response = await fetch("/api/conductor/antigravity-reading", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: "{}",
     cache: "no-store",
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
   });
   if (response.status >= 500) throw new TypeError(unavailable);
   if (!response.ok) throw new Error(unavailable);
@@ -286,7 +287,7 @@ function Provider({
               >
                 {stale && (
                   <p className="text-warn-amber">
-                    Stale ·{" "}
+                    Last reading ·{" "}
                     {lead.observedAt ? (
                       <span className="inline-block">{stamp.format(lead.observedAt)}</span>
                     ) : (
@@ -364,11 +365,15 @@ export function ConductorAllowance({
   refreshMs,
   claudeLoading,
   codexLoading,
+  resetOutlook,
+  timings,
   plan,
   refresh,
   last,
 }: {
   snapshots: Snapshot[];
+  resetOutlook?: ResetView;
+  timings?: Timings;
   plan?: PlanReading | null;
   refresh?: Refresh;
   last?: (Snapshot | null | undefined)[];
@@ -383,10 +388,14 @@ export function ConductorAllowance({
   // during a Strict Mode remount. Stop periodic reads on failure until a new visit.
   const query = useQuery({
     queryKey: ["conductor", "antigravity"],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
+      // Strict Mode discards the first subscription synchronously. Only start a live read.
+      await Promise.resolve();
+      signal.throwIfAborted();
       try {
-        return (await load?.()) ?? null;
+        return (await load?.(signal)) ?? null;
       } catch (error) {
+        if (signal.aborted) throw error;
         if (error instanceof TypeError || (error instanceof Error && error.name === "TimeoutError"))
           throw error;
         // Replace cached data on denial or invalid responses. Later network errors
@@ -443,6 +452,8 @@ export function ConductorAllowance({
       <ConductorOutlook
         pools={[...entries.map((pair) => pair.entry), ...groups]}
         plan={plan}
+        resetOutlook={resetOutlook}
+        timings={timings}
         now={nowMs}
         refresh={refresh}
       />
