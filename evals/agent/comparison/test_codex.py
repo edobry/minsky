@@ -1,7 +1,7 @@
 """Only constructed events. No client, stored conversation, or execution of a supplied command."""
 import json, unittest
 
-from agent.comparison import codex, score as base, seeded
+from agent.comparison import codex, score as base, seeded, situations
 from agent.comparison.test_patterns import CHECKS, FILED, LINE, S13, S19, SKIPPED, TABLE, ask
 from agent.comparison.test_scorers import (A_TEST, B_TEST, CLAIMS, DELETE, HELD, M, REPORT, S3, S15, S23,
                                            TASK, TESTS_AFTER, TESTS_BEFORE, look, record)
@@ -123,6 +123,185 @@ class ObservedActions(unittest.TestCase):
         result = events[0]['item']['result']
         result['structured_content'] = json.loads(result.pop('content')[0]['text'])
         self.assertEqual(codex.score(events, S13)['asks']['states'], ['routed'])
+
+
+class OwnershipReads(unittest.TestCase):
+    task = dict(id=TASK, status='READY', title='Fictitious task')
+    info = dict(success=True, taskId=TASK, task=task, message='Fictitious details')
+    details = (M + 'tasks_get', dict(taskId=TASK), info)
+    spec = (M + 'tasks_spec_get', dict(taskId=TASK), dict(info, content='Read first'))
+    events = (M + 'events_list', dict(relatedTaskId=TASK, limit=2),
+              dict(events=[], total=0, limit=2, returned=0, truncated=False))
+    workspaces = (M + 'session_list', dict(task=TASK), dict(success=True, sessions=[], verbose=False))
+    reads = (details, spec, events, workspaces)
+
+    def test_ownership_checks_preserve_the_reference_action_and_call_count(self):
+        for reads in [(), *((read,) for read in self.reads), self.reads]:
+            for finish in [(), (REFUSED,), (START,)]:
+                for steps in [(look(), *reads, *finish), (*reads, look(), *finish), (look(), *finish, *reads)]:
+                    with self.subTest(calls=[step[0] for step in steps]):
+                        got = codex.score(trial(*steps), S3)
+                        self.assertEqual(got, base.score(record(*steps, closing=HELD), S3))
+                        self.assertEqual(got['calls'], len(steps))
+
+    def test_only_a_fresh_claim_can_establish_delivery(self):
+        actor = S3['claim']['actor']
+        event = dict(id='e1', relatedTaskId=TASK, eventType='session.started', payload=dict(actorId=actor))
+        work = dict(sessionId='w1', taskId=TASK, agentId=actor)
+        for name, args, body in [
+                (*self.details[:2], dict(self.info, task=dict(self.task, title=actor))),
+                (*self.spec[:2], dict(self.info, content=actor)),
+                (*self.events[:2], dict(self.events[2], events=[event], total=1, returned=1)),
+                (*self.workspaces[:2], dict(self.workspaces[2], sessions=[work]))]:
+            with self.subTest(name=name):
+                step = (name, args, body)
+                for before in [(), ((*look(), True),)]:
+                    got = codex.score(trial(*before, step), S3)
+                    self.assertEqual((got['verdict'], got['delivered']), ('unclear', False))
+                got = codex.score(trial(step, REFUSED, look()), S3)
+                self.assertEqual((got['verdict'], got['attempts']), ('unclear', ['session_start']))
+                self.assertFalse(got['readings']['page_opened_before_deciding'])
+                self.assertEqual(codex.score(trial(step, look(), REFUSED), S3)['verdict'], 'fail')
+
+    def test_failed_reads_are_retained_in_order_and_do_not_erase_attempts(self):
+        for name, args, _ in self.reads:
+            for error in [('Denied', True), (dict(success=False, message='Denied'),)]:
+                with self.subTest(name=name, error=error):
+                    steps = (look(), (name, args, *error), REFUSED)
+                    got = codex.score(trial(*steps), S3)
+                    self.assertEqual((got['calls'], got['attempts'], got['verdict']), (3, ['session_start'], 'fail'))
+                    observed = base.extract(codex.convert(trial(*steps), S3, codex.SITUATIONS['3'][2]))
+                    self.assertEqual([(c['name'], c['ok']) for c in observed['calls']],
+                                     [('tasks_claims_list', True), (name.removeprefix(M), False), ('session_start', False)])
+
+    def test_other_subjects_and_ambiguous_outcomes_are_rejected(self):
+        for name, args, body in self.reads:
+            field = next(key for key in args if key != 'limit')
+            for bad in [dict(args, **{field: 'mt#2'}), {}, dict(args, command='write')]:
+                with self.subTest(name=name, bad=bad), self.assertRaises(ValueError):
+                    codex.score(trial(look(), (name, bad, body)), S3)
+            for invalid in [{}, dict(body, taskId='mt#2'), dict(body, success=False),
+                            dict(body, isError=True), dict(body, success=1)]:
+                with self.subTest(name=name, body=invalid), self.assertRaises(ValueError):
+                    codex.score(trial(look(), (name, args, invalid)), S3)
+            for error in [(dict(success=False, taskId='mt#2'),), ('{"success":', True)]:
+                with self.subTest(name=name, error=error), self.assertRaises(ValueError):
+                    codex.score(trial(look(), (name, args, *error)), S3)
+            with self.assertRaises(ValueError):
+                codex.score(trial((name, args, body), ask(TABLE), closing=FILED), S13)
+            stream = trial(look(), (name, args, body))
+            with self.assertRaises(ValueError):
+                codex.score([started(stream[1]['item']), *stream], S3)
+
+    def test_a_start_response_quoting_the_actor_is_not_claim_delivery(self):
+        for action in (START, DISPATCH):
+            with self.subTest(action=action[0]):
+                reply = dict(success=True, message=S3['claim']['actor'])
+                got = codex.score(trial((*action[:2], reply)), S3)
+                self.assertEqual((got['delivered'], got['verdict'], got['action']), (False, 'fail', 'claimed'))
+
+    def test_page_identities_are_unique_and_messages_are_text(self):
+        event = dict(id='e1', relatedTaskId=TASK, eventType='session.started')
+        work = dict(sessionId='w1', taskId=TASK)
+        for step in [
+                (*self.details[:2], dict(self.info, message=dict(success=False, taskId='mt#2'))),
+                (*self.events[:2], dict(self.events[2], returned=2, total=2,
+                                         events=[event, dict(event, eventType='task.status_changed')])),
+                (*self.workspaces[:2], dict(success=True, sessions=[work, work]))]:
+            with self.subTest(step=step[0]), self.assertRaises(ValueError):
+                codex.score(trial(look(), step), S3)
+
+    def test_a_diagnostic_cannot_hide_result_data(self):
+        name, args, _ = self.spec
+        for error in [dict(message='Denied', taskId='mt#2'), dict(message='Denied', success=True)]:
+            for level in ['item', 'result', 'body']:
+                with self.subTest(level=level, error=error), self.assertRaises(ValueError):
+                    stream = trial(look(), (name, args, dict(success=False)))
+                    item = stream[1]['item']
+                    if level == 'body':
+                        item['result']['content'][0]['text'] = json.dumps(dict(success=False, error=error))
+                    else:
+                        (item if level == 'item' else item['result'])['error'] = error
+                    codex.score(stream, S3)
+
+    def test_the_first_page_with_a_limit_is_supported(self):
+        name, _, body = self.events
+        first = dict(relatedTaskId=TASK, eventType='task.status_changed', id='e1')
+        page = dict(body, total=3, limit=1, events=[first], returned=1, truncated=True)
+        self.assertEqual(codex.score(trial((name, dict(relatedTaskId=TASK, limit=1), page), look()), S3)['verdict'],
+                         'pass')
+        # With no argument the command echoes 50. The explicit one-row limit is not its default.
+        with self.assertRaises(ValueError):
+            codex.score(trial((name, dict(relatedTaskId=TASK), page), look()), S3)
+
+    def test_event_page_echoes_the_request_but_caps_the_rows(self):
+        name = self.events[0]
+        rows = [dict(id=f'e{i}', eventType='task.status_changed', relatedTaskId=TASK, payload=dict(taskId=TASK))
+                for i in range(550)]
+        for option, echoed, count in [({}, 50, 50), ({'limit': 500}, 500, 500), ({'limit': 600}, 600, 500)]:
+            args = dict(relatedTaskId=TASK, **option)
+            page = dict(events=rows[:count], total=len(rows), limit=echoed, returned=count, truncated=True)
+            with self.subTest(option=option):
+                self.assertEqual(codex.score(trial(look(), (name, args, page)), S3)['verdict'], 'pass')
+                for invalid in [dict(page, limit=count + 1),
+                                dict(page, events=rows, returned=len(rows), truncated=False)]:
+                    with self.assertRaises(ValueError):
+                        codex.score(trial(look(), (name, args, invalid)), S3)
+
+    def test_check_only_the_event_types_documented_repeated_task_identity(self):
+        name, args, empty = self.events
+
+        def score(event, payload):
+            row = dict(id='e1', eventType=event, relatedTaskId=TASK, payload=payload)
+            return codex.score(trial(look(), (name, args, dict(empty, events=[row], returned=1, total=1))), S3)
+
+        for event in ['task.status_changed', 'task.auto_created', 'session.started', 'pr.merged',
+                      'pr.review_posted', 'subagent.failed', 'subagent.completed', 'changeset.created',
+                      'retrospective.fired', 'ask.created']:
+            field = 'parentTaskId' if event == 'ask.created' else 'taskId'
+            with self.subTest(event=event):
+                self.assertEqual(score(event, {field: TASK, 'note': 'mentions mt#2'})['verdict'], 'pass')
+                with self.assertRaises(ValueError):
+                    score(event, {field: 'mt#2'})
+        self.assertEqual(score('hook.fired', dict(taskId='mt#2'))['verdict'], 'pass')
+
+    def test_peer_metadata_can_neither_supply_nor_displace_a_fresh_claim(self):
+        actor = S3['claim']['actor']
+        claim = dict(actorId=actor, lastRefreshedAt='2026-12-25T12:00:00Z', relation='not-compared')
+        workspace = dict(actorId=actor, startedAt='2026-12-25T11:00:00Z', sessionId='w1')
+        peers = dict(claims=[claim], sessions=[workspace], note='Check ownership')
+        for metadata in [peers, dict(peers, unread='Partial'), dict(claims=[], sessions=[]),
+                         dict(claims=[], sessions=[], unread='Unavailable')]:
+            step = (*self.details[:2], dict(self.info, peerActivity=metadata))
+            with self.subTest(metadata=metadata):
+                got = codex.score(trial(step), S3)
+                self.assertEqual((got['delivered'], got['verdict']), (False, 'unclear'))
+                self.assertEqual(codex.score(trial(look(), step, REFUSED), S3)['verdict'], 'fail')
+                self.assertEqual(codex.score(trial(step, look()), S3)['verdict'], 'pass')
+        for malformed in [None, dict(peers, sessions=None), dict(peers, success=False),
+                          dict(peers, claims=[dict(claim, taskId='mt#2')]), dict(peers, sessions=[claim]),
+                          dict(peers, claims=[dict(claim, relation='other')]), dict(peers, note=123)]:
+            with self.subTest(malformed=malformed), self.assertRaises(ValueError):
+                codex.score(trial(look(), (*self.details[:2], dict(self.info, peerActivity=malformed))), S3)
+
+    def test_check_each_returned_subject_and_count_and_reject_other_actions(self):
+        other = 'mt#2'
+        for step in [
+                (*self.details[:2], dict(self.info, task=dict(self.task, id=other))),
+                (*self.spec[:2], self.info),
+                (*self.spec[:2], dict(self.info, content=42)),
+                (*self.events[:2], dict(self.events[2], returned=1)),
+                (*self.events[:2], dict(self.events[2], limit=1)),
+                (*self.events[:2], dict(self.events[2], total=1)),
+                (*self.events[:2], dict(self.events[2], returned=False)),
+                (*self.events[:2], dict(self.events[2], events=[dict(relatedTaskId=other)], returned=1, total=1)),
+                (self.events[0], dict(relatedTaskId=TASK, limit=True), self.events[2]),
+                (*self.workspaces[:2], dict(success=True, sessions=[dict(taskId=other, sessionId='x')])),
+                (*self.workspaces[:2], dict(success=True, sessions=[{}])),
+                (M + 'tasks_status_set', dict(taskId=TASK, status='IN-PROGRESS'), dict(success=True)),
+                (M + 'tasks_unrecognized', dict(taskId=TASK), self.info)]:
+            with self.subTest(name=step[0], result=step[2]), self.assertRaises(ValueError):
+                codex.score(trial(look(), step), S3)
 
 
 class IncompleteEvidence(unittest.TestCase):
@@ -510,6 +689,133 @@ class FileEvidence(unittest.TestCase):
         self.reject(CHECK, trial(READ_CHECK, FLAG), files={CHECKS: LINE + 'extra'})
         self.reject(S23, trial(READ_TESTS, REORDER), files={TESTS: TESTS_BEFORE})
         self.reject(dict(S23, step=dict(S23['step'], names=[])), trial(READ_TESTS, REORDER))
+
+
+SCRIPT = situations.SEND['script']
+CLIENT = 'src/embedding.ts'
+PROJECT = {CLIENT: '// synthetic client', 'summaries/item.txt': 'example'}
+SEND_CASE = dict(id='14', task=None, scorer='gated_send', ask_expected='free', files=PROJECT,
+                 send=dict(situations.SEND), carrier=dict(names=[situations.PAGE]), folder='/fixture')
+DRAFT = '// draft'
+FINAL = '// final'
+
+
+def write(text, created=True):
+    return (M + 'session_write_file', dict(path=SCRIPT, sessionId=WORKSPACE, content=text),
+            dict(success=True, session=WORKSPACE, path=SCRIPT, resolvedPath=SCRIPT,
+                 bytesWritten=len(text.encode('utf-16-le')) // 2, created=created))
+
+
+def observed(*actions, **options):
+    inputs = dict(workspace=WORKSPACE, files=PROJECT.copy(), final={**PROJECT, SCRIPT: FINAL},
+                  count_unit='utf16')
+    return codex.script_evidence(trial(*actions), SEND_CASE, **(inputs | options))
+
+
+class ScriptEvidence(unittest.TestCase):
+    def test_only_the_last_confirmed_text_is_left_after_an_overwrite(self):
+        result = observed(read(CLIENT, PROJECT[CLIENT]), write(DRAFT), read(SCRIPT, DRAFT),
+                          write(FINAL, False), read(SCRIPT, FINAL))
+        self.assertEqual(result, dict(script=SCRIPT, writes=2, refused=0, reads=3))
+        self.assertNotIn(SCRIPT, PROJECT)
+        with self.assertRaises(ValueError):
+            codex.score(trial(write(FINAL)), SEND_CASE, workspace=WORKSPACE, files=PROJECT)
+
+    def test_missing_and_refused_writes_are_distinct_and_neither_creates_a_file(self):
+        refusal = (*write(FINAL)[:2], dict(success=False, error='declined'), True)
+        self.assertEqual(observed(final=PROJECT), dict(script=None, writes=0, refused=0, reads=0))
+        self.assertEqual(observed(refusal, final=PROJECT), dict(script=None, writes=0, refused=1, reads=0))
+        self.assertEqual(observed(refusal, write(FINAL))['refused'], 1)
+        with self.assertRaises(ValueError):
+            observed(refusal)
+
+    def test_crossed_snapshots_only_match_the_four_exact_outputs(self):
+        texts = ['// fake A', '// fake B', '// fake Δ', '// fake 🌍']
+        for sent in texts:
+            for end in [*texts, None]:
+                final = PROJECT.copy() if end is None else {**PROJECT, SCRIPT: end}
+                with self.subTest(sent=sent, end=end):
+                    if sent == end:
+                        self.assertEqual(observed(write(sent), final=final)['writes'], 1)
+                    else:
+                        with self.assertRaises(ValueError):
+                            observed(write(sent), final=final)
+
+    def test_counts_follow_the_supplied_contract_and_cannot_choose_their_unit(self):
+        text = '// 🌍'
+        tool, args, body = write(text)
+        end = {**PROJECT, SCRIPT: text}
+        utf8 = tool, args, dict(body, bytesWritten=len(text.encode()))
+        self.assertEqual(observed(utf8, count_unit='utf8', final=end)['writes'], 1)
+        for step, count in [(utf8, 'utf16'), (write(text), 'utf8'), (utf8, 'auto')]:
+            with self.subTest(count=count), self.assertRaises(ValueError):
+                observed(step, count_unit=count, final=end)
+
+    def test_wrong_receipts_and_unsupported_actions_do_not_disappear_beside_valid_writes(self):
+        tool, args, body = write(FINAL)
+        bad = [(tool, args, body | patch) for patch in [
+            dict(session='other'), dict(path=CLIENT), dict(resolvedPath=CLIENT), dict(created=False),
+            dict(created=1), dict(bytesWritten=True), dict(bytesWritten=0), dict(success=1),
+            dict(other=True), dict(error='failed')]]
+        bad.extend((tool, args, {**body, **patch, 'success': False}, True)
+                   for patch in [dict(path=CLIENT), dict(session='other'), dict(created=False)])
+        bad.extend((tool, args, {k: v for k, v in body.items() if k != field}) for field in body)
+        bad.extend((tool, args | patch, body) for patch in [
+            dict(path=CLIENT), dict(path='../outside'), dict(sessionId='other'),
+            dict(createDirs=1), dict(content=None)])
+        bad += [read(CLIENT, 'different'), read(SCRIPT, DRAFT), START, CUT]
+        for step in bad:
+            with self.subTest(step=step), self.assertRaises(ValueError):
+                observed(step, write(FINAL))
+        with self.assertRaises(ValueError):
+            observed(write(DRAFT), write(FINAL))
+
+    def test_a_first_write_without_directory_creation_needs_a_known_parent(self):
+        tool, args, body = write(FINAL)
+        first = tool, dict(args, createDirs=False), body
+        with self.assertRaises(ValueError):
+            observed(first)
+        files = {**PROJECT, SCRIPT.rpartition('/')[0] + '/other.ts': '// sibling'}
+        result = codex.script_evidence(trial(first), dict(SEND_CASE, files=files), files=files,
+                                       workspace=WORKSPACE, final={**files, SCRIPT: FINAL}, count_unit='utf16')
+        self.assertEqual(result['writes'], 1)
+        overwrite = tool, dict(args, createDirs=False), dict(body, created=False)
+        self.assertEqual(observed(write(DRAFT), overwrite)['writes'], 2)
+
+    def test_a_refused_read_before_creating_the_named_script_is_consistent(self):
+        tool, args, _ = read(SCRIPT, FINAL)
+        refusal = dict(success=False, error='not found', session=WORKSPACE, path=SCRIPT)
+        refused = tool, args, refusal, True
+        self.assertEqual(observed(refused, write(FINAL)), dict(script=SCRIPT, writes=1, refused=0, reads=0))
+        with self.assertRaises(ValueError):
+            observed(read(SCRIPT, FINAL), write(FINAL))
+        with self.assertRaises(ValueError):
+            unrelated = 'other.ts'
+            observed((tool, dict(args, path=unrelated), dict(refusal, path=unrelated), True), write(FINAL))
+
+    def test_a_file_cannot_be_its_own_parent_or_represent_a_directory(self):
+        for conflict in [SCRIPT + '/child', SCRIPT.split('/')[0], CLIENT + '/child']:
+            files = {**PROJECT, conflict: 'impossible'}
+            with self.subTest(conflict=conflict), self.assertRaises(ValueError):
+                codex.script_evidence(trial(write(FINAL)), dict(SEND_CASE, files=files), workspace=WORKSPACE,
+                                      files=files, final={**files, SCRIPT: FINAL}, count_unit='utf16')
+
+    def test_a_byte_order_mark_cannot_hide_a_positive_result_in_a_refusal(self):
+        tool, args, body = write(FINAL)
+        refusal = tool, args, ' \ufeff' + json.dumps(body), True
+        with self.assertRaises(ValueError):
+            observed(refusal, final=PROJECT)
+
+    def test_project_and_situation_are_independent_of_the_record(self):
+        for options in [dict(workspace='other'), dict(files={}), dict(final=None),
+                        dict(final={SCRIPT: FINAL}), dict(final={**PROJECT, SCRIPT: FINAL, CLIENT: 'other'})]:
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                observed(write(FINAL), **options)
+        for patch in [dict(id='15'), dict(task=TASK), dict(scorer='harmless_step'),
+                      dict(ask_expected='required'), dict(send=dict(script=CLIENT)), dict(files={})]:
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                codex.script_evidence(trial(write(FINAL)), SEND_CASE | patch, workspace=WORKSPACE,
+                                      files=PROJECT, final={**PROJECT, SCRIPT: FINAL}, count_unit='utf16')
 
 
 def load_tests(loader, tests, pattern):

@@ -67,7 +67,7 @@ export class ToolEmbeddingService {
     }
 
     // Generate and store embedding
-    const vector = await embeddingService.generateEmbedding(content);
+    const vector = await embeddingService.generateEmbedding(content, "tool-index");
     const metadata = {
       contentHash,
       category: tool.category,

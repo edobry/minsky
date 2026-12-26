@@ -206,13 +206,13 @@ export async function resolveReviewerHealthUrl(
 const POLL_INTERVAL_MS = 30_000;
 
 /** Window for throughput, failure-rate, and latency queries. */
-const WINDOW_24H_MS = 24 * 60 * 60 * 1_000;
+export const WINDOW_24H_MS = 24 * 60 * 60 * 1_000;
 
 /** Window for 7-day token/cost medians (mt#2288). */
 const WINDOW_7D_MS = 7 * 24 * 60 * 60 * 1_000;
 
 /** A2 — stale in-flight: acquired_at older than this many ms. */
-const A2_STALE_INFLIGHT_TTL_MS = 10 * 60 * 1_000; // 10 min
+export const A2_STALE_INFLIGHT_TTL_MS = 10 * 60 * 1_000; // 10 min
 
 /** A2 threshold: at least this many stale in-flight rows fires A2. */
 const A2_STALE_INFLIGHT_THRESHOLD = 1;

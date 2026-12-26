@@ -42,10 +42,41 @@ on December 24. On December 25 there were four at 14:35, five at 17:58–59 and 
 show why this sequence alone cannot identify the trigger. The samples do not establish a
 lock holder or explain the stalled Docker inspection.
 
+The Docker VM's rotated initialization log adds a clue. At 19:48:30 the engine logged
+a deadline error deleting the original node's runtime task. The installed engine
+[handles a container exit here](https://github.com/moby/moby/blob/d47b4722349508a1cdad9fe684a649feedec33de/daemon/monitor.go#L35-L81).
+It holds the container lock while calling task deletion with a 30-second timeout.
+That puts the start of exit handling near 19:48:00 if the full timeout elapsed.
+It explains how a container could still appear running during cleanup. This warning
+does not establish a user deletion, the original exit code, or what kept cleanup
+from finishing. The sampled Docker monitor contained no incoming POST or DELETE
+between 19:44 and 19:50. Requests outside that channel could be missing.
+
+The backup watcher's own process start timed out at 19:49:13. The Docker VM had
+already reported delayed event delivery, so investigate the runtime alongside the
+node. All three Kubernetes workload histories reported unknown termination at
+21:16:07, during recovery. Those times cannot date the original fault. On recurrence,
+preserve the VM initialization log's node-specific exit and task errors, the previous
+boot journal if available, kernel memory events and the last workload termination
+states before evidence rotates. Avoid delaying repair for missing evidence.
+
 The host had about 193 GiB free during the incident. The 71 GiB free inside Docker was
 measured after recovery. The retained samples did not establish a memory kill, disk
 exhaustion or kernel panic. The node journal retained only the new boot. Those gaps
 leave the original failure mechanism unresolved.
+
+A later check found a distinct capacity risk. Kubernetes advertised 28,689,608 KiB
+of allocatable memory, about 27.4 GiB. Docker and the node's own `memory.max`
+both limited the entire node to 8 GiB, with no swap. The PostgreSQL pod had no
+memory request or limit. Budget the database, other workloads and system services
+together against the smaller limit.
+
+At 02:33 UTC on December 26 the new boot's memory controller had recorded 20,597
+contacts with the limit, zero out-of-memory events and zero kills. A subsequent
+sample showed 6.0 billion bytes of inactive file cache. The [kernel counters](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory)
+distinguish reclaim at the limit from a kill. These measurements describe the
+new boot only. Neither the advertised capacity nor the post-recovery counters
+establish the node's memory use at the time of failure.
 
 About 73 minutes elapsed between the failed recovery check and the Desktop restart. The
 responder treated a change of technique as requiring another decision even though recovery
@@ -89,6 +120,57 @@ every interrupted write or verify every client reconnection.
    responses and an actual task read. A recent start alone proves none of these. Require a
    fresh clean backup reading with the protected point advancing on the same database.
    Tell peers when the hold is lifted. Reconcile each interrupted operation before retrying.
+
+### Keep the original recovery deadline offline
+
+From the checkout root, use a fresh private incident directory for each attempt.
+Set `OWNER` to the verified holder's UUID and `START` to the original node restart
+request time in UTC with milliseconds, for example `2026-12-25T19:57:47.000Z`.
+Record that time when sending the request, even if Docker never replies.
+Set `FIRST` and `LATER` to distinct unused file paths there. Use a new later
+file for each check. Keep the ordinary diagnostic above for full context.
+
+```sh
+umask 077
+set -C
+bun --no-env-file deploy/minikube/incident.ts --observe "$OWNER" "$START" > "$FIRST"
+```
+
+At the five-minute check or handoff, recheck the current owner independently,
+update `OWNER` and take another observation without a start time.
+
+```sh
+bun --no-env-file deploy/minikube/incident.ts --observe "$OWNER" > "$LATER"
+```
+
+Compare the two saved files in one offline step. This only reads those files
+and the current clock. It requires no Docker access, Postgres, Asks or MCP.
+
+```sh
+bun --no-env-file deploy/minikube/incident.ts --compare "$FIRST" "$LATER" "$OWNER"
+```
+
+The original time comes from the responder. Check it against the incident record.
+The tool cannot authenticate a file, detect an incorrect clock or validate authority.
+Keep the files private. They contain comparable fingerprints of the holder, node
+and database when available. Missing identifiers require independent confirmation.
+The monitor and VM initialization windows describe sampled records. The optional
+`nodeExitCleanupErrorAt` time requires the Docker command component, the exact
+exit cleanup warning and a full match to the listed node ID. A missing ID or
+rotated line leaves that time unknown. Gaps and replies, including
+HTTP 502, cannot settle the original operation. Never replay a request on this basis.
+
+- `check-progress` retains the original deadline. No timer or wakeup is installed.
+- `reconcile-now` means verify actual state and decide immediately. Use existing
+  recovery authority without asking again within scope. Record a concrete safety
+  exception, its owner and next check if necessary.
+- `verify-recovery` means a recent observation suggests recovery. Complete step 5.
+  Use a fresh observation if the saved evidence is stale.
+- `resolve-conflict` stops advice on changed ownership, identifiers or ambiguous
+  requests. Reconcile with the current holder. Keep the original clock.
+
+If a file is unreadable or invalid, use the original record and manual procedure.
+No result grants authority, releases writes or triggers an operation.
 
 ### Reading the capture
 
