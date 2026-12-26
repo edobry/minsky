@@ -3,6 +3,8 @@ import type { DemandModel, DemandSummary } from "./task-sizing-model";
 // Aggregate parameters only. Reproduce with scripts/evaluate-task-sizing.ts.
 // Publish both fits under a new version whenever inputs or coefficients change.
 export const SIZING_VERSION = "minsky-2026-12-24-v2";
+// Median targets of the same pre-cutoff observations as each fit, rounded to whole units.
+export const sizingMedians = { breadth: 9, workload: 1_819_312 } as const;
 export const sizingFits = {
   breadth: {
     before: "2026-12-24",

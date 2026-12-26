@@ -306,7 +306,7 @@ describe("what follows the verdict states nothing the page could not read", () =
     const { view } = viewWith("noplan", "plan");
     expect(view.verdict).toBe("No plan set.");
     expect(view.sub).toBe(
-      `The plan is unknown: ${NOT_KNOWN}. Work goes on without a limit: 6% of the week is used, and at this pace it is used up between Sat 5:00 AM and Mon 9:00 PM.`
+      `The plan is unknown: ${NOT_KNOWN}. Claude has no confirmed budget. At the last reading, 6% of its shared week was used. At that pace it would run out between Sat 5:00 AM and Mon 9:00 PM.`
     );
   });
 });

@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { userInfo } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { takeMachineSlot } from "./machine-slots";
 import {
   ancestorInputs,
@@ -23,7 +23,13 @@ import {
   localLookups,
 } from "./typecheck-inputs";
 import { ALWAYS_CHECKED } from "./typecheck-projects";
-import { TSGO_BIN_RELATIVE } from "./tsgo-binary";
+import {
+  TSGO_BIN_RELATIVE,
+  TSGO_COMPILER,
+  TSGO_EXECUTABLE,
+  TSGO_PACKAGE,
+  TSGO_PLATFORM,
+} from "./tsgo-binary";
 
 export interface TypecheckRequest {
   root: string;
@@ -104,39 +110,59 @@ function digest(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-// Only this pinned env-shebang wrapper and resolver have been checked for
-// direct invocation. They launch the platform binary by absolute path and
-// do not search PATH again. An upgrade changing either file checks in full
-// until the new launch contract is verified by the real compiler smoke.
-const WRAPPER_DIGEST = "9c1cafc211e40982009b2d7e5cbc49c4bfd37dc9d81d46ae1d5a1426dc6811f4";
-const RESOLVER_DIGEST = "c5129510e996c11de85f733c99f563291315613adbbcbe58988fcb12890e8984";
+// Reuse requires the official launcher, the JS it imports and the matching resolver.
+// A new or unrecognized installation still runs its own normal, fresh check.
+const LAUNCHER_FILES = {
+  "bin/tsc": "2219f428a7e55aaf1f7ad85b9b0f0cf5078aeb76ccc9a7c6036c92d48f492ffd",
+  "lib/tsc.js": "9c6ad88c8d3d040610d30368ee6bfcdca9499701e00361622206b99df7048cd3",
+  "lib/getExePath.js": "083bf332df9da3e16e19ad65c458255f14467aaa8f607e4adaa19b461a495bfa",
+};
 
 function verifiedLauncher(root: string, checker: string) {
-  const compiler = join(root, "node_modules", "@typescript", "native-preview");
-  const wrapper = join(compiler, "bin/tsgo.js");
-  const resolver = join(compiler, "lib/getExePath.js");
+  const compiler = join(root, TSGO_COMPILER);
   const manifest = join(compiler, "package.json");
-  const executable = join(`${compiler}-${process.platform}-${process.arch}`, "lib/tsgo");
+  const executable = join(root, TSGO_EXECUTABLE);
+  const platformManifest = join(root, TSGO_PLATFORM, "package.json");
   const env = "/usr/bin/env";
   if (
     process.env.CI === "true" ||
     process.env.CI === "1" ||
-    realpathSync(checker) !== wrapper ||
-    realpathSync(resolver) !== resolver ||
-    JSON.parse(readFileSync(manifest, "utf8")).imports?.["#getExePath"] !== "./lib/getExePath.js" ||
-    createHash("sha256").update(readFileSync(wrapper)).digest("hex") !== WRAPPER_DIGEST ||
-    createHash("sha256").update(readFileSync(resolver)).digest("hex") !== RESOLVER_DIGEST
+    realpathSync(executable) !== executable ||
+    realpathSync(platformManifest) !== platformManifest ||
+    realpathSync(manifest) !== manifest ||
+    JSON.parse(readFileSync(manifest, "utf8")).name !== TSGO_PACKAGE
   ) {
     throw new Error("Unsupported typecheck launcher");
   }
+  // The resolver walks up from the CLI directory. A nearer manifest would
+  // select a different executable from the one the proof fingerprints.
+  for (let dir = compiler; dir !== root; dir = dirname(dir)) {
+    if (
+      dir === dirname(dir) ||
+      lstatSync(join(dir, TSGO_PLATFORM, "package.json"), { throwIfNoEntry: false })
+    ) {
+      throw new Error("Unsupported typecheck platform layout");
+    }
+  }
+  const scripts = Object.entries(LAUNCHER_FILES).map(([file, expected]) => {
+    const path = join(compiler, file);
+    if (
+      realpathSync(path) !== path ||
+      createHash("sha256").update(readFileSync(path)).digest("hex") !== expected
+    ) {
+      throw new Error("Unsupported typecheck launcher");
+    }
+    return path;
+  });
   const { interpreter, identity } = ancestorInputs(root);
-  const files = [checker, wrapper, resolver, manifest, executable, env].map((path) => {
+  const files = [...scripts, manifest, platformManifest, executable, env].map((path) => {
     const stat = lstatSync(path, { bigint: true });
     return `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.mode}`;
   });
   // Absolute interpreter invocation bypasses the kernel's check on the
   // wrapper. Check those permissions last, immediately before launch.
   accessSync(env, constants.X_OK);
+  accessSync(executable, constants.X_OK);
   accessSync(checker, constants.X_OK);
   return { interpreter, identity: JSON.stringify([identity, process.env.PATH, files]) };
 }
@@ -263,7 +289,7 @@ export async function runWithProof(
   if (!ALWAYS_CHECKED.some(({ tsconfig }) => tsconfig === config)) return run();
   // Distinct runtime selections must not share a pass. Inert PATH entries
   // can differ between the CLI and hook when both select the same binary.
-  const key = digest([10, root, checker, store.interpreter, args, LIST_INPUTS]);
+  const key = digest([11, root, checker, store.interpreter, args, LIST_INPUTS]);
   let release: (() => void) | undefined;
   let ancestors: ReturnType<typeof ancestorInputs> | undefined;
   try {

@@ -1,3 +1,4 @@
+import { Activity } from "lucide-react";
 import { checkGroups, ConductorAllowance, type GroupLoader } from "./ConductorAllowance";
 import { ConductorBrief, NumberField } from "./ConductorBrief";
 import { ConductorWindows } from "./ConductorWindows";
@@ -550,7 +551,7 @@ function ReadingActivity({ checkedAt }: { checkedAt: number }) {
   const last = checkedAt > 0 ? new Date(checkedAt) : null;
   return (
     <div
-      className="mb-2 flex h-5 items-center justify-end gap-2 text-xs tabular-nums text-muted-foreground"
+      className="flex h-5 items-center justify-end gap-2 text-xs tabular-nums text-muted-foreground"
       role="group"
       aria-label="Reading activity"
       aria-busy={active}
@@ -569,7 +570,10 @@ function ReadingActivity({ checkedAt }: { checkedAt: number }) {
         "Waiting for connection"
       ) : last ? (
         <span title="When Cockpit last checked for saved readings. Provider times are shown with the limits.">
-          Last check <time dateTime={last.toISOString()}>{last.toLocaleTimeString()}</time>
+          Last check<span className="max-[375px]:sr-only"> of saved limits</span>{" "}
+          <time dateTime={last.toISOString()}>
+            {last.toLocaleTimeString(undefined, { hourCycle: "h23" })}
+          </time>
         </span>
       ) : (
         "Automatic updates on"
@@ -630,10 +634,16 @@ export function ConductorPage({
   const codexReason = codex.reason;
   const visibleStamp = claude.checksStopped || claude.notice ? claude.snapshot : null;
   return (
-    <div className="mx-auto max-w-5xl p-4 pb-12 sm:p-6 lg:px-10">
-      {(loadClaude || loadCodex || loadPlan || loadAntigravity) && (
-        <ReadingActivity checkedAt={Math.max(claude.at, codex.at)} />
-      )}
+    <div className="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:p-6 lg:px-10">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <span className="inline-flex items-center gap-2 text-sm font-semibold tracking-tight">
+          <Activity aria-hidden size={16} className="text-primary" />
+          Conductor
+        </span>
+        {(loadClaude || loadCodex || loadPlan || loadAntigravity) && (
+          <ReadingActivity checkedAt={Math.max(claude.at, codex.at)} />
+        )}
+      </div>
       <ConductorAllowance
         snapshots={snapshots}
         last={[claude.last, codex.last]}
@@ -644,20 +654,24 @@ export function ConductorPage({
         nowMs={time}
         load={loadAntigravity}
         refreshMs={refreshMs ?? REREAD_MS}
+        claudeNotice={
+          (visibleStamp && (
+            <ReadingStamp
+              item={visibleStamp}
+              nowMs={time}
+              checksStopped={claude.checksStopped}
+              notice={claude.notice}
+            />
+          )) ||
+          (reason && <span className="block">{claudeReasonCopy[reason]}</span>)
+        }
+        codexNotice={codexReason && <span className="block">{codexReasonCopy[codexReason]}</span>}
         claudeLoading={claude.loading}
         codexLoading={codex.loading}
       />
-      {visibleStamp && (
-        <ReadingStamp
-          item={visibleStamp}
-          nowMs={time}
-          checksStopped={claude.checksStopped}
-          notice={claude.notice}
-        />
-      )}
       {loadPlan && (
-        <details open className="border-b pb-3">
-          <summary className="cursor-pointer text-sm font-medium hover:text-primary">
+        <details open className="border-y py-3">
+          <summary className="cursor-pointer text-base font-semibold hover:text-primary">
             Claude usage forecast
           </summary>
           <div className="mt-4">
@@ -670,8 +684,6 @@ export function ConductorPage({
           <span>No automatic readings available</span> for Claude or Codex.
         </p>
       )}
-      {reason && <p className={cn(small, "mt-4")}>{claudeReasonCopy[reason]}</p>}
-      {codexReason && <p className={cn(small, "mt-4")}>{codexReasonCopy[codexReason]}</p>}
       {loading && !snapshots.length && (
         <LoadingState
           className="mt-4"

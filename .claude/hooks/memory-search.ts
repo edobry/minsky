@@ -12,13 +12,15 @@
 //
 // Behaviour:
 //   - Skips trivial prompts (length < 50 chars, or single-word affirmatives).
-//   - Invokes `minsky memory search "<prompt>" --limit K` (K=3 default).
-//   - Skips silently when the CLI returns degraded results, empty results, or fails.
+//   - Pipes up to 500 UTF-16 units into `minsky memory search - --query-stdin --limit K`.
+//     The configured embedding provider still receives the query to compute its vector.
+//   - Warns on a degraded provider. Skips silently on empty results or a failed CLI.
 //   - Token-budgets injection: rank results by score desc, accumulate greedily up
 //     to ~800 tokens, stop on overflow. Single oversized hit gets truncated with
 //     a marker. (See `buildInjection` for full algorithm + what it does NOT do.)
 //   - Wraps results in a <system-reminder> block injected via additionalContext.
-//   - Logs every invocation to a rotated debug file so we can observe load-bearingness.
+//   - Records measurements for live requests in the private state directory and Braintrust
+//     when configured. Canary fixtures exercise delivery without recording a live request.
 //
 // Failure mode: any error skips injection silently — the user prompt always goes through.
 //
@@ -35,13 +37,16 @@
 // @see feedback_temporary_mechanism_budget — discipline this hook is bound by
 
 import { execWithPath, readHostCap, readInput, writeOutput, CANARY_MODE_ENV } from "./types";
-import type { ClaudeHookInput, HookOutput } from "./types";
+import type { ClaudeHookInput, SpawnSyncCallOptions, SpawnSyncResultLike } from "./types";
+import { getMinskyStateDirWithOverride } from "../../packages/shared/src/paths";
+import { dirname, isAbsolute, join, normalize } from "node:path";
 import { emitBraintrustEvent } from "../../packages/domain/src/observability/braintrust";
 import {
   appendFileSync,
-  existsSync,
+  chmodSync,
+  lstatSync,
+  mkdirSync,
   renameSync,
-  statSync,
   unlinkSync,
   readFileSync,
 } from "node:fs";
@@ -160,8 +165,10 @@ export const AFFIRMATIVE_WORDS = new Set([
   "noted",
 ]);
 
-/** Debug log file path. */
-export const LOG_PATH = "/tmp/claude-memory-search-hook.log";
+/** Resolve at use time so workspace and test state overrides are respected. */
+export function memoryLogPath(): string {
+  return join(getMinskyStateDirWithOverride(), "memory-search", "diagnostics.jsonl");
+}
 
 /**
  * Canary stub seam (mt#3004). Honored ONLY when the process is in canary
@@ -189,7 +196,7 @@ const LOG_ROTATE_BYTES = 1_000_000;
  * load-bearingness budget signal in the spec) to the correct hook version.
  * Pure cosmetic for log readers — runtime behavior is unaffected.
  */
-export const HOOK_VERSION = "2";
+export const HOOK_VERSION = "3";
 
 // ---------------------------------------------------------------------------
 // Trivial-prompt heuristic
@@ -493,103 +500,175 @@ export function buildInjection(
 // Debug logging (rotated)
 // ---------------------------------------------------------------------------
 
+type SearchFailure =
+  | "timeout"
+  | "cli-exit"
+  | "unparseable output"
+  | "canary-stub-read-failed"
+  | "canary-stub-unparseable";
+
 export interface LogEntry {
-  /** Hook version (`HOOK_VERSION`) — set by `writeLog`. */
   v?: string;
   ts: string;
   sessionId: string;
-  promptPrefix: string;
   promptLength: number;
   skipped: boolean;
-  skipReason?: string;
+  skipReason?: SearchFailure | "trivial" | "search-failed" | "degraded" | "empty" | "no-fit";
   k?: number;
   injectedTokens?: number;
   injectedCount?: number;
   degraded?: boolean;
-  backend?: string;
+  backend?: MemorySearchResponseLite["backend"];
   latencyMs?: number;
-  error?: string;
-  /**
-   * Host-cap fallback warning surfaced from `deriveSearchTimeoutMs`. Present
-   * when settings.json couldn't be read / parsed / matched, so operators can
-   * detect misconfiguration. Round-2 BLOCKING #2.
-   */
-  warning?: string;
+  exitCode?: number;
+  warning?: "host-cap-fallback";
 }
 
-/**
- * Filesystem dependency surface for log rotation and append. Defaults to the
- * real `node:fs` functions; tests pass an in-memory mock to avoid touching
- * disk (per `custom/no-real-fs-in-tests`).
- */
+// Project the fields at the file boundary too. A legacy caller may still supply promptPrefix.
+const LOG_FIELDS: (keyof LogEntry)[] = [
+  "v",
+  "ts",
+  "sessionId",
+  "promptLength",
+  "skipped",
+  "skipReason",
+  "k",
+  "injectedTokens",
+  "injectedCount",
+  "degraded",
+  "backend",
+  "latencyMs",
+  "exitCode",
+  "warning",
+];
+
+const PRIVATE_DIR = 0o700;
+const PRIVATE_FILE = 0o600;
+
+interface LogStat {
+  mode: number;
+  size: number;
+  uid: number;
+  nlink: number;
+  isFile(): boolean;
+  isDirectory(): boolean;
+}
+
 export interface LogFsDeps {
-  existsSync: (path: string) => boolean;
-  statSync: (path: string) => { size: number };
+  mkdirSync: (path: string, options: { mode: number }) => void;
+  lstatSync: (path: string) => LogStat | undefined;
+  userId: () => number | undefined;
+  chmodSync: (path: string, mode: number) => void;
   renameSync: (from: string, to: string) => void;
-  appendFileSync: (path: string, data: string, encoding: "utf8") => void;
+  appendFileSync: (path: string, data: string, options: { encoding: "utf8"; mode: number }) => void;
   unlinkSync: (path: string) => void;
 }
 
 const REAL_FS_DEPS: LogFsDeps = {
-  existsSync,
-  statSync,
+  mkdirSync,
+  lstatSync: (path) => lstatSync(path, { throwIfNoEntry: false }),
+  userId: () => process.geteuid?.(),
+  chmodSync,
   renameSync,
   appendFileSync,
   unlinkSync,
 };
 
 /**
- * Single-generation log rotation. When the file exceeds `LOG_ROTATE_BYTES`,
- * rename it to `<path>.1` and start fresh. Pre-deletes any existing `.1`
- * before the rename for cross-platform parity: POSIX `rename(2)` overwrites
- * an existing destination, but Windows `rename` throws `EEXIST`. Without
- * the pre-delete, the rotation would silently fail on Windows and the log
- * would grow past the threshold.
- *
- * All operations are best-effort; failures are swallowed so the hook never
- * blocks the user prompt on log housekeeping.
+ * Check from the root down so an untrusted ancestor cannot redirect a later pathname
+ * operation. Create missing components one at a time, only under a checked parent.
+ * As in local-cli-selection, a sticky root-owned directory can contain an owned entry
+ * because other users cannot replace it. Only the dedicated leaf may need tightening.
  */
-export function rotateLogIfNeeded(
-  path: string = LOG_PATH,
-  maxBytes: number = LOG_ROTATE_BYTES,
-  fs: LogFsDeps = REAL_FS_DEPS
-): void {
-  if (!fs.existsSync(path)) return;
-  try {
-    const size = fs.statSync(path).size;
-    if (size <= maxBytes) return;
-    const rotatedPath = `${path}.1`;
-    if (fs.existsSync(rotatedPath)) {
-      fs.unlinkSync(rotatedPath);
-    }
-    fs.renameSync(path, rotatedPath);
-  } catch {
-    // Rotation failures are silent — logging is best-effort.
+function secureLogDirectory(path: string, fs: LogFsDeps): boolean {
+  const user = fs.userId();
+  const dir = dirname(path);
+  if (user === undefined || !isAbsolute(path) || normalize(path) !== path || dir === dirname(dir)) {
+    return false;
   }
+
+  const chain = [dir];
+  for (let parent = dirname(dir); ; parent = dirname(parent)) {
+    chain.push(parent);
+    if (parent === dirname(parent)) break;
+  }
+
+  for (const component of chain.reverse()) {
+    let info = fs.lstatSync(component);
+    if (!info) {
+      fs.mkdirSync(component, { mode: PRIVATE_DIR });
+      info = fs.lstatSync(component);
+    }
+    // lstat reports a directory symlink as a link, even if its target is owned by this user.
+    if (!info?.isDirectory()) return false;
+    if (component === dir) {
+      if (info.uid !== user) return false;
+      fs.chmodSync(dir, PRIVATE_DIR);
+      return true;
+    }
+    if (info.uid !== user && info.uid !== 0) return false;
+    const stickyRoot = info.uid === 0 && (info.mode & 0o1000) !== 0;
+    if ((info.mode & 0o022) !== 0 && !stickyRoot) return false;
+  }
+  return false;
+}
+
+/** Never follow a link or change another user's file. Secure both generations before reuse. */
+function secureLogFile(path: string, fs: LogFsDeps): LogStat | undefined {
+  const info = fs.lstatSync(path);
+  if (!info) return;
+  if (!info.isFile() || info.nlink !== 1 || info.uid !== fs.userId()) {
+    throw new Error("Unsafe memory diagnostic file");
+  }
+  fs.chmodSync(path, PRIVATE_FILE);
+  return info;
 }
 
 /**
- * Append a log entry as one JSON line. Failures are silent so log issues
- * never propagate to the user prompt.
+ * Only a dedicated, owner-only directory may hold the new logs. Rename preserves the
+ * restricted mode. Unlink the previous generation first for Windows rename semantics.
+ * Any failure prevents this append without affecting the user's prompt.
  */
+export function rotateLogIfNeeded(
+  path: string = memoryLogPath(),
+  maxBytes: number = LOG_ROTATE_BYTES,
+  fs: LogFsDeps = REAL_FS_DEPS
+): boolean {
+  try {
+    if (!secureLogDirectory(path, fs)) return false;
+
+    const current = secureLogFile(path, fs);
+    const priorPath = `${path}.1`;
+    const previous = secureLogFile(priorPath, fs);
+    if (current && current.size > maxBytes) {
+      if (previous) fs.unlinkSync(priorPath);
+      fs.renameSync(path, priorPath);
+    }
+    return true;
+  } catch {
+    // intentional-swallow: skip logging if permissions or rotation fail.
+    return false;
+  }
+}
+
 export function writeLog(
   entry: LogEntry,
-  path: string = LOG_PATH,
+  path: string = memoryLogPath(),
   fs: LogFsDeps = REAL_FS_DEPS
 ): void {
+  if (!rotateLogIfNeeded(path, LOG_ROTATE_BYTES, fs)) return;
   try {
-    rotateLogIfNeeded(path, LOG_ROTATE_BYTES, fs);
-    const stamped: LogEntry = { v: HOOK_VERSION, ...entry };
-    fs.appendFileSync(path, `${JSON.stringify(stamped)}\n`, "utf8");
+    const line = JSON.stringify({ ...entry, v: HOOK_VERSION }, LOG_FIELDS);
+    fs.appendFileSync(path, `${line}\n`, { encoding: "utf8", mode: PRIVATE_FILE });
   } catch {
-    // Logging is best-effort.
+    // intentional-swallow: diagnostics must never block delivery of a prompt.
   }
 }
 
 // ---------------------------------------------------------------------------
 // Braintrust emission (mt#1813 — Phase 1a of the trace-shape RFC)
 //
-// Each hook invocation emits a Braintrust log event with K/budget/MIN/
+// Each live invocation emits a Braintrust log event with K/budget/MIN/
 // sessionId/variant/injectedTokens/latencyMs metadata, so we can compare hook-
 // tuning intervention variants (mt#1783) in the Braintrust dashboard.
 //
@@ -599,7 +678,7 @@ export function writeLog(
 //
 // Emission is graceful-degradation: missing/invalid config → silent skip;
 // SDK or network failure → silent skip; we never block the hook on
-// instrumentation. The local JSONL log at `/tmp/claude-memory-search-hook.log`
+// instrumentation. The private JSONL log under the Minsky state directory
 // remains the source of truth.
 // ---------------------------------------------------------------------------
 
@@ -625,7 +704,7 @@ export function deriveVariantTag(
  * graceful-degradation contract. Callers `await emitBraintrust(entry)`
  * before `process.exit(0)` so the event lands before the hook subprocess exits.
  */
-export async function emitBraintrust(entry: LogEntry): Promise<void> {
+export async function emitBraintrust(entry: LogEntry, emit = emitBraintrustEvent): Promise<void> {
   const variant = deriveVariantTag();
   const output = entry.skipped
     ? { skipped: true, skipReason: entry.skipReason ?? "unknown" }
@@ -637,9 +716,8 @@ export async function emitBraintrust(entry: LogEntry): Promise<void> {
         latencyMs: entry.latencyMs,
       };
 
-  await emitBraintrustEvent({
+  await emit({
     input: {
-      prompt_prefix: entry.promptPrefix,
       prompt_length: entry.promptLength,
     },
     output,
@@ -652,6 +730,7 @@ export async function emitBraintrust(entry: LogEntry): Promise<void> {
       latencyMs: entry.latencyMs,
       hookVersion: HOOK_VERSION,
       warning: entry.warning,
+      exitCode: entry.exitCode,
       source: "minsky.hooks.memory-search",
     },
   });
@@ -746,6 +825,23 @@ export function deriveDispatchSearchTimeoutMs(ctx: DispatchContext): number {
   return Math.min(ctx.budgets.fetchTimeoutMs, GUARD_REGISTRY_TIMEOUT_MS);
 }
 
+export interface MemoryHookDeps {
+  spawn?: (cmd: string[], options: SpawnSyncCallOptions & { stdin: Buffer }) => SpawnSyncResultLike;
+  write?: (entry: LogEntry) => void;
+  emit?: typeof emitBraintrustEvent;
+  warn?: (message: string) => void;
+  nowMs?: () => number;
+  deriveTimeout?: typeof deriveSearchTimeoutMs;
+}
+
+// Bun accepts a byte buffer at runtime, but bun-types pins the synchronous overload's
+// stdin to "ignore" (mt#2900). Check the input at our boundary and pass the same
+// object through the shared hook options type without dropping the stdin property.
+const spawnSearch: NonNullable<MemoryHookDeps["spawn"]> = (cmd, options) => {
+  const sharedOptions: SpawnSyncCallOptions = options;
+  return Bun.spawnSync(cmd, sharedOptions);
+};
+
 /**
  * Invoke `minsky memory search` and return the parsed response.
  *
@@ -764,13 +860,16 @@ export function deriveDispatchSearchTimeoutMs(ctx: DispatchContext): number {
 export function runMemorySearch(
   query: string,
   k: number = DEFAULT_K,
-  timeoutMs?: number
+  timeoutMs?: number,
+  deps: MemoryHookDeps = {}
 ): {
   response: MemorySearchResponseLite | null;
   latencyMs: number;
-  error?: string;
-  warning?: string;
+  error?: SearchFailure;
+  exitCode?: number;
+  warning?: LogEntry["warning"];
 } {
+  const nowMs = deps.nowMs ?? Date.now;
   // Truncate overlong queries — embeddings degrade past ~500 chars and we don't
   // want to ship multi-page prompts as the search input.
   const truncatedQuery = query.length > MAX_QUERY_LENGTH ? query.slice(0, MAX_QUERY_LENGTH) : query;
@@ -779,46 +878,56 @@ export function runMemorySearch(
   // honored in production), and replaces ONLY the subprocess call;
   // everything downstream (parse, degraded/empty branches, injection build)
   // is the real production path.
-  const stubPath = process.env[CANARY_MODE_ENV] === "1" ? process.env[CANARY_STUB_ENV] : undefined;
-  if (stubPath) {
-    const stubStart = Date.now();
+  if (process.env[CANARY_MODE_ENV] === "1") {
+    // Missing fixtures must not turn a synthetic request into a live embedding call.
+    const stubPath = process.env[CANARY_STUB_ENV];
+    if (!stubPath) return { response: null, latencyMs: 0, error: "canary-stub-read-failed" };
+    const stubStart = nowMs();
     let raw: string;
     try {
       raw = readFileSync(stubPath, "utf8");
-    } catch (err) {
+    } catch {
       return {
         response: null,
-        latencyMs: Date.now() - stubStart,
-        error: `canary-stub-read-failed: ${err instanceof Error ? err.message : String(err)}`,
+        latencyMs: nowMs() - stubStart,
+        error: "canary-stub-read-failed",
       };
     }
     const stubParsed = parseSearchOutput(raw);
     if (!stubParsed) {
       return {
         response: null,
-        latencyMs: Date.now() - stubStart,
+        latencyMs: nowMs() - stubStart,
         error: "canary-stub-unparseable",
       };
     }
-    return { response: stubParsed, latencyMs: Date.now() - stubStart };
+    return { response: stubParsed, latencyMs: nowMs() - stubStart };
   }
 
   let effectiveTimeout: number;
-  let derivationWarning: string | undefined;
+  let derivationWarning: LogEntry["warning"];
   if (typeof timeoutMs === "number") {
     effectiveTimeout = timeoutMs;
   } else {
-    const derived = deriveSearchTimeoutMs();
+    const derived = (deps.deriveTimeout ?? deriveSearchTimeoutMs)();
     effectiveTimeout = derived.timeoutMs;
-    derivationWarning = derived.warning;
+    if (derived.warning) derivationWarning = "host-cap-fallback";
   }
 
-  const start = Date.now();
+  const start = nowMs();
+  const spawn = deps.spawn ?? spawnSearch;
+  const warn = deps.warn ?? console.error;
   const result = execWithPath(
-    ["minsky", "memory", "search", truncatedQuery, "--limit", String(k)],
-    { timeout: effectiveTimeout }
+    ["minsky", "memory", "search", "-", "--query-stdin", "--limit", String(k)],
+    {
+      timeout: effectiveTimeout,
+      spawnSyncImpl: (cmd, options) =>
+        spawn(cmd, { ...options, stdin: Buffer.from(truncatedQuery) }),
+      // The shared helper's default diagnostic includes the entire exception message.
+      onDegraded: () => warn("[memory-search] Unable to start the search CLI."),
+    }
   );
-  const latencyMs = Date.now() - start;
+  const latencyMs = nowMs() - start;
 
   if (result.timedOut) {
     return { response: null, latencyMs, error: "timeout", warning: derivationWarning };
@@ -827,7 +936,8 @@ export function runMemorySearch(
     return {
       response: null,
       latencyMs,
-      error: `exit ${result.exitCode}: ${(result.stderr || result.stdout).slice(0, 200)}`,
+      error: "cli-exit",
+      exitCode: result.exitCode,
       warning: derivationWarning,
     };
   }
@@ -853,9 +963,8 @@ export function runMemorySearch(
  * Guard-dispatcher entry point. Mirrors `main()`'s orchestration but returns
  * a `GuardOutcome` instead of writing to stdout / calling `process.exit` —
  * the dispatcher owns stdout and aggregates every matched guard's output
- * (D1). Logging (`writeLog`) and Braintrust telemetry (`emitBraintrust`) are
- * preserved as side effects on every branch, matching `main()` exactly; this
- * guard has no calibration log — `additionalContext` only.
+ * (D1). The shared handler records measurements for live prompts and skips
+ * both sinks for canaries. This guard returns only `additionalContext`.
  *
  * **mt#3073:** the subprocess search timeout is derived from
  * `ctx.budgets` via `deriveDispatchSearchTimeoutMs(ctx)` (D6 — resolved once
@@ -870,293 +979,103 @@ export function runMemorySearch(
  */
 export async function run(
   input: ClaudeHookInput,
-  ctx: DispatchContext
+  ctx: DispatchContext,
+  deps?: MemoryHookDeps
 ): Promise<GuardOutcome | null> {
-  // Explicit event guard, matching the sibling injection hooks
-  // (inject-current-time, inject-git-state, inject-prod-state,
-  // inject-dispatch-watchdog) — in practice the dispatcher only invokes
-  // UserPromptSubmit-registered guards for the UserPromptSubmit event, but
-  // this keeps `run()` safe if ever called directly / matched differently.
   if (input.hook_event_name !== "UserPromptSubmit") return null;
+  return handlePrompt(input, deriveDispatchSearchTimeoutMs(ctx), deps);
+}
 
-  const promptInput = input as UserPromptSubmitInput;
-  const sessionId = input.session_id ?? "unknown";
-  const prompt = promptInput.prompt ?? "";
-  const promptPrefix = prompt.slice(0, 80).replace(/\s+/g, " ").trim();
-
-  const logAndReturn = async (
-    entry: LogEntry,
-    outcome: GuardOutcome | null
+/**
+ * Shared by the dispatcher and the standalone hook. Only the CLI input pipe and the
+ * configured embedding provider need the query. Neither diagnostic sink receives it.
+ * The standalone writer still runs before the telemetry flush.
+ */
+export async function handlePrompt(
+  input: ClaudeHookInput,
+  timeoutMs?: number,
+  deps: MemoryHookDeps = {},
+  deliver?: (context: string) => void
+): Promise<GuardOutcome | null> {
+  const prompt = input.prompt ?? "";
+  const canary = process.env[CANARY_MODE_ENV] === "1";
+  const finish = async (
+    fields: Omit<LogEntry, "ts" | "sessionId" | "promptLength">,
+    additionalContext?: string
   ): Promise<GuardOutcome | null> => {
-    writeLog(entry);
-    await emitBraintrust(entry);
-    return outcome;
+    if (additionalContext) deliver?.(additionalContext);
+    if (!canary) {
+      const entry: LogEntry = {
+        ts: new Date((deps.nowMs ?? Date.now)()).toISOString(),
+        sessionId: input.session_id ?? "unknown",
+        promptLength: prompt.length,
+        ...fields,
+      };
+      (deps.write ?? writeLog)(entry);
+      await emitBraintrust(entry, deps.emit);
+    }
+    return additionalContext ? { additionalContext } : null;
   };
 
-  if (isTrivialPrompt(prompt)) {
-    return logAndReturn(
-      {
-        ts: new Date().toISOString(),
-        sessionId,
-        promptPrefix,
-        promptLength: prompt.length,
-        skipped: true,
-        skipReason: "trivial",
-      },
-      null
-    );
-  }
+  if (isTrivialPrompt(prompt)) return finish({ skipped: true, skipReason: "trivial" });
 
-  const { response, latencyMs, error, warning } = runMemorySearch(
+  const { response, latencyMs, error, warning, exitCode } = runMemorySearch(
     prompt,
     DEFAULT_K,
-    deriveDispatchSearchTimeoutMs(ctx)
+    timeoutMs,
+    deps
   );
-
   if (!response) {
-    return logAndReturn(
-      {
-        ts: new Date().toISOString(),
-        sessionId,
-        promptPrefix,
-        promptLength: prompt.length,
-        skipped: true,
-        skipReason: error ?? "search-failed",
-        latencyMs,
-        warning,
-      },
-      null
-    );
+    return finish({
+      skipped: true,
+      skipReason: error ?? "search-failed",
+      latencyMs,
+      warning,
+      exitCode,
+    });
   }
 
+  const measurements = { backend: response.backend, latencyMs, warning };
   if (response.degraded) {
     const degradedWarning =
       `[memory-search] Embeddings subsystem is degraded (backend: ${response.backend ?? "none"}). ` +
       `Memory search returned no results because the embedding provider is unavailable. ` +
       `This may be caused by OpenAI API quota exhaustion. ` +
       `Run \`minsky config doctor\` or check \`debug_systemInfo\` → embeddingsHealth for details.`;
-    return logAndReturn(
-      {
-        ts: new Date().toISOString(),
-        sessionId,
-        promptPrefix,
-        promptLength: prompt.length,
-        skipped: true,
-        skipReason: "degraded",
-        degraded: true,
-        backend: response.backend,
-        latencyMs,
-        warning,
-      },
-      { additionalContext: degradedWarning }
+    return finish(
+      { ...measurements, skipped: true, skipReason: "degraded", degraded: true },
+      degradedWarning
     );
   }
-
   if (response.results.length === 0) {
-    return logAndReturn(
-      {
-        ts: new Date().toISOString(),
-        sessionId,
-        promptPrefix,
-        promptLength: prompt.length,
-        skipped: true,
-        skipReason: "empty",
-        backend: response.backend,
-        latencyMs,
-        warning,
-      },
-      null
-    );
+    return finish({ ...measurements, skipped: true, skipReason: "empty" });
   }
 
   const injection = buildInjection(response.results);
-  if (!injection) {
-    return logAndReturn(
-      {
-        ts: new Date().toISOString(),
-        sessionId,
-        promptPrefix,
-        promptLength: prompt.length,
-        skipped: true,
-        skipReason: "no-fit",
-        backend: response.backend,
-        latencyMs,
-        warning,
-      },
-      null
-    );
-  }
+  if (!injection) return finish({ ...measurements, skipped: true, skipReason: "no-fit" });
 
-  return logAndReturn(
+  return finish(
     {
-      ts: new Date().toISOString(),
-      sessionId,
-      promptPrefix,
-      promptLength: prompt.length,
+      ...measurements,
       skipped: false,
       k: DEFAULT_K,
       injectedTokens: injection.tokens,
       injectedCount: injection.included,
-      backend: response.backend,
-      latencyMs,
-      warning,
     },
-    { additionalContext: injection.text }
+    injection.text
   );
 }
 
-// ---------------------------------------------------------------------------
-// Hook entry point
-// ---------------------------------------------------------------------------
-
 if (import.meta.main) {
-  await (async () => {
-    let input: UserPromptSubmitInput;
-    try {
-      input = await readInput<UserPromptSubmitInput>();
-    } catch {
-      // Can't even read input — exit silently so the prompt isn't blocked.
-      process.exit(0);
-    }
-
-    const sessionId = input.session_id ?? "unknown";
-    const prompt = input.prompt ?? "";
-    const promptPrefix = prompt.slice(0, 80).replace(/\s+/g, " ").trim();
-
-    // Helper: write to both the local JSONL log and Braintrust, then exit.
-    // Braintrust emission is fire-and-await with internal failure swallowed; the
-    // local log is the source of truth and is never blocked by instrumentation.
-    const recordAndExit = async (entry: LogEntry): Promise<never> => {
-      writeLog(entry);
-      await emitBraintrust(entry);
-      process.exit(0);
-    };
-
-    // Trivial-prompt skip
-    if (isTrivialPrompt(prompt)) {
-      return await recordAndExit({
-        ts: new Date().toISOString(),
-        sessionId,
-        promptPrefix,
-        promptLength: prompt.length,
-        skipped: true,
-        skipReason: "trivial",
-      });
-    }
-
-    // Run search. The warning carries any host-cap fallback signal so operators
-    // can detect misconfigured settings.json — surfaced on every log path
-    // (round-2 BLOCKING #2).
-    const { response, latencyMs, error, warning } = runMemorySearch(prompt, DEFAULT_K);
-
-    if (!response) {
-      return await recordAndExit({
-        ts: new Date().toISOString(),
-        sessionId,
-        promptPrefix,
-        promptLength: prompt.length,
-        skipped: true,
-        skipReason: error ?? "search-failed",
-        latencyMs,
-        warning,
-      });
-    }
-
-    // Degraded backend → inject warning so the operator knows embeddings are down
-    if (response.degraded) {
-      const degradedWarning =
-        `[memory-search] Embeddings subsystem is degraded (backend: ${response.backend ?? "none"}). ` +
-        `Memory search returned no results because the embedding provider is unavailable. ` +
-        `This may be caused by OpenAI API quota exhaustion. ` +
-        `Run \`minsky config doctor\` or check \`debug_systemInfo\` → embeddingsHealth for details.`;
-      const degradedOutput: HookOutput = {
-        hookSpecificOutput: {
-          hookEventName: "UserPromptSubmit",
-          additionalContext: degradedWarning,
-        },
-      };
-      writeOutput(degradedOutput);
-
-      writeLog({
-        ts: new Date().toISOString(),
-        sessionId,
-        promptPrefix,
-        promptLength: prompt.length,
-        skipped: true,
-        skipReason: "degraded",
-        degraded: true,
-        backend: response.backend,
-        latencyMs,
-        warning,
-      });
-      await emitBraintrust({
-        ts: new Date().toISOString(),
-        sessionId,
-        promptPrefix,
-        promptLength: prompt.length,
-        skipped: true,
-        skipReason: "degraded",
-        degraded: true,
-        backend: response.backend,
-        latencyMs,
-        warning,
-      });
-      process.exit(0);
-    }
-
-    // Empty results → nothing useful to inject
-    if (response.results.length === 0) {
-      return await recordAndExit({
-        ts: new Date().toISOString(),
-        sessionId,
-        promptPrefix,
-        promptLength: prompt.length,
-        skipped: true,
-        skipReason: "empty",
-        backend: response.backend,
-        latencyMs,
-        warning,
-      });
-    }
-
-    // Build the injected text within budget
-    const injection = buildInjection(response.results);
-    if (!injection) {
-      return await recordAndExit({
-        ts: new Date().toISOString(),
-        sessionId,
-        promptPrefix,
-        promptLength: prompt.length,
-        skipped: true,
-        skipReason: "no-fit",
-        backend: response.backend,
-        latencyMs,
-        warning,
-      });
-    }
-
-    // Emit via the shared writer so any future schema changes / instrumentation
-    // in `writeOutput` apply uniformly across hooks (PR review round-1 BLOCKING #3).
-    const output: HookOutput = {
-      hookSpecificOutput: {
-        hookEventName: "UserPromptSubmit",
-        additionalContext: injection.text,
-      },
-    };
-    writeOutput(output);
-
-    await recordAndExit({
-      ts: new Date().toISOString(),
-      sessionId,
-      promptPrefix,
-      promptLength: prompt.length,
-      skipped: false,
-      k: DEFAULT_K,
-      injectedTokens: injection.tokens,
-      injectedCount: injection.included,
-      backend: response.backend,
-      latencyMs,
-      warning,
-    });
-  })();
+  let input: UserPromptSubmitInput;
+  try {
+    input = await readInput<UserPromptSubmitInput>();
+  } catch {
+    // No input means there is nothing to inject.
+    process.exit(0);
+  }
+  await handlePrompt(input, undefined, {}, (additionalContext) => {
+    writeOutput({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext } });
+  });
+  process.exit(0);
 }

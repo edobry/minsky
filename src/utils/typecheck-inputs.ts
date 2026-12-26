@@ -13,6 +13,7 @@ import {
 import { userInfo } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
+import { TSGO_COMPILER, TSGO_EXECUTABLE } from "./tsgo-binary";
 import type { ProofStore, TypecheckRequest } from "./typecheck-proof";
 
 const MODULES = "node_modules";
@@ -370,12 +371,13 @@ function typecheckFingerprint(
   const loader = interpreter(root);
   const executable = realpathSync(loader);
   if (loader !== executable) stamp(loader);
-  const compiler = join(root, MODULES, "@typescript", "native-preview");
+  const compiler = join(root, TSGO_COMPILER);
   for (const path of [
     executable,
     realpathSync(checker),
+    join(compiler, "lib/tsc.js"),
     join(compiler, "lib/getExePath.js"),
-    join(`${compiler}-${process.platform}-${process.arch}`, "lib/tsgo"),
+    join(root, TSGO_EXECUTABLE),
   ]) {
     if (!stamp(path).isFile()) return undefined;
   }

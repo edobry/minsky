@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { StandingGoalsList } from "@minsky/domain/watch/standing-goals-look";
 import { StandingGoalsCard, type StandingGoalsResponse } from "./StandingGoalsCard";
+import { startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
 import { ProjectProvider } from "../lib/project-context";
 
 const LOOKED_AT = Date.parse("2026-12-22T16:00:00Z");
@@ -28,7 +29,9 @@ function list(overrides: Partial<StandingGoalsList> = {}): StandingGoalsList {
   };
 }
 
-function show(body: StandingGoalsResponse) {
+const makeClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+function show(body: StandingGoalsResponse, client = makeClient()) {
   const goalRequests: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -39,7 +42,6 @@ function show(body: StandingGoalsResponse) {
     goalRequests.push(url);
     return Response.json(body);
   }) as unknown as typeof fetch;
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
@@ -60,6 +62,7 @@ const fresh = (found: StandingGoalsList | null): StandingGoalsResponse => ({
 
 afterEach(() => {
   cleanup();
+  stopFakeClock();
   globalThis.fetch = originalFetch;
   localStorage.removeItem(PROJECT_STORAGE_KEY);
 });
@@ -154,26 +157,40 @@ describe("StandingGoalsCard", () => {
     expect(screen.queryByText("no chat")).toBeNull();
   });
 
-  test("a step that waits for an answer links to the question", async () => {
-    show(
-      fresh(
-        list({
-          lines: [
-            {
-              kind: "waits-for-answer",
-              goalId: "mt#10",
-              title: "Move the services",
-              chat: "Area supervisor",
-              sinceMs: null,
-              toldMs: null,
-              text: "Waits for an answer: ask#7.",
-              steps: [],
-              askIds: ["ask#7"],
-            },
-          ],
-        })
-      )
+  const withQuestion = () =>
+    fresh(
+      list({
+        lines: [
+          {
+            kind: "waits-for-answer",
+            goalId: "mt#10",
+            title: "Move the services",
+            chat: "Area supervisor",
+            sinceMs: null,
+            toldMs: null,
+            text: "Waits for an answer: ask#7.",
+            steps: [],
+            askIds: ["ask#7"],
+          },
+        ],
+      })
     );
+
+  test("returning Home immediately after an answer removes the saved question and link", async () => {
+    startFakeClock();
+    const client = makeClient();
+    show(withQuestion(), client);
+    await screen.findByText("Waits for an answer: ask#7.");
+    cleanup();
+
+    show(fresh(list()), client);
+
+    await screen.findByText("Nothing stands still");
+    expect(screen.queryByText(/ask#7/)).toBeNull();
+  });
+
+  test("a step that waits for an answer links to the question", async () => {
+    show(withQuestion());
     const line = await screen.findByTestId("standing-goal-mt#10");
     expect(line.querySelector('a[href="/ask/ask%237"]')).not.toBeNull();
   });

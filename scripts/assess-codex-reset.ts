@@ -8,7 +8,12 @@ import { liveAccountDeps } from "@minsky/domain/capacity/live-account";
 import { matchResetInterval } from "@minsky/domain/capacity/reset-interval";
 import { parseResetJournal, parseSupervisorPace } from "@minsky/domain/capacity/reset-journal";
 import { localAccount } from "../src/commands/ops/codex-identity";
-import { readPrivateReset, writePrivateReset } from "../src/commands/ops/reset-store";
+import { parseSupervisorReceipt, parseReportBook } from "@minsky/domain/capacity/reset-receipts";
+import {
+  readPrivateReset,
+  writePrivateReset,
+  RESET_CACHE_LIMIT,
+} from "../src/commands/ops/reset-store";
 import { readResetCache } from "./codex-reset-io";
 import { runPrivateAssessment, type ResetInputs } from "./reset-assessment";
 import { readResetHost } from "./reset-host";
@@ -44,6 +49,12 @@ export function privateInputs(): ResetInputs {
     match: matchResetInterval,
     host: () => readResetHost(),
     save: (record) => writePrivateReset("pace", record, parseResetJournal),
+    reports: {
+      limit: RESET_CACHE_LIMIT,
+      book: () => readPrivateReset("reports", parseReportBook),
+      receipt: () => readPrivateReset("receipt", parseSupervisorReceipt),
+      save: (book) => writePrivateReset("reports", book, parseReportBook),
+    },
   };
 }
 
