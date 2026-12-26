@@ -45,6 +45,22 @@ export interface CommandGeneratorDependencies {
   getContainer?: () => import("@minsky/domain/composition/types").AppContainerInterface | undefined;
 }
 
+/** The lint command returns findings normally. Preserve any earlier failure from the CLI. */
+export function shouldSetFailureExitCode(
+  commandId: string,
+  result: unknown,
+  current: typeof process.exitCode
+): boolean {
+  if (current !== undefined && current !== 0 && current !== "0") return false;
+  return (
+    commandId === "validate.lint" &&
+    typeof result === "object" &&
+    result !== null &&
+    "status" in result &&
+    result.status === "fail"
+  );
+}
+
 /**
  * Core command generator implementation
  */
@@ -190,6 +206,9 @@ export class CommandGeneratorCore {
         this.handleCommandOutput(result, commandDef, options, context, {
           commandEmittedOutput,
         });
+        if (shouldSetFailureExitCode(commandDef.id, result, process.exitCode)) {
+          process.exitCode = 1;
+        }
       } catch (error) {
         // Handle any errors using the CLI error handler
         handleCliError(error);
