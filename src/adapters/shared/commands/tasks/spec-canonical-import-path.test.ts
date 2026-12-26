@@ -89,13 +89,20 @@ describe("spec section arguments", () => {
     }
   );
 
-  test("retains the exact spacing in a copied heading without changing bare prefix matches", async () => {
-    const copied = "##   Summary";
-    const spec = `${copied}\nFirst\n## Summary revised\nSecond`;
+  test.each(["first", "last"])(
+    "prefers copied marker spacing when the spaced heading comes %s",
+    async (order) => {
+      const copied = "##   Summary";
+      const spaced = `${copied}\nFirst`;
+      const ordinary = "## Summary revised\nSecond";
+      const spec = (order === "first" ? [spaced, ordinary] : [ordinary, spaced]).join("\n");
 
-    expect((await readSection(copied, spec)).content).toBe(`${copied}\nFirst`);
-    expect((await readSection("Summary", spec)).content).toBe("## Summary revised\nSecond");
-  });
+      expect((await readSection(copied, spec)).content).toBe(spaced);
+      expect((await readSection("  ##   sUm  ", spec)).content).toBe(spaced);
+      expect((await readSection("Summary", spec)).content).toBe(ordinary);
+      expect((await readSection("## Summary", spec)).content).toBe(ordinary);
+    }
+  );
 
   test("copies a heading with extra spaces even when the ordinary prefix is absent", async () => {
     const copied = "##   Summary";

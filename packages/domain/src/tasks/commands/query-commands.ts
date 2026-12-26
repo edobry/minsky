@@ -333,15 +333,20 @@ function parseSpecSection(section: string | undefined) {
     throw new ValidationError('Provide a section name such as "Summary" or "## Summary".');
   }
   const prefix = `${SPEC_HEADING}${name.toLowerCase()}`;
-  // A copied heading can have more than one space after the marker. Keep its
-  // literal prefix as well, without widening what a bare name matches.
-  const copied = heading.startsWith(SPEC_HEADING) ? heading.toLowerCase() : undefined;
+  const copied = heading.toLowerCase();
   return {
     name,
-    matches(line: string) {
-      if (!line.startsWith(SPEC_HEADING)) return false;
-      const lower = line.toLowerCase();
-      return lower.startsWith(prefix) || (copied !== undefined && lower.startsWith(copied));
+    findStart(lines: string[]) {
+      const findPrefix = (candidate: string) =>
+        lines.findIndex(
+          (line) => line.startsWith(SPEC_HEADING) && line.toLowerCase().startsWith(candidate)
+        );
+      // An earlier normalized match must not hide the copied heading's literal spacing.
+      if (copied.startsWith(SPEC_HEADING) && copied !== prefix) {
+        const literal = findPrefix(copied);
+        if (literal !== -1) return literal;
+      }
+      return findPrefix(prefix);
     },
   };
 }
@@ -412,7 +417,7 @@ export async function getTaskSpecContentFromParams(
     let sectionContent = result.content;
     if (section) {
       const lines = (result.content ?? "").toString().split("\n");
-      const sectionStart = lines.findIndex(section.matches);
+      const sectionStart = section.findStart(lines);
 
       if (sectionStart === -1) {
         const requested = truncateForLog(section.name, MAX_HEADING_CHARS);

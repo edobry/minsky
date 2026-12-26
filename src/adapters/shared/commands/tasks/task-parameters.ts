@@ -133,7 +133,8 @@ export const taskFilterParams = {
  */
 const SECTION_DESCRIPTION =
   'First section whose heading starts with the given text, ignoring case. Use "Summary" or ' +
-  '"## Summary". Surrounding whitespace is ignored. For a ### subheading, request its parent.';
+  '"## Summary". Surrounding whitespace is ignored. If you copy extra spaces after ##, ' +
+  "matching tries that spacing first. For a ### subheading, request its parent.";
 
 export const taskSpecParams = {
   section: {
