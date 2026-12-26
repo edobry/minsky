@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { sameRepoRef, type ChangesetRepoRef } from "@minsky/shared/changeset-id";
 import type { QueryRowsFn } from "../widgets/reviewer-bot-status";
 import { head, number, type Head, type QueuePull } from "./github";
 
@@ -6,9 +7,16 @@ import { head, number, type Head, type QueuePull } from "./github";
 // held request has different semantics. Neither payloads nor error text leave the database.
 // The received_at index bounds the input independently of how long an old PR has been open.
 // concurrent_inflight counts as traffic but cannot displace the attempt it overlapped.
-export const activityQuery = `WITH wanted AS (
- SELECT * FROM jsonb_to_recordset($1::text::jsonb)
- AS k(owner text, repo text, pr integer, sha text, opened timestamptz)
+// Look up indexed columns by exact spelling. Only the canonical row joins webhook
+// events, which already compare case-insensitively within the bounded date range.
+export const activityQuery = `WITH keys AS (
+ SELECT k.*, coalesce(stored_owner, owner) AS lookup_owner,
+   coalesce(stored_repo, repo) AS lookup_repo
+ FROM jsonb_to_recordset($1::text::jsonb)
+ AS k(owner text, repo text, pr integer, sha text, opened timestamptz,
+   stored_owner text, stored_repo text)
+), wanted AS (
+ SELECT DISTINCT owner, repo, pr, sha, opened FROM keys
 ), attempts AS (
  SELECT k.owner, k.repo, k.pr, k.sha, w.id, w.received_at,
    coalesce(w.processed_at, w.received_at) AS delivery,
@@ -42,18 +50,38 @@ export const activityQuery = `WITH wanted AS (
    row_number() OVER (by_head ORDER BY (outcome = 'duplicate'), received_at DESC, id) AS position
  FROM attempts
  WINDOW by_head AS (PARTITION BY owner, repo, pr, sha)
+), markers AS (
+ -- One indexed probe per spelling. Two rows suffice to reject an ambiguous marker.
+ SELECT k.owner, k.repo, k.pr, k.sha,
+   max(i.acquired_at) AS acquired, max(i.expires_at) AS expires,
+   max(f.last_failure_at) AS failure, max(f.consecutive_count) AS failures,
+   bool_or(f.circuit_open) AS circuit
+ FROM keys k
+ LEFT JOIN LATERAL (
+   SELECT owner, acquired_at, expires_at FROM reviewer_inflight_reviews
+   WHERE owner = k.lookup_owner AND repo = k.lookup_repo
+   AND pr_number = k.pr AND head_sha = k.sha LIMIT 2
+ ) i ON true
+ LEFT JOIN LATERAL (
+   SELECT owner, last_failure_at, consecutive_count, circuit_open FROM reviewer_submission_failures
+   WHERE owner = k.lookup_owner AND repo = k.lookup_repo
+   AND pr_number = k.pr AND head_sha = k.sha LIMIT 2
+ ) f ON true
+ GROUP BY k.owner, k.repo, k.pr, k.sha
+ HAVING count(i.owner) <= 1 AND count(f.owner) <= 1
 ), posts AS (
  SELECT k.owner, k.repo, k.pr, k.sha,
+   min(m.pr_owner) AS stored_owner, min(m.pr_repo) AS stored_repo,
    CASE WHEN count(*) = 1 AND min(m.iteration_index) > 0 THEN min(m.iteration_index) END AS iteration
- FROM wanted k JOIN reviewer_convergence_metrics m
- ON lower(m.pr_owner) = lower(k.owner) AND lower(m.pr_repo) = lower(k.repo)
+ FROM keys k JOIN reviewer_convergence_metrics m
+ ON m.pr_owner = k.lookup_owner AND m.pr_repo = k.lookup_repo
  AND m.pr_number = k.pr AND m.head_sha = k.sha
  GROUP BY k.owner, k.repo, k.pr, k.sha
 ), findings AS (
  SELECT DISTINCT ON (p.owner, p.repo, p.pr, p.sha, f.natural_key)
    p.owner, p.repo, p.pr, p.sha, f.file, f.line, f.severity, f.disposition
  FROM posts p JOIN reviewer_findings f
- ON lower(f.pr_owner) = lower(p.owner) AND lower(f.pr_repo) = lower(p.repo)
+ ON f.pr_owner = p.stored_owner AND f.pr_repo = p.stored_repo
  AND f.pr_number = p.pr AND f.head_sha = p.sha AND f.round = p.iteration
  ORDER BY p.owner, p.repo, p.pr, p.sha, f.natural_key, f.created_at DESC, f.id
 ), ranked AS (
@@ -65,8 +93,7 @@ export const activityQuery = `WITH wanted AS (
  'disposition', disposition) ORDER BY position) AS findings
  FROM ranked WHERE position <= 21 GROUP BY owner, repo, pr, sha
 )
-SELECT k.owner, k.repo, k.pr, k.sha, i.acquired_at AS acquired, i.expires_at AS expires,
- f.last_failure_at AS failure, f.consecutive_count AS failures, f.circuit_open AS circuit,
+SELECT k.owner, k.repo, k.pr, k.sha, m.acquired, m.expires, m.failure, m.failures, m.circuit,
  e.delivery, e.outcome, e.deliveries::int AS deliveries,
  coalesce(e.duplicates, 0)::int AS duplicates, e.latest_delivery,
  CASE WHEN k.opened < $2::timestamptz THEN $2::timestamptz END AS since,
@@ -74,12 +101,7 @@ SELECT k.owner, k.repo, k.pr, k.sha, i.acquired_at AS acquired, i.expires_at AS 
 FROM wanted k
 LEFT JOIN events e ON e.owner = k.owner AND e.repo = k.repo
  AND e.pr = k.pr AND e.sha = k.sha AND e.position = 1
-LEFT JOIN reviewer_inflight_reviews i
- ON lower(i.owner) = lower(k.owner) AND lower(i.repo) = lower(k.repo)
- AND i.pr_number = k.pr AND i.head_sha = k.sha
-LEFT JOIN reviewer_submission_failures f
- ON lower(f.owner) = lower(k.owner) AND lower(f.repo) = lower(k.repo)
- AND f.pr_number = k.pr AND f.head_sha = k.sha
+JOIN markers m ON m.owner = k.owner AND m.repo = k.repo AND m.pr = k.pr AND m.sha = k.sha
 LEFT JOIN posts p ON p.owner = k.owner AND p.repo = k.repo AND p.pr = k.pr AND p.sha = k.sha
 LEFT JOIN locations l ON l.owner = k.owner AND l.repo = k.repo AND l.pr = k.pr AND l.sha = k.sha`;
 
@@ -132,22 +154,36 @@ export function headKey(item: Head) {
   return `${item.owner.toLowerCase()}/${item.repo.toLowerCase()}#${item.pr}@${item.sha}`;
 }
 
+// Webhooks carry the canonical GitHub spelling. A manual retrigger may have used
+// the project registration or a lowercase slug. Keep these bounded index probes
+// distinct, and count matches across spellings before assigning any evidence.
+function activityKeys(pull: QueuePull, repositories: readonly ChangesetRepoRef[]) {
+  const { owner, repo, pr, sha, createdAt: opened } = pull;
+  const canonical = { owner, repo, pr, sha, opened };
+  const stored = repositories.find((value) => sameRepoRef(value, pull));
+  const lowercase = { owner: owner.toLowerCase(), repo: repo.toLowerCase() };
+  const seen = new Set([`${owner}/${repo}`]);
+  const aliases = [stored, lowercase].flatMap((ref) => {
+    if (!ref) return [];
+    const slug = `${ref.owner}/${ref.repo}`;
+    if (seen.has(slug)) return [];
+    seen.add(slug);
+    return [{ ...canonical, stored_owner: ref.owner, stored_repo: ref.repo }];
+  });
+  return [canonical, ...aliases];
+}
+
 export async function activity(
   pulls: QueuePull[],
   load: () => Promise<QueryRowsFn>,
-  since: string
+  since: string,
+  repositories: readonly ChangesetRepoRef[]
 ) {
   const records = new Map<string, Evidence>();
   if (!pulls.length) return records;
   try {
     const query = await load();
-    const wanted = pulls.map(({ owner, repo, pr, sha, createdAt: opened }) => ({
-      owner,
-      repo,
-      pr,
-      sha,
-      opened,
-    }));
+    const wanted = pulls.flatMap((pull) => activityKeys(pull, repositories));
     let failed = false;
     const rows = await query(activityQuery, [JSON.stringify(wanted), since], () => {
       failed = true;

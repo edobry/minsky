@@ -91,9 +91,11 @@ async function repositories(
   sources: QueueSources
 ) {
   const explicit = project !== undefined && project !== ALL_PROJECTS_PARAM;
+  // A missing database turns an explicit project into ALL in the middleware. Read
+  // the registry for its safe outage diagnosis, never to widen the resolved scope.
+  const rows = await sources.projects();
   if (!scope || explicit === isAllProjects(scope))
     throw new QueueUnavailable("Project unavailable");
-  const rows = await sources.projects();
   const selected = explicit ? rows.filter((row) => row.slug === project && row.id === scope) : rows;
   if (!selected.length) throw new QueueUnavailable("Project unavailable");
   const unique = new Map<string, ChangesetRepoRef>();
@@ -139,7 +141,7 @@ export async function readQueue(
   if (available.some((page) => page.partial)) unavailable.add("pull requests");
   const pulls = available.flatMap((page) => page.pulls);
   const [records, defaultRepo] = await Promise.all([
-    activity(pulls, sources.query, new Date(nowMs - WINDOW_24H_MS).toISOString()),
+    activity(pulls, sources.query, new Date(nowMs - WINDOW_24H_MS).toISOString(), repos),
     sources.defaultRepo(),
   ]);
   const keys = pulls.flatMap((item) => {

@@ -5,12 +5,17 @@ import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ProjectProvider } from "../lib/project-context";
-import { TEST_PROJECTS } from "../lib/test-support/projects";
+import { MINSKY_PROJECT, projectsStubResponse, TEST_PROJECTS } from "../lib/test-support/projects";
+import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
+import { TRACKED_CHANGESETS_FRESH_MS } from "./ChangesetsPage";
 import { ReviewerPage } from "./ReviewerPage";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  stopFakeClock();
+});
 
-function showReviewer(
+async function showReviewer(
   db: unknown,
   changesets: unknown[] | null,
   queue: (url: string) => Response | Promise<Response> = () => new Response(null, { status: 503 }),
@@ -24,7 +29,9 @@ function showReviewer(
     provider: null,
     model: null,
   };
+  const projectsUrl = "/api/projects";
   const request = async (url: string) => {
+    if (url === projectsUrl) return projectsStubResponse();
     if (url.startsWith("/api/reviewer/queue")) return queue(url);
     if (url.startsWith("/api/changesets")) {
       return changesets ? Response.json({ changesets }) : new Response(null, { status: 503 });
@@ -32,8 +39,12 @@ function showReviewer(
     throw new Error(`Unexpected URL ${url}`);
   };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // Resolve the project endpoint through the same local transport as the queue.
+  // Seeding the provider's cache avoids replacing fetch for the entire test process.
+  const response = await request(projectsUrl);
+  const { projects } = (await response.json()) as { projects: typeof TEST_PROJECTS };
   client.setQueryDefaults(["projects"], { enabled: false });
-  client.setQueryData(["projects"], TEST_PROJECTS);
+  client.setQueryData(["projects"], projects);
   client.setQueryDefaults(["widget"], { enabled: false });
   client.setQueryData(["widget", "reviewer-bot-status"], {
     state: "ok",
@@ -51,11 +62,33 @@ function showReviewer(
       </QueryClientProvider>
     </StrictMode>
   );
+  return projects;
 }
+
+test("the project fixture keeps a selected queue failure scoped to its project", async () => {
+  const storageKey = "cockpit.project.v1";
+  const previous = localStorage.getItem(storageKey);
+  const selected = MINSKY_PROJECT.slug;
+  const requests: string[] = [];
+  try {
+    localStorage.setItem(storageKey, selected);
+    const projects = await showReviewer(null, [], (url) => {
+      requests.push(url);
+      return new Response(null, { status: 503 });
+    });
+    expect(projects).toEqual(TEST_PROJECTS);
+    await screen.findByText("Tracked pull requests unavailable for this project.");
+    expect(requests).toEqual([`/api/reviewer/queue?project=${encodeURIComponent(selected)}`]);
+    expect(screen.queryByText(/No tracked/)).toBeNull();
+  } finally {
+    if (previous === null) localStorage.removeItem(storageKey);
+    else localStorage.setItem(storageKey, previous);
+  }
+});
 
 test("retains activity during an outage and distinguishes zero tracked PRs", async () => {
   const started = "2026-11-30T23:58:00Z";
-  showReviewer({ lastReviewStartedAt: started }, []);
+  await showReviewer({ lastReviewStartedAt: started }, []);
   await screen.findByText("Unreachable");
   expect(screen.getByTitle(started).textContent).not.toBe("Unknown");
   await screen.findByText("No tracked open or draft pull requests.");
@@ -63,7 +96,7 @@ test("retains activity during an outage and distinguishes zero tracked PRs", asy
 });
 
 test("separates repositories and drafts without attributing generic approvals to the bot", async () => {
-  showReviewer(
+  await showReviewer(
     null,
     ["open", "draft"].map((state) => ({
       changesetId: `team/${state}#7`,
@@ -82,7 +115,7 @@ test("separates repositories and drafts without attributing generic approvals to
 });
 
 test("a list error does not imply an empty queue or hide health", async () => {
-  showReviewer(null, null);
+  await showReviewer(null, null);
   await screen.findByText("Tracked pull requests unavailable.");
   await screen.findByText("Unreachable");
   expect(screen.queryByText(/No tracked/)).toBeNull();
@@ -146,7 +179,7 @@ test("groups common failures, shows individual retry counts and links a confirme
     noticeAt: at,
   };
   const another = { ...failed, pr: 8, changesetId: "team/project#8", failures: 2, noticeUrl: null };
-  showReviewer(null, [], (url) =>
+  await showReviewer(null, [], (url) =>
     Response.json(
       url.includes("repository=")
         ? { at, sha, threads: null, ci: null }
@@ -171,7 +204,7 @@ test("grouped missing history keeps the verified decision visible on the affecte
     postedAt: "2026-11-29T02:00:00Z",
   };
   const other = { ...clipped, pr: 8, changesetId: "team/project#8", verdict: null, postedAt: null };
-  showReviewer(null, [], () =>
+  await showReviewer(null, [], () =>
     Response.json({
       ...snapshot,
       rows: [clipped, other],
@@ -188,7 +221,7 @@ test("grouped missing history keeps the verified decision visible on the affecte
 
 test("separates a real empty queue from a partial snapshot", async () => {
   let partial = false;
-  showReviewer(null, [], () =>
+  await showReviewer(null, [], () =>
     Response.json({ at, rows: [], unavailable: partial ? ["repositories"] : [] })
   );
   await screen.findByText("No open or draft pull requests.");
@@ -201,7 +234,7 @@ test("separates a real empty queue from a partial snapshot", async () => {
 test("opens scoped links and loads detail only on demand, with partial delivery labelled", async () => {
   const details: string[] = [];
   let lists = 0;
-  showReviewer(null, [], (url) => {
+  await showReviewer(null, [], (url) => {
     if (!url.includes("repository=")) {
       lists++;
       return Response.json(snapshot);
@@ -235,7 +268,7 @@ test("opens scoped links and loads detail only on demand, with partial delivery 
 
 test("withdraws current verdicts and dates retained evidence after a failed refresh", async () => {
   let unavailable = false;
-  showReviewer(null, [], () =>
+  await showReviewer(null, [], () =>
     unavailable ? new Response(null, { status: 503 }) : Response.json(snapshot)
   );
   await screen.findByText("Changes requested");
@@ -251,7 +284,7 @@ test("older cached evidence is withheld throughout the next list read", async ()
   const pending = Promise.withResolvers<Response>();
   let requested = false;
   const stamp = Date.parse(at) + 15_001;
-  showReviewer(
+  await showReviewer(
     null,
     [],
     () => {
@@ -268,9 +301,89 @@ test("older cached evidence is withheld throughout the next list read", async ()
   await screen.findByText("Changes requested");
 });
 
+test("the snapshot deadline includes time spent reading the queue", async () => {
+  startFakeClock();
+  const began = Date.now() - TRACKED_CHANGESETS_FRESH_MS + 1_000;
+  let reads = 0;
+  await showReviewer(
+    null,
+    [],
+    () => {
+      reads++;
+      return Response.json({ ...snapshot, at: new Date(began).toISOString() });
+    },
+    { nowMs: Date.now }
+  );
+  await screen.findByText("Changes requested");
+  await passTime(1_010);
+  expect(screen.queryByText("Changes requested")).toBeNull();
+  expect(screen.getByText(/Snapshot expired/)).toBeDefined();
+  expect(reads).toBe(1);
+});
+
+test("a slow tracked refresh withdraws a visible empty count until fresh data arrives", async () => {
+  startFakeClock();
+  const pending = Promise.withResolvers<Response>();
+  const stamp = () => new Date(Date.now()).toISOString();
+  let reads = 0;
+  await showReviewer(
+    null,
+    [],
+    () => {
+      reads++;
+      return reads === 1 ? Response.json({ ...snapshot, at: stamp(), rows: [] }) : pending.promise;
+    },
+    { nowMs: Date.now }
+  );
+  const empty = "No open or draft pull requests.";
+  await screen.findByText(empty);
+  expect(reads).toBe(1);
+  await passTime(TRACKED_CHANGESETS_FRESH_MS);
+  await waitFor(() => expect(reads).toBe(2));
+  expect(screen.queryByText(empty)).toBeNull();
+  expect(screen.getByText(/Snapshot expired/)).toBeDefined();
+  pending.resolve(Response.json({ ...snapshot, at: stamp() }));
+  await screen.findByText("Changes requested");
+  expect(screen.queryByText(/Snapshot expired/)).toBeNull();
+  expect(reads).toBe(2);
+});
+
+test("a same-head refresh restores expanded evidence without another detail read", async () => {
+  startFakeClock();
+  const pending = Promise.withResolvers<Response>();
+  const stamp = () => new Date(Date.now()).toISOString();
+  let lists = 0;
+  let details = 0;
+  await showReviewer(
+    null,
+    [],
+    (url) => {
+      if (url.includes("repository=")) {
+        details++;
+        return Response.json({ at: stamp(), sha, ci: null, threads: [] });
+      }
+      lists++;
+      return lists === 1 ? Response.json({ ...snapshot, at: stamp() }) : pending.promise;
+    },
+    { nowMs: Date.now }
+  );
+  fireEvent.click(await screen.findByRole("button", { name: /Details for team\/project#7/ }));
+  const evidence = "Review evidence";
+  await screen.findByText(evidence);
+  await passTime(TRACKED_CHANGESETS_FRESH_MS);
+  await screen.findByText(/Snapshot expired/);
+  expect(screen.queryByText(evidence)).toBeNull();
+  pending.resolve(Response.json({ ...snapshot, at: stamp() }));
+  await screen.findByText("Changes requested");
+  expect(screen.getByText(evidence)).toBeDefined();
+  expect({ lists, details }).toEqual({ lists: 2, details: 1 });
+});
+
 test("returning to a hidden tab withdraws an expired empty count", async () => {
   let stamp = Date.parse(at);
-  showReviewer(null, [], () => Response.json({ ...snapshot, rows: [] }), { nowMs: () => stamp });
+  await showReviewer(null, [], () => Response.json({ ...snapshot, rows: [] }), {
+    nowMs: () => stamp,
+  });
   const empty = "No open or draft pull requests.";
   await screen.findByText(empty);
   stamp += 15_001;
@@ -287,7 +400,7 @@ test("keyboard activation moves focus to the oldest unresolved pull request", as
     title: "Oldest issue",
     quietMs: 900_000,
   };
-  showReviewer(null, [], () => Response.json({ ...snapshot, rows: [row, oldest] }));
+  await showReviewer(null, [], () => Response.json({ ...snapshot, rows: [row, oldest] }));
   const shortcut = await screen.findByText(/Longest without activity/);
   shortcut.focus();
   await userEvent.setup({ document }).keyboard("{Enter}");
@@ -297,7 +410,7 @@ test("keyboard activation moves focus to the oldest unresolved pull request", as
 test("head change closes old detail and makes no automatic follow-up detail request", async () => {
   let requests = 0;
   let pushed = false;
-  showReviewer(null, [], (url) => {
+  await showReviewer(null, [], (url) => {
     if (url.includes("repository=")) {
       requests++;
       return Response.json({ at, sha, threads: [], ci: null });

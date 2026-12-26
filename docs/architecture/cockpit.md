@@ -204,8 +204,14 @@ An active lease gives elapsed time. Findings and optional pass evidence require 
 matching round. A complete incremental pass covers only the incremental diff. The service
 summary shows the configured provider and model independently.
 
+The queue checks the exact repository spelling returned by GitHub, the registered spelling
+and the lowercase name against the Reviewer indexes. If multiple records match the same
+lease or failure, activity is unavailable. Multiple posts leave the round unknown.
+A manual retrigger using another spelling can leave evidence outside those lookups.
+
 The page follows the tracked Changesets refresh. It withdraws current claims on a failed
-refresh or when a cached snapshot is at least 15 seconds old on entry or return to the tab.
+refresh or when a snapshot reaches 15 seconds, including time spent fetching it. Expiry
+uses the query's stale notification and does not request another read.
 The oldest-work control scrolls to the PR and places keyboard focus on its link.
 
 To load details, supply `repository=owner/repo`, `pr` and the full `sha` together. The route

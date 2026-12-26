@@ -8,7 +8,7 @@ import {
   pickLatestSubmitted,
   reviewedHeadFromBody,
 } from "@minsky/domain/repository/review-verdict";
-import type { ChangesetRepoRef } from "@minsky/shared/changeset-id";
+import { repoRefFromProjectSlug, type ChangesetRepoRef } from "@minsky/shared/changeset-id";
 
 export type RequestGraph = (
   document: string,
@@ -246,7 +246,10 @@ function standing(key: Head, raw: unknown) {
 
 export async function readOpen(repo: ChangesetRepoRef, request: RequestGraph) {
   const { repository } = list.parse(await request(openPulls, { ...repo }));
-  if (!repoMatches(repo, repository.nameWithOwner)) throw new Error("Repository mismatch");
+  // Match the registered project first, then keep the spelling GitHub uses in webhooks.
+  const canonical = repoRefFromProjectSlug(repository.nameWithOwner);
+  if (!canonical || !repoMatches(repo, repository.nameWithOwner))
+    throw new Error("Repository mismatch");
   const { nodes, pageInfo } = repository.pullRequests;
   const ids = new Set<number>();
   let partial = pageInfo.hasNextPage;
@@ -259,7 +262,7 @@ export async function readOpen(repo: ChangesetRepoRef, request: RequestGraph) {
     const item = parsed.data;
     if (ids.has(item.number)) throw new Error("Duplicate pull request");
     ids.add(item.number);
-    const key = { ...repo, pr: item.number, sha: item.headRefOid };
+    const key = { ...canonical, pr: item.number, sha: item.headRefOid };
     return [
       {
         ...key,

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import express from "express";
+import { createProjectScopeMiddleware } from "../project-scope";
 import { ALL_PROJECTS } from "@minsky/domain/project/scope";
 import {
   MINSKY_REVIEWER_USER_ID,
@@ -89,13 +90,14 @@ async function queue(deps: QueueSources) {
 
 async function withRoute(
   deps: QueueSources,
-  run: (get: (params: string) => Promise<Response>) => Promise<void>
-) {
-  const app = express();
-  app.use((req, _res, next) => {
+  run: (get: (params: string) => Promise<Response>) => Promise<void>,
+  resolve: express.RequestHandler = (req, _res, next) => {
     req.projectScope = req.query.project === slug ? scope : ALL_PROJECTS;
     next();
-  });
+  }
+) {
+  const app = express();
+  app.use(resolve);
   mountReviewerQueueRoutes(app, deps, () => now);
   const server = app.listen(0, "127.0.0.1");
   try {
@@ -167,6 +169,83 @@ describe("Reviewer queue", () => {
       state: "posted",
       verdict: "commented",
     });
+  });
+
+  test("a failed scope lookup explains a registry outage without widening either read", async () => {
+    const deps = sources([]);
+    let forgeReads = 0;
+    deps.github = async () => {
+      forgeReads++;
+      return null;
+    };
+    await withRoute(
+      deps,
+      async (get) => {
+        const params = `project=${slug}`;
+        for (const path of [params, `${params}&repository=${slug}&pr=7&sha=${sha}`]) {
+          deps.projects = async () => {
+            throw new ProjectRegistryUnavailable("Persistence is not configured: private cause");
+          };
+          const outage = await get(path);
+          expect(outage.status).toBe(503);
+          expect(await outage.json()).toEqual({
+            error: "Project registry unavailable. Persistence is not configured.",
+          });
+          // Finding the project on a later registry read cannot authorize the original request.
+          deps.projects = async () => [project];
+          const unresolved = await get(path);
+          expect(unresolved.status).toBe(503);
+          expect(await unresolved.json()).toEqual({ error: "Project unavailable" });
+        }
+        expect(forgeReads).toBe(0);
+      },
+      createProjectScopeMiddleware({ getDb: async () => null })
+    );
+  });
+
+  test("activity and pass keys use the verified repository spelling from GitHub", async () => {
+    const deps = sources([]);
+    const canonical = { ...key, owner: "Team", repo: "ExAmple" };
+    deps.github = async () => async () => list([review(posted)], "Team/ExAmple");
+    const lookups: unknown[] = [];
+    deps.query = async () => async (_sql, params) => {
+      lookups.push(JSON.parse(String(params?.[0])));
+      return [{ ...empty, ...canonical, iteration: 1 }];
+    };
+    deps.loadPasses = async (keys) => {
+      lookups.push(keys);
+      return [];
+    };
+    const { rows } = await queue(deps);
+    expect(lookups).toEqual([
+      [
+        { ...canonical, opened: pull.createdAt },
+        { ...canonical, opened: pull.createdAt, stored_owner: key.owner, stored_repo: key.repo },
+      ],
+      [{ ...canonical, iteration: 1 }],
+    ]);
+    expect(rows[0]).toMatchObject({ ...canonical, verdict: "approved" });
+  });
+
+  test("only exact aliases of the selected repository enter the activity lookup", async () => {
+    const deps = sources([]);
+    deps.projects = async () => [
+      { ...project, repoUrl: "https://github.com/TEAM/EXAMPLE" },
+      { ...project, id: "other", slug: otherSlug },
+    ];
+    deps.github = async () => async () => list([pull], "Team/ExAmple");
+    let keys: unknown;
+    deps.query = async () => async (_sql, params) => {
+      keys = JSON.parse(String(params?.[0]));
+      return [];
+    };
+    await queue(deps);
+    const canonical = { ...key, owner: "Team", repo: "ExAmple", opened: pull.createdAt };
+    expect(keys).toEqual([
+      canonical,
+      { ...canonical, stored_owner: "TEAM", stored_repo: "EXAMPLE" },
+      { ...canonical, stored_owner: key.owner, stored_repo: key.repo },
+    ]);
   });
 
   test("a project outage explains the cause without credentialed reads or private detail", async () => {

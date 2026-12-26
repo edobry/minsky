@@ -101,7 +101,7 @@ interface PullProps {
   request: TrackedRequest;
 }
 
-function Detail({ row, project, request }: PullProps) {
+function Detail({ row, project, request, stale }: PullProps & { stale: boolean }) {
   const query = useQuery({
     queryKey: ["reviewer-queue-detail", project, repository(row), row.pr, row.sha],
     queryFn: async () => {
@@ -123,6 +123,9 @@ function Detail({ row, project, request }: PullProps) {
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
+  // Retain the dated detail read across a slow refresh of this head. Unmounting
+  // here would close the panel or fetch per-PR evidence on every list refresh.
+  if (stale) return null;
   const ci = query.data?.ci;
   const threads = query.data?.threads;
   return (
@@ -324,7 +327,7 @@ function QueueItem({
           </div>
         )}
       </div>
-      {expanded && !stale && <Detail project={project} row={row} request={request} />}
+      {expanded && <Detail project={project} row={row} request={request} stale={stale} />}
     </li>
   );
 }
@@ -363,6 +366,14 @@ export function ReviewerQueue({ project, refreshSignal, fallback, request, nowMs
       }
       return { ...value, receivedAt: nowMs() };
     },
+    // The query observer notifies us at expiry even if a refresh is still in flight.
+    // Subtract time spent loading the snapshot. A fast clock on the server cannot
+    // extend its useful life beyond one Changesets interval.
+    staleTime: ({ state: { data, dataUpdatedAt } }) => {
+      if (!data) return 0;
+      const age = (data.receivedAt ?? dataUpdatedAt) - Date.parse(data.at);
+      return Number.isFinite(age) ? Math.max(0, TRACKED_CHANGESETS_FRESH_MS - Math.max(0, age)) : 0;
+    },
     retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -383,8 +394,9 @@ export function ReviewerQueue({ project, refreshSignal, fallback, request, nowMs
   const dated = data ? Date.parse(data.at) : 0;
   const expired =
     data &&
-    (!Number.isFinite(dated) ||
-      Math.max(visibleAt, data.receivedAt ?? 0) - dated >= TRACKED_CHANGESETS_FRESH_MS);
+    (query.isStale ||
+      !Number.isFinite(dated) ||
+      Math.max(visibleAt, nowMs(), data.receivedAt ?? 0) - dated >= TRACKED_CHANGESETS_FRESH_MS);
   const stale = query.isRefetchError || query.isPaused || Boolean(expired);
   const rows = data?.rows ?? [];
   const repeated = new Map<string, number>();
@@ -475,7 +487,7 @@ export function ReviewerQueue({ project, refreshSignal, fallback, request, nowMs
             <ul className="divide-y rounded-md border bg-card">
               {rows.map((row) => (
                 <QueueItem
-                  key={`${project}/${reference(row)}@${row.sha}/${stale}`}
+                  key={`${project}/${reference(row)}@${row.sha}`}
                   project={project}
                   request={request}
                   row={row}
