@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { INTERVAL, MINUTE, SECOND, deliver as tryDelivery } from "./backup-alarm";
+import { FRESH, note } from "./disk-alarm";
 import { DEADLINE_MS } from "./incident";
 import {
   HISTORY_BYTES,
@@ -321,6 +322,57 @@ describe("optional recording after the alarm", () => {
     expect(await result.completion).toBe("alarm-failed");
   });
 
+  test("a skipped alarm breaks continuity across a fresh recorder even within one tick", async () => {
+    const writes: string[] = [];
+    const reads: number[] = [];
+    let state = FRESH;
+    const once = async (tick: number, max: number, failed = false) => {
+      const atMs = START + tick * TICK;
+      const prior = state.readings.map(({ at }) => at);
+      state = note(state, { at: atMs, free: failed ? 0 : LIMIT * 16 });
+      const fresh = createRecorder({
+        load: () => writes.at(-1) ?? null,
+        replace: (body) => writes.push(body),
+      });
+      const result = await fresh.afterAlarm(
+        async () => (failed ? "failed" : "sent"),
+        atMs,
+        async () => {
+          reads.push(atMs);
+          return sample(tick, { max });
+        },
+        prior
+      );
+      return result.completion;
+    };
+
+    expect(await once(0, 7)).toBe("saved");
+    expect(await once(0.5, 8, true)).toBe("alarm-failed");
+    expect(writes).toHaveLength(1);
+    expect(reads).toEqual([START]);
+    expect(await once(1, 9)).toBe("saved");
+    expect(JSON.parse(writes[1]).rows.at(-1)).toMatchObject({
+      reason: "interrupted",
+      delta: null,
+    });
+    expect(await once(2, 11)).toBe("saved");
+    expect(JSON.parse(writes[2]).rows.at(-1).delta.max).toBe(2);
+  });
+
+  test("a missing or ambiguous prior alarm time cannot establish continuity", async () => {
+    const before = JSON.stringify(replay([sample(0)]));
+    for (const prior of [undefined, [], [START, START]]) {
+      const writes: string[] = [];
+      const fresh = createRecorder({ load: () => before, replace: (body) => writes.push(body) });
+      const result = await fresh.afterAlarm(deliver, START + TICK, async () => sample(1), prior);
+      expect(await result.completion).toBe("saved");
+      expect(JSON.parse(writes[0]).rows.at(-1)).toMatchObject({
+        reason: "interrupted",
+        delta: null,
+      });
+    }
+  });
+
   test("fresh invocations restore committed history before a missed read or a reboot", async () => {
     let committed: string | null = null;
     const replace = (body: string) => {
@@ -331,7 +383,8 @@ describe("optional recording after the alarm", () => {
       const result = await fresh.afterAlarm(
         async () => "not-due" as const,
         START + tick * TICK,
-        read
+        read,
+        tick ? [START + (tick - 1) * TICK] : []
       );
       expect(await result.completion).toBe("saved");
       return JSON.parse(String(committed));

@@ -256,6 +256,13 @@ log supplied 19 free-space readings between 19:49:56 and 21:20:07 UTC.
 It recorded no node counters. The surviving node journal starts at 21:16:06.
 The prior exit status and controller readings remain unknown.
 
+By December 26 at 23:03 UTC the December 25 warnings had already rotated
+out of Docker Desktop's VM `init.log` files. The earliest timestamp in the
+current set was December 26 at 04:59:42 UTC. Two later archives of about
+1 MiB each covered just 18:40:03–18:48:26 UTC together. Rotation can erase
+evidence quickly even with free space. Preserve the times and error
+categories promptly when available. Never hold up recovery for a sample.
+
 1. The existing [job list](../../deploy/minikube/jobs.ts) registers
    `diskAlarmJob`. [lookJob](../../deploy/minikube/backup-alarm.ts) schedules
    [disk-alarm.ts look](../../deploy/minikube/disk-alarm.ts) every 60 seconds.
@@ -267,6 +274,17 @@ The prior exit status and controller readings remain unknown.
    from the caller. Only a confirmed send or no send due allows capture.
    A rejected delivery, unsuccessful send or failed state save must skip it.
    No database or Kubernetes dependency.
+
+   The alarm already records each disk reading before it tries to send.
+   Supply only the last two timestamps from `before.readings`, the state
+   saved before this attempt. Use the current disk reading's `at` as the
+   capture time. On a fresh invocation the latest prior alarm time must be
+   unambiguous and match the last recorded attempt. Otherwise keep the new
+   reading without a delta. This catches a failed send between two samples,
+   even within one minute, without running the observer on failure. If both
+   the alarm save and capture fail, a new process can miss that interruption.
+   No comparison can rule out work that left no trace.
+
 2. Test isolation before enabling anything. The replay models an injectable
    reader and atomic replacement. A real worker would need a single-owner lock,
    bounded output and cancellation of the whole read within the manual capture's

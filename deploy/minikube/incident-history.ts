@@ -386,7 +386,11 @@ export function createRecorder(
     }
   }
 
-  async function capture(atMs: number, read: Reader): Promise<Outcome> {
+  async function capture(
+    atMs: number,
+    read: Reader,
+    priorAlarmAtMs: number | undefined
+  ): Promise<Outcome> {
     // A reader ignoring cancellation can never write later or admit a second reader.
     if (busy || reading) {
       missed = true;
@@ -401,9 +405,12 @@ export function createRecorder(
         missed = true;
         return "checkpoint-failed";
       }
-      const { raw, failure } = await acquire(read, deadline(DEADLINE_MS));
-      const next = append(history, project(raw, atMs), failure, missed);
+      // A fresh worker cannot infer continuity from elapsed time alone. The alarm
+      // saves each attempt before sending, even when delivery will need a retry.
+      const interrupted = missed || priorAlarmAtMs !== history.current.throughMs;
       missed = false;
+      const { raw, failure } = await acquire(read, deadline(DEADLINE_MS));
+      const next = append(history, project(raw, atMs), failure, interrupted);
       await store.replace(encode(documentFor(next)));
       return "saved";
     } catch {
@@ -415,13 +422,29 @@ export function createRecorder(
   }
 
   return {
-    async afterAlarm(deliver: () => Promise<AlarmResult>, atMs: number, read: Reader) {
-      const result = await deliver();
+    async afterAlarm(
+      deliver: () => Promise<AlarmResult>,
+      atMs: number,
+      read: Reader,
+      priorAlarmTimes: readonly number[] = []
+    ) {
+      let result: AlarmResult;
+      try {
+        result = await deliver();
+      } catch (error) {
+        missed = true;
+        throw error;
+      }
       if (result !== "sent" && result !== "not-due") {
+        missed = true;
         return { completion: Promise.resolve("alarm-failed" as const) };
       }
+      // Only the last two timestamps from before this attempt are needed.
+      const previous = priorAlarmTimes.at(-1);
+      const earlier = priorAlarmTimes.at(-2);
+      const unique = earlier === undefined || (previous !== undefined && earlier < previous);
       // The caller gets control independently of the optional worker's completion.
-      return { completion: capture(atMs, read) };
+      return { completion: capture(atMs, read, unique ? previous : undefined) };
     },
   };
 }
