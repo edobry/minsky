@@ -478,6 +478,9 @@ function evalMemWhere(sql: string, params: unknown[], row: MemoryRow): boolean {
     return row[colName] === params[paramIdx];
   }
 
+  const isNullMatch = /^"memories"\."(\w+)" is null$/.exec(s);
+  if (isNullMatch) return row[isNullMatch[1] as keyof MemoryRow] === null;
+
   const inMatch = /^"memories"\."(\w+)" in \(([^)]*)\)$/.exec(s.trim());
   if (inMatch) {
     const colName = inMatch[1] as keyof MemoryRow;

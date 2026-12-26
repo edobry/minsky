@@ -77,7 +77,7 @@ jobs:
   #   test-unit-part  the main unit suite, whole or in parts on separate runners
   #                   (mt#5882; its matrix says which)
   #   test-suites     reviewer, src/mcp, hooks, cockpit components, eslint-rules,
-  #                   the interceptor audit, the bundle build
+  #                   the interceptor audit, the bundle build, private Ops tests
   #
   # `build` survives as the LAST job and is the branch-protection required check
   # (see the note on `workflow_dispatch` above). It requires all of these legs
@@ -706,15 +706,6 @@ jobs:
           path: ~/rg-deb
           key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}-${{ steps.rg-week.outputs.week }}
 
-      # Not part of the main suite, so only the first part runs it.
-      # scripts/test-reachability.ts reads this condition.
-      - name: Test ops readiness and shutdown with private PostgreSQL
-        if: ${{ strategy.job-index == 0 }}
-        run: |
-          pg_bin="$(pg_config --bindir)"
-          export PATH="$pg_bin:$PATH"
-          bun run test:ops
-
       # mt#2665: a test run can end early with exit 0 and NO completion summary.
       # It did: a test in src/mcp reached our MCP server's own `process.exit`
       # (mt#5856, docs/testing-patterns.md "Root cause, pinned"). So this step
@@ -802,7 +793,7 @@ jobs:
 
   # The three jobs with these steps, `test-unit`, `build` and `test-forced-tz`,
   # say "everything the legs in `needs` ran has passed". This one covers every
-  # part of the main suite.
+  # part of the main suite and the independent Ops checks in test-suites.
   #
   # `if: always()` is load-bearing and is NOT the step-level `always()` the
   # concurrency note above warns about. Without it, a failed or cancelled leg
@@ -827,10 +818,11 @@ jobs:
   # test step takes to run. The slim image ships both tools.
   test-unit:
     runs-on: ubuntu-slim
-    needs: [test-unit-part]
+    needs: [test-unit-part, test-suites]
     if: ${{ always() }}
     timeout-minutes: 5
     env:
+      REQUIRE_OPS: "true"
       SPLIT_SUITES: '{"test-unit-part": ["main"]}'
     steps: &require-legs
       - name: Require every CI leg to have succeeded
@@ -871,15 +863,27 @@ jobs:
             echo "::error::A suite that runs in parts is not complete: $WRONG"
             exit 1
           fi
+          # A skipped step can leave the job green. Require the Ops result on
+          # both checks that cover the default test run.
+          if [ "${REQUIRE_OPS:-}" = "true" ]; then
+            OPS=$(echo "$NEEDS_JSON" | jq -r '.["test-suites"].outputs.ops')
+            if [ "$OPS" != "success" ]; then
+              echo "::error::The private Ops checks did not report success."
+              exit 1
+            fi
+          fi
           echo "All $LEGS legs succeeded."
 
   # Every other per-PR test suite, plus the interceptor audit and the bundle
   # build. The reviewer suite installs services/reviewer before the other tests.
   # mt#4300 sizing rule, see `test-unit-part`. Measured healthy run 2026-12-17:
-  # 1m34s (run 49945580717); largest step cap 15, so 2 + 15 = 17 -> 20.
+  # 1m34s (run 49945580717). Including Ops, the largest estimate across
+  # 68 PRs on 2026-12-26 was 1m57s. Largest step cap 15, so 2 + 15 fits in 20.
   test-suites:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      ops: ${{ steps.ops.outcome }}
     steps:
       # Setup steps are kept identical to `static-checks` above on purpose; see
       # the mt#4300 notes there for why `bun install` carries a step-level bound
@@ -1159,6 +1163,17 @@ jobs:
       - name: Build
         run: bun build src/cli.ts --outdir dist --target bun
 
+      # Run once on this runner so the main matrix can start independently.
+      # Even if an earlier suite failed, still check the source CLI with its
+      # own private database. Both test-unit and build require the result.
+      - name: Test ops readiness and shutdown with private PostgreSQL
+        id: ops
+        if: ${{ !cancelled() }}
+        run: |
+          pg_bin="$(pg_config --bindir)"
+          export PATH="$pg_bin:$PATH"
+          bun run test:ops
+
   # The required check (mt#5285). Branch protection requires a check named
   # `build`; this job keeps that name and that meaning — "everything the serial
   # job ran has passed" — now that the work is spread over the legs in `needs`.
@@ -1171,6 +1186,7 @@ jobs:
     if: ${{ always() }}
     timeout-minutes: 5
     env:
+      REQUIRE_OPS: "true"
       SPLIT_SUITES: '{"test-unit-part": ["main"]}'
     steps: *require-legs
 

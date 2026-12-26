@@ -133,6 +133,79 @@ describe("Memory Commands", () => {
       expect(cmd?.parameters["limit"]?.required).toBe(false);
     });
 
+    const marker = "  private-query-marker\n--with-spaces  ";
+    const pipeParams = { query: "-", queryStdin: true, limit: 3, allProjects: true };
+
+    function searchFixture(readQueryStdin = async () => marker, fail = false) {
+      const registry = createSharedCommandRegistry();
+      const calls: { query: string; limit?: number }[] = [];
+      const events: unknown[] = [];
+      const service = makeFakeMemoryService();
+      service.search = async (query, options) => {
+        calls.push({ query, limit: options?.limit });
+        if (fail) throw new Error(marker);
+        return { results: [], backend: "embeddings", degraded: false };
+      };
+      registerMemoryCommands(registry, {
+        memoryService: service,
+        readQueryStdin,
+        searchLog: {
+          debug: (...args) => events.push(args),
+          error: (...args) => events.push(args),
+        },
+      });
+      const command = registry.getCommand(SEARCH_CMD);
+      if (!command) throw new Error("Missing memory.search command");
+      return { command, calls, events };
+    }
+
+    test("reads the exact piped query only in CLI mode and forwards the requested limit", async () => {
+      const { command, calls, events } = searchFixture();
+      expect(command.parameters["queryStdin"]?.mcpHidden).toBe(true);
+
+      await command.execute(pipeParams, { interface: "cli" });
+
+      expect(calls).toEqual([{ query: marker, limit: 3 }]);
+      expect(events).toContainEqual([expect.any(String), { queryLength: marker.length, limit: 3 }]);
+      expect(JSON.stringify(events)).not.toContain("private-query-marker");
+    });
+
+    test("keeps literal CLI and MCP queries distinct from the pipe placeholder", async () => {
+      const { command, calls } = searchFixture();
+      const literal = { ...pipeParams, queryStdin: false };
+      await command.execute(literal, { interface: "cli" });
+      await command.execute(pipeParams, { interface: "mcp" });
+      expect(calls).toEqual([
+        { query: "-", limit: 3 },
+        { query: "-", limit: 3 },
+      ]);
+    });
+
+    test("fails before search on conflicting, empty or unreadable private input", async () => {
+      const { command, calls } = searchFixture(async () => "");
+      const cli = { interface: "cli" } as const;
+      await expect(command.execute({ ...pipeParams, query: marker }, cli)).rejects.toThrow(
+        "requires '-'"
+      );
+      await expect(command.execute(pipeParams, cli)).rejects.toThrow("empty");
+      const failure = searchFixture(async () => {
+        throw new Error(marker);
+      });
+      await expect(failure.command.execute(pipeParams, cli)).rejects.toThrow(
+        /^Could not read the memory search query from stdin\.$/
+      );
+      expect(calls).toEqual([]);
+      expect(failure.calls).toEqual([]);
+    });
+
+    test("reports a degraded search without logging an echoed provider error", async () => {
+      const { command, events } = searchFixture(undefined, true);
+      const result = await command.execute(pipeParams, { interface: "cli" });
+      expect(result).toEqual({ results: [], degraded: true, backend: "none" });
+      expect(events).toHaveLength(2);
+      expect(JSON.stringify(events)).not.toContain("private-query-marker");
+    });
+
     test("returns search results from service", async () => {
       const hit = makeRecord({ id: "mem-42", name: "Relevant Memory" });
       const searchResults: MemorySearchResult[] = [{ record: hit, score: 0.9 }];
@@ -614,6 +687,104 @@ describe("Memory Commands", () => {
         results: MemorySearchResult[];
       };
       expect(result.results).toHaveLength(0);
+    });
+  });
+
+  describe("current guidance and replacement commands", () => {
+    test("requests current search hits by default and honors both history controls", async () => {
+      const flags: (boolean | undefined)[] = [];
+      const memoryService: MemoryServiceSurface = {
+        ...makeFakeMemoryService(),
+        async search(_query, options) {
+          flags.push(options?.filter?.excludeSuperseded);
+          return { results: [], backend: "embeddings", degraded: false };
+        },
+      };
+      const registry = createSharedCommandRegistry();
+      registerMemoryCommands(registry, { memoryService });
+      const command = registry.getCommand(SEARCH_CMD);
+      if (!command) throw new Error("Missing memory search command");
+      const query = "migration decision";
+
+      await command.execute({ query }, {});
+      await command.execute({ query, excludeSuperseded: false }, {});
+      await command.execute({ query, includeSuperseded: true }, {});
+
+      expect(flags).toEqual([true, false, false]);
+      // An explicit exclusion wins when a caller supplies both switches.
+      await command.execute({ query, excludeSuperseded: true, includeSuperseded: true }, {});
+      expect(flags[3]).toBe(true);
+      expect(command.parameters["excludeSuperseded"]?.defaultValue).toBeUndefined();
+    });
+
+    function replacementCommand() {
+      const inputs: MemoryCreateInput[] = [];
+      const memoryService: MemoryServiceSurface = {
+        ...makeFakeMemoryService(),
+        async supersede(oldId, input) {
+          inputs.push(input);
+          return { old: makeRecord({ id: oldId }), replacement: makeRecord() };
+        },
+      };
+      const registry = createSharedCommandRegistry();
+      registerMemoryCommands(registry, { memoryService });
+      const command = registry.getCommand(SUPERSEDE_CMD);
+      if (!command) throw new Error("Missing memory supersede command");
+      const input = {
+        oldId: "mem#123",
+        name: "Decision",
+        type: "project",
+        description: "Revised decision",
+        content: "Keep the old link",
+        scope: "project",
+      };
+      return { command, inputs, input };
+    }
+
+    test("forwards tracking link replacements and removals in the supersede call", async () => {
+      const { command, inputs, input } = replacementCommand();
+      const change = { tracksTask: ["mt#2054"] };
+      const removal = { tracksTask: [], tasks: [] };
+
+      await command.execute({ ...input, associations: change }, {});
+      await command.execute({ ...input, associations: removal }, {});
+
+      expect(inputs.map((row) => row.associations)).toEqual([change, removal]);
+      const schema = command.parameters["associations"]?.schema;
+      expect(schema?.safeParse(removal).success).toBe(true);
+      expect(schema?.safeParse({ tracksTask: "mt#2054" }).success).toBe(false);
+    });
+
+    test("rejects invalid tracking ids and unknown writes before replacing a memory", async () => {
+      const { command, inputs, input } = replacementCommand();
+
+      await expect(
+        command.execute({ ...input, associations: { tracksTask: ["bad-id"] } }, {})
+      ).rejects.toThrow(/valid task id/);
+      await expect(
+        command.execute({ ...input, associations: { tasks: ["mt#2054"] } }, {})
+      ).rejects.toThrow(/ADR-012/);
+      expect(inputs).toEqual([]);
+    });
+
+    test("leaves omitted provenance for the service and forwards explicit changes", async () => {
+      const { command, inputs, input } = replacementCommand();
+      const changes = {
+        projectId: "78134acb-d6c6-42a7-b6aa-5addce860652",
+        tags: [],
+        sourceAgentId: "replacement agent",
+        sourceSessionId: null,
+        confidence: 0,
+      };
+
+      await command.execute(input, {});
+      await command.execute({ ...input, ...changes }, {});
+
+      expect(inputs).toHaveLength(2);
+      for (const key of Object.keys(changes)) {
+        expect(inputs[0]?.[key as keyof MemoryCreateInput]).toBeUndefined();
+      }
+      expect(inputs[1]).toMatchObject(changes);
     });
   });
 
