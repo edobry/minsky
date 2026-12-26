@@ -581,6 +581,68 @@ describe("native goal continuation", () => {
     ]);
   });
 
+  test("rejects repeated, unbound or late bindings on a context-only goal", async () => {
+    const unbound = { type: "turn_context", payload: {} };
+    const bound = binding(SECOND);
+    for (const items of [
+      [bound, bound, context],
+      [unbound, bound, context],
+      [bound, unbound, context],
+      [bound, context, unbound],
+      [bound, context, bound],
+    ]) {
+      const rows = [...initialGoal, start(SECOND, goal), ...items, end(SECOND)];
+      expect(await boundaries(rows)).toEqual([unverified]);
+    }
+  });
+
+  const compacted = {
+    type: "compacted",
+    payload: { window_id: "next", window_number: 2, replacement_history: [] },
+  };
+  const world = { type: "world_state", payload: { full: true, state: {} } };
+
+  test("a complete compaction refresh preserves an already bound goal", async () => {
+    const refresh = [compacted, world, binding(SECOND)];
+    const rows = [...initialGoal, ...resumed, ...refresh, ...refresh, end(SECOND)];
+    expect(await boundaries(rows)).toEqual([{ ...design, ordinary: SECOND, automations: [] }]);
+  });
+
+  test("a partial or broken compaction cannot explain another binding", async () => {
+    const bound = binding(SECOND);
+    for (const items of [
+      [world, bound],
+      [compacted, bound],
+      [compacted, world, setup, bound],
+      [compacted, world, bound, bound],
+      [compacted, world, { type: "turn_context", payload: {} }],
+      [{ ...compacted, payload: {} }, world, bound],
+      [compacted, { ...world, payload: {} }, bound],
+    ]) {
+      expect(await boundaries([...initialGoal, ...resumed, ...items, end(SECOND)])).toEqual([
+        unverified,
+      ]);
+    }
+  });
+
+  const malformed = {
+    ...context,
+    payload: { ...context.payload, internal_chat_message_metadata_passthrough: [] },
+  };
+
+  test.each([goal, "queue"])("malformed %s metadata affects only its own turn", async (trigger) => {
+    const rows = [start(FIRST), end(FIRST), start(SECOND, trigger), malformed];
+    expect(await boundaries(rows, [{ holder: DESIGN, completed: [FIRST] }])).toEqual([
+      { ...design, ordinary: FIRST, automations: [] },
+    ]);
+    expect(await boundaries([...rows, end(SECOND)])).toEqual([unverified]);
+  });
+
+  test("a later completion supersedes a goal with malformed response metadata", async () => {
+    const rows = [start(FIRST, goal), malformed, end(FIRST), start(SECOND), end(SECOND)];
+    expect(await boundaries(rows)).toEqual([{ ...design, ordinary: SECOND, automations: [] }]);
+  });
+
   test("keeps only later scheduled checks after the goal resumes work", async () => {
     const rows = [
       start(FIRST, SCHEDULE),
