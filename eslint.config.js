@@ -46,6 +46,7 @@ import noSpyPatching from "./eslint-rules/no-spy-patching.js";
 import noRealTimeVerdict from "./eslint-rules/no-real-time-verdict.js";
 import noDbCallInLoop from "./eslint-rules/no-db-call-in-loop.js";
 import noUnguardedBulkUpsert from "./eslint-rules/no-unguarded-bulk-upsert.js";
+import noDrizzleSqlAnyJsArray from "./eslint-rules/no-drizzle-sql-any-jsarray.js";
 
 // === RAW COLOR ENFORCEMENT IN COCKPIT (mt#2916) — declared coverage ===
 // The blessed healthy/warning raw-Tailwind-palette exception from
@@ -374,6 +375,7 @@ export default [
           "no-real-time-verdict": noRealTimeVerdict,
           "no-db-call-in-loop": noDbCallInLoop,
           "no-unguarded-bulk-upsert": noUnguardedBulkUpsert,
+          "no-drizzle-sql-any-jsarray": noDrizzleSqlAnyJsArray,
           "no-direct-front-matter-import": noDirectFrontMatterImport,
         },
       },
@@ -613,6 +615,9 @@ export default [
       // Closes the ADD side of the same class as mt#1610/mt#1624 (RETIRE side
       // covered by mt#1626 /plan-task gate criterion h).
       "custom/no-unregistered-minsky-env-var": "error",
+
+      // Include service scripts. The same ANY bug reached both migration and repair code.
+      "custom/no-drizzle-sql-any-jsarray": "error",
 
       // mt#3299 — every catch block must rethrow, log, or carry an
       // `// intentional-swallow: <reason>` comment (silent-failure class,
