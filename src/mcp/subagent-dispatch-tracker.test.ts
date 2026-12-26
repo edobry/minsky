@@ -39,6 +39,7 @@ import {
 } from "./subagent-dispatch-tracker";
 import type { SubagentInvocationOutcome } from "@minsky/domain/storage/schemas/subagent-invocations-schema";
 import { SUBAGENT_INVOCATION_OUTCOME_VALUES } from "@minsky/domain/storage/schemas/subagent-invocations-schema";
+import { classifyWorkspaceOutcome } from "@minsky/domain/subagent/workspace-classifier";
 import { NoopEventEmitter } from "@minsky/domain/events/emitter";
 import {
   inputToRow,
@@ -1177,6 +1178,98 @@ describe("SubagentDispatchTracker — owner and close (mt#5610)", () => {
     return [...store.values()][0] as FakeRow;
   };
 
+  const dispatch = {
+    parentAgentSessionId: DISPATCHED_BY,
+    parentToolUseId: "toolu_launch",
+    taskId: UNKNOWN_TASK_ID,
+    outcome: "pending",
+    startedAt: hoursAgo(2),
+  } as const;
+
+  test("a prepared prompt cannot claim a note modified before the actual Agent call", async () => {
+    const preparedId = await record({
+      parentAgentSessionId: PREPARED_BY,
+      outcome: "pending",
+      startedAt: hoursAgo(4),
+    });
+    const modifiedAt = hoursAgo(3).getTime();
+
+    const launchedId = await record(dispatch);
+    const row = onlyRow();
+    const result = await classifyWorkspaceOutcome(".", row.taskId, {
+      launch: {
+        workspaceId: SESSION,
+        startedAtMs: row.startedAt.getTime(),
+        stoppedAtMs: BASE_DATE.getTime(),
+      },
+      gitRunner: ([action]) => ({
+        exitCode: 0,
+        stdout: action === "status" ? " M file" : "abc123",
+        stderr: "",
+      }),
+      ghRunner: () => ({ exitCode: 0, stdout: "[]", stderr: "" }),
+      isDirectory: () => true,
+      noteModifiedAt: () => modifiedAt,
+    });
+
+    expect(launchedId).toBe(preparedId);
+    expect(result.outcome).toBe(OUTCOME_PARTIAL_UNCOMMITTED);
+    expect(result.handoffWritten).toBe(false);
+    expect(row.startedAt).toEqual(dispatch.startedAt);
+  });
+
+  test("a duplicate Agent call and the stop preserve the first launch time", async () => {
+    await record({ outcome: "pending", startedAt: hoursAgo(4) });
+    await record(dispatch);
+    await record({ ...dispatch, startedAt: hoursAgo(1) });
+    await record({
+      ...dispatch,
+      startedAt: BASE_DATE,
+      outcome: OUTCOME_COMMITTED_NO_PR,
+      endedAt: BASE_DATE,
+    });
+    await record({ ...dispatch, startedAt: BASE_DATE });
+    expect(onlyRow().startedAt).toEqual(dispatch.startedAt);
+    expect(onlyRow().endedAt).toEqual(BASE_DATE);
+    expect(onlyRow().outcome).toBe(OUTCOME_COMMITTED_NO_PR);
+  });
+
+  test("concurrent launch reports keep the first attachment and return the same row", async () => {
+    const id = await record({ outcome: "pending", startedAt: hoursAgo(4) });
+    const ids = await Promise.all([
+      record(dispatch),
+      record({ ...dispatch, startedAt: hoursAgo(1) }),
+    ]);
+
+    expect(ids).toEqual([id, id]);
+    expect(onlyRow().startedAt).toEqual(dispatch.startedAt);
+  });
+
+  test("a recovery Agent call sets its own start while preserving the original attempt", async () => {
+    const firstId = await record({
+      outcome: OUTCOME_CRASHED,
+      startedAt: hoursAgo(6),
+      endedAt: hoursAgo(5),
+    });
+    if (!firstId) throw new Error("first attempt was not recorded");
+    const recoveryId = await tracker.recordDispatchRecoveryAttempt({
+      ...makeInput({ outcome: "pending", startedAt: hoursAgo(4) }),
+      subagentSessionId: SESSION,
+      resumedFromInvocationId: firstId,
+      attemptNumber: 2,
+    });
+
+    const launchedId = await record(dispatch);
+
+    expect(launchedId).toBe(recoveryId);
+    expect(store.get(firstId)?.startedAt).toEqual(hoursAgo(6));
+    expect(store.get(launchedId as string)?.startedAt).toEqual(dispatch.startedAt);
+    expect(store.get(launchedId as string)).toMatchObject({
+      resumedFromInvocationId: firstId,
+      attemptNumber: 2,
+    });
+  });
+
   test("the Agent call replaces the conversation that only prepared the dispatch", async () => {
     await record({ parentAgentSessionId: PREPARED_BY });
     expect(onlyRow().parentAgentSessionId).toBe(PREPARED_BY);
@@ -1287,6 +1380,45 @@ describe("SubagentDispatchTracker — owner and close (mt#5610)", () => {
     expect(store.get(newId as string)?.endedAt).toEqual(hoursAgo(1));
     expect(store.get(oldId as string)?.endedAt).toEqual(hoursAgo(2));
     expect(store.get(oldId as string)?.parentToolUseId).toBeNull();
+  });
+
+  test("a second reporter of the same stop keeps the first classification and evidence", async () => {
+    const launch = { parentAgentSessionId: DISPATCHED_BY, parentToolUseId: "toolu_closed" };
+    const rowId = await record({ ...launch, outcome: "pending", startedAt: hoursAgo(3) });
+    await record({
+      ...launch,
+      endedAt: hoursAgo(2),
+      outcome: OUTCOME_COMPLETED_WITH_PR,
+      prUrl: "https://github.com/example/repo/pull/42",
+      lastCommitHash: "abc123",
+      handoffWritten: true,
+    });
+    const first = { ...onlyRow() };
+    const duplicate = await record({
+      ...launch,
+      subagentSessionId: null,
+      endedAt: hoursAgo(1),
+      outcome: OUTCOME_NO_WORKSPACE,
+      prUrl: null,
+      lastCommitHash: null,
+      handoffWritten: false,
+    });
+
+    expect(duplicate).toBe(rowId);
+    expect(onlyRow()).toEqual(first);
+  });
+
+  test("competing closes on one open launch emit one completion", async () => {
+    const emitter = new NoopEventEmitter();
+    tracker = new SubagentDispatchTracker(makeFakeDb(store), emitter);
+    const launch = { parentAgentSessionId: DISPATCHED_BY, parentToolUseId: "toolu_concurrent" };
+    const id = await record({ ...launch, outcome: "pending", startedAt: hoursAgo(2) });
+    const stop = { ...launch, endedAt: hoursAgo(1), outcome: OUTCOME_COMMITTED_NO_PR };
+
+    const ids = await Promise.all([record(stop), record(stop)]);
+
+    expect(ids).toEqual([id, id]);
+    expect(emitter.emitted.map((event) => event.eventType)).toEqual(["subagent.completed"]);
   });
 
   // A worker continued after a recovery keeps the launch of its first attempt.
