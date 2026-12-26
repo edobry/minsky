@@ -158,6 +158,9 @@ export interface OpenAsk {
   createdMs: number | null;
 }
 
+/** Open questions by goal. A missing entry means none, null means the goal exceeded the limit. */
+export type GoalQuestions = ReadonlyMap<string, readonly OpenAsk[] | null>;
+
 export interface GoalReading {
   id: string;
   title: string;
