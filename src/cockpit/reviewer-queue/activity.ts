@@ -194,15 +194,15 @@ export async function activity(
   repositories: readonly ChangesetRepoRef[]
 ) {
   const records = new Map<string, Evidence>();
-  if (!pulls.length) return records;
+  let unavailable = false;
+  if (!pulls.length) return { records, unavailable };
   try {
     const query = await load();
     const wanted = pulls.flatMap((pull) => activityKeys(pull, repositories));
-    let failed = false;
     const rows = await query(activityQuery, [JSON.stringify(wanted), since], () => {
-      failed = true;
+      unavailable = true;
     });
-    if (failed) return records;
+    if (unavailable) return { records, unavailable };
     const duplicates = new Set<string>();
     for (const row of rows) {
       const parsed = evidence.safeParse(row);
@@ -213,10 +213,11 @@ export async function activity(
     }
     for (const key of duplicates) records.delete(key);
   } catch {
-    // intentional-swallow: caller reports activity unavailable. Never expose SQL diagnostics.
+    // intentional-swallow: report a failed batch separately without exposing SQL diagnostics.
     records.clear();
+    unavailable = true;
   }
-  return records;
+  return { records, unavailable };
 }
 
 const count = z.number().int().nonnegative();

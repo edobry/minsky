@@ -648,7 +648,7 @@ describe("Reviewer queue", () => {
         state: "unknown",
         reason: "Review activity unavailable",
       });
-      expect(result.unavailable).toContain("activity");
+      expect(result.unavailable).toContain("activity records");
     }
   });
 
@@ -704,21 +704,33 @@ describe("Reviewer queue", () => {
     expect((await queue(deps)).rows[0]).toMatchObject({ iteration: null, findings: null });
   });
 
-  test("a failure callback, rejection or missing row does not turn an outage into a zero", async () => {
-    for (const rows of [
-      async (_sql: string, _params?: unknown[], failed?: () => void) => {
+  test("a failed activity source is distinct from a successful read with no matching head", async () => {
+    const diagnostic = "private query error";
+    const failedQueries: QueueSources["query"][] = [
+      async () => async (_sql, _params, failed) => {
         failed?.();
         return [];
       },
-      async () => {
-        throw new Error("private diagnostic");
+      async () => async () => {
+        throw new Error(diagnostic);
       },
-      async () => [],
-    ]) {
-      const result = await queue({ ...sources([pull]), query: async () => rows });
+      async () => {
+        throw new Error(diagnostic);
+      },
+    ];
+    for (const query of failedQueries) {
+      const result = await queue({ ...sources([pull]), query });
       expect(result.rows[0]?.state).toBe("unknown");
-      expect(result.unavailable).toContain("activity");
-      expect(JSON.stringify(result)).not.toContain("private diagnostic");
+      // Name the whole source only when the batch failed. A missing head alone cannot prove that.
+      expect(result.unavailable).toEqual(["activity query"]);
+      expect(JSON.stringify(result)).not.toContain(diagnostic);
+    }
+
+    for (const rows of [[], [{ ...empty, sha: old }], [{ ...empty, since: "invalid" }]]) {
+      const result = await queue({ ...sources([pull]), query: async () => async () => rows });
+      expect(result.rows[0]?.state).toBe("unknown");
+      expect(result.unavailable).toEqual(["activity records"]);
+      expect(JSON.stringify(result)).not.toContain(diagnostic);
     }
   });
 
