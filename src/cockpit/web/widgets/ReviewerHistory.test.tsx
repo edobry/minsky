@@ -107,6 +107,46 @@ test("inspect the precise source, join, full SHA and timing and restore keyboard
   expect(screen.getByText("p8")).toBeDefined();
 });
 
+test("timing-only evidence names the matched post as outside the period", async () => {
+  const rows = historyRows([timing, { ...post, at: until }], [], [], from, until);
+  show(async () => Response.json(payload(rows)));
+  const toggle = await screen.findByRole("button", firstButton);
+  expect(toggle.textContent).toContain("Timing only");
+  expect(toggle.getAttribute("aria-label")).toBe(
+    `Inspect org/first#7, timing t7, ${from}, Timing only`
+  );
+  expect(screen.getByText("0 posted verdicts")).toBeDefined();
+
+  fireEvent.click(toggle);
+  const record = screen.getByRole("region", { name: "Record for org/first#7" });
+  expect(record.textContent).toContain("OutcomeTiming only");
+  expect(record.textContent).toContain("Verdict from post outside this periodApproved");
+  expect(record.textContent).toContain("JoinMatched");
+});
+
+test("repository validation stops a malformed search and allows an owner and repo", async () => {
+  const requests: ApiFetchParams[] = [];
+  show(async (_path, params) => {
+    requests.push(params);
+    return Response.json(payload(params.repository ? other : records));
+  });
+  const input = await screen.findByLabelText("Repository");
+  const submit = screen.getByRole("button", search);
+
+  fireEvent.change(input, { target: { value: "org//other" } });
+  if (!(input instanceof HTMLInputElement)) throw new Error("Expected repository input");
+  expect(input.validity.patternMismatch).toBe(true);
+  fireEvent.click(submit);
+  expect(requests).toHaveLength(1);
+
+  fireEvent.change(input, { target: { value: "org/other" } });
+  expect(input.validity.valid).toBe(true);
+  fireEvent.click(submit);
+  await screen.findByText(/Applied · Repository org\/other/);
+  await waitFor(() => expect(requests.at(-1)?.repository).toBe("org/other"));
+  expect(requests).toHaveLength(2);
+});
+
 test("server filtering and pagination keep period totals and use the filtered snapshot", async () => {
   const requests: ApiFetchParams[] = [];
   show(async (path, params) => {

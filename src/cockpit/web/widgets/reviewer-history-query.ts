@@ -29,7 +29,7 @@ export const fields = [
     name: "repository",
     label: "Repository",
     placeholder: "owner/repo",
-    pattern: "[\\w.\\-]+/[\\w.\\-]+",
+    pattern: "[\\w.\\-]+\\/[\\w.\\-]+",
   },
   { name: "pr", label: "PR", placeholder: "123", pattern: "[0-9]+" },
   { name: "sha", label: "Full SHA", placeholder: "40 hex digits", pattern: "[a-fA-F0-9]{40}" },

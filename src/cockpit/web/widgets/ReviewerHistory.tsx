@@ -115,6 +115,13 @@ function SearchForm({ current, draft, setDraft, apply }: SearchProps) {
   );
 }
 
+function outcomeFields(row: RecordRow) {
+  const verdict = outcomes[row.outcome];
+  return row.source === "timing" && row.join === "matched"
+    ? { Outcome: "Timing only", "Verdict from post outside this period": verdict }
+    : { Outcome: verdict };
+}
+
 function Details({ row, close, id }: { row: RecordRow; close: () => void; id: string }) {
   const panel = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -123,7 +130,7 @@ function Details({ row, close, id }: { row: RecordRow; close: () => void; id: st
   const ref = reference(row);
   const values = {
     Source: row.source,
-    Outcome: outcomes[row.outcome],
+    ...outcomeFields(row),
     "Record ID": row.id,
     "Full SHA": row.sha,
     Iteration: row.iteration,
@@ -176,17 +183,12 @@ function Details({ row, close, id }: { row: RecordRow; close: () => void; id: st
 
 const columns =
   "grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_1rem] items-center gap-2 px-3 py-2 text-left text-xs md:grid-cols-[1fr_1.6fr_1.25fr_1.35fr_.8fr_.8fr_1rem]";
-function HistoryRow({
-  row,
-  expanded,
-  toggle,
-}: {
-  row: RecordRow;
-  expanded: boolean;
-  toggle: () => void;
-}) {
+type RowProps = { row: RecordRow; expanded: boolean; toggle: () => void };
+
+function HistoryRow({ row, expanded, toggle }: RowProps) {
   const opener = useRef<HTMLButtonElement>(null);
   const id = useId();
+  const label = outcomeFields(row).Outcome;
   const Icon = expanded ? ChevronDown : ChevronRight;
   return (
     <li>
@@ -195,7 +197,7 @@ function HistoryRow({
         type="button"
         aria-expanded={expanded}
         aria-controls={expanded ? id : undefined}
-        aria-label={`Inspect ${reference(row)}, ${row.source} ${row.id}, ${row.at}, ${outcomes[row.outcome]}`}
+        aria-label={`Inspect ${reference(row)}, ${row.source} ${row.id}, ${row.at}, ${label}`}
         className={`${columns} w-full hover:bg-accent focus-visible:outline focus-visible:outline-ring`}
         onClick={toggle}
       >
@@ -208,9 +210,7 @@ function HistoryRow({
           <span className={`block font-mono ${muted}`}>{row.sha.slice(0, 8)}</span>
         </span>
         <span>
-          {row.source === "timing" && row.join === "matched"
-            ? "Timing only"
-            : outcomes[row.outcome]}
+          {label}
           <span className={`block ${muted}`}>
             {row.source} · iteration {row.iteration ?? "—"}
           </span>
