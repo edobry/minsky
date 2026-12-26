@@ -106,6 +106,48 @@ def check_page(rows, subject, task, identity):
         seen.add(key)
 
 
+# Mirrors the echoed default in commands/events.ts and the query cap in events/query.ts.
+DEFAULT_EVENT_LIMIT = 50
+MAX_EVENT_ROWS = 500
+# Only the subject fields documented by system-events-schema.ts, never IDs in free-form data.
+EVENT_SUBJECTS = {event: 'taskId' for event in (
+    'task.auto_created', 'pr.review_posted', 'subagent.failed', 'task.status_changed', 'pr.merged',
+    'subagent.completed', 'session.started', 'changeset.created', 'retrospective.fired')}
+EVENT_SUBJECTS['ask.created'] = 'parentTaskId'
+
+
+def check_events(args, body, task):
+    limit = args.get('limit', DEFAULT_EVENT_LIMIT)
+    require(body.keys() == {'events', 'total', 'limit', 'returned', 'truncated'}
+            and all(type(body[k]) is int for k in ('total', 'limit', 'returned'))
+            and body['limit'] == limit and isinstance(body['events'], list)
+            and len(body['events']) == body['returned'] == min(limit, MAX_EVENT_ROWS, body['total'])
+            and body['truncated'] is (body['returned'] < body['total']),
+            'Inconsistent events page')
+    check_page(body['events'], 'relatedTaskId', task, 'id')
+    for row in body['events']:
+        require(nonempty(row.get('eventType')), 'Missing event type')
+        field = EVENT_SUBJECTS.get(row['eventType'])
+        if field is not None and 'payload' in row:
+            payload = row['payload']
+            require(isinstance(payload, dict) and payload.get(field, task) == task,
+                    'Different task in event payload')
+
+
+def check_peers(activity):
+    """tasks_get may report peers. This is context, never the response to tasks_claims_list."""
+    require(isinstance(activity, dict) and activity.keys() <= {'claims', 'sessions', 'note', 'unread'}
+            and all(nonempty(activity[k]) for k in ('note', 'unread') if k in activity),
+            'Invalid peer activity')
+    for group, fields in [('claims', {'actorId', 'lastRefreshedAt'}),
+                          ('sessions', {'sessionId', 'actorId', 'startedAt'})]:
+        require(isinstance(activity.get(group), list), 'Missing peer list')
+        for peer in activity[group]:
+            require(isinstance(peer, dict) and peer.keys() <= fields | {'relation'}
+                    and all(nonempty(peer.get(k)) for k in fields)
+                    and ('relation' not in peer or peer['relation'] == 'not-compared'), 'Invalid peer')
+
+
 def check_read(tool, args, body, failed, task):
     """Accept only the task-specific subset the comparison can verify."""
     field = READ_SUBJECTS[tool]
@@ -126,15 +168,7 @@ def check_read(tool, args, body, failed, task):
         return
 
     if tool == 'events_list':
-        require(body.keys() == {'events', 'total', 'limit', 'returned', 'truncated'}
-                and all(type(body[k]) is int for k in ('total', 'limit', 'returned'))
-                and body['limit'] == args.get('limit', body['limit']) and body['limit'] > 0
-                and isinstance(body['events'], list)
-                and len(body['events']) == body['returned'] == min(body['limit'], body['total'])
-                and body['truncated'] is (body['returned'] < body['total']),
-                'Inconsistent events page')
-        check_page(body['events'], 'relatedTaskId', task, 'id')
-        require(all(nonempty(row.get('eventType')) for row in body['events']), 'Missing event type')
+        check_events(args, body, task)
         return
 
     require(body.get('success') is True, 'Missing successful read')
@@ -145,6 +179,9 @@ def check_read(tool, args, body, failed, task):
         return
 
     fields = {'success', 'taskId', 'task', 'message'}
+    if tool == 'tasks_get' and 'peerActivity' in body:
+        check_peers(body['peerActivity'])
+        fields.add('peerActivity')
     if tool == 'tasks_spec_get':
         fields.add('content')
         require(isinstance(body.get('content'), str), 'Missing task spec')

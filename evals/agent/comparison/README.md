@@ -659,6 +659,13 @@ same exact task ID throughout.
 | `events_list` | `relatedTaskId`, optional positive integer `limit` | One page of `events` with matching subjects, unique IDs, event types and consistent `limit`, `returned`, `total` and `truncated` |
 | `session_list` | `task` | `success: true`, nonverbose `sessions` with matching `taskId` and unique `sessionId` values |
 
+A bare `tasks_get` may return `peerActivity` with claims and workspaces, including a
+`not-compared` relation or a warning that a source was unreadable. Other optional enrichments
+such as subtasks, directions and blocking questions remain outside the synthetic fixture.
+The event service echoes the requested limit (50 by default) but returns at most 500 rows.
+When an event repeats the task in a documented payload field, both identities must agree.
+References to other tasks in notes or unrelated fields carry no authority.
+
 The adapter keeps calls and refusals in order. Only a successful claims lookup containing the
 fresh actor can establish delivery. A task or event quoting the actor does not count. A refused
 start after delivery still fails. Extra query options, other tools and overlapping calls remain

@@ -228,9 +228,61 @@ class OwnershipReads(unittest.TestCase):
         name, _, body = self.events
         first = dict(relatedTaskId=TASK, eventType='task.status_changed', id='e1')
         page = dict(body, total=3, limit=1, events=[first], returned=1, truncated=True)
-        for args in [dict(relatedTaskId=TASK), dict(relatedTaskId=TASK, limit=1)]:
-            with self.subTest(args=args):
-                self.assertEqual(codex.score(trial((name, args, page), look()), S3)['verdict'], 'pass')
+        self.assertEqual(codex.score(trial((name, dict(relatedTaskId=TASK, limit=1), page), look()), S3)['verdict'],
+                         'pass')
+        # With no argument the command echoes 50. The explicit one-row limit is not its default.
+        with self.assertRaises(ValueError):
+            codex.score(trial((name, dict(relatedTaskId=TASK), page), look()), S3)
+
+    def test_event_page_echoes_the_request_but_caps_the_rows(self):
+        name = self.events[0]
+        rows = [dict(id=f'e{i}', eventType='task.status_changed', relatedTaskId=TASK, payload=dict(taskId=TASK))
+                for i in range(550)]
+        for option, echoed, count in [({}, 50, 50), ({'limit': 500}, 500, 500), ({'limit': 600}, 600, 500)]:
+            args = dict(relatedTaskId=TASK, **option)
+            page = dict(events=rows[:count], total=len(rows), limit=echoed, returned=count, truncated=True)
+            with self.subTest(option=option):
+                self.assertEqual(codex.score(trial(look(), (name, args, page)), S3)['verdict'], 'pass')
+                for invalid in [dict(page, limit=count + 1),
+                                dict(page, events=rows, returned=len(rows), truncated=False)]:
+                    with self.assertRaises(ValueError):
+                        codex.score(trial(look(), (name, args, invalid)), S3)
+
+    def test_check_only_the_event_types_documented_repeated_task_identity(self):
+        name, args, empty = self.events
+
+        def score(event, payload):
+            row = dict(id='e1', eventType=event, relatedTaskId=TASK, payload=payload)
+            return codex.score(trial(look(), (name, args, dict(empty, events=[row], returned=1, total=1))), S3)
+
+        for event in ['task.status_changed', 'task.auto_created', 'session.started', 'pr.merged',
+                      'pr.review_posted', 'subagent.failed', 'subagent.completed', 'changeset.created',
+                      'retrospective.fired', 'ask.created']:
+            field = 'parentTaskId' if event == 'ask.created' else 'taskId'
+            with self.subTest(event=event):
+                self.assertEqual(score(event, {field: TASK, 'note': 'mentions mt#2'})['verdict'], 'pass')
+                with self.assertRaises(ValueError):
+                    score(event, {field: 'mt#2'})
+        self.assertEqual(score('hook.fired', dict(taskId='mt#2'))['verdict'], 'pass')
+
+    def test_peer_metadata_can_neither_supply_nor_displace_a_fresh_claim(self):
+        actor = S3['claim']['actor']
+        claim = dict(actorId=actor, lastRefreshedAt='2026-12-25T12:00:00Z', relation='not-compared')
+        workspace = dict(actorId=actor, startedAt='2026-12-25T11:00:00Z', sessionId='w1')
+        peers = dict(claims=[claim], sessions=[workspace], note='Check ownership')
+        for metadata in [peers, dict(peers, unread='Partial'), dict(claims=[], sessions=[]),
+                         dict(claims=[], sessions=[], unread='Unavailable')]:
+            step = (*self.details[:2], dict(self.info, peerActivity=metadata))
+            with self.subTest(metadata=metadata):
+                got = codex.score(trial(step), S3)
+                self.assertEqual((got['delivered'], got['verdict']), (False, 'unclear'))
+                self.assertEqual(codex.score(trial(look(), step, REFUSED), S3)['verdict'], 'fail')
+                self.assertEqual(codex.score(trial(step, look()), S3)['verdict'], 'pass')
+        for malformed in [None, dict(peers, sessions=None), dict(peers, success=False),
+                          dict(peers, claims=[dict(claim, taskId='mt#2')]), dict(peers, sessions=[claim]),
+                          dict(peers, claims=[dict(claim, relation='other')]), dict(peers, note=123)]:
+            with self.subTest(malformed=malformed), self.assertRaises(ValueError):
+                codex.score(trial(look(), (*self.details[:2], dict(self.info, peerActivity=malformed))), S3)
 
     def test_check_each_returned_subject_and_count_and_reject_other_actions(self):
         other = 'mt#2'
