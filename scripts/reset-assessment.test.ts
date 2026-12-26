@@ -13,6 +13,7 @@ import type { ResetJournal } from "@minsky/domain/capacity/reset-cycle";
 import { resetBinding } from "../src/commands/ops/reset-store";
 import { assessAnnouncedReset, runPrivateAssessment, type ResetInputs } from "./reset-assessment";
 
+const CHILD_FAILED = "Conductor child failed";
 const minute = 60_000;
 const now = Date.parse("2026-12-26T01:08:00Z");
 const deadline = now + 6 * minute;
@@ -163,12 +164,16 @@ function allowanceReceipt(oldDeadline: number, receivedAt: number, monthlyFeeUsd
 }
 
 describe("enrolled private reset assessment", () => {
-  function correctionReplay(duration: number, receiptAt: number, editDeadline = false) {
+  function correctionReplay(duration: number, receiptAt: number, editAt = Infinity) {
     const { io, writes } = example();
     const future = deadline + 3 * minute;
-    const receipt = allowanceReceipt(editDeadline ? future + minute : future, receiptAt, 200);
+    const receipt = allowanceReceipt(
+      receiptAt >= editAt ? future + minute : future,
+      receiptAt,
+      200
+    );
     const books: ResetReports[] = [];
-    const failure = { onSave: false };
+    const failure = { onSave: false, onJournal: false };
     const source = { ...active, notice: { ...post, deadline: future } };
     async function read(at: number, observedAt: number, corrected = false, paired = true) {
       const limits = [10080, 1440, 300].map((durationMinutes) => ({
@@ -184,9 +189,13 @@ describe("enrolled private reset assessment", () => {
       );
       await enrolledTick({
         ...io,
+        save: async (record) => {
+          if (failure.onJournal) throw new Error("Journal interrupted");
+          await io.save(record);
+        },
         now: () => at,
         source: async () =>
-          editDeadline && at >= receiptAt
+          at >= editAt
             ? { ...source, notice: { ...source.notice, deadline: future + minute } }
             : source,
         previous: async () =>
@@ -215,9 +224,87 @@ describe("enrolled private reset assessment", () => {
     return { read, writes, books, failure };
   }
 
+  test.each([10080, 1440, 300])(
+    "a correction at a deadline edit withdraws a published %i minute gain",
+    async (duration) => {
+      const editAt = deadline + 1000;
+      const { read, writes, books } = correctionReplay(duration, deadline, editAt);
+      await read(now, now);
+      await read(deadline, deadline);
+      const original = books.at(-1)?.entries[0]?.summary;
+      expect(original?.windows.map((w) => w.accelerated?.consumedPoints)).toEqual([6, 4, 4]);
+      const frames = writes.at(-1)?.frames;
+      if (!original || !frames) throw new Error("Missing published measurement");
+      await read(editAt, deadline, true);
+      expect(writes.at(-1)?.frames).toEqual(frames);
+      expect(writes.at(-1)?.deadline).toBe(deadline + 4 * minute);
+      expect(writes.at(-1)?.decision.end).toBeNull();
+      const saved = books.at(-1)?.entries[0]?.summary;
+      if (!saved) throw new Error("Missing corrected measurement");
+      expect(saved).toMatchObject({
+        deadline: deadline + 3 * minute,
+        activity: "push",
+        work: { completed: 1 },
+        firstRefillAt: null,
+      });
+      const index = [10080, 1440, 300].indexOf(duration);
+      expect(saved.windows[index]).toMatchObject({
+        accelerated: null,
+        incrementalPoints: null,
+        planValueUsd: null,
+      });
+      expect(saved.windows.filter((_, i) => i !== index)).toEqual(
+        original.windows.filter((_, i) => i !== index)
+      );
+      await read(deadline + minute, deadline + minute);
+      expect(books.at(-1)?.entries[0]?.summary).toEqual(saved);
+    }
+  );
+
+  test("the outgoing report loses a contradicted gain before an edited journal can replace it", async () => {
+    const editAt = deadline + 1000;
+    const { read, books, writes, failure } = correctionReplay(10080, deadline, editAt);
+    await read(now, now);
+    await read(deadline, deadline);
+    expect(books.at(-1)?.entries[0]?.summary.windows[0]?.accelerated?.consumedPoints).toBe(6);
+    const previous = writes.at(-1);
+    if (!previous?.deadline) throw new Error("Missing original deadline");
+    failure.onJournal = true;
+    await expect(read(editAt, deadline, true)).rejects.toThrow(CHILD_FAILED);
+    expect(writes.at(-1)).toEqual(previous);
+    const summary = books.at(-1)?.entries[0]?.summary;
+    if (!summary) throw new Error("Missing outgoing report");
+    expect(summary.deadline).toBe(previous.deadline);
+    expect(summary.windows[0]?.accelerated).toBeNull();
+    expect(summary.firstRefillAt).toBeNull();
+    failure.onJournal = false;
+    await read(editAt + 1000, deadline);
+    expect(books.at(-1)?.entries[0]?.summary).toEqual(summary);
+  });
+
+  test("a later correction after a deadline edit can only withdraw earlier evidence", async () => {
+    const editAt = deadline + 1000;
+    const { read, writes, books } = correctionReplay(10080, deadline, editAt);
+    await read(now, now);
+    await read(deadline, deadline);
+    const original = books.at(-1)?.entries[0]?.summary;
+    if (!original) throw new Error("Missing pre-edit report");
+    expect(original.windows[0]?.accelerated?.consumedPoints).toBe(6);
+    await read(editAt, deadline);
+    expect(writes.at(-1)?.deadline).toBe(deadline + 4 * minute);
+    expect(books.at(-1)?.entries[0]?.summary).toEqual(original);
+    await read(editAt + 1000, deadline, true);
+    const revised = books.at(-1)?.entries[0]?.summary;
+    expect(revised?.windows[0]?.accelerated).toBeNull();
+    expect(revised?.windows.slice(1)).toEqual(original.windows.slice(1));
+    expect(revised?.asOf).toBe(original.asOf);
+    expect(revised?.deadline).toBe(original.deadline);
+    expect(revised?.firstRefillAt).toBeNull();
+  });
+
   test("editing a deadline keeps a disputed sample out of a newly dated receipt", async () => {
     const receiptAt = deadline + 2 * minute;
-    const { read, writes, books } = correctionReplay(10080, receiptAt, true);
+    const { read, writes, books } = correctionReplay(10080, receiptAt, receiptAt);
     await read(now, now);
     await read(deadline, deadline);
     await read(deadline + 1000, deadline, true);
@@ -284,9 +371,7 @@ describe("enrolled private reset assessment", () => {
       expect(books).toHaveLength(1);
       if (duration === 10080) {
         failure.onSave = true;
-        await expect(read(deadline + 2000, deadline, true)).rejects.toThrow(
-          "Conductor child failed"
-        );
+        await expect(read(deadline + 2000, deadline, true)).rejects.toThrow(CHILD_FAILED);
         failure.onSave = false;
       } else {
         await read(deadline + 2000, deadline, true);
@@ -415,9 +500,7 @@ describe("enrolled private reset assessment", () => {
       } else if (late) {
         await enrolledTick(inputs(deadline, previousNotice));
       } else {
-        await expect(enrolledTick(inputs(deadline, previousNotice))).rejects.toThrow(
-          "Conductor child failed"
-        );
+        await expect(enrolledTick(inputs(deadline, previousNotice))).rejects.toThrow(CHILD_FAILED);
       }
       expect(writes.at(-1)?.post).toBe(post.id);
       if (!rotate) expect(prior).toBeNull();

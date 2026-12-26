@@ -139,6 +139,38 @@ export function summarizeReset(
   // While waiting, only an existing record needs new observations if the
   // supervisor's receipt has rotated. Never open an event on a sample alone.
   const prior = book?.entries.find((entry) => entry.event === event);
+  // An edit cannot reprice a published push or advance its refill clock. A
+  // contradiction of the very same account observation still invalidates it,
+  // even if the correction first arrives after the edited journal was saved.
+  const old = prior?.summary;
+  if (
+    prior &&
+    old?.activity === "push" &&
+    old.announcedAt === announcedAt &&
+    old.deadline !== deadline
+  ) {
+    const disputed = [...(tick.matched ?? []), ...(tick.observations ?? [])].filter(
+      (p) =>
+        p.observedAt <= Math.min(at, old.asOf) &&
+        prior.observations?.some((f) => sameSample(f, p) && f.usedPercent !== p.usedPercent)
+    );
+    if (!disputed.length) return book;
+    return reconcileResetReport(
+      book,
+      {
+        account,
+        event,
+        announcedAt,
+        deadline: old.deadline,
+        firstRefillAt: old.firstRefillAt,
+        observations: disputed,
+        observedAt: old.asOf,
+        state: old.state,
+      },
+      null,
+      now
+    );
+  }
   const same = prior?.summary.announcedAt === announcedAt && prior.summary.deadline === deadline;
   if (!evidence && state === "inconclusive" && !tick.replacing && !same) return book;
 

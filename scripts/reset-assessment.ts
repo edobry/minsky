@@ -123,7 +123,15 @@ export async function assessAnnouncedReset(io: ResetInputs) {
   if (prior?.binding === binding && prior.post) {
     const replacing = prior.post !== final.post || prior.deadline !== final.deadline;
     if (replacing || hasUnframedBalance(prior)) {
-      await closeReports(io, { journal: prior, replacing });
+      // For an edit of the same announcement, let a newly paired balance
+      // contradict the outgoing report before the journal write. Only the old
+      // frames and decision can supply its elapsed time or refill evidence.
+      const edited =
+        replacing &&
+        prior.post === final.post &&
+        prior.decision.outlook.announcedAt === final.decision.outlook.announcedAt;
+      const journal = edited ? { ...prior, windows: [...prior.windows, ...final.windows] } : prior;
+      await closeReports(io, { journal, replacing });
       if ((await io.owner()) !== account) throw new Error("Account changed during closeout");
     }
   }
