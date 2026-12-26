@@ -389,20 +389,7 @@ const defaultReachabilityProbe: DbReachabilityProbe = async () => {
   if (!provider.getRawSqlConnection) {
     throw new Error("persistence provider exposes no raw SQL connection");
   }
-  const raw = await provider.getRawSqlConnection();
-  if (!raw) {
-    throw new Error("getRawSqlConnection returned null");
-  }
-  // Same assertion pattern as the pg_notify path in
-  // packages/domain/src/ask/attention-windows/notify.ts — at runtime this is
-  // the pooler-guarded instance; the declared union is not narrow enough to
-  // call through directly.
-
-  // mt#4473 widened GuardedRawSql's `.unsafe()` return to carry postgres-js's recordable builder
-  // methods, which makes it and `Sql` structurally non-overlapping; the double assertion is what
-  // the compiler now requires to say "this Proxy IS that instance at runtime".
-  // eslint-disable-next-line custom/no-excessive-as-unknown -- deliberate boundary cast, above
-  const sql = raw as unknown as import("postgres").Sql;
+  const sql = await provider.getRawSqlConnection();
   // Two deliberate choices here, both from mt#2773:
   //
   // 1. The query is PARAMETERIZED. Zero-bind queries are the shape that wedges

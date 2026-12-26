@@ -81,6 +81,140 @@ function example() {
 }
 
 describe("enrolled private reset assessment", () => {
+  test("the service reports the supervisor's applied pace separately from its recommendation", async () => {
+    const { io, writes } = example();
+    const actual = {
+      binding: resetBinding(account),
+      post: post.id,
+      announcedAt: post.announcedAt,
+      deadline,
+      plan: row.planType,
+      resetAt: row.resetAt,
+      confirmedAt: now,
+      until: deadline,
+      applied: "reduced",
+    };
+    const ordinary = await assessAnnouncedReset(io);
+    if (!ordinary) throw new Error("Expected the baseline assessment");
+    expect(ordinary.outlook.applied).toBeNull();
+    const checked = await assessAnnouncedReset({ ...io, supervisor: async () => actual });
+    expect(checked?.outlook).toEqual({ ...ordinary.outlook, applied: "reduced" });
+    expect(checked?.starts).toBe(0);
+    expect(writes.at(-1)?.decision.outlook.applied).toBe("reduced");
+    expect(JSON.stringify(checked)).not.toContain(actual.binding);
+    const disputed = await assessAnnouncedReset({
+      ...io,
+      supervisor: async () => actual,
+      source: async () => ({
+        ...active,
+        health: "conflict",
+        corroboration: "disagreed",
+        notice: { ...post, status: "uncertain" },
+      }),
+    });
+    expect(disputed?.outlook).toMatchObject({
+      status: "uncertain",
+      recommended: "normal",
+      applied: "reduced",
+      usablePoints: null,
+    });
+    expect(disputed?.starts).toBe(0);
+    for (const patch of [
+      { binding: resetBinding("someone-else") },
+      { post: "28" },
+      { announcedAt: post.announcedAt - 1 },
+      { deadline: deadline + 1 },
+      { plan: "other" },
+      { resetAt: row.resetAt + 1 },
+      { confirmedAt: now + 1 },
+      { confirmedAt: post.announcedAt - 1 },
+      { until: now },
+      { until: now + 1 },
+      { until: deadline + 1 },
+      { applied: "unexpected" },
+      { extra: true },
+    ]) {
+      const result = await assessAnnouncedReset({
+        ...io,
+        supervisor: async () => ({ ...actual, ...patch }),
+      });
+      expect(result).toEqual(ordinary);
+    }
+    const missing = await assessAnnouncedReset({
+      ...io,
+      supervisor: async () => {
+        throw new Error("unavailable");
+      },
+    });
+    expect(missing).toEqual(ordinary);
+    const unverified = await assessAnnouncedReset({
+      ...io,
+      supervisor: async () => actual,
+      passive: async () => null,
+    });
+    expect(unverified?.outlook.applied).toBeNull();
+    const closing = await assessAnnouncedReset({
+      ...io,
+      supervisor: async () => actual,
+      match: () => ({
+        status: "observed" as const,
+        after: now - 20_000,
+        by: now - 10_000,
+        earlyMs: deadline - now + 10_000,
+        lateMs: 0,
+      }),
+    });
+    expect(closing?.outlook).toMatchObject({ status: "confirmed", applied: null });
+    const stale = { ...row, observedAt: now - 2 * minute, receivedAt: now - 2 * minute };
+    const delayed = await assessAnnouncedReset({
+      ...io,
+      supervisor: async () => actual,
+      passive: async () => [stale],
+    });
+    expect(delayed?.outlook.applied).toBeNull();
+    const emergency = await assessAnnouncedReset({
+      ...io,
+      supervisor: async () => ({ ...actual, applied: "push" }),
+      source: async () => ({
+        ...active,
+        health: "conflict",
+        corroboration: "disagreed",
+        notice: { ...post, status: "uncertain" },
+      }),
+    });
+    // The receipt records the existing instruction even when a dispute prevents new starts.
+    expect(emergency?.outlook).toMatchObject({
+      status: "uncertain",
+      recommended: "normal",
+      applied: "push",
+      usablePoints: null,
+    });
+    expect(emergency?.starts).toBe(0);
+  });
+
+  test("a confirmed increase stays visible after the service recommends normal pace", async () => {
+    const { io, writes } = example();
+    const actual = {
+      binding: resetBinding(account),
+      post: post.id,
+      announcedAt: post.announcedAt,
+      deadline,
+      plan: row.planType,
+      resetAt: row.resetAt,
+      confirmedAt: now - 1,
+      until: deadline,
+      applied: "elevated",
+    };
+    const check = await assessAnnouncedReset({ ...io, supervisor: async () => actual });
+    expect(check?.outlook).toMatchObject({
+      recommended: "normal",
+      usablePoints: null,
+      applied: "elevated",
+    });
+    expect(check?.starts).toBe(0);
+    expect(writes.at(-1)?.decision.outlook.applied).toBe("elevated");
+  });
+
   test("a delayed supervisor cannot use a review after the last safe start in a shorter window", async () => {
     const { io, writes } = example();
     const maximumMs = 2 * minute;
