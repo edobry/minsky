@@ -4,7 +4,7 @@
  * Identifies and removes stale/orphaned sessions via `deriveSessionLiveness`.
  * Completes the session lifecycle: create → track → clean.
  */
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import type { SessionProviderInterface, SessionRecord, SessionLiveness } from "./types";
 import { deriveSessionLiveness, SessionStatus } from "./types";
 import { getSessionsDir } from "@minsky/shared/paths";
@@ -12,6 +12,7 @@ import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "../errors";
 import type { GitServiceInterface } from "../git/types";
 import { DELETING_SUFFIX } from "../utils/directory-jobs";
+import { isManagedPath } from "../utils/managed-workspace-path";
 
 export interface CleanupCandidate {
   session: SessionRecord;
@@ -216,21 +217,26 @@ const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{
  * deletion of non-session subdirectories that happen to exist under the sessions
  * root. Entries that correspond to an existing DB session record are skipped,
  * except what an interrupted delete left behind (`<uuid>.deleting`): that is
- * garbage whether or not the record is still there.
+ * considered only for ordinary workspaces. Protected entries are reported separately.
  *
  * Returns an empty array if getSessionsDir() does not exist or cannot be read.
  */
 export async function identifyFilesystemOrphanDirs(
-  sessionProvider: SessionProviderInterface
+  sessionProvider: SessionProviderInterface,
+  paths: {
+    entries?(dir: string): string[];
+    onProtected?(id: string): void;
+    isDirectory?(path: string): boolean;
+    isManaged(path: string, id: string): boolean;
+  } = {
+    isManaged: isManagedPath,
+  }
 ): Promise<FilesystemOrphanDir[]> {
   const sessionsDir = getSessionsDir();
-  if (!existsSync(sessionsDir)) {
-    return [];
-  }
 
   let entries: string[];
   try {
-    entries = readdirSync(sessionsDir);
+    entries = (paths.entries ?? readdirSync)(sessionsDir);
   } catch (err) {
     log.debug(
       `identifyFilesystemOrphanDirs: could not read sessions dir ${sessionsDir}: ${getLoggableErrorSummary(err)}`
@@ -251,18 +257,20 @@ export async function identifyFilesystemOrphanDirs(
     const sessionId = isRemains ? entry.slice(0, -DELETING_SUFFIX.length) : entry;
     if (!SESSION_ID_RE.test(sessionId)) continue;
 
+    if (!isRemains && knownIds.has(sessionId)) continue;
     const dirPath = `${sessionsDir}/${entry}`;
-    // Only consider directories (skip files like .gitkeep, etc.)
+    // Never follow links or offer a privately owned allocation as an orphan.
+    if (paths.isManaged(dirPath, sessionId)) {
+      paths.onProtected?.(sessionId);
+      continue;
+    }
     let isDir: boolean;
     try {
-      isDir = statSync(dirPath).isDirectory();
+      isDir = paths.isDirectory?.(dirPath) ?? lstatSync(dirPath).isDirectory();
     } catch {
       continue;
     }
     if (!isDir) continue;
-
-    // If the DB has a record for this sessionId, it is not a filesystem orphan.
-    if (!isRemains && knownIds.has(sessionId)) continue;
 
     orphans.push({ sessionId, dirPath });
   }

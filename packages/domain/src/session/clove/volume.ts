@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { z } from "zod";
+import { ownerPath, workspaceId } from "../../utils/managed-workspace-path";
 
-export const workspaceId = z.uuid().lowercase();
+export { ownerPath, workspaceId };
 const OBJECT_ID = /^[a-f0-9]{40}$/;
 export const commitId = z.string().regex(OBJECT_ID);
 export const seedSchema = z.strictObject({ generation: workspaceId, sourceCommit: commitId });
@@ -33,7 +34,7 @@ export type CloveRecord = CloveVolume | (Reservation & { state: "reserved" | "qu
 export interface CloveHost {
   readonly root: string;
   readonly profile: string;
-  lock(): () => void;
+  lock(): (() => void) | Promise<() => void>;
   inspect(): Promise<{ main: string; seeds: Seed[] }>;
   compare(sourceCommit: string, targetCommit: string): Promise<string>;
   /** Create a reservation exclusively. Replace it only for its original owner. */
@@ -48,10 +49,6 @@ export interface CloveHost {
 // This experiment never evicts images. A third distinct install needs inspection.
 export const MAX_GENERATIONS = 2;
 const MATCH = "matching-inputs";
-
-export function ownerPath(root: string, id: string): string {
-  return join(root, "owners", `${workspaceId.parse(id)}.json`);
-}
 
 export function volumePaths(root: string, id: string) {
   const recordPath = ownerPath(root, id);
@@ -82,7 +79,7 @@ export async function provisionCloveVolume(
   if (!workspaceId.safeParse(id).success) throw new Error("Invalid workspace id");
   if (!commitId.safeParse(targetCommit).success) throw new Error("Expected a pinned commit");
 
-  const unlock = host.lock();
+  const unlock = await host.lock();
   try {
     const { seed, fresh } = await selectSeed({ id, targetCommit }, host);
     const reservation = {

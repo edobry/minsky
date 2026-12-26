@@ -7,6 +7,7 @@
 import { CommandCategory, type CommandDefinition } from "../../command-registry";
 import { type LazySessionDeps, withErrorLogging } from "./types";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
+import { isManagedPath } from "@minsky/domain/utils/managed-workspace-path";
 import { sessionCleanupCommandParams } from "./session-parameters";
 
 export function createSessionCleanupCommand(
@@ -16,7 +17,8 @@ export function createSessionCleanupCommand(
    * Carries the presence-claim read for the mt#3105 live-actor gate and the
    * mt#3021 guard.overridden audit sink on each per-candidate delete.
    */
-  getPersistenceProvider?: () => PersistenceProvider | undefined
+  getPersistenceProvider?: () => PersistenceProvider | undefined,
+  isManaged: (path: string, id: string) => boolean = isManagedPath
 ): CommandDefinition {
   return {
     id: "session.cleanup",
@@ -72,9 +74,15 @@ export function createSessionCleanupCommand(
 
       // Identify filesystem orphan dirs (dirs on disk with no DB record) when --orphaned.
       // This is the mt#1941 failure mode: workspace dir persists after DB record is deleted.
-      const fsOrphans = includeOrphaned ? await identifyFilesystemOrphanDirs(sessionProvider) : [];
+      const protectedIds: string[] = [];
+      const fsOrphans = includeOrphaned
+        ? await identifyFilesystemOrphanDirs(sessionProvider, {
+            isManaged,
+            onProtected: (id) => protectedIds.push(id),
+          })
+        : [];
 
-      if (candidates.length === 0 && fsOrphans.length === 0) {
+      if (candidates.length === 0 && fsOrphans.length === 0 && protectedIds.length === 0) {
         return {
           success: true,
           found: 0,
@@ -94,12 +102,18 @@ export function createSessionCleanupCommand(
         skippedDueToChanges.push({ sessionId, reason });
       };
 
+      for (const id of protectedIds) skip(id, "managed workspace requires explicit release");
       for (const candidate of candidates) {
         const sessionId = candidate.session.sessionId;
-        const check = await checkWorkspaceForUnsavedChanges(
-          `${getSessionsDir()}/${sessionId}`,
-          deps.gitService
-        );
+        const path = `${getSessionsDir()}/${sessionId}`;
+        if (
+          isManaged(path, sessionId) ||
+          (candidate.session.repoPath && isManaged(candidate.session.repoPath, sessionId))
+        ) {
+          skip(sessionId, "managed workspace requires explicit release");
+          continue;
+        }
+        const check = await checkWorkspaceForUnsavedChanges(path, deps.gitService);
         if (check.deletable) safeToDelete.push(candidate);
         else skip(sessionId, check.reason);
       }
@@ -108,6 +122,10 @@ export function createSessionCleanupCommand(
       // delete left behind is half removed already and was checked before that.
       const orphansToDelete: typeof fsOrphans = [];
       for (const orphan of fsOrphans) {
+        if (isManaged(orphan.dirPath, orphan.sessionId)) {
+          skip(orphan.sessionId, "managed workspace has no record");
+          continue;
+        }
         const check = orphan.dirPath.endsWith(DELETING_SUFFIX)
           ? ({ deletable: true } as const)
           : await checkWorkspaceForUnsavedChanges(orphan.dirPath, deps.gitService);
@@ -135,7 +153,7 @@ export function createSessionCleanupCommand(
         dirPath: o.dirPath,
       }));
 
-      const totalFound = candidates.length + fsOrphans.length;
+      const totalFound = candidates.length + fsOrphans.length + protectedIds.length;
       const totalWouldDelete = safeToDelete.length + orphansToDelete.length;
 
       // Dry-run: print candidates + fs orphans, don't delete
@@ -199,6 +217,9 @@ export function createSessionCleanupCommand(
       // Remove filesystem orphan dirs (no DB record to delete — just remove the dir)
       for (const orphan of orphansToDelete) {
         try {
+          if (isManaged(orphan.dirPath, orphan.sessionId)) {
+            throw new Error("Refusing to remove a managed workspace");
+          }
           if (existsSync(orphan.dirPath)) {
             await removeDirectory(orphan.dirPath);
             deleted++;
