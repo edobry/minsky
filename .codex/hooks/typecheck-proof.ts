@@ -255,8 +255,17 @@ function reachable(reach: Reach | null, dir: string): boolean {
   });
 }
 
-/** The checker itself: where it really lives, its stat, and its package version. */
-function checkerLine(checker: string): string {
+/** Hooks run independently of src/. Mirror tsgoCheckArgs in src/utils/tsgo-binary.ts. */
+function checkArgs(checker: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const args = ["--noEmit"];
+  if (basename(checker) === "tsgo" && env.CI !== "true" && env.CI !== "1") {
+    args.push("--checkers", "2");
+  }
+  return args;
+}
+
+/** Identify the actual invocation, including the options used to obtain this pass. */
+function checkerLine(checker: string, args: readonly string[]): string {
   const real = realpathSync(checker);
   let version = "";
   try {
@@ -267,7 +276,7 @@ function checkerLine(checker: string): string {
   } catch {
     // intentional-swallow: a checker with no package.json beside it is identified by its stat
   }
-  return `checker ${real} ${statLine(real)} ${version} --noEmit`;
+  return `checker ${real} ${statLine(real)} ${version} ${args.join(" ")}`;
 }
 
 /**
@@ -301,7 +310,8 @@ export function fingerprintRoot(
   root: string,
   checker: string,
   exec: Exec = execSync,
-  maxWalkEntries: number = MAX_WALK_ENTRIES
+  maxWalkEntries: number = MAX_WALK_ENTRIES,
+  args: readonly string[] = checkArgs(checker)
 ): Fingerprint {
   try {
     const rev = exec(["git", "--no-optional-locks", "rev-parse", "--show-toplevel", "HEAD"], {
@@ -336,7 +346,7 @@ export function fingerprintRoot(
     const reach = readReach(realRoot);
     const lines = [
       `v${FINGERPRINT_VERSION}`,
-      checkerLine(checker),
+      checkerLine(checker, args),
       `root ${realRoot}`,
       `head ${head}`,
     ];
@@ -587,7 +597,11 @@ export function checkRootWithProof(params: ProofCheckParams): ProofCheckResult {
   // How long this process may hold the lock: its check, the fingerprints around it, a margin.
   const holdMs = (params.timeoutMs ?? UNLIMITED_CHECK_HOLD_MS) + LOCK_MARGIN_MS;
 
-  let before = fingerprintRoot(params.root, params.checker, exec);
+  // Resolve once so the proof always describes the command that ran, even after a wait.
+  const args = checkArgs(params.checker, deps.env);
+  const fingerprint = () =>
+    fingerprintRoot(params.root, params.checker, exec, MAX_WALK_ENTRIES, args);
+  let before = fingerprint();
   let note = before.ok ? undefined : `no fingerprint: ${before.reason}`;
   if (before.ok && readProof(proof) === before.value) {
     return { kind: "pass", via: "proof", output: "", proofWritten: false, waitedMs: 0 };
@@ -642,7 +656,7 @@ export function checkRootWithProof(params: ProofCheckParams): ProofCheckResult {
   try {
     if (waited) {
       // The tree may have moved while waiting: the proof must describe what is checked now.
-      before = fingerprintRoot(params.root, params.checker, exec);
+      before = fingerprint();
       if (!before.ok) note = `no fingerprint: ${before.reason}`;
     }
     // The previous holder may have stored its proof between our look and our taking the lock.
@@ -656,7 +670,7 @@ export function checkRootWithProof(params: ProofCheckParams): ProofCheckResult {
       };
     }
 
-    const result = exec([params.checker, "--noEmit"], {
+    const result = exec([params.checker, ...args], {
       cwd: params.root,
       timeout: params.timeoutMs,
     });
@@ -667,7 +681,7 @@ export function checkRootWithProof(params: ProofCheckParams): ProofCheckResult {
     }
     if (!before.ok) return { ...base, kind: "pass", output: "" };
 
-    const after = fingerprintRoot(params.root, params.checker, exec);
+    const after = fingerprint();
     if (!after.ok || after.value !== before.value || after.during !== before.during) {
       return {
         ...base,

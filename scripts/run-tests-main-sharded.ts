@@ -131,7 +131,7 @@ import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
 import type TS from "typescript";
 import { readTextFileSync } from "@minsky/shared/fs";
-import { parseTestcases, type TestCase } from "./analyze-test-timing";
+import { getLoggableErrorSummary, parseTestcases, type TestCase } from "./analyze-test-timing";
 import ciWeights from "./ci/test-shard-weights.json";
 import {
   bunReportArgs,
@@ -143,7 +143,6 @@ import {
 import { discoverTestFiles } from "./run-tests-main";
 import { FULL_SUITE_PER_TEST_TIMEOUT_MS, killProcessTree } from "./spawn-with-watchdog";
 import { binPackFiles as binPackFilesCore } from "./run-tests-sharded-prototype";
-import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { finishLeftoverCheck, startLeftoverCheck } from "./lib/temp-leftovers";
 import {
   HOW_TO_READ_A_REPEAT,
