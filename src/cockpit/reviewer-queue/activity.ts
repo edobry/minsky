@@ -111,9 +111,23 @@ const identity = z.object({
   pr: number,
   sha: head,
 });
+// Drizzle leaves PostgreSQL timestamptz values as text. Convert only its explicit
+// numeric offsets (through ±15:59) and let the ISO schema check the calendar and clock.
+const postgresTimestamp =
+  /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?)([+-](?:0\d|1[0-5]))(:\d{2})?$/;
+const timestampText = z
+  .string()
+  .transform((value) => {
+    const match = postgresTimestamp.exec(value);
+    if (!match) return value;
+    const [, date, time, hours, minutes = ":00"] = match;
+    return `${date}T${time}${hours}${minutes}`;
+  })
+  .pipe(z.string().datetime({ offset: true }))
+  .pipe(z.coerce.date());
 const timestamp = z
-  .union([z.date(), z.string().datetime({ offset: true })])
-  .transform((v) => new Date(v).toISOString())
+  .union([z.date(), timestampText])
+  .transform((date) => date.toISOString())
   .nullable();
 const finding = z.object({
   file: z.string(),
