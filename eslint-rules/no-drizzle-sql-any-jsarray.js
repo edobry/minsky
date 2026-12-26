@@ -75,12 +75,13 @@ function globalArray(sourceCode, expression) {
   );
 }
 
-// Only a direct assignment in the same statement list unambiguously
-// replaces an initializer. A conditional or nested write makes it uncertain.
+// A direct assignment in a statement list enclosing the read precedes it
+// even when the declaration is outside that branch. Sibling writes are uncertain.
+const STATEMENT_LISTS = new Set(["Program", "BlockStatement", "StaticBlock", "SwitchCase"]);
 function reachingValue(sourceCode, node, read) {
   const variable = sourceCode.getDeclaredVariables(node).find((v) => v.name === read.name);
   let current = node.init;
-  const block = node.parent.parent;
+  const ancestors = sourceCode.getAncestors(read);
   const readScope = sourceCode.getScope(read).variableScope;
   for (const ref of variable?.references ?? []) {
     if (ref.init || !ref.isWrite()) continue;
@@ -95,7 +96,8 @@ function reachingValue(sourceCode, node, read) {
       write.type === "AssignmentExpression" &&
       write.operator === "=" &&
       statement.type === "ExpressionStatement" &&
-      statement.parent === block &&
+      STATEMENT_LISTS.has(statement.parent.type) &&
+      ancestors.includes(statement.parent) &&
       statement.range[1] <= read.range[0]
         ? write.right
         : null;

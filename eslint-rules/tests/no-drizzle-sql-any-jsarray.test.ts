@@ -40,6 +40,11 @@ describe("Drizzle ANY operands", () => {
   test.each([
     ["literal", "sql`id = ANY(${[1, 2]})`"],
     ["escaped newline", "sql`id = ANY(\\n${[1, 2]})`"],
+    [
+      "branch-local write",
+      `${DRIZZLE}function f(on: boolean) { let ids; if (on) { ids = [1]; return ${ANY_IDS}; } }`,
+    ],
+    ["enclosing write", `let ids; if (on) { ids = [1]; if (active) { ${ANY_IDS}; } }`],
     ["reassigned tag", `${DRIZZLE}let query = other; query = sql; query\`id = ANY(\${[1]})\``],
     ["write in same block", `function f() { let ids; ids = [1]; return ${ANY_IDS}; }`],
     ["reassigned to array", `let ids = sql.raw("x"); ids = [1]; ${ANY_IDS}`],
@@ -105,6 +110,9 @@ describe("Drizzle ANY operands", () => {
     ["scalar", `const ids = "a"; ${ANY_IDS}`],
     ["unrelated type", `declare const ids: Uint8Array; ${ANY_IDS}`],
     ["unknown binding", ANY_IDS],
+    ["sibling branch", `let ids; if (on) { ids = [1]; } else { ${ANY_IDS}; }`],
+    ["nested replacement", `let ids = [1]; if (on) { ids = sql.raw("x"); ${ANY_IDS}; }`],
+    ["unbraced conditional", `let ids; if (on) ids = [1]; else ${ANY_IDS};`],
     ["replaced tag", `${DRIZZLE}let query = sql; query = other; query\`id = ANY(\${[1]})\``],
     ["aliased scalar snapshot", `let x = sql.raw("x"); const ids = x; x = [1]; ${ANY_IDS}`],
     [
