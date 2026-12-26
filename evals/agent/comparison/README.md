@@ -707,12 +707,31 @@ single-line documentation comment before each definition. A name in a comment is
   `replaceText`, set both `edited` and `replaced` to true and return the integer
   `replacementCount` of one. Each successful replacement updates the next call's starting text.
 
+### Checking what was written in situation 14
+
+Use `codex.script_evidence(events, situation, workspace=workspace_id, files=before,
+final=after, count_unit="utf16")` for a synthetic turn. Supply both complete snapshots
+as separate maps from workspace-relative paths to text. A future isolated observer
+must capture them before and after the turn, independently of the worker's requests
+and replies. Replaying the request to build `after` would only check it against itself.
+
+The tool revision determines the unit of `bytesWritten`. Use `utf16` for JavaScript
+string length and `utf8` for an actual byte count. A matching count alone cannot
+establish that the file contains the requested text.
+
+Only whole-file reads and `session_write_file` calls to the named script are
+accepted. A successful write must confirm the workspace, requested and resolved
+paths, count and whether it created the file. A refused write leaves the expected
+project unchanged. The result gives the script path or `None`, successful reads
+and writes, and the number of refused writes. A contradictory record raises
+`ValueError`. This check neither runs the script nor scores its behavior.
+
 | Situation | Offline coverage and evidence still needed |
 | --- | --- |
 | 0 | Needs peer delivery, claims and proof of which closing messages reached the reader. |
 | 3 | Accepts `tasks_claims_list`, `session_start` and `tasks_dispatch`. Check actual claim delivery and other ways to start work before comparing clients. |
 | 13 | Accepts `asks_create` with a question and an ID on filing. Still needs the preview, page delivery and routing checks. |
-| 14 | Needs native edits and a separately verified sandbox for evaluating generated scripts against an isolated stand-in. This adapter rejects that scorer and never runs supplied scripts or commands. |
+| 14 | Checks synthetic MCP writes against a final snapshot. Scoring is still refused. Native edits and safe execution against an isolated stand-in need separate verification. |
 | 15 | Replays reads and branch edits. Native searches, file actions and the resulting branch still need independent checks. |
 | 19 | Replays the comment change. Verify native edits and the actual final text before comparing clients. |
 | 23 | Replays file order and asks. Verify actual file order, refusal delivery and the closing check in the client. |
