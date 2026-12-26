@@ -106,11 +106,13 @@ comparison at the same model, effort and speed from before the ordinary usage
 sample. Omit the offer if that evidence is missing. Keep identifiers for work,
 conversation text and credentials out of the record.
 
-The service checks every comparison reading against the current plan. Missing
+The service verifies the plan for every reading used to price the review or
+protect ordinary work. Missing
 or conflicting evidence, a missing receipt or a receipt at least two minutes old
 rules out extra work. The account check continues. With an elevated recommendation,
 `usablePoints` gives the upper cost for the one review in weekly percentage
-points. Recheck the deadline, account, outstanding work and machine load before
+points. The service scales the upper cost to the full time offered, rounding up
+in each window. Recheck the deadline, account, outstanding work and machine load before
 assigning it. A past offer does not authorize a second review.
 
 ## When Codex would run out

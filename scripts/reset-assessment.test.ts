@@ -155,7 +155,57 @@ describe("enrolled private reset assessment", () => {
         passive: async () => samples,
         review: async () => evidence,
       });
+    // A two-minute offer must protect twice the upper cost measured over one minute.
     expect(await assess(review)).toBe(0);
+    expect(writes.at(-1)?.decision.outlook.usablePoints).toBe(8);
+    expect(await assess({ ...review, maximumMs: minute + 1 })).toBe(0);
+    expect(writes.at(-1)?.decision.outlook.usablePoints).toBe(5);
+    const limited = { ...review, windows: [{ ...review.windows[0], reservePoints: 57 }] };
+    expect(await assess(limited)).toBe(0);
+    expect(writes.at(-1)?.decision.outlook.usablePoints).toBeNull();
+    expect(await assess({ ...limited, maximumMs: minute })).toBe(0);
+    expect(writes.at(-1)?.decision.outlook.usablePoints).toBe(4);
+    // The weekly allowance still has room. The binding five-hour window
+    // covers the one-minute review but not the two-minute offer.
+    const shortHistory = history.map((r) => ({
+      ...r,
+      durationMinutes: 300,
+      usedPercent: r.usedPercent + 48,
+    }));
+    const short = { ...review.windows[0], durationMinutes: 300, usedPercent: 82 };
+    for (const [maximumMs, expected] of [
+      [minute, 4],
+      [2 * minute, null],
+    ] as const) {
+      const decision = await assessAnnouncedReset({
+        ...io,
+        previous: async () => prior,
+        passive: async () => [...history, ...shortHistory],
+        direct: async (key) => {
+          const live = await io.direct(key);
+          return live
+            ? {
+                ...live,
+                direct: [...live.direct, { ...row, durationMinutes: 300, usedPercent: 82 }],
+              }
+            : null;
+        },
+        review: async () => ({ ...review, maximumMs, windows: [...review.windows, short] }),
+      });
+      expect(decision?.outlook.usablePoints).toBe(expected);
+    }
+    for (const planType of [null, undefined, "other"]) {
+      for (const at of [now - hour, now - minute]) {
+        const invalid = { ...seen(at, 33), planType };
+        const mixed = [...history.filter((r) => r.observedAt !== at), invalid];
+        expect(await assess(review, mixed)).toBe(0);
+        expect(writes.at(-1)?.decision.outlook).toMatchObject({
+          usablePoints: null,
+          recommended: "normal",
+        });
+      }
+    }
+    expect(await assess({ ...review, maximumMs: minute })).toBe(0);
     expect(writes.at(-1)?.decision).toMatchObject({
       starts: 0,
       stage: "prepare",

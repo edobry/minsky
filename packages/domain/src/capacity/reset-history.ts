@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ORDINARY_EVIDENCE_MS } from "./reset-meters";
 import { codexIdentityFromMeta } from "./collector";
 import { codexEventToFrame } from "./codex-source";
 import {
@@ -89,6 +90,7 @@ export async function readResetHistory(
   comparison?: { readonly before: number; readonly after: number }
 ): Promise<readonly ResetHistoryReading[] | null> {
   const from = now - RECENT_WINDOW_MS;
+  const ordinaryFrom = comparison ? now - ORDINARY_EVIDENCE_MS : null;
   const result = await sql`with recent as (
     select h.subscription_id, h.native_session_id, h.plan_type,
            h.duration_minutes,h.used_percent,h.observed_at_ms,h.received_at_ms,h.reset_at_ms
@@ -106,6 +108,7 @@ export async function readResetHistory(
          used_percent::float8 as "usedPercent",plan_type as "planType",
          case when observed_at_ms=max(observed_at_ms) over ()
            or observed_at_ms between ${comparison?.before ?? null}::bigint and ${comparison?.after ?? null}::bigint
+           or observed_at_ms >= ${ordinaryFrom}::bigint
            then native_session_id::text end as "nativeId",
          (select count(distinct (subscription_id,plan_type))=1
           and bool_and(native_session_id is not null) from recent) as coherent
@@ -139,6 +142,7 @@ export async function readResetHistory(
     if (
       readNative &&
       (observedAt === rows[0]?.observedAt ||
+        (ordinaryFrom !== null && observedAt >= ordinaryFrom) ||
         (comparison && observedAt >= comparison.before && observedAt <= comparison.after))
     ) {
       const id = parsed.data.nativeId ?? null;

@@ -128,13 +128,16 @@ describe("native plan evidence for a tier outside the history allowlist", () => 
     expect(JSON.stringify(result)).not.toContain(id);
     expect((await many([observed]))?.[0]?.planType).toBeNull();
   });
-  test("recovers only the comparison and current plans from each exact native batch", async () => {
-    const before = now - 120000;
-    const after = now - 60000;
+  test("recovers only comparison, ordinary and current plans from each exact native batch", async () => {
+    const hour = 3_600_000;
+    const before = now - 2 * hour;
+    const after = before + 60_000;
+    const baseline = now - hour;
     const between = before + 1000;
     const sample = (at: number) => ({ ...observed, observedAt: at, receivedAt: at });
     const rows = [
       observed,
+      sample(baseline),
       sample(after + 1000),
       sample(after),
       sample(between),
@@ -155,13 +158,14 @@ describe("native plan evidence for a tier outside the history allowlist", () => 
     );
     expect(result?.map((r) => r.planType)).toEqual([
       "promax",
+      "promax",
       null,
       "promax",
       "promax",
       "promax",
       null,
     ]);
-    expect(calls).toEqual([observed.observedAt, after, between, before]);
+    expect(calls).toEqual([observed.observedAt, baseline, after, between, before]);
     expect(JSON.stringify(result)).not.toContain(nativeId);
     const partial = await readResetHistory(
       async () => rows,

@@ -6,6 +6,8 @@ import { WEEK_MINUTES, SAME_RENEWAL_MS } from "./reset-use";
 
 const MINUTE = HOUR_MS / 60;
 const FRESH = 2 * MINUTE;
+// An ordinary sample can start an hour before a direct reading that is itself up to FRESH old.
+export const ORDINARY_EVIDENCE_MS = HOUR_MS + FRESH;
 const WEEKLY = "codex";
 
 export interface ResetMeter {
@@ -109,9 +111,10 @@ export function measuredResetPace(
 
 export function measuredWindow(
   current: RecentReading,
-  history: readonly RecentReading[],
+  history: readonly ResetHistoryReading[],
   finishBy: number,
-  assessedAt: number
+  assessedAt: number,
+  requiredPlan?: string
 ) {
   const { observedAt: now, resetAt, usedPercent: used } = current;
   if (
@@ -135,6 +138,9 @@ export function measuredWindow(
         r.receivedAt <= assessedAt
     )
     .sort((a, b) => a.observedAt - b.observedAt);
+  // Admission must protect the ordinary rate on this plan. Descriptive timing
+  // can still use incomplete history. Never skip a gap to find a cheaper span.
+  if (requiredPlan !== undefined && rows.some((r) => r.planType !== requiredPlan)) return null;
   const first = rows[0];
   if (!first || first.usedPercent === null || now - first.observedAt < HOUR_MS / 2) return null;
   let peak = first.usedPercent;

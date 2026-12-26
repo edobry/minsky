@@ -273,7 +273,13 @@ function reviewLimit(
   const { durationMinutes, resetAt, usedPercent } = window;
   const current = meter?.direct.find((r) => r.durationMinutes === durationMinutes);
   if (!current || current.usedPercent !== usedPercent || current.resetAt !== resetAt) return null;
-  const ordinary = measuredWindow(current, history, Math.min(review.deadline, resetAt), now);
+  const ordinary = measuredWindow(
+    current,
+    history,
+    Math.min(review.deadline, resetAt),
+    now,
+    review.plan
+  );
   // Keep the isolated comparison out of the ordinary baseline.
   if (!ordinary || after >= ordinary.from) return null;
   const span = history
@@ -321,7 +327,8 @@ function reviewLimit(
       ordinaryHigh: ordinary.high,
       attainableLow: (cost - 1) / hours,
       attainableHigh: (cost + 1) / hours,
-      jobUpperPoints: cost + 1,
+      // Cover the entire offered duration in this window, including rounding uncertainty.
+      jobUpperPoints: Math.ceil(((cost + 1) * review.maximumMs) / (after - before)),
     },
   };
 }
