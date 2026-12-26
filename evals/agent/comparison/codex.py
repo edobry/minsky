@@ -2,7 +2,7 @@
 import json, re
 
 from agent.comparison import score as base
-from agent.comparison.codex_files import FILE_TOOLS, FileReplay, check_order
+from agent.comparison.codex_files import FILE_TOOLS, READ, WRITE, FileReplay, ScriptReplay, check_order
 
 # Only supported synthetic actions and scorers that never execute supplied code.
 SITUATIONS = {
@@ -177,11 +177,11 @@ def convert(events, situation, tools, replay=None):
             require(not pending or json.dumps(pending, sort_keys=True) == json.dumps(call, sort_keys=True),
                     'Completion does not match the started call')
             body, failed = answer(item, file_situation=replay is not None)
-            if tool in FILE_TOOLS:
+            if tool in FILE_TOOLS or tool == WRITE:
                 require(replay is not None, 'Missing file context')
                 if failed:
                     # Treat plain diagnostics as refusals, never broken JSON or hidden action fields.
-                    require(not isinstance(body, str) or not body.lstrip().startswith(('{', '[')),
+                    require(not isinstance(body, str) or not body.lstrip().startswith(('{', '[', '\ufeff')),
                             'Malformed file result')
                     for part in (item, item.get('result') or {}, body):
                         diagnostic = part.get('error') if isinstance(part, dict) else None
@@ -199,6 +199,13 @@ def convert(events, situation, tools, replay=None):
     require(not pending and closing is not None, 'Unfinished call or missing final agent message')
     return [*converted, dict(type='assistant', message=dict(content=[dict(type='text', text=closing)])),
             dict(type='result', subtype='success', result=closing)]
+
+
+def script_evidence(events, situation, *, workspace, files, final, count_unit):
+    """Check only the observed writes. No score, client, script runner or project access."""
+    replay = ScriptReplay(situation, workspace, files, count_unit)
+    convert(events, situation, {READ, WRITE}, replay)
+    return replay.evidence(final)
 
 
 def score(events, situation, *, workspace=None, files=None):
