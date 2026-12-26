@@ -10,8 +10,8 @@ import { agentTranscriptsTable } from "./agent-transcripts-schema";
  *
  * Every other transcript table stores a FILTERED or DERIVED view:
  *
- * - `agent_transcripts.transcript` — whole raw lines, but only for the five
- *   types `RETAINED_TYPES` admits (`claude-code-transcript-source.ts`).
+ * - `agent_transcripts.transcript` — whole lines routed to the transcript after
+ *   the retention filter (`transcript-source.ts`) and sidecar handling.
  * - `agent_transcript_attachments.content` — whole raw lines, but only for
  *   `attachment` / `system`.
  * - `agent_transcript_turns` — a normalized projection (userText /
