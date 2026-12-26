@@ -102,10 +102,10 @@ export async function truncateEmbeddingInput(
 ): Promise<string> {
   const budget = embeddingTokenBudget(model);
 
-  // A token is at least one character, so `length <= budget` proves the input is
-  // within budget without tokenizing it. This is the common case — it keeps the
-  // tokenizer off the hot path for the overwhelming majority of inputs.
-  if (text.length <= budget) return text;
+  // One UTF-16 code unit can encode several tokens. Our local byte-level tokenizer
+  // starts from UTF-8 bytes, so their count bounds the number of tokens. Skip the
+  // byte scan for text we already know must go to the tokenizer.
+  if (text.length <= budget && Buffer.byteLength(text) <= budget) return text;
 
   try {
     const tokenizer = getTokenizer();
