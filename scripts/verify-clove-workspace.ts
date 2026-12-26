@@ -7,6 +7,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -49,6 +50,11 @@ function git(cwd: string, ...args: string[]) {
   return runLocal({ executable: GIT, cwd, home: dirname(cwd), args }).trimEnd();
 }
 
+function objectInventory(cwd: string) {
+  const ids = git(cwd, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)");
+  return new Set(ids.split("\n"));
+}
+
 // This is a real Bun workspace install with no registry or service dependency.
 // The root name in Minsky's tracked Bun lock still uses the unscoped spelling.
 function project(root: string) {
@@ -83,9 +89,22 @@ function project(root: string) {
     git(repository, ...COMMIT_ARGS);
     return git(repository, GIT_HEAD, "HEAD");
   };
+  // An innocuous file exists only before the approved tip. Check the source itself
+  // so a broken fixture cannot make an empty search appear to prove exclusion.
+  const earlier = "removed-before-pin.txt";
+  file(earlier, "An earlier version of the disposable Clove fixture.\n");
+  const ancestor = commit();
+  const blob = git(repository, GIT_HEAD, `HEAD:${earlier}`);
+  unlinkSync(join(repository, earlier));
+  const first = commit();
+  const source = objectInventory(repository);
+  ensure(source.has(ancestor) && source.has(blob) && source.has(first), "Missing fixture history");
+  ensure(git(repository, "ls-tree", "HEAD", "--", earlier) === "", "Fixture tip retained a file");
   return {
     repository,
-    first: commit(),
+    first,
+    ancestor,
+    blob,
     sourceEdit() {
       file("README.md", "New source only\n");
       return commit();
@@ -218,8 +237,17 @@ async function smoke(binary: string) {
     cloveBinary: binary,
     fixtureState: fixture,
   });
-  const issue = (targetCommit: string) =>
-    provisionCloveVolume({ id: crypto.randomUUID(), targetCommit }, host);
+  const issue = async (targetCommit: string) => {
+    const volume = await provisionCloveVolume({ id: crypto.randomUUID(), targetCommit }, host);
+    const objects = objectInventory(volume.repoPath);
+    ensure(
+      objects.has(volume.sourceCommit) &&
+        !objects.has(source.ancestor) &&
+        !objects.has(source.blob),
+      "Unexpected historical objects"
+    );
+    return volume;
+  };
 
   phase = "warm first clone";
   const left = await issue(source.first);
@@ -249,6 +277,7 @@ async function smoke(binary: string) {
     status: "passed",
     isolated: true,
     marker: true,
+    historyExcluded: true,
     reused: true,
     changedInputRebuilt: true,
     removed: 4,

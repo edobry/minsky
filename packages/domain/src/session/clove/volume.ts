@@ -2,7 +2,8 @@ import { join } from "node:path";
 import { z } from "zod";
 
 export const workspaceId = z.uuid().lowercase();
-export const commitId = z.string().regex(/^[a-f0-9]{40}$/);
+const OBJECT_ID = /^[a-f0-9]{40}$/;
+export const commitId = z.string().regex(OBJECT_ID);
 export const seedSchema = z.strictObject({ generation: workspaceId, sourceCommit: commitId });
 export type Seed = z.infer<typeof seedSchema>;
 
@@ -137,11 +138,26 @@ export function checkClone(value: unknown, request: Reservation) {
   }
 }
 
+// A shallow boundary alone can hide objects that still exist. The reusable image
+// may hold only the pinned commit and objects reachable from that single tip.
+function exactSnapshot(head: string, reachable: string, stored: string) {
+  const objects = reachable.split("\n");
+  const expected = new Set(objects);
+  if (expected.size !== objects.length || !expected.has(head)) return false;
+  for (const id of stored.split("\n")) {
+    if (!OBJECT_ID.test(id) || !expected.delete(id)) return false;
+  }
+  return expected.size === 0;
+}
+
 export function verifyInnerRepo(
   actual: {
     root: string;
     gitDir: string;
     head: string;
+    commits: string;
+    reachable: string;
+    stored: string;
     status: string;
     remotes: string;
     alternates: boolean;
@@ -153,6 +169,8 @@ export function verifyInnerRepo(
     actual.root !== request.repoPath ||
     actual.gitDir !== join(request.repoPath, ".git") ||
     actual.head !== request.sourceCommit ||
+    actual.commits !== request.sourceCommit ||
+    !exactSnapshot(request.sourceCommit, actual.reachable, actual.stored) ||
     actual.status ||
     actual.remotes ||
     actual.alternates ||

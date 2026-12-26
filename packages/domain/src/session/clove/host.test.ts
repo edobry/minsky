@@ -96,17 +96,53 @@ describe("Clove host evidence", () => {
     }
   });
 
-  test("rejects linked Git metadata, a missing install or changes left by a failed warm", () => {
-    const root = REQUEST.repoPath;
-    const facts = {
-      root,
-      gitDir: `${root}/.git`,
-      head: SOURCE,
-      status: "",
-      remotes: "",
-      alternates: false,
-      installed: true,
+  const blob = "c".repeat(40);
+  const tree = "d".repeat(40);
+  const ancestor = "e".repeat(40);
+  const deletedBlob = "a".repeat(40);
+  const root = REQUEST.repoPath;
+  const facts = {
+    root,
+    gitDir: `${root}/.git`,
+    head: SOURCE,
+    commits: SOURCE,
+    reachable: [SOURCE, tree, blob].join("\n"),
+    stored: [blob, tree, SOURCE].join("\n"),
+    status: "",
+    remotes: "",
+    alternates: false,
+    installed: true,
+  };
+
+  test("rejects an earlier commit and deleted blob even if both remain reachable", () => {
+    const history = [facts.reachable, ancestor, deletedBlob].join("\n");
+    const copied = {
+      ...facts,
+      commits: `${SOURCE}\n${ancestor}`,
+      reachable: history,
+      stored: history,
     };
+
+    expect(() => verifyInnerRepo(copied, REQUEST)).toThrow("checkout");
+  });
+
+  test("rejects unreachable objects, a missing object or a malformed inventory", () => {
+    for (const stored of [
+      `${facts.stored}\n${ancestor}`,
+      `${facts.stored}\n${deletedBlob}`,
+      `${facts.stored}\n${blob}`,
+      [SOURCE, tree].join("\n"),
+      "",
+    ]) {
+      expect(() => verifyInnerRepo({ ...facts, stored }, REQUEST)).toThrow("checkout");
+    }
+    const malformed = `${facts.stored}\ntruncated`;
+    expect(() =>
+      verifyInnerRepo({ ...facts, reachable: malformed, stored: malformed }, REQUEST)
+    ).toThrow("checkout");
+  });
+
+  test("rejects linked Git metadata, a missing install or changes left by a failed warm", () => {
     verifyInnerRepo(facts, REQUEST);
     for (const change of [
       { gitDir: "/outer/.git/worktrees/x" },

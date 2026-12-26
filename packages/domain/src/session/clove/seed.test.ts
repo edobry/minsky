@@ -71,6 +71,7 @@ describe("Clove seed policy", () => {
       step: CONFIG.steps,
     });
     expect(PLAN.warm).toContain(MAIN);
+    expect(PLAN.warm).toContain("fetch --depth=1 --no-tags");
     expect(PLAN.warm).toContain("--no-env-file");
     expect(PLAN.warm).toContain("--ignore-scripts");
     expect(PLAN.warm).toContain("--frozen-lockfile");

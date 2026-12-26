@@ -35,6 +35,9 @@ Its dependency is a local Bun workspace package. It accepts no existing workspac
 volume name or cleanup target. It creates four clones in sequence with at most two
 mounted at once. A successful JSON report confirms that the following checks passed.
 
+- The source contains an earlier commit with a benign file that was deleted before
+  the approved tip. Every issued copy excludes that commit and the deleted file's
+  blob from its Git object store. The report records this as `historyExcluded`.
 - Two clones can use the same branch and a real `.git` freshness marker.
 - Editing a package through its installed link and changing local Git config in one
   clone leaves the other clone and the next fresh clone unchanged.
@@ -57,13 +60,22 @@ full target commit ID. Only the trusted repository's `refs/heads/main` can seed 
 image. The caller must establish that source's provenance and keep it free of
 secrets. Before warming, the adapter rejects tracked links, tracked `node_modules`
 paths and common credential filenames. It excludes inherited files and credentials.
-These checks cannot detect arbitrary sensitive content committed to Git history.
+The caller remains responsible for sensitive content in the approved tree and
+commit message, including files whose names do not identify them as credentials.
+
+The warm step fetches the exact commit with `--depth=1 --no-tags`. Before publishing
+a new generation and when issuing each copy, the adapter verifies that Git lists
+only the approved commit. It compares every object in the physical store against
+the objects reachable from that single commit. Unreachable objects, including
+earlier versions of deleted files, fail this check even if Git hides them from
+the visible history.
 
 The install-input comparator must accept the target against the trusted pin. The
 adapter also checks any reusable pin against main's ancestry and install inputs.
-The returned `repoPath` still points at `sourceCommit`. The caller must perform any
-target checkout, remote setup, hook setup and nested installs before starting work.
-This experiment has no startup integration.
+The returned `repoPath` still points at `sourceCommit`. Normal Git history belongs
+in the private worker. During activation the caller must set up its remote, fetch
+the required history, check out the target, install hooks and run any nested
+installs. This experiment has no startup integration.
 
 A private carrier holds only the seed identity, ignore rule and pinned configuration.
 Clove's [configuration](https://github.com/pierre-borckmans/clove/blob/v0.1.67/docs/configuration.md)

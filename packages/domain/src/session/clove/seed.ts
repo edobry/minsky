@@ -66,7 +66,7 @@ export function carrierPlan(repository: string, source: string, bun: string, hom
   const commands = [
     `${GIT} init --template= -b main repo`,
     "cd repo",
-    `${GIT} fetch --no-tags --no-recurse-submodules --no-write-fetch-head ${repository} ${source}`,
+    `${GIT} fetch --depth=1 --no-tags --no-recurse-submodules --no-write-fetch-head ${repository} ${source}`,
     `${GIT} checkout --detach ${source}`,
     `${bun} install --frozen-lockfile --no-env-file --ignore-scripts --backend=copyfile`,
   ];
