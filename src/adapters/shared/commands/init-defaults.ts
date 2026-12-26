@@ -95,17 +95,15 @@ const CLIENT_LABELS: Record<ManagedClient, string> = {
   openhands: "OpenHands",
 };
 
-/**
- * The harness-derived rule format (mt#4715). Claude Code reads neither
- * `.cursor/rules` nor `.ai/rules`; it reads what the compile pipeline emits
- * FROM `.minsky/rules` sources, so it gets `minsky`. Everything else keeps
- * `init`'s historical `cursor`.
- */
+/** Claude Code and Codex consume native output compiled from the same Minsky rule sources. */
 export function ruleFormatForClient(client: ManagedClient): RuleFormat {
-  return client === "claude-code" ? "minsky" : "cursor";
+  return client === "claude-code" || client === "codex" ? "minsky" : "cursor";
 }
 
-function describeRuleFormat(format: RuleFormat): string {
+function describeRuleFormat(format: RuleFormat, client: ManagedClient): string {
+  if (format === "minsky" && client === "codex") {
+    return "rules in .minsky/rules target AGENTS.md for Codex";
+  }
   if (format === "minsky") return "rules compile to CLAUDE.md and .claude/rules";
   return `rules compile to ${RULE_FORMAT_OUTPUT_DIR[format]}`;
 }
@@ -181,11 +179,8 @@ export function planInitDefaults(input: InitDefaultsInput): InitDefaultsPlan {
       ? `Detected ${label} (${describeHarnessSource(source)})`
       : `Using ${label} (${describeHarnessSource(source)})`;
   const parts: string[] = [];
-  if (formatSource === "flag") {
-    parts.push(`${describeRuleFormat(ruleFormat)} (--rule-format)`);
-  } else {
-    parts.push(describeRuleFormat(ruleFormat));
-  }
+  const output = describeRuleFormat(ruleFormat, client);
+  parts.push(formatSource === "flag" ? `${output} (--rule-format)` : output);
   parts.push(describeMcp(mcp, params));
   // `--client` joins the override hint (mt#5153): the harness is now one of
   // the things this line reports as decided, so it is one of the things the
