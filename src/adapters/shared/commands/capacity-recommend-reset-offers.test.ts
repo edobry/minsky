@@ -233,6 +233,27 @@ describe("the supervisor's read-only Codex announcement", () => {
     const { command } = setup({ ...bothClients(), resetAdvice: async () => settled });
     expect(await command.execute(input, context)).toMatchObject({ resetOutlook: settled });
   });
+  test("passes the current client plan separately from the account windows", async () => {
+    const clients = bothClients();
+    const seen: (string | null)[] = [];
+    const { command } = setup({
+      ...clients,
+      collect: async (request) => {
+        const result = await clients.collect(request);
+        if (result.kind !== "collected" || result.provider !== "openai") return result;
+        return {
+          ...result,
+          readings: result.readings.map((r) => ({ ...r, planType: "plus" as const })),
+        };
+      },
+      resetAdvice: async (_key, _windows, plan) => {
+        seen.push(plan);
+        return advice;
+      },
+    });
+    expect(await command.execute(input, context)).toMatchObject({ resetOutlook: advice });
+    expect(seen).toEqual(["plus"]);
+  });
   test("a window with a different identity or unknown balance cannot be used to read the service advice", async () => {
     for (const patch of [{ accountRef: "other" }, { usedPercent: null }]) {
       const clients = bothClients();

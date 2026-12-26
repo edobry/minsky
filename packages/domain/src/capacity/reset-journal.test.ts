@@ -74,7 +74,7 @@ describe("private pace journal", () => {
     const observed = { observedAt: next, receivedAt: next };
     const newer = live.map((r) => ({ ...r, ...observed }));
     const project = (history: typeof live | null) =>
-      supervisorOutlook(journal, KEY, live, next, liveOffer, history);
+      supervisorOutlook(journal, KEY, live, next, liveOffer, history, "promax");
     expect(project(newer)?.recommended).toBe("elevated");
     for (const history of [
       null,
@@ -87,10 +87,85 @@ describe("private pace journal", () => {
       [row, short, { ...short, durationMinutes: 120 }],
     ])
       expect(project(history)).toBeUndefined();
-    expect(supervisorOutlook(state, KEY, live, next, liveOffer, null)).toEqual(
+    expect(supervisorOutlook(state, KEY, live, next, liveOffer, null, "promax")).toEqual(
       state.decision.outlook
     );
-    expect(supervisorOutlook(journal, KEY, live, next, null, newer)).toBeUndefined();
+    expect(supervisorOutlook(journal, KEY, live, next, null, newer, "promax")).toBeUndefined();
+  });
+
+  test("the command rejects a prior plan even if every limit matches", () => {
+    const { row, state } = example();
+    const journal = parseResetJournal({
+      ...state,
+      decision: {
+        ...state.decision,
+        outlook: {
+          ...state.decision.outlook,
+          recommended: "elevated",
+          applied: "reduced",
+          usablePoints: 1,
+        },
+      },
+    });
+    const changed = { ...row, planType: "plus" };
+    expect(
+      supervisorOutlook(journal, KEY, [row], NOW, liveOffer, [row], "promax")?.recommended
+    ).toBe("elevated");
+    expect(supervisorOutlook(journal, KEY, [row], NOW, liveOffer, [row], "plus")).toBeUndefined();
+    expect(supervisorOutlook(journal, KEY, [row], NOW, liveOffer, [row], null)).toBeUndefined();
+    expect(
+      supervisorOutlook(journal, KEY, [row], NOW, liveOffer, [changed], "promax")
+    ).toBeUndefined();
+    expect(
+      supervisorOutlook(journal, KEY, [row], NOW, liveOffer, [{ ...row, planType: null }], "promax")
+    ).toBeUndefined();
+    const reduced = parseResetJournal({
+      ...state,
+      decision: { ...state.decision, outlook: { ...state.decision.outlook, applied: "reduced" } },
+    });
+    expect(supervisorOutlook(reduced, KEY, [row], NOW, liveOffer, null, "plus")).toBeUndefined();
+  });
+
+  test("an edited or cancelled announcement cannot carry the previous applied instruction", () => {
+    const { row, state } = example();
+    const journal = parseResetJournal({
+      ...state,
+      decision: { ...state.decision, outlook: { ...state.decision.outlook, applied: "reduced" } },
+    });
+    const read = (offer: Parameters<typeof supervisorOutlook>[4]) =>
+      supervisorOutlook(journal, KEY, [row], NOW, offer, null, "promax");
+    expect(read(liveOffer)?.applied).toBe("reduced");
+    for (const changed of [
+      null,
+      { ...liveOffer, id: "54" },
+      { ...liveOffer, announcedAt: NOW - 1 },
+      { ...liveOffer, deadline: DUE + 1 },
+      { ...liveOffer, status: "cancelled" as const },
+      { ...liveOffer, status: "confirmed" as const },
+      { ...liveOffer, sourceUrl: "https://x.com/thsottiaux/status/54" },
+    ]) {
+      expect(read(changed)?.applied).toBeNull();
+      expect(projectResetOutlook(journal, KEY, [row], NOW, changed)?.applied).toBeNull();
+    }
+    const terminal = parseResetJournal({
+      ...state,
+      decision: {
+        ...state.decision,
+        stage: "ended",
+        end: { id: POST, by: NOW },
+        outlook: {
+          ...state.decision.outlook,
+          status: "confirmed",
+          confirmation: "observed",
+          applied: null,
+        },
+      },
+    });
+    expect(supervisorOutlook(terminal, KEY, [row], NOW, null, null, "promax")).toMatchObject({
+      status: "confirmed",
+      confirmation: "observed",
+      applied: null,
+    });
   });
 
   test("projects only the announced reset, only for the same fresh owner and week", () => {
@@ -125,7 +200,7 @@ describe("private pace journal", () => {
           outlook: { ...state.decision.outlook, recommended: "reduced", applied },
         },
       });
-      expect(projectResetOutlook(decoded, KEY, [row], NOW)).toMatchObject({
+      expect(projectResetOutlook(decoded, KEY, [row], NOW, liveOffer)).toMatchObject({
         recommended: "reduced",
         applied,
       });

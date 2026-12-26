@@ -106,7 +106,7 @@ import { readPrivateReset, resetBinding } from "../../../commands/ops/reset-stor
 import { resetNoticeStateSchema } from "@minsky/domain/capacity/codex-reset-notice";
 import { currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
 import { parseResetJournal, supervisorOutlook } from "@minsky/domain/capacity/reset-journal";
-import { readResetHistory } from "@minsky/domain/capacity/reset-history";
+import { readLocalResetHistory } from "../../../commands/ops/codex-reset-history";
 import type { ResetDecision } from "@minsky/domain/capacity/reset-pace";
 import type { VerifiedAccount } from "@minsky/domain/capacity/subscriptions";
 import type { CapacityState, Provider } from "@minsky/domain/capacity/types";
@@ -182,7 +182,8 @@ export interface RecommendCommandDeps {
   /** Read only the account-bound assessment written by the local Conductor service. */
   readonly resetAdvice?: (
     account: string,
-    windows: readonly KnownWindow[]
+    windows: readonly KnownWindow[],
+    plan: string | null
   ) => Promise<ResetDecision["outlook"] | undefined>;
   /**
    * The Claude chats and workers active on this machine (mt#5588). Optional: without it the
@@ -339,6 +340,7 @@ interface Gathered {
   readonly candidate: CandidateAccount;
   readonly snapshot: Extract<CapacitySnapshot, { kind: "collected" | "cached" }>;
   readonly verified: VerifiedAccount;
+  readonly codexPlan: string | null;
 }
 
 function untrusted(deps: RecommendCommandDeps) {
@@ -738,7 +740,8 @@ async function readCodexAdvice(deps: RecommendCommandDeps, account: Gathered | u
   )
     return undefined;
   try {
-    const outlook = await deps.resetAdvice(snapshot.accountRef, windows);
+    if (windows.some((r) => r.planType && r.planType !== account.codexPlan)) return undefined;
+    const outlook = await deps.resetAdvice(snapshot.accountRef, windows, account.codexPlan);
     const now = deps.now();
     return outlook && outlook.asOf <= now && now < outlook.expiresAt ? outlook : undefined;
   } catch {
@@ -823,6 +826,10 @@ async function adviseFromLocal(
         candidate: fromVerifiedAccount(client.handle, verified, clientModels),
         snapshot,
         verified,
+        codexPlan:
+          "livePlan" in snapshot && snapshot.livePlan
+            ? snapshot.livePlan.observed
+            : (snapshot.readings[0]?.planType ?? null),
       },
     });
   }
@@ -984,14 +991,14 @@ export const liveRecommendDeps = (): RecommendCommandDeps => {
  */
 const liveCommandDeps = (base: RecommendCommandDeps): RecommendCommandDeps => ({
   ...base,
-  resetAdvice: async (account, windows) => {
+  resetAdvice: async (account, windows, plan) => {
     if ((await localAccount()) !== account) return undefined;
     const journal = await readPrivateReset("pace", parseResetJournal);
     if (!journal) return undefined;
     const recommendation = journal.decision.outlook.recommended;
     const history =
       recommendation === "elevated" || recommendation === "push"
-        ? await withRecentHistory((sql) => readResetHistory(sql, account, base.now()))
+        ? await readLocalResetHistory(account, () => base.now())
         : null;
     const notice = await readPrivateReset("notice", (value) => resetNoticeStateSchema.parse(value));
     if ((await localAccount()) !== account) return undefined;
@@ -1002,7 +1009,8 @@ const liveCommandDeps = (base: RecommendCommandDeps): RecommendCommandDeps => ({
       windows,
       now,
       currentResetOffer(notice, now),
-      history
+      history,
+      plan
     );
   },
   resetOffers: (accountBinding) => fileResetOfferLookup(defaultCapacityStateDir())(accountBinding),

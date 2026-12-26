@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { codexRunout } from "./reset-meters";
-import type { RecentReading } from "./recent-history";
+import type { ResetHistoryReading } from "./reset-history";
 import { WEEK_MINUTES } from "./reset-use";
 import { RESET_PACES, type ResetOffer } from "./reset-pace";
 import type { ResetJournal } from "./reset-cycle";
@@ -180,11 +180,7 @@ export function withSupervisorPace(journal: ResetJournal, raw: unknown): ResetJo
     r.resetAt !== frame.resetAt ||
     r.resetAt !== week.resetAt ||
     frame.passiveAt !== week.observedAt ||
-    week.usedPercent !== frame.usedPercent ||
-    ((r.applied === "push" || r.applied === "elevated") &&
-      (summary.status !== "scheduled" ||
-        summary.recommended !== r.applied ||
-        summary.usablePoints === null))
+    week.usedPercent !== frame.usedPercent
   )
     return journal;
   return { ...journal, decision: { ...decision, outlook: { ...summary, applied: r.applied } } };
@@ -274,6 +270,22 @@ export function projectResetOutlook(
       return undefined;
     return { ...outlook, expiresAt: Math.min(offer.verifiedUntil, outlook.expiresAt) };
   }
+  // A newer recommendation cannot revoke an instruction the supervisor already issued.
+  // An edited or cancelled announcement does end its scope, independently of a refill.
+  if (
+    outlook.applied &&
+    (!offer ||
+      now >= offer.deadline ||
+      offer.checkedAt > now ||
+      (offer.status !== "scheduled" && offer.status !== "uncertain") ||
+      offer.id !== journal.post ||
+      offer.sourceUrl !== outlook.sourceUrl ||
+      offer.announcedAt !== outlook.announcedAt ||
+      offer.deadline !== outlook.deadline ||
+      journal.decision.end ||
+      journal.decision.stage === "ended")
+  )
+    return { ...outlook, applied: null };
   return outlook;
 }
 
@@ -286,15 +298,18 @@ export function supervisorOutlook(
   rows: readonly ViewerWindow[],
   now: number,
   offer: ResetOffer | null,
-  history: readonly RecentReading[] | null
+  history: readonly ResetHistoryReading[] | null,
+  livePlan: string | null
 ) {
+  if (!livePlan || journal.frames.at(-1)?.plan !== livePlan) return undefined;
   const view = projectResetOutlook(journal, binding, rows, now, offer);
   if (view?.recommended !== "elevated" && view?.recommended !== "push") return view;
   if (!history?.length || view.status !== "scheduled" || !view.usablePoints) return undefined;
   const latest = history.reduce((at, r) => Math.max(at, r.observedAt), 0);
   const batch = history.filter((r) => r.observedAt === latest);
+  if (batch.some((r) => r.planType !== livePlan)) return undefined;
   const current = batch.filter(
-    (r): r is RecentReading & { usedPercent: number } => r.usedPercent !== null
+    (r): r is ResetHistoryReading & { usedPercent: number } => r.usedPercent !== null
   );
   if (
     batch.length !== current.length ||

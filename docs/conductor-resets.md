@@ -163,7 +163,10 @@ Replace the receipt when the instruction changes.
 The service reads this record alongside the current account readings. A receipt
 describes a decision the supervisor already communicated. It cannot grant extra
 work, change an account setting or establish how much work each chat completed.
-Without matching evidence the applied pace remains unconfirmed.
+A new recommendation leaves the prior instruction visible until it expires or the
+announcement changes or is cancelled. A changed plan invalidates the previous
+assessment even when the balances match. Without matching evidence the applied
+pace remains unconfirmed.
 
 For any suggestion to take on extra work the command also checks the latest
 passive limits against the local account. If they disagree or any limit is

@@ -182,11 +182,37 @@ describe("enrolled private reset assessment", () => {
         notice: { ...post, status: "uncertain" },
       }),
     });
+    // The receipt records the existing instruction even when a dispute prevents new starts.
     expect(emergency?.outlook).toMatchObject({
       status: "uncertain",
       recommended: "normal",
-      applied: null,
+      applied: "push",
+      usablePoints: null,
     });
+    expect(emergency?.starts).toBe(0);
+  });
+
+  test("a confirmed increase stays visible after the service recommends normal pace", async () => {
+    const { io, writes } = example();
+    const actual = {
+      binding: resetBinding(account),
+      post: post.id,
+      announcedAt: post.announcedAt,
+      deadline,
+      plan: row.planType,
+      resetAt: row.resetAt,
+      confirmedAt: now - 1,
+      until: deadline,
+      applied: "elevated",
+    };
+    const check = await assessAnnouncedReset({ ...io, supervisor: async () => actual });
+    expect(check?.outlook).toMatchObject({
+      recommended: "normal",
+      usablePoints: null,
+      applied: "elevated",
+    });
+    expect(check?.starts).toBe(0);
+    expect(writes.at(-1)?.decision.outlook.applied).toBe("elevated");
   });
 
   test("a delayed supervisor cannot use a review after the last safe start in a shorter window", async () => {
