@@ -701,9 +701,20 @@ account and client pin from the same ledger and Ops enrollment as scheduled tick
 passes every check they do: enabled, not halted, account, pin, zero-turn
 attestation, the writer lock, a durable reservation before launch, failure
 backoff and the shared 150-per-day cap. It does not require `CAPACITY_OPS`.
-Assessment, Cockpit, MCP and Codex never start the client. Only four commands
-can: the scheduled tick, this command, `--diagnose` above and `--rebind`, and
-all four hold the same lock. The first three share the reservation, attempt
+Opening the private Conductor page or returning to it can request this same
+check for an older reading. Every visit has to pass the usual owner checks.
+The server supplies the command and all its arguments. Ordinary page polls,
+capacity assessments, MCP and Codex never request a new usage check.
+
+The page can show the last reading while a request is running. The time
+shown for a waiting check is the earliest it could run. The next page read
+uses the actual observation time, even when a check fails or finds no newer
+data. Concurrent visits share the request and the scheduled collector still
+enforces the same limits.
+
+Four commands can start the client. The scheduled tick, this command,
+`--diagnose` above and `--rebind` all hold the same lock.
+The first three share the reservation, attempt
 history and cap for every sign-in check and usage command. The one launch
 outside that history is a version read, which starts only `claude --version`:
 a tick or request makes one when the program at the path changed, with a
