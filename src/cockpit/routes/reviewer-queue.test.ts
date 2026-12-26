@@ -66,6 +66,9 @@ const empty = {
   delivery: null,
   outcome: null,
   deliveries: null,
+  duplicates: 0,
+  latest_delivery: null,
+  since: null,
   iteration: null,
   findings: [],
 };
@@ -225,6 +228,33 @@ describe("Reviewer queue", () => {
     });
   });
 
+  test("a handler defect differs from project, database and forge outages", async () => {
+    const deps = sources([pull]);
+    await withRoute(deps, async (get) => {
+      const params = `project=${slug}`;
+      deps.github = async () => {
+        throw new Error("private forge diagnostic");
+      };
+      for (const path of [params, `${params}&repository=${slug}&pr=7&sha=${sha}`]) {
+        const outage = await get(path);
+        expect(outage.status).toBe(503);
+        expect(await outage.text()).not.toContain("private");
+      }
+      deps.projects = async () => {
+        throw Object.assign(new Error("private query"), { code: "ECONNRESET" });
+      };
+      const reset = await get(params);
+      expect(reset.status).toBe(503);
+      expect(await reset.text()).not.toContain("private");
+      deps.projects = async () => {
+        throw new TypeError("private handler detail");
+      };
+      const defect = await get(params);
+      expect(defect.status).toBe(500);
+      expect(await defect.json()).toEqual({ error: "Reviewer queue error" });
+    });
+  });
+
   test("intervention precedes recency and the oldest issue in a group appears first", async () => {
     const deps = sources([pull, { ...pull, number: 9 }, { ...pull, number: 8 }]);
     deps.query = async () => async () => [
@@ -286,6 +316,19 @@ describe("Reviewer queue", () => {
     expect(result.threads).toEqual([
       { file: thread.path, line: thread.line, url: comment.url, reviewUrl: posted.url },
     ]);
+    deps.checks = async () => async () => ({
+      allPassed: true,
+      legacyStatusesUnreadable: true,
+      summary: { passed: 1, failed: 0, pending: 0, total: 1 },
+      checks: [],
+    });
+    expect((await readQueueDetail(detail, scope, deps, now)).ci).toEqual({
+      passed: 1,
+      failed: 0,
+      pending: 0,
+      total: 1,
+      incomplete: true,
+    });
     pr.reviewThreads.pageInfo.hasNextPage = true;
     expect((await readQueueDetail(detail, scope, deps, now)).threads).toBeNull();
     pr.headRefOid = old;
@@ -401,6 +444,53 @@ describe("Reviewer queue", () => {
       const result = await queue(sources([pull], evidence));
       expect(result.rows[0]?.state).toBe(state);
     }
+  });
+
+  test("a concurrent duplicate leaves the real failure visible with and without an approval", async () => {
+    for (const [item, verdict] of [
+      [pull, null],
+      [review(posted), "approved"],
+    ] as const) {
+      const result = await queue(
+        sources([item], {
+          delivery: at(1),
+          latest_delivery: at(1),
+          outcome: "failed",
+          deliveries: 2,
+          duplicates: 1,
+        })
+      );
+      expect(result.rows[0]).toMatchObject({
+        state: "failed",
+        verdict,
+        activityAt: at(1),
+        deliveries: 2,
+        duplicates: 1,
+      });
+    }
+  });
+
+  test("limits old PR delivery reads and reports the missing earlier history", async () => {
+    const since = at(24 * 60);
+    const deps = sources([{ ...pull, createdAt: at(30 * 24 * 60) }]);
+    let requestedSince: unknown;
+    deps.query = async () => async (_statement, params) => {
+      requestedSince = params?.[1];
+      return [{ ...empty, since }];
+    };
+    const result = await queue(deps);
+    expect(requestedSince).toBe(since);
+    expect(result.unavailable).toContain("earlier deliveries");
+    expect(result.rows[0]).toMatchObject({ state: "unknown", deliverySince: since });
+    const older = { ...posted, submittedAt: at(25 * 60), state: "CHANGES_REQUESTED" };
+    deps.github = async () => async () => list([{ ...review(older), createdAt: at(30 * 24 * 60) }]);
+    expect((await queue(deps)).rows[0]).toMatchObject({
+      state: "unknown",
+      verdict: "changes_requested",
+      reviewed: sha,
+      reviewUrl: posted.url,
+      deliverySince: since,
+    });
   });
 
   test("a successful retry supersedes old failures and a later failure retains the standing decision", async () => {

@@ -4,14 +4,14 @@ import { head, number, type Head, type QueuePull } from "./github";
 
 // One statement and snapshot for the entire batch. Use only real PR triggers. A synthetic
 // held request has different semantics. Neither payloads nor error text leave the database.
+// The received_at index bounds the input independently of how long an old PR has been open.
+// concurrent_inflight counts as traffic but cannot displace the attempt it overlapped.
 export const activityQuery = `WITH wanted AS (
  SELECT * FROM jsonb_to_recordset($1::text::jsonb)
  AS k(owner text, repo text, pr integer, sha text, opened timestamptz)
-), events AS (
- SELECT k.owner, k.repo, k.pr, k.sha, w.received_at,
+), attempts AS (
+ SELECT k.owner, k.repo, k.pr, k.sha, w.id, w.received_at,
    coalesce(w.processed_at, w.received_at) AS delivery,
-   count(*) OVER by_head AS deliveries,
-   row_number() OVER (by_head ORDER BY w.received_at DESC, w.id) AS position,
    CASE
      WHEN w.outcome = 'failed_at_reviewer' THEN
        CASE
@@ -32,9 +32,16 @@ export const activityQuery = `WITH wanted AS (
  AND w.body #>> '{pull_request,number}' = k.pr::text
  AND w.body #>> '{pull_request,head,sha}' = k.sha
  WHERE w.event_type = 'pull_request' AND w.outcome <> 'failed_at_signature'
- AND w.received_at >= (SELECT min(opened) FROM wanted)
+ AND w.received_at >= $2::timestamptz AND w.received_at >= k.opened
  AND w.body->>'action' IN ('opened', 'synchronize', 'reopened', 'ready_for_review')
- WINDOW by_head AS (PARTITION BY k.owner, k.repo, k.pr, k.sha)
+), events AS (
+ SELECT owner, repo, pr, sha, delivery, outcome,
+   count(*) OVER by_head AS deliveries,
+   count(*) FILTER (WHERE outcome = 'duplicate') OVER by_head AS duplicates,
+   max(delivery) OVER by_head AS latest_delivery,
+   row_number() OVER (by_head ORDER BY (outcome = 'duplicate'), received_at DESC, id) AS position
+ FROM attempts
+ WINDOW by_head AS (PARTITION BY owner, repo, pr, sha)
 ), posts AS (
  SELECT k.owner, k.repo, k.pr, k.sha,
    CASE WHEN count(*) = 1 AND min(m.iteration_index) > 0 THEN min(m.iteration_index) END AS iteration
@@ -61,6 +68,8 @@ export const activityQuery = `WITH wanted AS (
 SELECT k.owner, k.repo, k.pr, k.sha, i.acquired_at AS acquired, i.expires_at AS expires,
  f.last_failure_at AS failure, f.consecutive_count AS failures, f.circuit_open AS circuit,
  e.delivery, e.outcome, e.deliveries::int AS deliveries,
+ coalesce(e.duplicates, 0)::int AS duplicates, e.latest_delivery,
+ CASE WHEN k.opened < $2::timestamptz THEN $2::timestamptz END AS since,
  p.iteration, coalesce(l.findings, '[]'::jsonb) AS findings
 FROM wanted k
 LEFT JOIN events e ON e.owner = k.owner AND e.repo = k.repo
@@ -110,6 +119,9 @@ const evidence = identity.extend({
     ])
     .nullable(),
   deliveries: number.nullable(),
+  duplicates: z.number().int().nonnegative(),
+  latest_delivery: timestamp,
+  since: timestamp,
   iteration: number.nullable(),
   findings: z.array(finding),
 });
@@ -120,7 +132,11 @@ export function headKey(item: Head) {
   return `${item.owner.toLowerCase()}/${item.repo.toLowerCase()}#${item.pr}@${item.sha}`;
 }
 
-export async function activity(pulls: QueuePull[], load: () => Promise<QueryRowsFn>) {
+export async function activity(
+  pulls: QueuePull[],
+  load: () => Promise<QueryRowsFn>,
+  since: string
+) {
   const records = new Map<string, Evidence>();
   if (!pulls.length) return records;
   try {
@@ -133,7 +149,7 @@ export async function activity(pulls: QueuePull[], load: () => Promise<QueryRows
       opened,
     }));
     let failed = false;
-    const rows = await query(activityQuery, [JSON.stringify(wanted)], () => {
+    const rows = await query(activityQuery, [JSON.stringify(wanted), since], () => {
       failed = true;
     });
     if (failed) return records;

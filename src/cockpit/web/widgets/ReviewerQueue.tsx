@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { Link } from "react-router-dom";
 import type { ReviewerQueueDetail, ReviewerQueueSnapshot } from "../../routes/reviewer-queue";
 import { Button } from "../components/ui/button";
+import { TRACKED_CHANGESETS_FRESH_MS, type TrackedRequest } from "../pages/ChangesetsPage";
 
 type Row = ReviewerQueueSnapshot["rows"][number];
 // Both reads are bounded server-side. Let TanStack share an in-flight request across
@@ -94,11 +95,17 @@ function Passes({ row }: { row: Row }) {
   );
 }
 
-function Detail({ row, project }: { row: Row; project: string | null }) {
+interface PullProps {
+  row: Row;
+  project: string | null;
+  request: TrackedRequest;
+}
+
+function Detail({ row, project, request }: PullProps) {
   const query = useQuery({
     queryKey: ["reviewer-queue-detail", project, repository(row), row.pr, row.sha],
     queryFn: async () => {
-      const response = await fetch(queryPath(project, row));
+      const response = await request(queryPath(project, row));
       if (response.status === 409) throw new Error("Head changed. Refresh the queue.");
       if (!response.ok) throw new Error("Detail unavailable");
       const detail: ReviewerQueueDetail = await response.json();
@@ -153,6 +160,10 @@ function Detail({ row, project }: { row: Row; project: string | null }) {
           {row.deliveries
             ? `${row.deliveries} trigger ${row.deliveries === 1 ? "delivery" : "deliveries"}`
             : "No delivery confirmed"}
+          {row.duplicates
+            ? ` · ${row.duplicates} concurrent duplicate${row.duplicates === 1 ? "" : "s"}`
+            : ""}
+          {row.deliverySince && ` · since ${utc(row.deliverySince)}`}
         </p>
       </section>
       <Passes row={row} />
@@ -234,9 +245,8 @@ function QueueItem({
   project,
   stale,
   grouped,
-}: {
-  row: Row;
-  project: string | null;
+  request,
+}: PullProps & {
   stale: boolean;
   grouped: boolean;
 }) {
@@ -250,10 +260,11 @@ function QueueItem({
   const urgent =
     row.state === "failed" || row.state === "delayed" || row.verdict === "changes_requested";
   return (
-    <li id={`review-${row.changesetId}`} className="min-w-0 scroll-mt-16">
+    <li className="min-w-0">
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-3 py-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(12rem,32%)_auto]">
         <div className="min-w-0 [overflow-wrap:anywhere]">
           <Link
+            id={`review-${row.changesetId}`}
             to={`/changeset/${encodeURIComponent(row.changesetId)}`}
             className="font-medium hover:underline"
           >
@@ -272,6 +283,15 @@ function QueueItem({
           ) : (
             <>
               <p className={urgent ? "font-medium text-destructive" : "font-medium"}>{state}</p>
+              {row.state !== "posted" && row.verdict && (
+                <p
+                  className={
+                    row.verdict === "changes_requested" ? "font-medium text-destructive" : "text-xs"
+                  }
+                >
+                  Standing review · {verdicts[row.verdict]}
+                </p>
+              )}
               <p className={muted}>
                 {[
                   grouped ? null : row.reason,
@@ -304,7 +324,7 @@ function QueueItem({
           </div>
         )}
       </div>
-      {expanded && !stale && <Detail project={project} row={row} />}
+      {expanded && !stale && <Detail project={project} row={row} request={request} />}
     </li>
   );
 }
@@ -313,13 +333,25 @@ interface QueueProps {
   project: string | null;
   refreshSignal: number;
   fallback: ReactNode;
+  request: TrackedRequest;
+  nowMs: () => number;
 }
 
-export function ReviewerQueue({ project, refreshSignal, fallback }: QueueProps) {
+export function ReviewerQueue({ project, refreshSignal, fallback, request, nowMs }: QueueProps) {
+  // A remount or a hidden tab can resume with an old cached result before the tracked
+  // query settles. Re-evaluate its timestamp immediately without another polling clock.
+  const [visibleAt, setVisibleAt] = useState(nowMs);
+  useEffect(() => {
+    const resume = () => {
+      if (!document.hidden) setVisibleAt(nowMs());
+    };
+    document.addEventListener("visibilitychange", resume);
+    return () => document.removeEventListener("visibilitychange", resume);
+  }, [nowMs]);
   const query = useQuery({
     queryKey: ["reviewer-queue", project],
     queryFn: async () => {
-      const response = await fetch(queryPath(project));
+      const response = await request(queryPath(project));
       if (!response.ok) throw new Error("Queue unavailable");
       const value: ReviewerQueueSnapshot = await response.json();
       if (
@@ -329,7 +361,7 @@ export function ReviewerQueue({ project, refreshSignal, fallback }: QueueProps) 
       ) {
         throw new Error("Queue unavailable");
       }
-      return value;
+      return { ...value, receivedAt: nowMs() };
     },
     retry: false,
     refetchOnWindowFocus: false,
@@ -348,7 +380,12 @@ export function ReviewerQueue({ project, refreshSignal, fallback }: QueueProps) 
   }, [project, refreshSignal, refetch]);
 
   const data = query.data;
-  const stale = query.isRefetchError || query.isPaused;
+  const dated = data ? Date.parse(data.at) : 0;
+  const expired =
+    data &&
+    (!Number.isFinite(dated) ||
+      Math.max(visibleAt, data.receivedAt ?? 0) - dated >= TRACKED_CHANGESETS_FRESH_MS);
+  const stale = query.isRefetchError || query.isPaused || Boolean(expired);
   const rows = data?.rows ?? [];
   const repeated = new Map<string, number>();
   for (const row of rows) {
@@ -388,7 +425,16 @@ export function ReviewerQueue({ project, refreshSignal, fallback }: QueueProps) 
         </>
       ) : (
         <>
-          {stale && <p role="alert">Refresh failed. Current reviews and activity are unknown.</p>}
+          {stale && (
+            <p role="alert">
+              {query.isRefetchError
+                ? "Refresh failed."
+                : expired
+                  ? "Snapshot expired."
+                  : "Refresh paused."}{" "}
+              Current reviews and activity are unknown.
+            </p>
+          )}
           {!stale &&
             [...repeated].map(
               ([reason, count]) =>
@@ -408,9 +454,18 @@ export function ReviewerQueue({ project, refreshSignal, fallback }: QueueProps) 
               Snapshot from {utc(data.at)} · {rows.length} shown
             </p>
             {!stale && oldest && (
-              <a href={`#review-${oldest.changesetId}`} className={smallLink}>
+              <button
+                type="button"
+                className={smallLink}
+                aria-controls={`review-${oldest.changesetId}`}
+                onClick={() => {
+                  const link = document.getElementById(`review-${oldest.changesetId}`);
+                  link?.focus({ preventScroll: true });
+                  link?.scrollIntoView?.({ block: "center" });
+                }}
+              >
                 Longest without activity · {reference(oldest)}
-              </a>
+              </button>
             )}
           </div>
           {!rows.length && !data.unavailable.length && !stale && (
@@ -422,6 +477,7 @@ export function ReviewerQueue({ project, refreshSignal, fallback }: QueueProps) 
                 <QueueItem
                   key={`${project}/${reference(row)}@${row.sha}/${stale}`}
                   project={project}
+                  request={request}
                   row={row}
                   stale={stale}
                   grouped={(repeated.get(row.reason) ?? 0) > 1}

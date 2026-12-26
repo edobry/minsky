@@ -161,35 +161,30 @@ not.
 | `/shares`                  | Shared links        | Inventory of conversations published as public read-only links — live and revoked, with last-access time and a revoke control                                                                                                                                                                                               |
 | `/s/:token`                | Shared conversation | **The only PUBLIC page.** One conversation, read-only, no account required, no cockpit chrome. Mounted as a sibling of `AuthGate`/`App` in `main.tsx`, not as a route in this table's tree — see §Published conversation share links                                                                                        |
 
-### HTTP error semantics: 503 is a database outage, 500 is a bug
+### HTTP errors and unavailable services
 
-Every cockpit API handler distinguishes the two, and callers should too:
+| Status  | Meaning                                            | Caller action                                                                               |
+| ------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| **503** | A required dependency or read slot is unavailable. | Use the route's explanation, show the unavailable state and keep the usual refresh cadence. |
+| **500** | The handler encountered an unexpected error.       | Investigate the defect.                                                                     |
 
-| Status  | Means                                                                                                                                              | Caller should                                                                               |
-| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| **503** | The persistence layer is unreachable — pool exhaustion, a dropped connection, no provider configured. Body: `Service unavailable — <description>`. | Treat as transient. Keep polling; render a "store unavailable" state rather than a failure. |
-| **500** | An error in the handler itself.                                                                                                                    | Treat as a defect.                                                                          |
+Database-backed handlers call `respondIfDatabaseUnavailable` in
+`src/cockpit/db-unavailable-response.ts`. It uses `isDatabaseUnavailableError` to follow
+the cause chain through Drizzle to the driver. A dropped connection or an exhausted pool
+such as Supavisor `EMAXCONNSESSION` on `GET /api/changesets` returns 503. A missing provider
+also returns 503 and can require configuration. The response normally describes the cause.
+A guard in `src/cockpit/db-unavailable-response.test.ts` checks the classification and lists
+the exceptions where the handler has no error object to inspect.
 
-The classification runs through `respondIfDatabaseUnavailable`
-(`src/cockpit/db-unavailable-response.ts`), which wraps `isDatabaseUnavailableError`.
-That predicate walks the error's `cause` chain, which is load-bearing: drizzle wraps the Postgres driver
-error and carries the QUERY TEXT as the wrapper's own message, so a non-walking check sees a query
-string and concludes "application bug" for what is really an outage.
-
-Every handler goes through this classification, so a pool exhaustion (for example Supavisor
-`EMAXCONNSESSION` on `GET /api/changesets`) is reported to the operator as an outage rather than
-as an application bug. A runbook or note describing a cockpit route as returning 500 on a database
-outage is wrong for the outage case; 500 means a handler defect.
-
-Callers with a generic `if (!res.ok)` path are unaffected — both statuses are non-ok and render the
-same error state. A guard test in `src/cockpit/db-unavailable-response.test.ts` asserts the whole
-HTTP layer keeps classifying, and carries the enumerated exceptions (500s with no error object to
-classify) with their reasons.
+The Reviewer queue also returns 503 for an unresolved project, repository mismatch,
+unavailable GitHub data, a busy reader or a read deadline. Check the response before
+diagnosing a database outage. It reports safe categories and omits raw provider diagnostics.
+Where some data remains available, the list returns 200 with the missing sources identified.
 
 ## Reviewer queue API
 
 `GET /api/reviewer/queue` reads open and draft PRs from GitHub. It accepts a registered
-`project` slug, omitted or `all` for all projects. An unresolved selection returns an error.
+`project` slug, omitted or `all` for all projects. Invalid parameters return 400.
 A repository must match the selected project before any checks or threads are requested.
 
 The dated response carries `rows` and an `unavailable` list. Each refresh reads a single page
@@ -201,15 +196,23 @@ associated with the review. A new push can make an approval stale. A failure on 
 attempt can coexist with an earlier decision on the same commit.
 
 Activity joins leases, deliveries, submission failures and recorded finding locations by
-repository, PR and full commit. An active lease gives elapsed time. Findings and optional
-pass evidence require a unique matching round. A complete incremental pass covers only the
-incremental diff. The service summary shows the configured provider and model independently.
-If refresh fails, retained rows are dated and current status is withdrawn.
+repository, PR and full commit. The delivery lookup uses the received-time index and the
+same 24-hour window as the service summary. Older PRs carry `deliverySince` and report
+earlier deliveries as unavailable. Delivery totals include concurrent duplicates, which
+also have their own count. Only a real attempt can supersede the prior attempt.
+An active lease gives elapsed time. Findings and optional pass evidence require a unique
+matching round. A complete incremental pass covers only the incremental diff. The service
+summary shows the configured provider and model independently.
+
+The page follows the tracked Changesets refresh. It withdraws current claims on a failed
+refresh or when a cached snapshot is at least 15 seconds old on entry or return to the tab.
+The oldest-work control scrolls to the PR and places keyboard focus on its link.
 
 To load details, supply `repository=owner/repo`, `pr` and the full `sha` together. The route
 checks the open head and returns 409 if it changed. CI counts and open, non-outdated bot
-threads are separate observations. An incomplete thread page leaves the count unknown.
-Expanding a row or refreshing its details triggers these reads. List refreshes do not.
+threads are separate observations. An unread legacy commit status makes CI partial.
+An incomplete thread page leaves the count unknown. Expanding a row or refreshing its
+details triggers these reads. List refreshes leave the details alone.
 
 ## Reviewer history API
 

@@ -53,10 +53,10 @@ function classify(
   if (delivered > posted) {
     if (outcome === "failed") return { state: "failed", reason: "Review attempt failed" };
     if (outcome === "skipped") return { state: "skipped", reason: "Reviewer recorded a skip" };
-    if (outcome === "duplicate" && !posted) {
+    if (outcome === "duplicate") {
       return { state: "unknown", reason: "Duplicate delivery · original review unconfirmed" };
     }
-    if (outcome !== "review_submitted" && outcome !== "duplicate") {
+    if (outcome !== "review_submitted") {
       return { state: "unknown", reason: "Delivery recorded · completion unconfirmed" };
     }
   }
@@ -64,6 +64,14 @@ function classify(
     return { state: "unknown", reason: "Lease expired or incomplete · check the worker" };
   }
   if (!item.complete) return { state: "unknown", reason: "Standing bot review unconfirmed" };
+  if (
+    record.since &&
+    !delivery &&
+    posted < Date.parse(record.since) &&
+    (item.verdict || !item.reviewed)
+  ) {
+    return { state: "unknown", reason: "Earlier delivery history unavailable" };
+  }
   if (item.verdict) {
     return {
       state: "posted",
@@ -95,7 +103,14 @@ export function makeRow(
   const record = activityByHead.get(key);
   const status = classify(item, record, nowMs);
   const iteration = single && complete ? (record?.iteration ?? null) : null;
-  const times = [record?.delivery, record?.failure, record?.acquired, item.postedAt, item.noticeAt]
+  const times = [
+    record?.latest_delivery,
+    record?.delivery,
+    record?.failure,
+    record?.acquired,
+    item.postedAt,
+    item.noticeAt,
+  ]
     .filter((v): v is string => Boolean(v))
     .map((v) => Date.parse(v));
   const latest = times.length ? Math.max(...times) : Date.parse(updatedAt);
@@ -114,6 +129,8 @@ export function makeRow(
     openedAt: createdAt,
     failures: status.state === "failed" ? (record?.failures ?? null) : 0,
     deliveries: record?.deliveries ?? null,
+    duplicates: record?.duplicates ?? null,
+    deliverySince: record?.since ?? null,
     iteration,
     findings: findings?.slice(0, 20) ?? null,
     moreFindings: Boolean(findings && findings.length > 20),

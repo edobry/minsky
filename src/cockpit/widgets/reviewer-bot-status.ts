@@ -206,7 +206,7 @@ export async function resolveReviewerHealthUrl(
 const POLL_INTERVAL_MS = 30_000;
 
 /** Window for throughput, failure-rate, and latency queries. */
-const WINDOW_24H_MS = 24 * 60 * 60 * 1_000;
+export const WINDOW_24H_MS = 24 * 60 * 60 * 1_000;
 
 /** Window for 7-day token/cost medians (mt#2288). */
 const WINDOW_7D_MS = 7 * 24 * 60 * 60 * 1_000;

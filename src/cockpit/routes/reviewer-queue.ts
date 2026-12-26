@@ -17,7 +17,8 @@ import {
   getServerChecksReader,
 } from "../db-providers";
 import { ALL_PROJECTS_PARAM } from "../project-scope";
-import { buildQueryRows, type QueryRowsFn } from "../widgets/reviewer-bot-status";
+import { respondIfDatabaseUnavailable } from "../db-unavailable-response";
+import { buildQueryRows, WINDOW_24H_MS, type QueryRowsFn } from "../widgets/reviewer-bot-status";
 import { activity, headKey, passEvidence, type LoadPasses } from "../reviewer-queue/activity";
 import {
   head,
@@ -54,7 +55,9 @@ export interface QueueSources {
   loadPasses?: LoadPasses;
 }
 
-export class ProjectRegistryUnavailable extends Error {
+class QueueUnavailable extends Error {}
+
+export class ProjectRegistryUnavailable extends QueueUnavailable {
   constructor(description: string) {
     // The canonical description includes raw driver details after its diagnostic
     // prefix. Only project the known causes, even for an unfamiliar provider.
@@ -88,10 +91,11 @@ async function repositories(
   sources: QueueSources
 ) {
   const explicit = project !== undefined && project !== ALL_PROJECTS_PARAM;
-  if (!scope || explicit === isAllProjects(scope)) throw new Error("Project unavailable");
+  if (!scope || explicit === isAllProjects(scope))
+    throw new QueueUnavailable("Project unavailable");
   const rows = await sources.projects();
   const selected = explicit ? rows.filter((row) => row.slug === project && row.id === scope) : rows;
-  if (!selected.length) throw new Error("Project unavailable");
+  if (!selected.length) throw new QueueUnavailable("Project unavailable");
   const unique = new Map<string, ChangesetRepoRef>();
   let partial = false;
   for (const row of selected) {
@@ -104,7 +108,7 @@ async function repositories(
     unique.set(`${ref.owner}/${ref.repo}`.toLowerCase(), ref);
   }
   if (!unique.size || (explicit && (partial || selected.length !== 1))) {
-    throw new Error("Repository unavailable");
+    throw new QueueUnavailable("Repository unavailable");
   }
   return { repos: Array.from(unique.values()), partial };
 }
@@ -124,23 +128,24 @@ export async function readQueue(
   const pages = await Promise.allSettled(
     repos.slice(0, repositoryLimit).map(async (repo) => {
       const request = await sources.github(repo);
-      if (!request) throw new Error("GitHub unavailable");
+      if (!request) throw new QueueUnavailable("GitHub unavailable");
       return readOpen(repo, request);
     })
   );
   const available = pages.flatMap((page) => (page.status === "fulfilled" ? [page.value] : []));
-  if (!available.length) throw new Error("Queue unavailable");
+  if (!available.length) throw new QueueUnavailable("Queue unavailable");
   const unavailable = new Set<string>();
   if (partial || available.length !== repos.length) unavailable.add("repositories");
   if (available.some((page) => page.partial)) unavailable.add("pull requests");
   const pulls = available.flatMap((page) => page.pulls);
   const [records, defaultRepo] = await Promise.all([
-    activity(pulls, sources.query),
+    activity(pulls, sources.query, new Date(nowMs - WINDOW_24H_MS).toISOString()),
     sources.defaultRepo(),
   ]);
   const keys = pulls.flatMap((item) => {
     const record = records.get(headKey(item));
     if (!record) unavailable.add("activity");
+    if (record?.since) unavailable.add("earlier deliveries");
     if (!item.complete) unavailable.add("bot reviews");
     if (!item.single || !record?.iteration) return [];
     const { owner, repo, pr, sha } = item;
@@ -167,7 +172,10 @@ async function readChecks(sources: QueueSources, repo: ChangesetRepoRef, sha: st
       failed,
       pending,
       incomplete: Boolean(
-        checks.checkRunsIncomplete || checks.workflowRunsUnreadable || checks.timedOut
+        checks.checkRunsIncomplete ||
+          checks.workflowRunsUnreadable ||
+          checks.legacyStatusesUnreadable ||
+          checks.timedOut
       ),
     };
   } catch {
@@ -185,14 +193,27 @@ export async function readQueueDetail(
   const { repos } = await repositories(input.project, scope, sources);
   const requested = repoRefFromProjectSlug(input.repository);
   const repo = repos.find((r) => sameRepoRef(r, requested));
-  if (!repo) throw new Error("Repository unavailable");
-  const request = await sources.github(repo);
-  if (!request) throw new Error("GitHub unavailable");
-  // Bind the requested SHA to the open pull before reading its checks. The response is
-  // explicitly dated and used only under that SHA in the browser.
-  const threads = await readThreads({ ...repo, pr: input.pr, sha: input.sha }, request);
+  if (!repo) throw new QueueUnavailable("Repository unavailable");
+  // Bind the requested SHA to the open pull before reading its checks.
+  const threads = await detailThreads(sources, repo, input.pr, input.sha);
   const ci = await readChecks(sources, repo, input.sha);
   return { at: new Date(nowMs).toISOString(), sha: input.sha, threads, ci };
+}
+
+async function detailThreads(
+  sources: QueueSources,
+  repo: ChangesetRepoRef,
+  pr: number,
+  sha: string
+) {
+  try {
+    const request = await sources.github(repo);
+    if (!request) throw new QueueUnavailable("GitHub unavailable");
+    return await readThreads({ ...repo, pr, sha }, request);
+  } catch (error) {
+    if (error instanceof HeadChangedError || error instanceof QueueUnavailable) throw error;
+    throw new QueueUnavailable("GitHub unavailable", { cause: error });
+  }
 }
 
 export type ReviewerQueueSnapshot = Awaited<ReturnType<typeof readQueue>>;
@@ -231,9 +252,17 @@ export function mountReviewerQueueRoutes(
         return;
       }
       // Never return provider diagnostics, delivery contents or private credentials.
-      const reason =
-        error instanceof ProjectRegistryUnavailable ? error.message : "Reviewer queue unavailable";
-      res.status(503).json({ error: reason });
+      if (error instanceof QueueUnavailable) {
+        res.status(503).json({ error: error.message });
+        return;
+      }
+      if (
+        await respondIfDatabaseUnavailable(res, error, "reviewer-queue", {
+          describeUnavailability: async () => "The project database connection failed.",
+        })
+      )
+        return;
+      res.status(500).json({ error: "Reviewer queue error" });
     }
   });
 }

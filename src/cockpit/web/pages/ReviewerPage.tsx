@@ -3,7 +3,7 @@ import { ReviewerQueue } from "../widgets/ReviewerQueue";
 import { ReviewerBotStatus } from "../widgets/ReviewerBotStatus";
 import { changesetDisplayTitle } from "../lib/changeset-title";
 import { useProject } from "../lib/project-context";
-import { useTrackedChangesets } from "./ChangesetsPage";
+import { useTrackedChangesets, type TrackedRequest } from "./ChangesetsPage";
 
 function TrackedPullRequests({ query }: { query: ReturnType<typeof useTrackedChangesets> }) {
   const items = query.data?.changesets;
@@ -60,9 +60,12 @@ function TrackedPullRequests({ query }: { query: ReturnType<typeof useTrackedCha
   );
 }
 
-export function ReviewerPage() {
+export function ReviewerPage({
+  request = fetch,
+  nowMs = Date.now,
+}: { request?: TrackedRequest; nowMs?: () => number } = {}) {
   const { selectedSlug, queryParam } = useProject();
-  const tracked = useTrackedChangesets(selectedSlug, queryParam);
+  const tracked = useTrackedChangesets(selectedSlug, queryParam, request);
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-5 p-4 text-sm">
       <header className="flex items-center justify-between gap-3">
@@ -73,7 +76,10 @@ export function ReviewerPage() {
       </header>
       <ReviewerBotStatus title="Service · all projects" summary />
       <ReviewerQueue
+        key={selectedSlug}
         project={selectedSlug}
+        request={request}
+        nowMs={nowMs}
         refreshSignal={Math.max(tracked.dataUpdatedAt, tracked.errorUpdatedAt)}
         fallback={
           // The tracked API can fall back to all projects when resolution fails. It has

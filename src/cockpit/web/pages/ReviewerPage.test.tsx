@@ -1,22 +1,20 @@
 import { afterEach, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ProjectProvider } from "../lib/project-context";
-import { stubProjectsRoute } from "../lib/test-support/projects";
+import { TEST_PROJECTS } from "../lib/test-support/projects";
 import { ReviewerPage } from "./ReviewerPage";
 
-const originalFetch = globalThis.fetch;
-afterEach(() => {
-  cleanup();
-  globalThis.fetch = originalFetch;
-});
+afterEach(cleanup);
 
 function showReviewer(
   db: unknown,
   changesets: unknown[] | null,
-  queue: (url: string) => Response = () => new Response(null, { status: 503 })
+  queue: (url: string) => Response | Promise<Response> = () => new Response(null, { status: 503 }),
+  options: { cached?: unknown; nowMs?: () => number } = {}
 ) {
   const health = {
     ok: false,
@@ -26,28 +24,28 @@ function showReviewer(
     provider: null,
     model: null,
   };
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const url = String(input);
+  const request = async (url: string) => {
     if (url.startsWith("/api/reviewer/queue")) return queue(url);
     if (url.startsWith("/api/changesets")) {
       return changesets ? Response.json({ changesets }) : new Response(null, { status: 503 });
     }
-    if (url === "/api/widget/reviewer-bot-status/data") {
-      return Response.json({
-        state: "ok",
-        payload: { health, db, anomalies: { a1ServiceUnreachable: true } },
-      });
-    }
     throw new Error(`Unexpected URL ${url}`);
-  }) as unknown as typeof fetch;
-  stubProjectsRoute();
+  };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryDefaults(["projects"], { enabled: false });
+  client.setQueryData(["projects"], TEST_PROJECTS);
+  client.setQueryDefaults(["widget"], { enabled: false });
+  client.setQueryData(["widget", "reviewer-bot-status"], {
+    state: "ok",
+    payload: { health, db, anomalies: { a1ServiceUnreachable: true } },
+  });
+  if (options.cached) client.setQueryData(["reviewer-queue", null], options.cached);
   render(
     <StrictMode>
       <QueryClientProvider client={client}>
         <MemoryRouter>
           <ProjectProvider>
-            <ReviewerPage />
+            <ReviewerPage request={request} nowMs={options.nowMs ?? (() => Date.parse(at))} />
           </ProjectProvider>
         </MemoryRouter>
       </QueryClientProvider>
@@ -163,6 +161,31 @@ test("groups common failures, shows individual retry counts and links a confirme
   expect(screen.getByText(/Standing decision · Approved/)).toBeDefined();
 });
 
+test("grouped missing history keeps the verified decision visible on the affected PR", async () => {
+  const clipped = {
+    ...row,
+    state: "unknown",
+    reason: "Earlier delivery history unavailable",
+    deliveries: null,
+    deliverySince: "2026-11-30T00:00:00Z",
+    postedAt: "2026-11-29T02:00:00Z",
+  };
+  const other = { ...clipped, pr: 8, changesetId: "team/project#8", verdict: null, postedAt: null };
+  showReviewer(null, [], () =>
+    Response.json({
+      ...snapshot,
+      rows: [clipped, other],
+      unavailable: ["earlier deliveries"],
+    })
+  );
+  await screen.findByText(/2 PRs · Earlier delivery history unavailable/);
+  expect(screen.getAllByText("Unknown")).toHaveLength(2);
+  expect(screen.getByText("Standing review · Changes requested")).toBeDefined();
+  expect(screen.getByText(/Partial queue/).textContent).toContain("earlier deliveries");
+  fireEvent.click(screen.getByRole("button", { name: /Details for team\/project#7/ }));
+  expect(screen.getByText(/No delivery confirmed · since/).textContent).toContain("2026-11-30");
+});
+
 test("separates a real empty queue from a partial snapshot", async () => {
   let partial = false;
   showReviewer(null, [], () =>
@@ -222,6 +245,53 @@ test("withdraws current verdicts and dates retained evidence after a failed refr
   await waitFor(() => expect(screen.queryByText("Changes requested")).toBeNull());
   expect(screen.getByRole("link", { name: /Keep queue evidence scoped/ })).toBeDefined();
   expect(screen.getByText(/Snapshot from/).textContent).toContain("2026-12-01");
+});
+
+test("older cached evidence is withheld throughout the next list read", async () => {
+  const pending = Promise.withResolvers<Response>();
+  let requested = false;
+  const stamp = Date.parse(at) + 15_001;
+  showReviewer(
+    null,
+    [],
+    () => {
+      requested = true;
+      return pending.promise;
+    },
+    { cached: snapshot, nowMs: () => stamp }
+  );
+  await waitFor(() => expect(requested).toBe(true));
+  expect(screen.queryByText("Changes requested")).toBeNull();
+  expect(screen.getByText(/Snapshot expired/)).toBeDefined();
+  expect(screen.queryByRole("button", { name: /Details for/ })).toBeNull();
+  pending.resolve(Response.json({ ...snapshot, at: new Date(stamp).toISOString() }));
+  await screen.findByText("Changes requested");
+});
+
+test("returning to a hidden tab withdraws an expired empty count", async () => {
+  let stamp = Date.parse(at);
+  showReviewer(null, [], () => Response.json({ ...snapshot, rows: [] }), { nowMs: () => stamp });
+  const empty = "No open or draft pull requests.";
+  await screen.findByText(empty);
+  stamp += 15_001;
+  fireEvent(document, new Event("visibilitychange"));
+  await waitFor(() => expect(screen.queryByText(empty)).toBeNull());
+  expect(screen.getByText(/Snapshot expired/)).toBeDefined();
+});
+
+test("keyboard activation moves focus to the oldest unresolved pull request", async () => {
+  const oldest = {
+    ...row,
+    pr: 8,
+    changesetId: "team/project#8",
+    title: "Oldest issue",
+    quietMs: 900_000,
+  };
+  showReviewer(null, [], () => Response.json({ ...snapshot, rows: [row, oldest] }));
+  const shortcut = await screen.findByText(/Longest without activity/);
+  shortcut.focus();
+  await userEvent.setup({ document }).keyboard("{Enter}");
+  expect(document.activeElement === screen.getByRole("link", { name: /Oldest issue/ })).toBe(true);
 });
 
 test("head change closes old detail and makes no automatic follow-up detail request", async () => {
