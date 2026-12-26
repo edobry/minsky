@@ -416,6 +416,7 @@ interface Context {
   readonly durationMinutes: number | null;
   readonly lastReading: LastReadingLimits | undefined;
   readonly nearlyFullPoints: number | undefined;
+  readonly missingDemand?: (candidate: EligibleAssignment, window: EligibleWindow) => Spec;
 }
 
 function evaluateWindow(
@@ -695,7 +696,10 @@ function optionOf(
   const specs: Spec[] = [];
   const windows = a.windows.map((w) => {
     const key = keyOf(w.allowance);
-    const spec = own(own(request.demandByAccount, a.account), key) ?? own(request.demand, key);
+    const spec =
+      own(own(request.demandByAccount, a.account), key) ??
+      own(request.demand, key) ??
+      ctx.missingDemand?.(a, w);
     specs.push(spec);
     return evaluateWindow(w, spec, own(request.recentPace, `${a.account}|${key}`), ctx);
   });
@@ -839,6 +843,14 @@ export function conciseRecommendation(r: Recommendation) {
 }
 
 export function buildRecommendation(input: RecommendationRequest): RecommendationResult {
+  return rankRecommendation(input);
+}
+
+/** The offline replay may fill missing demand. Live callers supply only the request. */
+export function rankRecommendation(
+  input: RecommendationRequest,
+  missingDemand?: Context["missingDemand"]
+): RecommendationResult {
   const parsed = requestSchema.safeParse(input);
   if (!parsed.success) return { kind: "rejected", reason: "invalid-request" };
   const request = parsed.data;
@@ -855,6 +867,7 @@ export function buildRecommendation(input: RecommendationRequest): Recommendatio
     durationMinutes: request.durationMinutes ?? null,
     lastReading: request.lastReading,
     nearlyFullPoints: request.roomOnly?.nearlyFullPoints,
+    missingDemand,
   };
   const pin = eligibility.pin;
   const unranked = eligibility.eligible.map((a) =>
