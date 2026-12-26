@@ -250,7 +250,12 @@ const WORKER_START_ENTRY = "start";
 const workerStartKey = (sessionDir: string) => `worker-start|${sessionDir}`;
 
 export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRuleDelivery {
-  const cache = new Map<string, { at: number; rules: LoadedRule[] }>();
+  interface CachedRules {
+    at: number;
+    rules: LoadedRule[];
+    note: string;
+  }
+  const cache = new Map<string, CachedRules>();
 
   /** The latest moment after which nothing shown before still counts. */
   function renewedAt(sessionDir: string, conversation: string | null): number {
@@ -350,11 +355,12 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
   }
 
   /** The workspace's rules, or `null` when its rules folder is absent. */
-  function loadRules(sessionDir: string): LoadedRule[] | null {
+  function loadRules(sessionDir: string): CachedRules | null {
     const cached = cache.get(sessionDir);
-    if (cached && deps.now() - cached.at < RULE_CACHE_MS) return cached.rules;
+    if (cached && deps.now() - cached.at < RULE_CACHE_MS) return cached;
 
-    const names = deps.loader.listRuleFiles(sessionDir);
+    const unread: string[] = [];
+    const names = deps.loader.listRuleFiles(sessionDir, unread);
     if (names === null) return null;
     const rules: LoadedRule[] = [];
     for (const file of names) {
@@ -375,8 +381,10 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     // A workspace's rules are of use for five seconds: without this a server that
     // runs for weeks would keep the rule texts of every workspace it ever served.
     dropExpired(cache, deps.now(), RULE_CACHE_MS);
-    cache.set(sessionDir, { at: deps.now(), rules });
-    return rules;
+    const note = unread.length ? `${BLOCK_NOTE} Could not read: ${unread.join(", ")}` : BLOCK_NOTE;
+    const entry = { at: deps.now(), rules, note };
+    cache.set(sessionDir, entry);
+    return entry;
   }
 
   function deliverUnguarded(request: ScopedRuleRequest): ScopedRulesBlock | null {
@@ -395,7 +403,7 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     if (loaded === null) return notLoadedBlock(sessionDir);
     // The failed compile left no folder and one is there now: something else made it.
     if (attempt) attempts.delete(sessionDir);
-    const matching = loaded.filter((rule) => rule.matches(files));
+    const matching = loaded.rules.filter((rule) => rule.matches(files));
     if (matching.length === 0) return null;
 
     const { key, ttl, conversation } = memoryOf(request.caller, sessionDir);
@@ -436,7 +444,7 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     // Remembered before the answer leaves: a store that cannot write shows nothing,
     // so a broken disk can never repeat every rule on every call.
     deps.store.put(key, live);
-    return { note: BLOCK_NOTE, rules: delivered };
+    return { note: loaded.note, rules: delivered };
   }
 
   return {

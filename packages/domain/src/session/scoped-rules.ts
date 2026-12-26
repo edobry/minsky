@@ -55,9 +55,9 @@ export function scopedRulePath(file: ScopedRuleFile): string {
 export interface ScopedRuleLoader {
   /**
    * Compiled Markdown names or indexed source entries in a Codex-only project.
-   * Returns null when neither exists. Throws for an unlistable compiled folder.
+   * Returns null when neither exists. Report failed probes independently of usable matches.
    */
-  listRuleFiles(sessionDir: string): ScopedRuleFile[] | null;
+  listRuleFiles(sessionDir: string, unread?: string[]): ScopedRuleFile[] | null;
   /** Raw text of one rule file. Throws when it cannot be read. */
   readRuleFile(sessionDir: string, name: string): string;
   fileExists(sessionDir: string, relativePath: string): boolean;
@@ -84,7 +84,8 @@ export interface ScopedRuleFs {
 function selectedSourceFiles(
   fs: ScopedRuleFs,
   root: string,
-  guide: string
+  guide: string,
+  unread: string[]
 ): ScopedRuleFile[] | null {
   const dir = join(root, RULE_SOURCES_DIR);
   const config = projectConfigPath(root);
@@ -107,7 +108,7 @@ function selectedSourceFiles(
   try {
     if (!fs.existsSync(dir)) return hasConfig ? [] : null;
     if (hasConfig && shortTextSetting(raw)) return [];
-    return indexedOrSelectedSources(fs, dir, guide, hasConfig ? raw : undefined);
+    return indexedOrSelectedSources(fs, dir, guide, hasConfig ? raw : undefined, unread);
   } catch {
     // intentional-swallow: an unreadable guide or source cannot undo a declared
     // exclusion of Claude output. A project without a declaration needs a valid index.
@@ -119,16 +120,25 @@ function indexedOrSelectedSources(
   fs: ScopedRuleFs,
   dir: string,
   guide: string,
-  raw: Record<string, unknown> | undefined
+  raw: Record<string, unknown> | undefined,
+  unread: string[]
 ): ScopedRuleFile[] | null {
   const entries = fs.existsSync(guide) ? indexedSourceFiles(fs.readTextFileSync(guide)) : undefined;
-  const indexed = entries?.filter((file) => {
+  const available = (file: ScopedRuleFile): boolean => {
     const id = sourceId(file);
-    const moduleExists = fs.existsSync(join(dir, id, RULE_TS_SOURCE));
-    return typeof file === "string"
-      ? !moduleExists
-      : moduleExists && !fs.existsSync(join(dir, id + MDC_EXTENSION));
-  });
+    let probe = join(id, RULE_TS_SOURCE);
+    try {
+      const moduleExists = fs.existsSync(join(dir, probe));
+      if (typeof file === "string") return !moduleExists;
+      probe = id + MDC_EXTENSION;
+      return moduleExists && !fs.existsSync(join(dir, probe));
+    } catch {
+      // intentional-swallow: exclude only this uncertain pair, and name the failed probe.
+      unread.push(join(RULE_SOURCES_DIR, probe));
+      return false;
+    }
+  };
+  const indexed = entries?.filter(available);
   if (!raw) return indexed ?? null;
   // An empty selection still excludes previously generated Claude outputs.
   // Never infer which sources to deliver beside a foreign or unindexed guide.
@@ -139,10 +149,7 @@ function indexedOrSelectedSources(
     indexed ??
     fs
       .readdirSync(dir)
-      .filter(
-        (name) =>
-          SOURCE_NAME.test(name) && !fs.existsSync(join(dir, sourceId(name), RULE_TS_SOURCE))
-      )
+      .filter((name) => SOURCE_NAME.test(name) && available(name))
       .sort();
   if (names.length === 0) return [];
   const selection = ruleSelectionFromConfig(raw);
@@ -178,14 +185,21 @@ export function createScopedRuleLoader(
     rulesAreGenerated(sessionDir) {
       return fs.existsSync(join(sessionDir, RULE_SOURCES_DIR)) && isSourceCheckout(sessionDir);
     },
-    listRuleFiles(sessionDir) {
+    listRuleFiles(sessionDir, unread = []) {
       const dir = join(sessionDir, RULES_DIR);
-      const compiled = fs.existsSync(dir)
-        ? fs
-            .readdirSync(dir)
-            .filter((name) => name.endsWith(".md"))
-            .sort()
-        : null;
+      let compiled: string[] | null;
+      try {
+        compiled = fs.existsSync(dir)
+          ? fs
+              .readdirSync(dir)
+              .filter((name) => name.endsWith(".md"))
+              .sort()
+          : null;
+      } catch {
+        // intentional-swallow: a broken Claude directory must not hide independent Codex sources.
+        unread.push(`${RULES_DIR}/`);
+        compiled = [];
+      }
       const guide = join(sessionDir, GUIDE_FILE);
       // Minsky's own checkout regenerates the missing folder. Never substitute its sources.
       if (
@@ -197,7 +211,7 @@ export function createScopedRuleLoader(
       let indexed: ScopedRuleFile[] | null;
       try {
         // Project selection can change before the next compile updates its index.
-        indexed = selectedSourceFiles(fs, sessionDir, guide);
+        indexed = selectedSourceFiles(fs, sessionDir, guide, unread);
       } catch {
         // intentional-swallow: unreadable configuration authorizes neither
         // discovery nor reusing an earlier generated selection.
@@ -259,7 +273,7 @@ function workspaceLoader(root: string): ScopedRuleLoader {
 
 export const defaultScopedRuleLoader: ScopedRuleLoader = {
   rulesAreGenerated: (root) => workspaceLoader(root).rulesAreGenerated?.(root) ?? false,
-  listRuleFiles: (root) => workspaceLoader(root).listRuleFiles(root),
+  listRuleFiles: (root, unread) => workspaceLoader(root).listRuleFiles(root, unread),
   readRuleFile: (root, name) => workspaceLoader(root).readRuleFile(root, name),
   fileExists: (root, path) => workspaceLoader(root).fileExists(root, path),
 };
@@ -381,7 +395,7 @@ export function findScopedRules(
   const unread: string[] = [];
   let names: ScopedRuleFile[] | null;
   try {
-    names = loader.listRuleFiles(sessionDir);
+    names = loader.listRuleFiles(sessionDir, unread);
   } catch {
     // intentional-swallow: reported to the worker as unread in the prompt
     unread.push(`${RULES_DIR}/`);

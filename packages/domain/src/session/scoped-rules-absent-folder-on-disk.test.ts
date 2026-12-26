@@ -149,6 +149,53 @@ describe("scoped rules in a checkout on disk without the generated rules folder"
     expect(result?.unread).toEqual([nested]);
   });
 
+  test.each(["indexed", "fresh", "claude"])(
+    "a bad optional path cannot suppress an independent Codex match (%s)",
+    (mode) => {
+      const root = consumer();
+      write(root, CONFIG_FILE, "compile:\n  targets: [agents.md]\n");
+      const modulePath = ".minsky/rules/broken/rule.ts";
+      const unread = mode === "claude" ? ".claude/rules/" : modulePath;
+      if (mode === "claude") {
+        mkdirSync(join(root, ".claude"));
+        symlinkSync("unavailable", join(root, ".claude/rules"), "dir");
+      } else {
+        mkdirSync(join(root, ".minsky/rules/broken"));
+        symlinkSync("missing", join(root, modulePath));
+        if (mode === "fresh") {
+          write(
+            root,
+            ".minsky/rules/broken.mdc",
+            `---\ndescription: Another\nglobs: "src/widgets/**"\n---\nBlocked`
+          );
+        } else {
+          write(
+            root,
+            "AGENTS.md",
+            [
+              MONOLITHIC_GENERATED_BANNER,
+              "## File-specific rules",
+              `- \`${modulePath}\` globs \`["src/widgets/**"]\``,
+              `- \`${sourceRule}\``,
+              "<!-- End of Minsky file-specific rules -->",
+            ].join("\n")
+          );
+        }
+      }
+      const found = findScopedRules(root, [WIDGET_FILE]);
+      expect(found?.rules).toEqual([sourceRule]);
+      expect(found?.unread).toEqual([unread]);
+      const result = createScopedRuleDelivery({
+        loader: defaultScopedRuleLoader,
+        store: createMemoryShownStore(),
+        now: () => 9000000,
+        disabled: () => false,
+      }).deliver({ sessionDir: root, files: [WIDGET_FILE], caller: undefined, mode: "full" });
+      expect(result?.rules.map((rule) => rule.content)).toEqual([WIDGET_BODY]);
+      expect(result?.note).toContain(unread);
+    }
+  );
+
   for (const indexed of [true, false]) {
     test.each(["file", "directory", "inside"])(
       `Codex rule links stay in the workspace (${indexed ? "indexed" : "fresh"}, %s)`,
