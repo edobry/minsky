@@ -797,10 +797,30 @@ describe("validate.lint and validate.typecheck — the folder each one checks", 
     });
   });
 
+  const cleanFile = { filePath: "consumer.ts", errorCount: 0, warningCount: 0, messages: [] };
+  const warning = { ruleId: "no-alert", severity: 1, message: "unexpected alert" };
+  test.each([
+    { ...cleanFile, filePath: undefined },
+    { ...cleanFile, filePath: " " },
+    { ...cleanFile, warningCount: 1, messages: [{ ...warning, severity: undefined }] },
+    { ...cleanFile, warningCount: 1, messages: [{ ...warning, message: undefined }] },
+    { ...cleanFile, warningCount: 1, messages: [{ ...warning, severity: 2 }] },
+    { ...cleanFile, warningCount: 1, messages: [{ ...warning, severity: 0 }] },
+  ])("lint rejects an invalid file or diagnostic in %j", async (file) => {
+    const { lint } = commandsOver(undefined, {
+      stdout: JSON.stringify([file]),
+      stderr: "",
+      exitCode: 0,
+    });
+    expect(await lint({})).toMatchObject({
+      status: "fail",
+      success: false,
+      diagnostic: expect.stringContaining("ESLINT_RUNNER"),
+    });
+  });
+
   test("a failed runner never echoes the reported source into diagnostics", async () => {
-    const stdout = JSON.stringify([
-      { errorCount: 0, warningCount: 0, messages: [], source: "private source" },
-    ]);
+    const stdout = JSON.stringify([{ ...cleanFile, source: "private source" }]);
     const { lint } = commandsOver(undefined, { stdout, stderr: "", exitCode: 2 });
     const result = await lint({});
     expect(result).toMatchObject({ status: "fail", diagnostic: expect.stringContaining("code 2") });

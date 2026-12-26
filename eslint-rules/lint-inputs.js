@@ -7,6 +7,7 @@ const MODULES = "node_modules";
 const REGISTRY = "packages/domain/src/configuration/sources/environment.ts";
 const PRETTIER = ".prettierrc.json";
 const EDITOR = ".editorconfig";
+const UNTRACKED_GLOBALS = new Set(["process", "global", "globalThis", "eval", "Function"]);
 
 // Include both names and bytes. A package move can change which transitive
 // dependency its modules resolve even when its own bytes are identical.
@@ -74,11 +75,25 @@ function localModules(root, io, hash, visitPackage) {
     const source = hash.read(file).toString();
     const program = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
     function inspect(node) {
+      // A static key such as globals: { process: "readonly" } is not a read.
+      // Computed keys and shorthand properties still need to be inspected.
+      if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name)) {
+        inspect(node.initializer);
+        return;
+      }
+      // The working directory is part of the fingerprint. Reject other references
+      // at their source, before an alias or destructuring can hide an env read.
       if (
-        (ts.isElementAccessExpression(node) || ts.isPropertyAccessExpression(node)) &&
-        node.expression.text === "process" &&
-        node.name?.text !== "cwd"
+        ts.isCallExpression(node) &&
+        node.arguments.length === 0 &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        ts.isIdentifier(node.expression.expression) &&
+        node.expression.expression.text === "process" &&
+        node.expression.name.text === "cwd"
       ) {
+        return;
+      }
+      if (ts.isIdentifier(node) && UNTRACKED_GLOBALS.has(node.text)) {
         throw new Error("Environment-dependent lint module");
       }
       if (

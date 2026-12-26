@@ -249,11 +249,22 @@ export interface TypecheckResult {
 const lintReport = z.array(
   z
     .object({
-      messages: z.array(z.object({ ruleId: z.string().nullable() })),
+      filePath: z.string().trim().min(1),
+      messages: z.array(
+        z.object({
+          ruleId: z.string().min(1).nullable(),
+          severity: z.union([z.literal(1), z.literal(2)]),
+          message: z.string().trim().min(1),
+        })
+      ),
       errorCount: z.number().int().nonnegative(),
       warningCount: z.number().int().nonnegative(),
     })
-    .refine((file) => file.errorCount + file.warningCount === file.messages.length)
+    .refine(
+      (file) =>
+        file.errorCount + file.warningCount === file.messages.length &&
+        file.errorCount === file.messages.filter((message) => message.severity === 2).length
+    )
 );
 
 /**

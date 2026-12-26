@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { Linter } from "eslint";
+import { loadLintConfig } from "./lint-cache";
 import { directoryKey, sharedKey } from "./lint-inputs";
 
 const ROOT = "/repo";
@@ -107,6 +109,46 @@ describe("ESLint dependency fingerprints", () => {
       expect(key).toThrow();
     }
   );
+
+  test.each([
+    "const { env } = process; export const rule = env.RULE;",
+    "const p = process; export const rule = p.env.RULE;",
+    'const p = globalThis["process"]; export const rule = p.env.RULE;',
+  ])("a second run sees a newly enabled rule through %s", async (source) => {
+    const { files, key } = inputs();
+    files["helpers/rule.js"] = source;
+    let snapshot = "";
+    async function check(level) {
+      let finish;
+      const config = await loadLintConfig({
+        root: ROOT,
+        sharedKey: key,
+        directoryKey: () => "formatter",
+        loadConfig: async () => [{ rules: { "no-alert": level } }],
+        readSnapshot: () => snapshot,
+        writeSnapshot: (value) => {
+          snapshot = value;
+        },
+        onExit: (callback) => {
+          finish = callback;
+        },
+      });
+      const findings = new Linter({ cwd: ROOT }).verify("alert(1);", config, {
+        filename: `${ROOT}/source.js`,
+      });
+      finish?.(findings.length ? 1 : 0);
+      return findings;
+    }
+    expect(await check("off")).toEqual([]);
+    expect(await check("error")).toMatchObject([{ ruleId: "no-alert", severity: 2 }]);
+  });
+
+  test("the known working directory does not disable reuse", () => {
+    const { files, key } = inputs();
+    files["helpers/rule.js"] =
+      'export const config = { process: "readonly", global: "readonly", root: process.cwd() };';
+    expect(key()).toBeString();
+  });
 
   test("an added nested package shadows the previous dependency", () => {
     const { files, key } = inputs();
