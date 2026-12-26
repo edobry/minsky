@@ -3,7 +3,7 @@
 //
 // Two responsibilities:
 //   1. Track which project root(s) were edited (state file for Stop/SubagentStop hooks)
-//   2. Run incremental tsgo once per edited root, show smart-filtered errors as context
+//   2. Run tsgo once per edited root, show smart-filtered errors as context
 //
 // Does NOT block — Stop/SubagentStop hooks enforce correctness at turn end.
 //
@@ -16,7 +16,7 @@ import os from "os";
 import { appendFileSync } from "fs";
 import { readInput, writeOutput, resolveTsgoBinary, typecheckRootsStateFile } from "./types";
 import type { ToolHookInput } from "./types";
-import { checkRootWithProof, recordTypecheckRun } from "./typecheck-proof";
+import { checkEditedRoot, recordTypecheckRun } from "./typecheck-proof";
 import {
   extractEditedFilePaths,
   groupByProjectRoot,
@@ -88,11 +88,11 @@ for (const [projectRoot, editedFiles] of roots) {
     );
     continue;
   }
-  // mt#6165: through the proof library, without waiting for anybody (`waitDeadlineMs: 0`).
+  // Try a place without waiting so the harness window remains available to the checker.
   // A pass here is stored, so the Stop that follows the last edit of a turn does not run
   // the same check a second time.
   const startMs = Date.now();
-  const result = checkRootWithProof({ root: projectRoot, checker: tsgo, waitDeadlineMs: 0 });
+  const result = checkEditedRoot(projectRoot, tsgo);
   recordTypecheckRun({
     hook: "typecheck-on-edit",
     sessionId: input.session_id,
@@ -100,7 +100,11 @@ for (const [projectRoot, editedFiles] of roots) {
     result,
     durationMs: Date.now() - startMs,
   });
-  if (result.kind === "fail") {
+  if (result.kind === "timeout") {
+    messages.push(
+      `[typecheck-on-edit] Check timed out for ${projectRoot}. The edit is unverified.`
+    );
+  } else if (result.kind === "fail") {
     messages.push(summarizeTypecheckOutput(result.output, projectRoot, editedFiles));
   }
 }

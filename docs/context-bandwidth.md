@@ -228,9 +228,16 @@ per completed task**. The proxy counts a conversation once even if it merged sev
 requests. A merge requires a successful result from the Minsky or GitHub merge tool. This
 excludes shell-only merges and unconfirmed attempts. The byte count excludes later re-uploads.
 
-## Verdicts on the two external mitigations
+## Verdicts on external mitigations
 
-Each mitigation gets an explicit recommend/reject with a stated basis.
+### The harness-native floor
+
+In one Claude Code conversation on September 14, 2026, `memory_search` returned 53.4 KB.
+Claude Code saved the result under `tool-results/<tool_use_id>.json` and sent the model a
+roughly 2 KB preview (`verified-1a`, recorded tool result). Those sizes describe one call. To judge a
+redirect, compare bytes per correctly completed task against the preview and any later reads
+of the saved file. Counting all 53.4 KB as avoidable would credit the redirect for work
+Claude Code already did.
 
 ### RTK — **reject for now**, on measured share
 
@@ -249,8 +256,10 @@ The verdict does not turn on the image-counting correction above: it would be re
 
 The two levers measured in this document — the ~150-request compaction threshold and subagent
 containment — act on the whole context rather than on 16.0% of one component, cost nothing, and
-carry no third-party dependency. Adopt those first. Revisit RTK if shell output's share rises
-materially, which the script above will show.
+carry no third-party dependency. Adopt those first. Revisit the whole class of hook-layer filters and redirects if the
+share of output they can actually intercept grows materially. The 16.0% figure includes
+`session_exec` through MCP. A hook that only intercepts Bash can reach at most the Bash
+share (10.7%) in this sample.
 
 ### Headroom — **reject**, and the reason is not bandwidth
 
@@ -272,6 +281,32 @@ independent reasons, in order of weight:
 
 Reason 3 makes adoption a principal decision regardless of the other two; this document records the
 evaluation, not an adoption.
+
+### Context Mode — reject, same basis
+
+We rejected the [September 14, 2026 revision](https://github.com/mksglu/context-mode/commit/f889a0537dc1fd264bb5e39299db8f9be1ef3fb6).
+It keeps indexed text in [SQLite FTS5](https://github.com/mksglu/context-mode/blob/f889a0537dc1fd264bb5e39299db8f9be1ef3fb6/src/store.ts#L475-L490).
+The model initially sees a selection and must retrieve any omitted evidence (`verified-1a`).
+
+Its [routing hook](https://github.com/mksglu/context-mode/blob/f889a0537dc1fd264bb5e39299db8f9be1ef3fb6/hooks/core/routing.mjs#L727-L885)
+can redirect `WebFetch`, selected `curl` and `wget` commands, inline HTTP requests and some builds.
+It never blocks `Read` for size. For [other MCP servers](https://github.com/mksglu/context-mode/blob/f889a0537dc1fd264bb5e39299db8f9be1ef3fb6/hooks/core/routing.mjs#L999-L1013),
+it suggests a different workflow and leaves the result untouched. That includes Minsky's
+`memory_search` (`verified-1a`).
+
+The September review found no end-to-end answer accuracy test. The
+[benchmark](https://github.com/mksglu/context-mode/blob/f889a0537dc1fd264bb5e39299db8f9be1ef3fb6/tests/ecosystem-benchmark.ts#L450-L480)
+compares byte counts. In February, [the author](https://news.ycombinator.com/item?id=47200344)
+said answer quality had yet to be benchmarked (`strong-evidence`).
+
+Three operating details also weighed against adoption.
+
+- If the [security module](https://github.com/mksglu/context-mode/blob/f889a0537dc1fd264bb5e39299db8f9be1ef3fb6/hooks/core/routing.mjs#L674-L688) fails to load, its checks fail open by default (`verified-1a`).
+- The hook [advertised a snapshot under 2 KB](https://github.com/mksglu/context-mode/blob/f889a0537dc1fd264bb5e39299db8f9be1ef3fb6/hooks/precompact.mjs#L7), but the [builder](https://github.com/mksglu/context-mode/blob/f889a0537dc1fd264bb5e39299db8f9be1ef3fb6/src/session/snapshot.ts#L464-L474) had no overall byte limit (`verified-1a`). [Issue 1022](https://github.com/mksglu/context-mode/issues/1022) estimated about 196 KB for a constructed example (`strong-evidence`).
+- The [server](https://github.com/mksglu/context-mode/blob/f889a0537dc1fd264bb5e39299db8f9be1ef3fb6/src/server.ts#L4951-L4959) checks the npm registry for a newer version at every startup (`verified-1a`).
+
+The [full analysis](https://www.notion.so/3db937f03cb4810890ced000a2dd1820) and
+[mem#1390](https://linkslate.tail34407.ts.net:9443/memory/d52e939a-51ba-4161-bc00-06d306ca2951) record the evidence for that revision.
 
 Judge any future redirect or compression layer against the [local baseline](#how-often-a-parent-conversation-repeats-a-tool-call).
 Compare the 8.39% reread rate and 29,609 repeat bytes per completed task on equivalent work,
