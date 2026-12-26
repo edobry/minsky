@@ -16,8 +16,10 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const MAX_BYTES = 64 * 1024;
+export const RESET_CACHE_LIMIT = 64 * 1024;
 const MARKERS = {
+  reports: "codex-reset-reports.json",
+  receipt: "codex-reset-receipt.json",
   review: "codex-reset-review.json",
   notice: "codex-reset-notice.json",
   pace: "codex-reset-pace.json",
@@ -87,7 +89,7 @@ function checkFile(stat: CacheStat, uid: number | undefined): void {
     !stat.isFile() ||
     stat.nlink !== 1 ||
     (stat.mode & 0o7777) !== PRIVATE_MODE ||
-    stat.size > MAX_BYTES
+    stat.size > RESET_CACHE_LIMIT
   ) {
     throw new Error("Unsafe cache file");
   }
@@ -153,7 +155,7 @@ export async function writePrivateReset<T>(
     const path = checkDestination(io, purpose);
     const content = JSON.stringify(parse(state));
     const bytes = Buffer.byteLength(content);
-    if (bytes > MAX_BYTES) throw new Error("Oversized reset cache");
+    if (bytes > RESET_CACHE_LIMIT) throw new Error("Oversized reset cache");
 
     const temp = `${path}.${io.nonce()}.tmp`;
     const fd = io.open(temp, CREATE_FLAGS, PRIVATE_MODE);

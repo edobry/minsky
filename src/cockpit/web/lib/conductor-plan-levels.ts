@@ -24,9 +24,9 @@ export const FULL: Record<LevelId, { now: string; then: string; word: string }> 
   "shared-week": { now: "The week is used up", then: "The week is used up", word: "used up" },
   "fable-week": { now: "Fable is empty", then: "Fable runs out", word: "empty" },
   "five-hour": {
-    now: "The 5-hour window is full",
-    then: "The 5-hour window is full",
-    word: "full",
+    now: "Claude’s 5-hour allowance is used up",
+    then: "Claude’s 5-hour allowance runs out",
+    word: "used up",
   },
 };
 

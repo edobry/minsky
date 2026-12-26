@@ -86,6 +86,118 @@ edges. It inspects up to the normal list cap of 500 distinct Minsky IDs per call
 rows stay in place with a batch-limit reason. The title limit is 256 characters. A document
 larger than the 32,768-character prefix needs an explicit end of plan within the prefix.
 
+## Compare forecasts with outcomes
+
+Every `tasks list --show-sizing --json` includes a `sizingFeedback` summary for the
+project, even when the list shows just one READY task. Ordinary lists skip the extra work.
+Read the same comparison with breakdowns or individual cases using the following commands.
+
+```sh
+minsky tasks sizing-feedback --json
+minsky tasks sizing-feedback --details --json |
+  jq '.cases[] | {taskId, excluded, forecast, outcome, usage}'
+```
+
+In MCP, use `tasks_sizing-feedback` with `details: true` for the cases. A single project
+must resolve through the workspace, repo or current directory. A missing database or an
+unresolved project returns `state: "unavailable"` and a reason.
+
+The comparison runs on read. There is no separate job to start. Later reviews, additional
+workers and closing events affect the next read. The fit stays fixed. The report keeps
+the **first recorded READY snapshot** per task, including abstentions. It selects the
+latest 500 such tasks, before exclusions, and flags a truncated population. The reader
+deduplicates deliveries and considers the first observed opening. Per task it checks
+up to 64 records of each kind (workspaces, launches, PR events, reviews and findings).
+Before checking branches, the reader uses the receipt time index to select at most
+16,384 recent webhook envelopes across the server. This covered 16,047 receipts in
+a five-day sample. All ties at the first omitted time are excluded. An overflow in
+an evidence series or a task window reaching that cutoff excludes the affected
+task from scoring and increments `coverage.incomplete`. An earlier
+implementation, PR or execution transition disqualifies a late snapshot. A closing or
+revision event can prove prior work even when the opening delivery is missing. Webhook
+history starts at the earliest snapshot or workspace in the sample, whichever came first.
+An older PR created outside Minsky can escape detection if it left no later evidence.
+A missing READY event leaves a task outside the population. If the plan changes after READY,
+the original prediction still faces the eventual outcome. A miss can reflect scope drift.
+
+### What counts as evidence
+
+- `summary.coverage` shows who is missing. Review and usage coverage differ. An unmeasured
+  task can still inform opening file error. An unreviewed task cannot earn an approval.
+  Check `issues` before using any count. Worker logs are local to the machine running the
+  CLI or private stdio server. A shared HTTP server, including a shim backed by one,
+  reports `local-usage-unavailable` and still computes database outcomes. Removing logs
+  reduces coverage on subsequent reads.
+- `summary.breadth` scores the opening file count from the first same-repository,
+  task-branch PR. `summary.workload` scores the first measured Claude implementer in the
+  original unit. Both compare the same cases with their training median (9 files and
+  1,819,312 weighted units). `mae` is the mean absolute miss. `inRange` counts observations
+  inside the published range. Compare `exact` with both `baselineExact` and
+  `alwaysSmallExact`, and check `missedLarge` against `large`. A change in the mix of
+  work can make always predicting small hard to beat.
+- `byBand` groups outcomes by forecast workload. `byWorker` splits those groups by
+  harness and observed first model. `byModel` tests whether higher workload forecasts
+  put bigger token users first _within_ one harness and model. `concordance` gives a
+  tied prediction half credit, skips equal actuals and is null without comparable pairs.
+  Pairs share tasks. A rank of 0.5 is the expectation for guessing.
+- `outcomes` reports approval or a change request on the opening commit only. A revised
+  PR has a different head in a synchronize delivery or a review. An additional reviewed
+  head after requested changes is stronger evidence of rework. One revision can contain
+  several fixes, a rebase or a scope change. Blocking dispositions come from the
+  [reviewer's classifier](../services/reviewer/src/resolution-classifier.ts).
+  `fileChanged` counts findings whose cited file changed before approval.
+  `fileUnchanged` counts those resolved without such an edit. Open and inconclusive
+  findings stay in `otherOrUnknown`. Neither a changed file nor a merge establishes
+  that a defect existed or that the product met the user's goal.
+
+### Who used the tokens
+
+A Claude reading requires an implementer invocation, a matching parent and agent, an end
+time and a readable transcript. The reader deduplicates streaming message snapshots within
+the invocation window and applies the original reference rates. A missing first attempt
+cannot be replaced with a later successful one.
+
+Codex attribution is an inference. An implementer child must belong to the workspace
+creator and reference the workspace and task in its own tool inputs. A matching task
+title, a prompt or a conversation that created several workspaces is insufficient.
+The [usage reader](../packages/domain/src/tasks/task-sizing-usage.ts) checks the owning
+thread, distinct response IDs, a finished turn, one model and agreement with the cumulative
+token counter. This avoids [recounting inherited history](https://github.com/ccusage/ccusage/issues/897).
+A second explicit task reference disqualifies the child, even outside this cohort.
+This can exclude a worker that only cited another task. Unrecorded side work can still
+escape the check.
+Keep this evidence apart from a direct Claude invocation. Work done directly in a
+supervisor chat can have a PR and remain unmetered.
+
+`usage.observedTokens` adds measured workers from the same harness. Cached reads are
+already included. `observedWeighted` is available for priced Claude readings. Compare
+`measuredWorkers`, `observedWorkers` and `dispatches`. These are observed subtotals.
+A worker can make several attempts in one conversation. Supervisors, other machines,
+direct launches and downstream repairs may be missing. Raw tokens do not measure
+subscription points or equivalent work across providers. The reader caps a worker file
+at 32 MiB and checks at most 500 recent Codex rollout headers (32 KiB each).
+
+### When to use the score for model selection
+
+The report always leaves `routing.ready` false. More observations can validate the
+forecasts. They cannot show what would have happened under a different assignment.
+[Policy evaluation with partial observations](https://arxiv.org/abs/1103.4601) explains
+why prior choices matter. The following evidence would justify a separate routing decision.
+
+1. On later tasks held out by time and task family, beat simple baselines, especially on
+   costly misses. Check matched coverage, prediction ranges and rankings within each
+   candidate model. Investigate missing outcomes and drift before trusting a gain.
+2. Record what was eligible, recommended, selected and actually run. Compare current
+   selection with escalation against forecast-guided selection on comparable low-risk
+   work. Hold permissions, checks, task family and budget constant. Randomize within
+   eligible groups in an approved trial. Keep failures and crossovers in their assigned arm.
+3. Decide up front the minimum capacity saving and maximum acceptable loss in verified
+   completion, review quality, later fixes and turnaround. Size the trial from those
+   tolerances and observed variation. Charge every attempt, including retries, per
+   accepted result. Use a common capacity unit or compare within one subscription.
+   Require uncertainty intervals to clear both savings and quality limits on fresh
+   work. Keep the current choice where the evidence is sparse or the downside is high.
+
 ## Calibration and checks
 
 Version `minsky-2026-12-24-v2` uses separate log-linear ridge fits to 13 numeric features.

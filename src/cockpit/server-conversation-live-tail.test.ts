@@ -16,7 +16,9 @@
  * actually streams an appended block over a real HTTP/SSE connection, not
  * just that the route exists.
  */
-import { describe, test, expect, afterEach } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
+import { raceAgainstTimeout } from "@minsky/shared/timeout";
 import { createServer } from "http";
 import type { Server } from "http";
 import { createCockpitServer } from "./server";
@@ -105,6 +107,63 @@ class MockTailer implements TailerLike {
 // Tests
 // ---------------------------------------------------------------------------
 
+const APPENDED_TEXT = "hello live";
+
+async function readAppendedBlock(reader: Pick<ReadableStreamDefaultReader<Uint8Array>, "read">) {
+  const decoder = new TextDecoder();
+  let buffered = "";
+  let sawBlock = false;
+  let pendingRead: ReturnType<typeof reader.read> | null = null;
+  const deadline = performance.now() + 3000;
+  while (!sawBlock) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) break;
+    // Reuse the read across timeouts. A second read would queue behind the
+    // first and could miss the chunk delivered to the abandoned promise.
+    pendingRead ??= reader.read();
+    const outcome = await raceAgainstTimeout(pendingRead, Math.min(100, remaining));
+    if (outcome.timedOut) continue;
+    pendingRead = null;
+    const chunk = outcome.value;
+    if (chunk.done) break;
+    buffered += decoder.decode(chunk.value, { stream: true });
+    if (buffered.includes(APPENDED_TEXT)) sawBlock = true;
+  }
+  return { sawBlock, buffered };
+}
+
+describe("reading an appended block", () => {
+  beforeEach(() => clock.useFakeTimers());
+  afterEach(() => clock.useRealTimers());
+
+  test("keeps one read in flight when a chunk arrives after a timeout", async () => {
+    const chunk = Promise.withResolvers<{ done: false; value: Uint8Array }>();
+    let reads = 0;
+    const result = readAppendedBlock({
+      read() {
+        reads++;
+        return chunk.promise;
+      },
+    });
+
+    await pass(115, { stepMs: 5 });
+    expect(reads).toBe(1);
+    chunk.resolve({ done: false, value: new TextEncoder().encode(APPENDED_TEXT) });
+
+    expect(await result).toEqual({ sawBlock: true, buffered: APPENDED_TEXT });
+    expect(clock.getTimerCount()).toBe(0);
+  });
+
+  test("an early end cannot satisfy the block assertion", async () => {
+    const result = await readAppendedBlock({
+      read: async () => ({ done: true as const, value: undefined }),
+    });
+
+    expect(result).toEqual({ sawBlock: false, buffered: "" });
+    expect(clock.getTimerCount()).toBe(0);
+  });
+});
+
 describe("GET /api/conversation/:agentSessionId/live-tail", () => {
   const closeList: Array<() => Promise<void>> = [];
 
@@ -186,7 +245,7 @@ describe("GET /api/conversation/:agentSessionId/live-tail", () => {
       type: "assistant",
       uuid: "a1",
       timestamp: "2026-01-01T00:00:01.000Z",
-      message: { role: "assistant", content: [{ type: "text", text: "hello live" }] },
+      message: { role: "assistant", content: [{ type: "text", text: APPENDED_TEXT }] },
     });
 
     const url = await server({
@@ -205,56 +264,25 @@ describe("GET /api/conversation/:agentSessionId/live-tail", () => {
     // server's close() in afterEach() waiting for a connection that never
     // truly ends.
     const controller = new AbortController();
-    const res = await fetch(`${url}/api/conversation/${agentSessionId}/live-tail`, {
-      signal: controller.signal,
-    });
-    expect(res.status).toBe(200);
-    expect(res.headers.get("content-type")).toContain("text/event-stream");
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const res = await fetch(`${url}/api/conversation/${agentSessionId}/live-tail`, {
+        signal: controller.signal,
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toContain("text/event-stream");
 
-    const reader = res.body?.getReader();
-    if (!reader) throw new Error("expected a readable response body");
-    const decoder = new TextDecoder();
+      reader = res.body?.getReader();
+      if (!reader) throw new Error("expected a readable response body");
+      const { sawBlock, buffered } = await readAppendedBlock(reader);
 
-    // Read until the live-appended block arrives (pollMs is 15ms above).
-    //
-    // IMPORTANT: a ReadableStreamDefaultReader only ever has ONE logical
-    // "next chunk" in flight — calling reader.read() again before a prior
-    // call resolves queues a SECOND request that both resolve FIFO. Racing a
-    // FRESH reader.read() against a timeout on every loop iteration abandons
-    // the earlier pending read's promise whenever the timeout wins, so the
-    // eventual chunk resolves an abandoned promise and this loop would spin
-    // forever seeing nothing. Keep exactly ONE pending read in flight and
-    // just keep re-racing IT against fresh timeouts until it resolves.
-    let buffered = "";
-    let sawBlock = false;
-    let pendingRead: ReturnType<typeof reader.read> | null = null;
-    // performance.now() (not Date.now()) — purely a monotonic elapsed-time
-    // deadline for this polling loop, unrelated to path/file uniqueness; also
-    // sidesteps the repo's no-real-fs-in-tests lint rule, which flags any
-    // Date.now() arithmetic as a potential (real-fs) "unique path" pattern.
-    const deadline = performance.now() + 3000;
-    while (performance.now() < deadline && !sawBlock) {
-      if (!pendingRead) pendingRead = reader.read();
-      const outcome = await Promise.race([
-        pendingRead.then((r) => ({ timedOut: false as const, ...r })),
-        new Promise<{ timedOut: true }>((resolve) =>
-          setTimeout(() => resolve({ timedOut: true }), 100)
-        ),
-      ]);
-      if (outcome.timedOut) continue;
-      pendingRead = null;
-      if (outcome.done) break;
-      if (outcome.value) {
-        buffered += decoder.decode(outcome.value, { stream: true });
-        if (buffered.includes("hello live")) sawBlock = true;
-      }
+      expect(sawBlock).toBe(true);
+      expect(buffered).toContain('"rawJsonlType":"assistant"');
+    } finally {
+      controller.abort();
+      await reader?.cancel().catch(() => {
+        // The abort can close the stream before cancellation reaches it.
+      });
     }
-    controller.abort();
-    await reader.cancel().catch(() => {
-      // Expected — the underlying request was just aborted above.
-    });
-
-    expect(sawBlock).toBe(true);
-    expect(buffered).toContain('"rawJsonlType":"assistant"');
   }, 10_000);
 });

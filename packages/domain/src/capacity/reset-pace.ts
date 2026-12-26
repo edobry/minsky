@@ -348,4 +348,6 @@ export function decideResetPace(input: ResetPaceInput) {
     Math.min(until, budget.validUntil)
   );
 }
-export type ResetDecision = ReturnType<typeof decideResetPace>;
+export type ResetDecision = ReturnType<typeof decideResetPace> & {
+  readonly outlook: { readonly appliedAt?: number; readonly appliedMinutesPerHour?: number };
+};

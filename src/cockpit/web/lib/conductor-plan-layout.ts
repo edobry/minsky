@@ -95,20 +95,21 @@ export function placeLabels(picture: Drawn, frame: Frame): LabelBox[] {
       }
     }
     // A long label may fit beside no point: then it stands over or under it, inside the frame.
-    const left = Math.min(Math.max(0, x - width / 2), frame.width - width);
+    // Leave the percentage ticks and the "now" label outside the placement area.
+    const left = Math.max(frame.left, Math.min(x - width / 2, frame.width - width));
     for (let ring = 0; ring * STEP < frame.height; ring++) {
       for (const top of [y + GAP + ring * STEP, y - GAP - BOX_HEIGHT - ring * STEP]) {
         candidates.push({ label, left, top, width, height: BOX_HEIGHT, anchor: "start" });
       }
     }
     const whole = (box: LabelBox) =>
-      box.left >= 0 &&
+      box.left >= frame.left &&
       box.left + width <= frame.width &&
-      box.top >= 0 &&
+      box.top >= frame.top &&
       box.top + BOX_HEIGHT <= floor;
     const free = (box: LabelBox) => taken().every((other) => apart(box, other));
-    const [fallback] = candidates;
-    const chosen = candidates.find((box) => whole(box) && free(box)) ?? fallback;
+    const chosen =
+      candidates.find((box) => whole(box) && free(box)) ?? candidates.find(whole) ?? candidates[0];
     if (chosen) placed.push(chosen);
   }
   return placed;
