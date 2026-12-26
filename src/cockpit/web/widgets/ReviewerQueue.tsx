@@ -10,6 +10,8 @@ type Row = ReviewerQueueSnapshot["rows"][number];
 // Both reads are bounded server-side. Let TanStack share an in-flight request across
 // remounts instead of consuming its abort signal and restarting the same GitHub reads.
 const queuePath = "/api/reviewer/queue";
+const listKey = (project: string | null) => ["reviewer-queue", project] as const;
+const headChanged = "Head changed or pull request closed during the detail check.";
 const muted = "text-xs text-muted-foreground";
 const smallLink = "underline underline-offset-2";
 const labels = {
@@ -104,9 +106,23 @@ interface PullProps {
 function Detail({ row, project, request, stale }: PullProps & { stale: boolean }) {
   const query = useQuery({
     queryKey: ["reviewer-queue-detail", project, repository(row), row.pr, row.sha],
-    queryFn: async () => {
+    queryFn: async ({ client }) => {
       const response = await request(queryPath(project, row));
-      if (response.status === 409) throw new Error("Head changed. Refresh the queue.");
+      if (response.status === 409) {
+        // A late conflict can only disprove the exact head this detail read addressed.
+        // Invalidation withdraws current claims before the replacement list settles.
+        const key = listKey(project);
+        const snapshot = client.getQueryState<ReviewerQueueSnapshot>(key);
+        if (
+          !snapshot?.isInvalidated &&
+          snapshot?.data?.rows.some(
+            (item) => reference(item) === reference(row) && item.sha === row.sha
+          )
+        ) {
+          void client.invalidateQueries({ queryKey: key, exact: true });
+        }
+        throw new Error(headChanged);
+      }
       if (!response.ok) throw new Error("Detail unavailable");
       const detail: ReviewerQueueDetail = await response.json();
       if (
@@ -125,7 +141,13 @@ function Detail({ row, project, request, stale }: PullProps & { stale: boolean }
   });
   // Retain the dated detail read across a slow refresh of this head. Unmounting
   // here would close the panel or fetch per-PR evidence on every list refresh.
-  if (stale) return null;
+  if (stale) {
+    return query.error?.message === headChanged ? (
+      <p role="alert" className="px-3 pb-2 text-xs">
+        {headChanged}
+      </p>
+    ) : null;
+  }
   const ci = query.data?.ci;
   const threads = query.data?.threads;
   return (
@@ -197,9 +219,7 @@ function Detail({ row, project, request, stale }: PullProps & { stale: boolean }
           <p role="status">Loading CI and threads…</p>
         ) : query.isError ? (
           <p role="alert">
-            {query.error.message === "Head changed. Refresh the queue."
-              ? query.error.message
-              : "CI and threads unavailable"}
+            {query.error.message === headChanged ? headChanged : "CI and threads unavailable"}
           </p>
         ) : (
           <>
@@ -275,7 +295,7 @@ function QueueItem({
             {row.title}
           </Link>
           <p className={muted}>
-            {row.draft ? "Draft" : "Open"} · <code>{row.branch}</code> ·{" "}
+            {stale ? "Last seen" : row.draft ? "Draft" : "Open"} · <code>{row.branch}</code> ·{" "}
             <code>{row.sha.slice(0, 8)}</code>
           </p>
           {!stale && <p className={muted}>{since}</p>}
@@ -352,7 +372,7 @@ export function ReviewerQueue({ project, refreshSignal, fallback, request, nowMs
     return () => document.removeEventListener("visibilitychange", resume);
   }, [nowMs]);
   const query = useQuery({
-    queryKey: ["reviewer-queue", project],
+    queryKey: listKey(project),
     queryFn: async () => {
       const response = await request(queryPath(project));
       if (!response.ok) throw new Error("Queue unavailable");

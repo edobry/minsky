@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { ProjectProvider } from "../lib/project-context";
+import { ProjectProvider, useProject } from "../lib/project-context";
 import { MINSKY_PROJECT, projectsStubResponse, TEST_PROJECTS } from "../lib/test-support/projects";
 import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
 import { TRACKED_CHANGESETS_FRESH_MS } from "./ChangesetsPage";
@@ -15,11 +15,16 @@ afterEach(() => {
   stopFakeClock();
 });
 
+function SelectProject() {
+  const { setSelectedSlug } = useProject();
+  return <button onClick={() => setSelectedSlug(MINSKY_PROJECT.slug)}>Select project</button>;
+}
+
 async function showReviewer(
   db: unknown,
   changesets: unknown[] | null,
   queue: (url: string) => Response | Promise<Response> = () => new Response(null, { status: 503 }),
-  options: { cached?: unknown; nowMs?: () => number } = {}
+  options: { cached?: unknown; nowMs?: () => number; switchProject?: boolean } = {}
 ) {
   const health = {
     ok: false,
@@ -56,6 +61,7 @@ async function showReviewer(
       <QueryClientProvider client={client}>
         <MemoryRouter>
           <ProjectProvider>
+            {options.switchProject && <SelectProject />}
             <ReviewerPage request={request} nowMs={options.nowMs ?? (() => Date.parse(at))} />
           </ProjectProvider>
         </MemoryRouter>
@@ -406,6 +412,88 @@ test("keyboard activation moves focus to the oldest unresolved pull request", as
   await userEvent.setup({ document }).keyboard("{Enter}");
   expect(document.activeElement === screen.getByRole("link", { name: /Oldest issue/ })).toBe(true);
 });
+
+const approved = { ...row, verdict: "approved", reason: "Bot review posted" };
+const approvedList = { ...snapshot, rows: [approved] };
+const conflict = () => new Response(null, { status: 409 });
+
+test("a 409 withdraws the approval while the replacement list stalls or fails", async () => {
+  const replacement = Promise.withResolvers<Response>();
+  let lists = 0;
+  let details = 0;
+  await showReviewer(null, [], (url) => {
+    if (url.includes("repository=")) {
+      details++;
+      return conflict();
+    }
+    lists++;
+    if (lists === 1) return Response.json(approvedList);
+    if (lists === 2) return replacement.promise;
+    const next = "e".repeat(40);
+    return Response.json({ ...snapshot, rows: [{ ...row, sha: next, reviewed: next }] });
+  });
+  await screen.findByText("Approved");
+  fireEvent.click(screen.getByRole("button", { name: /Details for team\/project#7/ }));
+  await screen.findByText(/Head changed/);
+  expect(screen.queryByText("Approved")).toBeNull();
+  expect(screen.getByText("Current status unknown")).toBeDefined();
+  expect(screen.queryByText(/Latest ·/)).toBeNull();
+  expect({ lists, details }).toEqual({ lists: 2, details: 1 });
+  replacement.resolve(new Response(null, { status: 503 }));
+  await screen.findByText(/Refresh failed/);
+  expect(screen.queryByText("Approved")).toBeNull();
+  const retry = screen.getByRole("button", { name: "Refresh queue" });
+  expect(retry.hasAttribute("disabled")).toBe(false);
+  fireEvent.click(retry);
+  await screen.findByText("Changes requested");
+  expect(screen.queryByText(/Head changed/)).toBeNull();
+  expect({ lists, details }).toEqual({ lists: 3, details: 1 });
+});
+
+for (const variation of ["head", "repository", "project"] as const) {
+  test(`a delayed detail conflict cannot invalidate a replacement ${variation}`, async () => {
+    startFakeClock();
+    const pending = Promise.withResolvers<Response>();
+    const storageKey = "cockpit.project.v1";
+    const previous = localStorage.getItem(storageKey);
+    const next = variation === "head" ? "f".repeat(40) : sha;
+    const requests: string[] = [];
+    try {
+      await showReviewer(
+        null,
+        [],
+        (url) => {
+          if (url.includes("repository=")) return pending.promise;
+          requests.push(url);
+          if (requests.length === 1) return Response.json(snapshot);
+          const identity =
+            variation === "repository" ? { repo: "another", changesetId: "team/another#7" } : {};
+          return Response.json({
+            ...snapshot,
+            rows: [{ ...approved, ...identity, sha: next, reviewed: next }],
+          });
+        },
+        { switchProject: variation === "project" }
+      );
+      fireEvent.click(await screen.findByRole("button", { name: /Details for team\/project#7/ }));
+      await screen.findByText(/Loading CI and threads/);
+      const action = variation === "project" ? "Select project" : "Refresh queue";
+      fireEvent.click(screen.getByRole("button", { name: action }));
+      await screen.findByText("Approved");
+      pending.resolve(conflict());
+      await passTime(10);
+      expect(screen.getByText("Approved")).toBeDefined();
+      expect(screen.queryByText(/Head changed/)).toBeNull();
+      expect(requests).toHaveLength(2);
+      if (variation === "project") {
+        expect(requests[1]).toContain(encodeURIComponent(MINSKY_PROJECT.slug));
+      }
+    } finally {
+      if (previous === null) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, previous);
+    }
+  });
+}
 
 test("head change closes old detail and makes no automatic follow-up detail request", async () => {
   let requests = 0;

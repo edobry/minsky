@@ -215,8 +215,12 @@ uses the query's stale notification and does not request another read.
 The oldest-work control scrolls to the PR and places keyboard focus on its link.
 
 To load details, supply `repository=owner/repo`, `pr` and the full `sha` together. The route
-checks the open head and returns 409 if it changed. CI counts and open, non-outdated bot
-threads are separate observations. An unread legacy commit status makes CI partial.
+checks the open head and returns 409 if the PR closed or the commit changed. If that
+project's snapshot still includes the same repository, PR and commit, the page withdraws
+current claims and refreshes the active list. A late conflict cannot invalidate a new head.
+
+CI counts and open, non-outdated bot threads are separate observations. An unread legacy
+commit status makes CI partial.
 An incomplete thread page leaves the count unknown. Expanding a row or refreshing its
 details triggers these reads. List refreshes leave the details alone.
 
