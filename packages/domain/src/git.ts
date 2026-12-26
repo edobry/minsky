@@ -109,7 +109,7 @@ export type {
 } from "./git/push-operations";
 
 /** What every push of this process uses: the real shell, and one push per branch at a time. */
-const pushDeps = { execAsync, claimPush: createPushClaimer(execAsync) };
+const pushDeps = { execAsync, claimPush: createPushClaimer(execAsync), requireClaim: true };
 
 /**
  * `pushFromParams` (above) awaits the underlying push subprocess with NO

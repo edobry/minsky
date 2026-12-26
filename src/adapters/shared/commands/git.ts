@@ -884,7 +884,15 @@ const statusCommandParams = composeParams(
     repo: CommonParameters.repo,
     session: CommonParameters.session,
   },
-  { ...repairLockParam }
+  {
+    ...repairLockParam,
+    pushEvidence: {
+      schema: z.boolean(),
+      description:
+        "Check origin and local push activity for this commit after a lost reply, without retrying.",
+      required: false,
+    },
+  }
 ) satisfies CommandParameterMap;
 
 /**
@@ -1595,7 +1603,11 @@ export function registerGitCommands(
 
       const repo = await resolveSessionToRepo(params.session, params.repo, container);
 
-      const result = await statusFromParams({ repo, repairLock: params.repairLock });
+      const result = await statusFromParams({
+        repo,
+        repairLock: params.repairLock,
+        pushEvidence: params.pushEvidence,
+      });
 
       return {
         success: true,
@@ -1612,6 +1624,7 @@ export function registerGitCommands(
         unstaged: result.unstaged,
         untracked: result.untracked,
         conflicted: result.conflicted,
+        ...(result.pushEvidence ? { pushEvidence: result.pushEvidence } : {}),
       };
     },
   });

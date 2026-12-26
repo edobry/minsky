@@ -19,6 +19,7 @@ import type { GitServiceInterface } from "../git/types";
 import {
   DEFAULT_PUSH_CONFIRM_TIMEOUT_MS,
   redactPushCredentials,
+  samePushDestination,
   type PushWithConfirmationConfig,
   type PushWithConfirmationResult,
 } from "../git/push-operations";
@@ -256,6 +257,8 @@ export function isPermissionDeniedPushError(message: string | undefined): boolea
   return hasPermissionDenialPhrase && hasStatusLine;
 }
 
+type ConfirmPush = typeof import("../git").pushFromParamsWithConfirmation;
+
 /**
  * A session-commit push, wrapped with automatic fallback to system keychain
  * credentials when the resolved App-token push is denied (mt#3210).
@@ -290,19 +293,13 @@ export async function pushSessionCommitWithFallback(
     pushTimeoutMs: number;
     session?: string;
     callSignal?: AbortSignal;
+    resume?: boolean;
+    expectedSha?: string;
+    beforePush?: PushWithConfirmationConfig["beforePush"];
     startPushLimit?: PushWithConfirmationConfig["startPushLimit"];
   },
   deps: {
-    pushFromParamsWithConfirmation: (
-      params: {
-        repo?: string;
-        remote?: string;
-        force?: boolean;
-        debug?: boolean;
-        authToken?: string;
-      },
-      config?: PushWithConfirmationConfig
-    ) => Promise<PushWithConfirmationResult>;
+    pushFromParamsWithConfirmation: ConfirmPush;
     warn?: (message: string, context?: Record<string, unknown>) => void;
   }
 ): Promise<
@@ -313,6 +310,8 @@ export async function pushSessionCommitWithFallback(
   const pushConfig: PushWithConfirmationConfig = {
     pushTimeoutMs: config.pushTimeoutMs,
     branch: pushParams.branch,
+    ...(config.resume ? { resume: true, expectedSha: config.expectedSha } : {}),
+    ...(config.beforePush ? { beforePush: config.beforePush } : {}),
     ...(config.callSignal ? { callSignal: config.callSignal } : {}),
     ...(config.startPushLimit ? { startPushLimit: config.startPushLimit } : {}),
   };
@@ -717,7 +716,8 @@ export async function sessionCommit(
   },
   sessionProvider: import("./types").SessionProviderInterface,
   tokenProvider?: TokenProvider,
-  persistenceProvider?: PersistenceProvider
+  persistenceProvider?: PersistenceProvider,
+  resumePush?: ConfirmPush
 ): Promise<SessionCommitResult> {
   if (!params.session) {
     throw new MinskyError("Session parameter is required", "VALIDATION_ERROR");
@@ -798,6 +798,7 @@ export async function sessionCommit(
             tokenProvider,
             pushTimeoutMs: params.pushTimeoutMs ?? DEFAULT_PUSH_PHASE_TIMEOUT_MS,
             callSignal: params.callSignal,
+            pushFromParamsWithConfirmation: resumePush ?? pushFromParamsWithConfirmation,
             beforePush: async () => {
               await assertFreshForPush(createGitService(), workdir);
               await assertDeletionAllowedForPush(createGitService(), workdir, {
@@ -840,11 +841,17 @@ export async function sessionCommit(
         // No push was started, for example because the remote could not be asked: the merge is
         // still unpushed, unless the look at the remote has just shown that it landed.
         const mergeWaits = unpushedMerge && pending.lastCommit.pushState !== "landed";
+        const unconfirmed = pending.lastCommit.pushState === "unknown";
         return {
-          success: true,
+          success: !unconfirmed,
           nothingToCommit: true,
           commitHash: null,
-          message: withParked("Nothing to commit, working tree clean"),
+          message: withParked(
+            unconfirmed
+              ? "Nothing new to commit. Could not confirm the previous push."
+              : "Nothing to commit, working tree clean"
+          ),
+          ...(unconfirmed ? { pushUnconfirmed: true } : {}),
           pushed: false,
           ...(parked ? { stashRestore: parked } : {}),
           ...pending.lastCommit,
@@ -1178,7 +1185,8 @@ export async function sessionCommit(
  */
 async function collectCommitMetadata(
   gitService: Pick<GitServiceInterface, "getCurrentBranch" | "execInRepository">,
-  workdir: string
+  workdir: string,
+  pinned?: { branch: string; sha: string }
 ): Promise<{
   branch?: string;
   shortHash?: string;
@@ -1194,13 +1202,14 @@ async function collectCommitMetadata(
   // Branch name
   let branch: string | undefined;
   try {
-    branch = await gitService.getCurrentBranch(workdir);
+    branch = pinned?.branch ?? (await gitService.getCurrentBranch(workdir));
   } catch (err) {
     log.debug("Failed to get branch name", {
       error: getLoggableErrorSummary(err),
     });
   }
 
+  const revision = pinned ? ` ${safeShellQuote(pinned.sha)} --` : "";
   // Author, subject, timestamp, short hash
   let shortHash: string | undefined;
   let subject: string | undefined;
@@ -1231,7 +1240,7 @@ async function collectCommitMetadata(
     // user-controlled input).
     const pretty = await gitService.execInRepository(
       workdir,
-      "git log -1 --pretty=format:'%h%x00%s%x00%an%x00%ae%x00%aI'"
+      `git log -1 --pretty=format:'%h%x00%s%x00%an%x00%ae%x00%aI'${revision}`
     );
     const parts = pretty.trim().split("\u0000");
     if (parts.length >= 5) {
@@ -1254,7 +1263,7 @@ async function collectCommitMetadata(
   try {
     const shortstat = await gitService.execInRepository(
       workdir,
-      "git show -1 --shortstat --pretty=format:"
+      `git show -1 --shortstat --pretty=format:${revision}`
     );
     const line = shortstat
       .split("\n")
@@ -1283,7 +1292,7 @@ async function collectCommitMetadata(
   try {
     const nameStatus = await gitService.execInRepository(
       workdir,
-      "git show -1 -M -C --name-status --pretty=format:"
+      `git show -1 -M -C --name-status --pretty=format:${revision}`
     );
     const lines = nameStatus
       .split("\n")
@@ -1360,20 +1369,24 @@ async function tryResumePendingPush(
     tokenProvider?: TokenProvider;
     pushTimeoutMs: number;
     callSignal?: AbortSignal;
+    pushFromParamsWithConfirmation: ConfirmPush;
     /** Asked once there is something to push. A throw stops the push. */
     beforePush: () => Promise<void>;
   }
 ): Promise<PendingPush> {
-  const { createGitService, pushFromParamsWithConfirmation } = await import("../git");
+  const { createGitService } = await import("../git");
   const gitService = createGitService();
 
+  // Pin both values before fetching. A new HEAD belongs to a different caller.
   let branch: string;
+  let headSha: string;
   try {
     branch = await gitService.getCurrentBranch(workdir);
+    headSha = (await gitService.execInRepository(workdir, "git rev-parse HEAD")).trim();
   } catch {
     return NOTHING_KNOWN;
   }
-  if (!branch) return NOTHING_KNOWN;
+  if (!branch || !headSha) return NOTHING_KNOWN;
 
   try {
     const remotesOut = await gitService.execInRepository(workdir, "git remote");
@@ -1390,6 +1403,16 @@ async function tryResumePendingPush(
     return NOTHING_KNOWN;
   }
 
+  if (
+    !(await samePushDestination((push) =>
+      gitService.execInRepository(
+        workdir,
+        push ? "git remote get-url --push --all origin" : "git remote get-url --all origin"
+      )
+    ))
+  ) {
+    return pushNotKnown("Could not verify a single common fetch and push destination.");
+  }
   try {
     await gitService.execInRepository(workdir, "git fetch origin --prune --no-tags --quiet");
   } catch (error) {
@@ -1399,60 +1422,42 @@ async function tryResumePendingPush(
     return pushNotKnown(`git fetch failed: ${redactPushCredentials(getErrorMessage(error))}`);
   }
 
-  let headSha: string;
-  try {
-    headSha = (await gitService.execInRepository(workdir, "git rev-parse HEAD")).trim();
-  } catch {
-    return NOTHING_KNOWN;
-  }
-
-  let remoteSha: string | null = null;
-  try {
-    // `--verify --end-of-options`, NOT a trailing `--` — see the identical
-    // fix + full explanation on the CAS check's `resolveRefSha` above in
-    // this file: `git rev-parse -- <ref>` treats `--`-terminated arguments
-    // as pathspecs and never actually resolves the ref to a SHA.
-    remoteSha = (
-      await gitService.execInRepository(
-        workdir,
-        `git rev-parse --verify --end-of-options ${safeShellQuote(`origin/${branch}`)}`
-      )
-    ).trim();
-  } catch {
-    // origin/<branch> doesn't exist yet — the branch was never pushed at
-    // all, which is itself a pending-push condition, not an error.
-    remoteSha = null;
-  }
-
-  if (remoteSha === headSha) {
-    // Local and remote already agree — genuinely nothing to resume.
-    return { lastCommit: { pushState: "landed" } };
-  }
-
-  log.debug("[session.commit] resumable-push: local HEAD is ahead of origin on a clean tree", {
-    session: deps.session,
-    branch,
-    headSha,
-    remoteSha,
-  });
-
-  await deps.beforePush();
-
-  // mt#3210: same automatic-fallback wrapper as the main sessionCommit push
-  // path — retries via system keychain credentials when the App-token push
-  // is denied (403), instead of surfacing a failed push the caller must
-  // notice and retry by hand.
+  // The claimed check decides whether anything is pending. A matching ref
+  // seen outside that claim cannot establish who is pushing or which checkout
+  // the answer describes. Run the gates only for an actual push attempt.
+  let attempted = false;
   const pushOutcome = await pushSessionCommitWithFallback(
     deps.tokenProvider,
     { repo: workdir, branch },
-    { pushTimeoutMs: deps.pushTimeoutMs, session: deps.session, callSignal: deps.callSignal },
-    { pushFromParamsWithConfirmation }
+    {
+      pushTimeoutMs: deps.pushTimeoutMs,
+      session: deps.session,
+      callSignal: deps.callSignal,
+      resume: true,
+      expectedSha: headSha,
+      beforePush: async () => {
+        await deps.beforePush();
+        attempted = true;
+      },
+    },
+    { pushFromParamsWithConfirmation: deps.pushFromParamsWithConfirmation }
   );
+  if (
+    !attempted &&
+    pushOutcome.pushState === "landed" &&
+    pushOutcome.pushConfirmedVia === "remote-check"
+  ) {
+    return { lastCommit: { pushState: "landed" } };
+  }
+  if (!attempted && pushOutcome.pushState === "unknown") {
+    const { pushState, pushDetail } = pushOutcome;
+    return { lastCommit: { pushState, pushDetail } };
+  }
 
-  const metadata = await collectCommitMetadata(gitService, workdir);
+  const metadata = await collectCommitMetadata(gitService, workdir, { branch, sha: headSha });
 
   const resumed: SessionCommitResult = {
-    success: true,
+    success: pushOutcome.pushState !== "unknown",
     nothingToCommit: true,
     resumedPush: true,
     // mt#3049: `commitHash` matches the SHORT-hash convention every other
