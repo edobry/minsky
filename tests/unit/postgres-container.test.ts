@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import { Wait } from "testcontainers";
 import {
   cleanupAfterExit,
+  createForOwner,
   startPostgresContainer,
   type CreatePostgresContainer,
   type PublishedPorts,
@@ -20,6 +21,44 @@ describe("owner exit before the suite's teardown", () => {
   const id = "a".repeat(64);
   const owner = "4826528d-adf1-4683-a637-b4bbe42bdfec";
   const receipt = `${id} ${owner}\n`;
+
+  test("a disconnect during create removes the never-started fixture when creation finishes", async () => {
+    const pending = Promise.withResolvers<string>();
+    const closed = Promise.withResolvers<string>();
+    const remove = mock(async () => {});
+    const lookup = mock(async () => ({ id, owner, remove }));
+    const announce = mock(() => false);
+
+    const guarding = createForOwner(owner, () => pending.promise, announce, closed.promise, lookup);
+    closed.resolve("");
+    pending.resolve(id);
+    await guarding;
+
+    expect(lookup).toHaveBeenCalledWith(id);
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
+
+  test("an undeliverable ID cannot strand an unstarted fixture", async () => {
+    const remove = mock(async () => {});
+    const announce = () => {
+      throw new Error("owner left");
+    };
+
+    const guarding = createForOwner(
+      owner,
+      async () => id,
+      announce,
+      Promise.resolve(""),
+      async () => ({
+        id,
+        owner,
+        remove,
+      })
+    );
+
+    await expect(guarding).rejects.toThrow("owner left");
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
 
   test("EOF removes only the matching test container", async () => {
     const remove = mock(async () => {});
@@ -108,12 +147,22 @@ describe("disposable Postgres containers", () => {
   test("passes the suite's wait strategy and timeout through after checking the port", async () => {
     const { create, container } = fakeEngine();
     const waitStrategy = Wait.forLogMessage("fixture ready", 2);
+    const order: string[] = [];
+    container.inspectPorts.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      order.push("inspected");
+      return { [PORT]: [LOCAL_PORT] };
+    });
+    container.wait.mockImplementationOnce(async () => {
+      order.push("ready");
+    });
 
     const db = await startPostgresContainer(
       { ...REQUEST, waitStrategy, startupTimeout: 120_000 },
       create
     );
 
+    expect(order).toEqual(["inspected", "ready"]);
     expect(container.wait).toHaveBeenCalledWith(waitStrategy, 32451);
     expect(waitStrategy.getStartupTimeout()).toBe(120_000);
     await db.stop();

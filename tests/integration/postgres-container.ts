@@ -29,17 +29,22 @@ export interface StartedPostgres {
 
 export type PublishedPorts = Record<string, { HostIp?: string; HostPort: string }[] | null>;
 
-function createOptions({ image, environment, command }: PostgresOptions) {
+function localPublication() {
   return {
-    Image: image,
-    Env: Object.entries(environment).map(([key, value]) => `${key}=${value}`),
-    ...(command && { Cmd: command }),
-    Labels: { [FIXTURE_LABEL]: "true" },
     ExposedPorts: { [TCP_PORT]: {} },
     HostConfig: {
       AutoRemove: true,
       PortBindings: { [TCP_PORT]: [{ HostIp: LOOPBACK, HostPort: "0" }] },
     },
+  };
+}
+
+function createOptions({ image, environment, command }: PostgresOptions) {
+  return {
+    Image: image,
+    Env: Object.entries(environment).map(([key, value]) => `${key}=${value}`),
+    ...(command && { Cmd: command }),
+    ...localPublication(),
   };
 }
 
@@ -97,7 +102,7 @@ async function findFixture(id: string): Promise<OwnedFixture | undefined> {
   };
 }
 
-/** The test process owns the write end. An unexpected exit closes it without DONE. */
+/** The parent's IPC connection closes without DONE on an unexpected exit. */
 export async function cleanupAfterExit(
   receipt: string,
   lookup: (id: string) => Promise<OwnedFixture | undefined>
@@ -114,32 +119,105 @@ export async function cleanupAfterExit(
   await fixture.remove();
 }
 
-if (import.meta.main && process.argv[2] === "--cleanup") {
-  await cleanupAfterExit(await Bun.stdin.text(), findFixture);
+// The cleanup process owns the create request. Even if its parent vanishes
+// while Docker is allocating the fixture, it can still collect the returned ID.
+export async function createForOwner(
+  owner: string,
+  create: () => Promise<string>,
+  announce: (id: string) => boolean,
+  closed: Promise<string>,
+  lookup: (id: string) => Promise<OwnedFixture | undefined>
+): Promise<void> {
+  const id = await create();
+  let state = "";
+  try {
+    if (announce(id)) state = await closed;
+  } finally {
+    await cleanupAfterExit(`${id} ${owner}\n${state}`, lookup);
+  }
 }
 
-// Unlike a signal handler, the pipe also closes if the test process crashes.
-// No socket mount, network listener or global change to Testcontainers settings.
-async function watchOwner(id: string, owner: string) {
-  // A test runner can close the entire process group on exit. The cleanup child
-  // needs its own group so it can still finish removal when the pipe closes.
+type DockerOptions = ReturnType<typeof createOptions>;
+
+async function ownFixture(): Promise<void> {
+  if (!process.send) throw new Error("Postgres fixture requires a parent connection");
+  const request = Promise.withResolvers<DockerOptions | undefined>();
+  const closed = Promise.withResolvers<string>();
+  process.on("message", (message: DockerOptions | string) => {
+    if (message === DONE) closed.resolve(DONE);
+    else if (typeof message === "object") request.resolve(message);
+  });
+  process.once("disconnect", () => {
+    request.resolve(undefined);
+    closed.resolve("");
+  });
+  const options = await request.promise;
+  if (!options) return;
+  const { container } = await localDocker();
+  const owner = crypto.randomUUID();
+  await createForOwner(
+    owner,
+    async () => {
+      // The private request supplies only the fixture inputs. Never accept
+      // host bindings, mounts or ownership labels from another process.
+      const created = await container.create({
+        Image: options.Image,
+        Env: options.Env,
+        Cmd: options.Cmd,
+        ...localPublication(),
+        Labels: { [FIXTURE_LABEL]: "true", [OWNER_LABEL]: owner },
+      });
+      return created.id;
+    },
+    (id) => Boolean(process.connected && process.send?.(id)),
+    closed.promise,
+    findFixture
+  );
+}
+
+if (import.meta.main && process.argv[2] === "--cleanup") {
+  await ownFixture();
+}
+
+// No socket mount, network listener or global change to Testcontainers. Use a
+// separate process group so closing the runner's group leaves cleanup running.
+async function createGuarded(options: DockerOptions) {
+  const created = Promise.withResolvers<string>();
   const command = {
     cmd: [process.execPath, "--no-env-file", import.meta.path, "--cleanup"],
     detached: true,
-    stdin: "pipe" as const,
+    stdin: "ignore" as const,
     stdout: "ignore" as const,
     stderr: "inherit" as const,
+    ipc(message: unknown) {
+      if (typeof message === "string" && /^[a-f0-9]{64}$/.test(message)) {
+        created.resolve(message);
+      } else {
+        created.reject(new Error("Invalid Postgres fixture ID"));
+      }
+    },
+    onExit() {
+      created.reject(new Error("Postgres fixture creator exited before reporting its ID"));
+    },
   };
   const child = Bun.spawn(command);
-  child.unref();
-  child.stdin.write(`${id} ${owner}\n`);
-  await child.stdin.flush();
-  return async () => {
-    child.ref();
-    child.stdin.write(DONE);
-    await child.stdin.end();
-    if ((await child.exited) !== 0) throw new Error("Postgres fixture cleanup process failed");
-  };
+  try {
+    child.send(options);
+    const id = await created.promise;
+    child.unref();
+    return {
+      id,
+      async disarm() {
+        child.ref();
+        child.send(DONE);
+        child.disconnect();
+        if ((await child.exited) !== 0) throw new Error("Postgres fixture cleanup process failed");
+      },
+    };
+  } catch (error) {
+    child.disconnect();
+    throw error;
+  }
 }
 
 // GenericContainer.start() would also launch Ryuk with an unqualified host port
@@ -150,17 +228,10 @@ const createWithDocker: CreatePostgresContainer = async (options) => {
     force: false,
     platform: undefined,
   });
-  const owner = crypto.randomUUID();
-  const container = await client.container.create({
-    ...options,
-    Labels: { ...options.Labels, [OWNER_LABEL]: owner },
-  });
-  let disarm: (() => Promise<void>) | undefined;
+  const { id, disarm } = await createGuarded(options);
+  const container = client.container.getById(id);
   return {
-    start: async () => {
-      disarm = await watchOwner(container.id, owner);
-      await client.container.start(container);
-    },
+    start: () => client.container.start(container),
     inspectPorts: async () => (await client.container.inspect(container)).NetworkSettings.Ports,
     wait: async (strategy, port) => {
       const bound = new BoundPorts();
@@ -169,7 +240,7 @@ const createWithDocker: CreatePostgresContainer = async (options) => {
     },
     remove: async () => {
       await removeFixture(container);
-      await disarm?.();
+      await disarm();
     },
   };
 };
