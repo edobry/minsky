@@ -229,8 +229,10 @@ details triggers these reads. List refreshes leave the details alone.
 On `/reviewer`, choose 24h, 7d or 30d in **Trends** to change the period for both sections.
 The current queue stays open. **Search** sends History filters to the server across the selected
 project and period. Trends keeps the full period totals. Open a record for its source, full commit
-and link to the PR in that repository. A timing-only record shows a verdict from a post outside
-the period. **Refresh history** reloads the period and returns to page one with the applied filters.
+and link to the PR in that repository. Only a timing record uniquely matched to a post outside
+the period shows that post’s verdict in the inspector. It does not count toward posted totals.
+Unmatched or ambiguous timings show an unknown outcome. Skips are labeled separately.
+**Refresh history** reloads the period and returns to page one with the applied filters.
 If the evidence changes between pages, use **Restart history** to start again from page one.
 
 `GET /api/reviewer/history` accepts `project=owner/repo` (omitted or `all` for all projects).
