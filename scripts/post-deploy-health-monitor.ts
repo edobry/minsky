@@ -231,7 +231,8 @@ import { isLoopbackUrl } from "../packages/domain/src/deployment/loopback";
 // mt#3921 — the verdict scorer lives outside this file because this file calls
 // main() at module scope; a test cannot import it without running the monitor.
 import {
-  scoreService,
+  missingImageDigest,
+  planMonitorActions,
   type AlertClass,
   type CheckOutcome,
   type CheckSummary,
@@ -1748,8 +1749,10 @@ async function checkService(svc: ServiceDef, railwayToken: string | null): Promi
       if (!parsedRef) {
         digestLagError = `Configured image "${svc.image}" is not a recognized ghcr.io ref — skipping digest-lag check`;
       } else if (!deployedDigest) {
-        digestLagError =
-          "Railway deployment meta has no imageDigest to compare against (older deployments predate this field)";
+        const missing = missingImageDigest(deployment.status);
+        digestOutcome = missing.outcome;
+        digestDetail = missing.detail;
+        if (missing.outcome === "failed") digestLagError = missing.detail;
       } else {
         try {
           const manifest = await fetchGhcrManifest(parsedRef);
@@ -2031,11 +2034,14 @@ async function main(): Promise<void> {
     if (svc.image) {
       // mt#3921 — "SKIP" read as "nothing to check" and meant "I could not
       // look." The word is the bug's user-facing half; say which it is.
-      const digestStatus = result.digestLagAlert
-        ? "LAG"
-        : result.digestLagError
-          ? `COULD-NOT-RUN (${result.digestLagError})`
-          : "OK";
+      const digestStatus =
+        result.summary.digest.outcome === "pending"
+          ? result.summary.digest.detail
+          : result.digestLagAlert
+            ? "LAG"
+            : result.digestLagError
+              ? `COULD-NOT-RUN (${result.digestLagError})`
+              : "OK";
       console.log(
         `  Digest:        deployed=${result.deployedDigest ?? "?"} registry=${result.registryDigest ?? "?"} — ${digestStatus}`
       );
@@ -2059,7 +2065,10 @@ async function main(): Promise<void> {
       );
       console.log(`  Digest-lag sustained-check: ${sustained.note}`);
       digestLagSustained = sustained.escalate;
-    } else if (svc.image && !result.digestLagError) {
+    }
+
+    const score = planMonitorActions(result.summary, digestLagSustained);
+    if (score.closeLagTracker) {
       // Digest check ran cleanly and found no lag this run — if a pending
       // tracker exists from an earlier observation, the transient lag
       // resolved before it persisted past the elapsed-time threshold
@@ -2067,10 +2076,6 @@ async function main(): Promise<void> {
       // rather than leaving a stale "possible lag" issue open forever.
       await closeDigestLagPendingTracker(githubRepo, githubToken, svc.name, dryRun);
     }
-
-    // mt#3921 — a check that could not run alerts here rather than passing
-    // silently into a HEALTHY verdict. See monitor-verdict.ts for the rule.
-    const score = scoreService(result.summary, digestLagSustained);
 
     // mt#3963 — retire P0s whose condition this run observed as RECOVERED.
     // Runs for healthy and degraded services alike: a service that is down on
@@ -2124,8 +2129,8 @@ async function main(): Promise<void> {
       details: ALERT_BODY[alert.class](alert.reason),
     }));
 
-    if (score.verdict === "HEALTHY") {
-      console.log(`  Status: HEALTHY`);
+    if (score.verdict === "HEALTHY" || score.verdict === "IN-PROGRESS") {
+      console.log(`  Status: ${score.verdict}`);
       continue;
     }
     if (score.verdict === "UNOBSERVED") {

@@ -26,13 +26,14 @@
  *
  * A check that could not run is not a check that passed. That distinction has
  * to survive into the value the scorer reads, so each check reports a
- * three-state outcome rather than a nullable string plus a separate error
+ * structured outcome rather than a nullable string plus a separate error
  * field:
  *
  * | Outcome            | Meaning                                                  | Alerts? |
  * | ------------------ | -------------------------------------------------------- | ------- |
  * | `ok`               | ran to completion                                        | only if it found a real problem |
  * | `not-applicable`   | does not apply to this service by design                 | never |
+ * | `pending`          | deployment has yet to publish its image digest           | never |
  * | `failed`           | applies, but could not complete (auth, network, parse)   | always |
  *
  * `not-applicable` is a design fact about the service — a repo-source service
@@ -54,7 +55,7 @@
  */
 
 /** Three-state result of a single per-service check. */
-export type CheckOutcome = "ok" | "not-applicable" | "failed";
+export type CheckOutcome = "ok" | "not-applicable" | "pending" | "failed";
 
 /**
  * Failure classes the monitor alerts on. Each one is a de-duplication key: the
@@ -120,13 +121,28 @@ export interface ServiceAlert {
   reason: string;
 }
 
+const IN_FLIGHT = new Set(["QUEUED", "INITIALIZING", "BUILDING", "DEPLOYING"]);
+
+/** Only called for a valid image reference and an observed deployment. */
+export function missingImageDigest(status: string): CheckSummary {
+  if (IN_FLIGHT.has(status)) {
+    return { outcome: "pending", detail: `Awaiting image digest (${status})`, problem: false };
+  }
+  return {
+    outcome: "failed",
+    detail:
+      "Railway deployment meta has no imageDigest to compare against (older deployments predate this field)",
+    problem: false,
+  };
+}
+
 export interface ServiceScore {
   /**
    * `UNOBSERVED` (mt#5336): every check was not-applicable from where this ran
    * (a loopback-only local service seen from a GitHub runner). Nothing was
    * measured, so it is neither healthy nor an outage, and it raises no alert.
    */
-  verdict: "HEALTHY" | "DEGRADED" | "UNOBSERVED";
+  verdict: "HEALTHY" | "DEGRADED" | "UNOBSERVED" | "IN-PROGRESS";
   alerts: ServiceAlert[];
 }
 
@@ -204,6 +220,15 @@ export function scoreService(
   }
 
   if (alerts.length > 0) return { verdict: "DEGRADED", alerts };
+  if (summary.digest.outcome === "pending") return { verdict: "IN-PROGRESS", alerts };
   const observedAny = CHECK_KEYS.some((key) => summary[key].outcome !== "not-applicable");
   return { verdict: observedAny ? "HEALTHY" : "UNOBSERVED", alerts };
+}
+
+/** Only positive evidence of a match retires a pending lag tracker. */
+export function planMonitorActions(summary: ServiceCheckSummary, digestLagSustained: boolean) {
+  return {
+    ...scoreService(summary, digestLagSustained),
+    closeLagTracker: summary.digest.outcome === "ok" && !summary.digest.problem,
+  };
 }

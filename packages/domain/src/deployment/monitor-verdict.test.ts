@@ -17,7 +17,13 @@
 
 import { describe, expect, test } from "bun:test";
 
-import { scoreService, type CheckSummary, type ServiceCheckSummary } from "./monitor-verdict";
+import {
+  missingImageDigest,
+  planMonitorActions,
+  scoreService,
+  type CheckSummary,
+  type ServiceCheckSummary,
+} from "./monitor-verdict";
 
 /** The verbatim errors run 31392266054 logged, for every service. */
 const NOT_AUTHORIZED = "Railway GraphQL errors: Not Authorized";
@@ -49,7 +55,61 @@ const healthyRepoSourceService = (): ServiceCheckSummary => ({
   recovery: NO_COUNTERS,
 });
 
+describe("planMonitorActions", () => {
+  test.each([200, 500])("pending digest preserves a lag tracker with HTTP %i", (status) => {
+    const summary = {
+      ...healthyRepoSourceService(),
+      health: ran(status === 500),
+      digest: missingImageDigest("INITIALIZING"),
+    };
+    const plan = planMonitorActions(summary, false);
+    expect(plan.closeLagTracker).toBe(false);
+    expect(plan.alerts.map((alert) => alert.class)).toEqual(status === 500 ? ["health-down"] : []);
+  });
+
+  test("only a completed comparison without lag closes the tracker", () => {
+    const service = healthyRepoSourceService();
+    expect(planMonitorActions({ ...service, digest: ran() }, false).closeLagTracker).toBe(true);
+    expect(planMonitorActions({ ...service, digest: ran(true) }, false).closeLagTracker).toBe(
+      false
+    );
+    expect(planMonitorActions(service, false).closeLagTracker).toBe(false);
+  });
+});
+
 describe("scoreService", () => {
+  test.each(["QUEUED", "INITIALIZING", "BUILDING", "DEPLOYING"])(
+    "%s with HTTP 200 and no image digest awaits the next observation",
+    (status) => {
+      const summary = { ...healthyRepoSourceService(), digest: missingImageDigest(status) };
+      expect(scoreService(summary, false)).toEqual({ verdict: "IN-PROGRESS", alerts: [] });
+    }
+  );
+
+  test("HTTP 500 alerts even while the image digest is pending", () => {
+    const score = scoreService(
+      { ...healthyRepoSourceService(), digest: missingImageDigest("DEPLOYING"), health: ran(true) },
+      false
+    );
+    expect(score.verdict).toBe("DEGRADED");
+    expect(score.alerts.map((alert) => alert.class)).toEqual(["health-down"]);
+  });
+
+  test.each(["SUCCESS", "UNKNOWN", "FAILED", "CRASHED"])(
+    "%s without a digest still alerts",
+    (status) => {
+      const failed = status === "FAILED" || status === "CRASHED";
+      const score = scoreService(
+        { ...healthyRepoSourceService(), deploy: ran(failed), digest: missingImageDigest(status) },
+        false
+      );
+      expect(score.verdict).toBe("DEGRADED");
+      expect(score.alerts.map((alert) => alert.class)).toEqual(
+        failed ? ["check-failed", "deploy-failed"] : ["check-failed"]
+      );
+    }
+  );
+
   test("a fully passing service is HEALTHY with no alerts", () => {
     const score = scoreService(healthyRepoSourceService(), false);
 

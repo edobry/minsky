@@ -229,7 +229,8 @@ export function observedRecoveredClasses(summary: ServiceCheckSummary): AlertCla
   const anyCheckFailed = (["deploy", "health", "digest", "recovery"] as const).some(
     (key) => summary[key].outcome === "failed"
   );
-  if (!anyCheckFailed) recovered.push("check-failed");
+  // A pending digest cannot prove that an earlier comparison failure cleared.
+  if (!anyCheckFailed && summary.digest.outcome !== "pending") recovered.push("check-failed");
 
   if (ranClean("deploy")) recovered.push("deploy-failed");
   if (ranClean("health")) recovered.push("health-down");
