@@ -405,12 +405,11 @@ async function runTypecheckTarget(
 ): Promise<TypecheckError[]> {
   const args = [binaryPath, ...tsgoCheckArgs(binaryPath, projectPath, runtime.env)];
   if (record) args.push(...LIST_INPUTS);
+  // Supply the verified env-shebang interpreter directly. This fixes which
+  // executable runs without changing the environment of any child process.
+  if (record?.interpreter) args.unshift(record.interpreter);
 
   const proc = runtime.spawn(args, {
-    // The installed wrapper uses /usr/bin/env. Pin its search to the directory
-    // verified before launch, so an earlier temporary executable cannot win.
-    // Ordinary checks inherit the unmodified environment.
-    ...(record?.directory ? { env: { ...runtime.env, PATH: record.directory } } : {}),
     cwd,
     stdout: "pipe",
     stderr: "pipe",

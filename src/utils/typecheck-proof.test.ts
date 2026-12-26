@@ -71,6 +71,8 @@ describe("interpreter search for local type checks", () => {
     expect(interpreterSearchPath({ PATH })).toBe(PATH);
     expect(interpreterSearchPath({ PATH, NODE_OPTIONS: "--require ./init" })).toBeUndefined();
     expect(interpreterSearchPath({ PATH, NODE_PATH: "/opt/modules" })).toBeUndefined();
+    expect(interpreterSearchPath({ PATH, LD_PRELOAD: "custom.so" })).toBeUndefined();
+    expect(interpreterSearchPath({ PATH, DYLD_LIBRARY_PATH: "/opt/native" })).toBeUndefined();
   });
 });
 
@@ -108,6 +110,22 @@ describe("local typecheck proof", () => {
       await run({ ...request, ...change });
     }
     expect(checks).toHaveLength(5);
+  });
+
+  test("separates successful validation from a commit selecting a different interpreter", async () => {
+    const { run, checks, store } = fixture();
+    const original = "/first/node";
+    store.interpreter = original;
+    store.ancestors = () => ({ interpreter: original, identity: "unchanged" });
+    await run();
+    await run({ ...request, caller: "commit" });
+    expect(checks).toEqual([true]);
+    store.interpreter = "/other/node";
+    await run({ ...request, caller: "commit" });
+    expect(checks).toEqual([true, false]);
+    // The interpreter has changed before admission. No new evidence may be published.
+    await run();
+    expect(checks).toEqual([true, false, false]);
   });
 
   test("checks optional targets in full without taking a proof lock or collecting inventory", async () => {

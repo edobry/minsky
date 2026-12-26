@@ -247,17 +247,20 @@ describe("validation followed by pre-commit", () => {
     return { validate, store, files, exec, committed, launched, environments };
   }
 
-  test("restricts only a proof-producing validation to its verified interpreter directory", async () => {
-    const { validate, store, environments } = fixture();
-    const directory = "/verified";
-    store.ancestors = () => ({ directory, identity: "unchanged" });
+  test("pins only the executable and leaves PATH available to the launcher's children", async () => {
+    const { validate, store, environments, launched } = fixture();
+    const interpreter = "/verified/node";
+    store.ancestors = () => ({ interpreter, identity: "unchanged" });
     expect((await validate()).errors).toEqual([]);
-    expect(environments).toEqual(targets.map(() => ({ ...env, PATH: directory })));
+    // Both the verified and ordinary command must inherit the unmodified environment.
+    expect(environments).toEqual(targets.map(() => undefined));
+    for (const argv of launched) expect(argv.slice(0, 2)).toEqual([interpreter, checker]);
     expect(env.PATH).toBe("/earlier:/verified");
 
     store.lock = async () => undefined;
     expect((await validate()).errors).toEqual([]);
     expect(environments.slice(targets.length)).toEqual(targets.map(() => undefined));
+    for (const argv of launched.slice(targets.length)) expect(argv[0]).toBe(checker);
   });
 
   test("reports the wait for a shared pass in both callers without taking a machine place", async () => {

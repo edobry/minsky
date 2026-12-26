@@ -1,13 +1,17 @@
 /** Inputs to a full native TypeScript invocation, independent of Git's index and ignore rules. */
 import {
+  closeSync,
   lstatSync,
+  openSync,
+  readSync,
   readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
   type Dirent,
 } from "node:fs";
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { userInfo } from "node:os";
+import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import type { ProofStore, TypecheckRequest } from "./typecheck-proof";
 
@@ -24,7 +28,13 @@ const NANOSECONDS_PER_MS = 1_000_000n;
  * Unknown search paths and custom module loading always get a full check.
  */
 export function interpreterSearchPath(env: Record<string, string | undefined>): string | undefined {
-  if (env.NODE_OPTIONS || env.NODE_PATH || !env.PATH?.split(delimiter).every(isAbsolute)) {
+  const override = Object.keys(env).some((key) => /^(?:DY)?LD_/.test(key) && env[key]);
+  if (
+    override ||
+    env.NODE_OPTIONS ||
+    env.NODE_PATH ||
+    !env.PATH?.split(delimiter).every(isAbsolute)
+  ) {
     return undefined;
   }
   return env.PATH;
@@ -138,17 +148,67 @@ export function localLookups(root: string, trace: string): boolean {
   return true;
 }
 
+// Limit reuse to recognized native runtime installations.
+// An opaque launcher can itself search PATH or load a different runtime after
+// validation. Unknown layouts still run with the wrapper's original shebang.
+const RUNTIME_INSTALL = [
+  /^\/usr\/(?:local\/)?bin\/node(?:js)?$/,
+  /^\/(?:opt\/homebrew|usr\/local)\/Cellar\/node(?:@\d+)?\/[^/]+\/bin\/node$/,
+];
+
+function installedRuntime(path: string): boolean {
+  if (RUNTIME_INSTALL.some((pattern) => pattern.test(path))) return true;
+  const versions = join(userInfo().homedir, ".nvm", "versions", "node");
+  return /^v\d+\.\d+\.\d+\/bin\/node$/.test(relative(versions, path));
+}
+
+// The wrapper selects its platform package by the interpreter's architecture.
+// Only accept the native machine type we actually monitor in the fingerprint.
+function nativeHeader(header: Buffer): boolean {
+  if (process.arch !== "arm64" && process.arch !== "x64") return false;
+  const arm = process.arch === "arm64";
+  if (process.platform === "darwin") {
+    // 64-bit little-endian Mach-O and CPU_TYPE_ARM64 or CPU_TYPE_X86_64.
+    return (
+      header.readUInt32LE() === 0xfeedfacf &&
+      header.readUInt32LE(4) === (arm ? 0x100000c : 0x1000007)
+    );
+  }
+  // ELF64, little endian, EM_AARCH64 or EM_X86_64.
+  return (
+    process.platform === "linux" &&
+    header.readUInt32BE() === 0x7f454c46 &&
+    header[4] === 2 &&
+    header[5] === 1 &&
+    header.readUInt16LE(18) === (arm ? 183 : 62)
+  );
+}
+
 function interpreter(root: string): string {
   const PATH = interpreterSearchPath(process.env);
   const loader = PATH && Bun.which("node", { PATH, cwd: root });
   if (!loader) throw new Error("Unknown typecheck interpreter");
+  const target = realpathSync(loader);
+  if (inside(root, target) || !installedRuntime(target) || !lstatSync(target).isFile()) {
+    throw new Error("Unsupported typecheck launcher");
+  }
+  // A script installed at a familiar path can still delegate to another tool.
+  const fd = openSync(target, "r");
+  try {
+    const header = Buffer.alloc(20);
+    if (readSync(fd, header) !== header.length || !nativeHeader(header)) {
+      throw new Error("Unsupported typecheck interpreter");
+    }
+  } finally {
+    closeSync(fd);
+  }
   return loader;
 }
 
 /**
- * Validation gives /usr/bin/env only the selected directory. Recheck every
- * component of that path and its symlinks around the child and the scan.
- * These directory stamps need not match between separate commands.
+ * Validation selects the interpreter by absolute path. Recheck its path
+ * components and symlinks around the child and the scan. These directory
+ * stamps need not match between separate commands.
  */
 function interpreterInputs(loader: string): string[] {
   const names = [realpathSync(loader)];
@@ -185,8 +245,7 @@ export function ancestorInputs(root: string) {
       const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false });
       if (entry) names.push(`${path}:${entry.dev}:${entry.ino}:${entry.ctimeNs}`);
     }
-    if (dirname(parent) === parent)
-      return { directory: dirname(loader), identity: JSON.stringify(names) };
+    if (dirname(parent) === parent) return { interpreter: loader, identity: JSON.stringify(names) };
   }
 }
 

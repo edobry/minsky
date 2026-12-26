@@ -87,7 +87,7 @@ async function smoke() {
   const account = () => ({ homedir: join(base, "home"), uid: userInfo().uid });
   const openStore = () => localTypecheckStore(root, checker, process.env, account);
   const store = openStore();
-  assert(store, "Run this local smoke outside CI");
+  assert(store, "Run this smoke outside CI with the pinned wrapper and a supported native runtime");
   let calls = 0;
   const exec: typeof execAsync = async (command, options) => {
     calls++;
@@ -179,6 +179,63 @@ async function smoke() {
     assert.equal(openStore(), undefined);
     console.log("PASS relative interpreter changed in the target checkout");
 
+    // A shim can delegate through a later PATH entry. Neither the shim
+    // nor the checkout changes when that helper is replaced or reordered.
+    const shim = join(base, "shim");
+    const helper = join(base, "helper");
+    const alternative = join(base, "alternative");
+    for (const dir of [shim, helper, alternative]) mkdirSync(dir);
+    const handoff = "checker-handoff";
+    const next = join(helper, handoff);
+    const fail = "#!/bin/sh\necho 'helper changed' >&2\nexit 42\n";
+    const launch = `#!/bin/sh\nshift\nexec "$PWD/${nativePath}" "$@"\n`;
+    writeFileSync(join(shim, "node"), `#!/bin/sh\nexec ${handoff} "$@"\n`, { mode: 0o755 });
+    writeFileSync(next, launch, { mode: 0o755 });
+    writeFileSync(join(alternative, handoff), fail, { mode: 0o755 });
+    process.env.PATH = [shim, helper, alternative, search].join(delimiter);
+    assert.deepEqual(await check(true), []);
+    await validatePass();
+    assert.equal(openStore(), undefined);
+    const beforeShim = calls;
+    assert.deepEqual(await check(), []);
+    assert.equal(calls, beforeShim + 1);
+    writeFileSync(next, fail);
+    const failed = await check(true);
+    assert.match(failed[0]?.output ?? "", /helper changed/);
+    assert.deepEqual(await check(), failed);
+    writeFileSync(next, launch);
+    await validatePass();
+    process.env.PATH = [shim, alternative, helper, search].join(delimiter);
+    assert.deepEqual(await check(), failed);
+    console.log("PASS shim reaches a later helper and never hides a change");
+
+    // Copying a native launcher under an nvm-shaped directory outside the
+    // account's installed versions does not establish its provenance.
+    const fakeNvm = join(base, ".nvm/versions/node/v24.0.0/bin");
+    mkdirSync(fakeNvm, { recursive: true });
+    cpSync("/bin/sh", join(fakeNvm, "node"));
+    process.env.PATH = [fakeNvm, search].join(delimiter);
+    assert.equal(openStore(), undefined);
+    console.log("PASS unknown native launcher is not eligible");
+
+    // Launching the script through its interpreter must not bypass the
+    // wrapper's executable permissions or support a different shebang.
+    process.env.PATH = search;
+    const wrapper = realpathSync(checker);
+    const mode = lstatSync(wrapper).mode;
+    chmodSync(wrapper, 0o644);
+    assert.equal(openStore(), undefined);
+    const disabled = await check(true);
+    assert.equal(disabled.length, 1);
+    assert.deepEqual(await check(), disabled);
+    chmodSync(wrapper, mode);
+    const bytes = readFileSync(wrapper);
+    writeFileSync(wrapper, "#!/bin/sh\nexit 0\n");
+    assert.equal(openStore(), undefined);
+    writeFileSync(wrapper, bytes);
+    assert(openStore());
+    console.log("PASS unsupported wrapper and lost execution permission use ordinary launch");
+
     // Retarget an absolute search entry outside the checkout between the
     // successful checker exit and publication. Both executables already exist.
     const other = join(base, "absolute-bin");
@@ -206,17 +263,31 @@ async function smoke() {
     assert.deepEqual(await check(), reference);
     console.log("PASS interpreter link restored during validation");
 
-    // A second external bin comes first. Its node is absent before and
-    // after the check, while the ordinary interpreter always fails.
+    // Select a native interpreter and make its checker fail. A temporary
+    // earlier shim could instead run the clean compiler hidden alongside it.
+    retarget(originalLoader);
+    const realCompiler = join(root, nativePath);
+    const cleanCompiler = `${realCompiler}.clean`;
+    renameSync(realCompiler, cleanCompiler);
+    writeFileSync(realCompiler, "#!/bin/sh\necho 'interpreter changed' >&2\nexit 47\n", {
+      mode: 0o755,
+    });
+    const bypass = join(base, "clean-launcher");
+    writeFileSync(bypass, `#!/bin/sh\nshift\nexec "$PWD/${nativePath}.clean" "$@"\n`, {
+      mode: 0o755,
+    });
+    const blocked = await check(true);
+    assert.match(blocked[0]?.output ?? "", /interpreter changed/);
+    assert(openStore(), "the supported native interpreter must still be eligible");
     const earlier = join(base, "earlier-bin");
     const shadow = join(earlier, "node");
     mkdirSync(earlier);
     process.env.PATH = [earlier, other, search].join(delimiter);
     const transient = async (file: string) => {
-      assert.deepEqual(await check(true), reference);
-      onStart = () => symlinkSync(originalLoader, file);
+      assert.deepEqual(await check(true), blocked);
+      onStart = () => symlinkSync(bypass, file);
       onEnd = () => rmSync(file);
-      // The validation wrapper must keep using the originally selected directory.
+      // The validation wrapper must keep using the originally selected executable.
       // A temporary earlier interpreter cannot turn a failed launch into a pass.
       const result = await validate.execute({ workspace: root }, { interface: "cli" } as never);
       const validation = result as { status: string; errors: { code: string; message: string }[] };
@@ -225,8 +296,8 @@ async function smoke() {
       assert.match(validation.errors[0]?.message ?? "", /interpreter changed/);
       onStart = undefined;
       onEnd = undefined;
-      assert.deepEqual(await check(true), reference);
-      assert.deepEqual(await check(), reference);
+      assert.deepEqual(await check(true), blocked);
+      assert.deepEqual(await check(), blocked);
     };
     await transient(shadow);
     console.log("PASS transient earlier interpreter");
@@ -252,6 +323,7 @@ async function smoke() {
     process.env.PATH = [earlier, second, other, search].join(delimiter);
     await transient(join(second, "private/tool"));
     console.log("PASS relative symlink under different search directories");
+    renameSync(cleanCompiler, realCompiler);
   } finally {
     process.env.PATH = search;
     rmSync(join(root, bin), { recursive: true });

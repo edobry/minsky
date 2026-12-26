@@ -4,6 +4,8 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import {
+  accessSync,
+  constants,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -38,11 +40,12 @@ interface Output {
 }
 
 export interface RecordPass {
-  directory?: string;
+  interpreter?: string;
   save(output: Output): void;
 }
 
 export interface ProofStore {
+  interpreter?: string;
   lock(
     key: string,
     waitUntil: number,
@@ -100,6 +103,28 @@ function digest(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
+// Only this pinned env-shebang wrapper and resolver have been checked for
+// direct invocation. They launch the platform binary by absolute path and
+// do not search PATH again. An upgrade changing either file checks in full
+// until the new launch contract is verified by the real compiler smoke.
+const WRAPPER_DIGEST = "9c1cafc211e40982009b2d7e5cbc49c4bfd37dc9d81d46ae1d5a1426dc6811f4";
+const RESOLVER_DIGEST = "c5129510e996c11de85f733c99f563291315613adbbcbe58988fcb12890e8984";
+
+function verifiedWrapper(root: string, checker: string): boolean {
+  const compiler = join(root, "node_modules", "@typescript", "native-preview");
+  const wrapper = join(compiler, "bin/tsgo.js");
+  const resolver = join(compiler, "lib/getExePath.js");
+  accessSync(checker, constants.X_OK);
+  accessSync("/usr/bin/env", constants.X_OK);
+  if (realpathSync(checker) !== wrapper || realpathSync(resolver) !== resolver) return false;
+  const manifest = JSON.parse(readFileSync(join(compiler, "package.json"), "utf8"));
+  return (
+    manifest.imports?.["#getExePath"] === "./lib/getExePath.js" &&
+    createHash("sha256").update(readFileSync(wrapper)).digest("hex") === WRAPPER_DIGEST &&
+    createHash("sha256").update(readFileSync(resolver)).digest("hex") === RESOLVER_DIGEST
+  );
+}
+
 /** Keep branch files, including a symlinked cache and another user's cache, out of the trust path. */
 export function localTypecheckStore(
   root: string,
@@ -111,14 +136,14 @@ export function localTypecheckStore(
     env.CI === "true" ||
     env.CI === "1" ||
     checker !== join(root, TSGO_BIN_RELATIVE) ||
-    !interpreterSearchPath(env)
+    !interpreterSearchPath(env) ||
+    env.PATH !== process.env.PATH
   ) {
     return undefined;
   }
   try {
-    // Only the installed env-based wrapper has this launch contract.
-    const wrapper = join(root, "node_modules", "@typescript", "native-preview", "bin/tsgo.js");
-    if (realpathSync(checker) !== wrapper) return undefined;
+    if (!verifiedWrapper(root, checker)) return undefined;
+    const { interpreter } = ancestorInputs(root);
     const { homedir, uid } = account();
     const base = join(homedir, ".local", "state", "minsky", "typecheck-results");
     if (!homedir || base.startsWith(`${root}/`) || base === root || realpathSync(root) !== root) {
@@ -134,6 +159,7 @@ export function localTypecheckStore(
     privateFolder(base);
     const file = (key: string) => join(base, key, "pass.json");
     return {
+      interpreter,
       now: Date.now,
       async lock(key, waitUntil, reportWait) {
         const dir = join(base, key);
@@ -158,7 +184,12 @@ export function localTypecheckStore(
         writeFileSync(temp, value, { mode: 0o600, flag: "wx" });
         renameSync(temp, file(key));
       },
-      ancestors: () => ancestorInputs(root),
+      ancestors: () => {
+        // Admission can wait behind another process. Recheck launcher eligibility
+        // at actual use, not just when the command first opened the store.
+        if (!verifiedWrapper(root, checker)) throw new Error("Typecheck launcher changed");
+        return ancestorInputs(root);
+      },
       fingerprint: createInputReader(),
     };
   } catch {
@@ -220,8 +251,9 @@ export async function runWithProof(
   const project = args.indexOf("-p");
   const config = project < 0 ? undefined : args[project + 1];
   if (!ALWAYS_CHECKED.some(({ tsconfig }) => tsconfig === config)) return run();
-  // Older checks could launch an interpreter from a temporary earlier search entry.
-  const key = digest([8, root, checker, args, LIST_INPUTS]);
+  // Distinct runtime selections must not share a pass. Inert PATH entries
+  // can differ between the CLI and hook when both select the same binary.
+  const key = digest([9, root, checker, store.interpreter, args, LIST_INPUTS]);
   let release: (() => void) | undefined;
   try {
     release = await store.lock(key, waitUntil, (ms) => request.onWait?.(ms));
@@ -247,9 +279,10 @@ export async function runWithProof(
     } catch {
       return await run();
     }
+    if (store.interpreter && store.interpreter !== ancestors?.interpreter) return await run();
     let output: Output | undefined;
     await run({
-      directory: ancestors?.directory,
+      interpreter: ancestors?.interpreter,
       save(pass) {
         output = pass;
       },
