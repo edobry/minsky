@@ -1,0 +1,261 @@
+import { describe, expect, test } from "bun:test";
+import type { ResetNoticeState } from "@minsky/domain/capacity/codex-reset-notice";
+import type { ResetTransportResult } from "./codex-reset-io";
+import { runResetCheck, type ResetCheckIo } from "./check-codex-reset";
+
+const POSTED = "2026-12-25T19:39:35.000Z";
+const DUE = "2026-12-25T21:00:00.000Z";
+const START = Date.parse(POSTED) + 10_000;
+const POST = "2136547424890200433";
+
+function feed(at: number): ResetTransportResult {
+  return {
+    kind: "ok",
+    payload: {
+      meta: { api_version: "v1", generated_at: new Date(at).toISOString() },
+      data: {
+        latest_reset: null,
+        scheduled_reset: {
+          id: POST,
+          status: "scheduled",
+          reset_type: "regular",
+          announced_at: POSTED,
+          scheduled_for: DUE,
+          text: "Codex reset before 1 PM Pacific.",
+          source: {
+            type: "x_post",
+            author: "thsottiaux",
+            url: `https://x.com/thsottiaux/status/${POST}`,
+          },
+        },
+        active_watch: null,
+        stats: {},
+      },
+    },
+  };
+}
+
+function forecast(at: number) {
+  return {
+    calculatedAt: new Date(at).toISOString(),
+    validUntil: new Date(at + 45 * 60_000).toISOString(),
+    staleSince: null,
+    publicationState: "scheduled",
+    sourceHealth: [],
+    answer: {
+      state: "scheduled",
+      deadline: DUE,
+      posts: [
+        {
+          postId: POST,
+          sourceUrl: `https://x.com/thsottiaux/status/${POST}`,
+          publishedAt: POSTED,
+          authorHandle: "thsottiaux",
+        },
+      ],
+    },
+  };
+}
+
+function example() {
+  const calls: number[] = [];
+  const writes: ResetNoticeState[] = [];
+  let time = START;
+  const io: ResetCheckIo = {
+    now: () => time,
+    read: async () => writes.at(-1) ?? null,
+    beacon: async (at) => ({ kind: "ok", payload: forecast(at) }),
+    fetch: async (at) => {
+      calls.push(at);
+      return feed(at);
+    },
+    write: async (state) => {
+      writes.push(state);
+    },
+  };
+  return {
+    io,
+    calls,
+    writes,
+    advance: (at: number) => {
+      time = at;
+    },
+  };
+}
+
+describe("public reset check", () => {
+  test("a restart preserves the due time and a missed check catches up once", async () => {
+    const { io, calls, writes, advance } = example();
+    const first = await runResetCheck(io);
+    expect(first.state.notice).toMatchObject({
+      id: POST,
+      firstSeenAt: START,
+      status: "scheduled",
+      deadline: Date.parse(DUE),
+    });
+    advance(first.state.nextCheckAt - 1);
+    expect((await runResetCheck({ ...io })).checked).toBe(false);
+    expect(writes).toHaveLength(1);
+    const resume = first.state.nextCheckAt + 60_000;
+    advance(resume);
+    const after = await runResetCheck({ ...io });
+    expect(after.checked).toBe(true);
+    expect(after.state.notice?.firstSeenAt).toBe(START);
+    expect(after.state.lastSuccessAt).toBe(resume);
+    expect((await runResetCheck(io)).checked).toBe(false);
+    expect(calls).toEqual([START, resume]);
+    expect(writes).toHaveLength(2);
+  });
+
+  test("an unavailable source keeps its failure through backoff and then recovers", async () => {
+    const { io, advance, calls } = example();
+    const failed = await runResetCheck({
+      ...io,
+      fetch: async () => ({ kind: "error", reason: "network" }),
+    });
+    expect(failed.state.health).toBe("error");
+    expect(failed.state.lastSuccessAt).toBeNull();
+    expect(failed.state.nextCheckAt).toBeGreaterThan(START);
+    const skipped = await runResetCheck(io);
+    expect(skipped.checked).toBe(false);
+    expect(skipped.state.health).toBe("error");
+    expect(calls).toHaveLength(0);
+    advance(failed.state.nextCheckAt);
+    expect((await runResetCheck(io)).state.health).toBe("ok");
+    expect(calls).toEqual([failed.state.nextCheckAt]);
+  });
+
+  test("preview checks both public sources without reading or overwriting stored history", async () => {
+    const { io, writes, calls } = example();
+    const result = await runResetCheck(
+      {
+        ...io,
+        read: async () => {
+          throw new Error("unexpected read");
+        },
+      },
+      "preview"
+    );
+    expect(result.state.corroboration).toBe("agreed");
+    expect(result.state.confidence).toBe("single-source");
+    expect(result.state.corroboratedUntil).toBe(Date.parse(forecast(START).validUntil));
+    expect(result.state.notice?.deadline).toBe(Date.parse(DUE));
+    expect(writes).toHaveLength(0);
+    expect(calls).toEqual([START]);
+  });
+
+  test.each([
+    ["stale", { staleSince: POSTED }, "unavailable"],
+    ["expired", { validUntil: POSTED }, "unavailable"],
+    ["future", { calculatedAt: DUE }, "unavailable"],
+    ["unhealthy", { sourceHealth: ["delayed"] }, "unavailable"],
+    ["different announcement", { answer: { ...forecast(START).answer, posts: [] } }, "disagreed"],
+    ["different time", { answer: { ...forecast(START).answer, deadline: POSTED } }, "disagreed"],
+    ["withdrawal", { publicationState: "withdrawn" }, "disagreed"],
+  ] as const)("drops agreement after %s on the second feed", async (_, change, expected) => {
+    const { io, advance } = example();
+    const first = await runResetCheck(io);
+    const next = first.state.nextCheckAt;
+    advance(next);
+    const { state } = await runResetCheck({
+      ...io,
+      beacon: async () => ({ kind: "ok", payload: { ...forecast(next), ...change } }),
+    });
+    expect(state.corroboration).toBe(expected);
+    expect(state.corroboratedUntil).toBeUndefined();
+    expect(state.notice?.firstSeenAt).toBe(START);
+  });
+
+  test("a failed secondary never removes primary evidence or leaves agreement behind", async () => {
+    const { io, advance } = example();
+    const first = await runResetCheck(io);
+    advance(first.state.nextCheckAt);
+    const { state } = await runResetCheck({
+      ...io,
+      beacon: async () => ({ kind: "error", reason: "network" }),
+    });
+    expect(state.health).toBe("ok");
+    expect(state.corroboration).toBe("unavailable");
+    expect(state.corroboratedUntil).toBeUndefined();
+  });
+
+  test("a rate limit from the second tracker pauses only that reader across a restart", async () => {
+    const { io, advance, calls } = example();
+    const retryAt = START + 10 * 60_000;
+    const first = await runResetCheck({
+      ...io,
+      beacon: async () => ({ kind: "error", reason: "rate-limit", retryAt }),
+    });
+    advance(first.state.nextCheckAt);
+    const skipped = await runResetCheck({
+      ...io,
+      beacon: async () => {
+        throw new Error("too soon");
+      },
+    });
+    expect(calls).toEqual([START, first.state.nextCheckAt]);
+    expect(skipped.state.corroboration).toBe("unavailable");
+    advance(retryAt);
+    expect((await runResetCheck(io)).state.corroboration).toBe("agreed");
+  });
+
+  test("a repeated response from a previously failed tracker never adds quota", async () => {
+    const { io, advance } = example();
+    const first = await runResetCheck(io);
+    advance(first.state.nextCheckAt);
+    const { state } = await runResetCheck({
+      ...io,
+      fetch: async () => ({ kind: "error", reason: "http" }),
+    });
+    expect(state.health).toBe("error");
+    expect(state.corroboration).toBe("unavailable");
+    expect(state.corroboratedUntil).toBeUndefined();
+  });
+
+  test("a rejected cache read never initiates a public request", async () => {
+    const { io, calls, writes } = example();
+    const failure = new Error("unsafe cache");
+    const broken = {
+      ...io,
+      read: async () => {
+        throw failure;
+      },
+    };
+    await expect(runResetCheck(broken)).rejects.toThrow(failure);
+    expect(calls).toHaveLength(0);
+    expect(writes).toHaveLength(0);
+  });
+
+  test("a clock rollback during a request cannot produce a backdated confirmation", async () => {
+    const { io, writes, advance } = example();
+    const check = runResetCheck({
+      ...io,
+      fetch: async (at) => {
+        advance(at - 1);
+        return feed(at);
+      },
+    });
+    await expect(check).rejects.toThrow("clock regressed");
+    expect(writes).toHaveLength(0);
+  });
+
+  test("a clock set behind a saved check never treats the future as usable evidence", async () => {
+    const { io, calls, advance } = example();
+    await runResetCheck(io);
+    advance(START - 1);
+    await expect(runResetCheck(io)).rejects.toThrow("clock regressed");
+    expect(calls).toEqual([START]);
+  });
+
+  test("a failed write cannot pass as a successful update", async () => {
+    const { io } = example();
+    const failure = new Error("not written");
+    const broken = {
+      ...io,
+      write: async () => {
+        throw failure;
+      },
+    };
+    await expect(runResetCheck(broken)).rejects.toThrow(failure);
+  });
+});

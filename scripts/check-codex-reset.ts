@@ -1,0 +1,156 @@
+#!/usr/bin/env bun
+/** Public notice delivery only. A public report never confirms a private account refill. */
+import { z } from "zod";
+import {
+  retryResetRead,
+  updateResetNotice,
+  type ResetNoticeState,
+} from "@minsky/domain/capacity/codex-reset-notice";
+import {
+  fetchResetBeacon,
+  fetchResetStatus,
+  readResetCache,
+  writeResetCache,
+  type ResetTransportResult,
+} from "./codex-reset-io";
+
+export interface ResetCheckIo {
+  now(): number;
+  read(): Promise<ResetNoticeState | null>;
+  beacon(now: number): Promise<ResetTransportResult>;
+  fetch(now: number): Promise<ResetTransportResult>;
+  write(state: ResetNoticeState): Promise<void>;
+}
+
+const instant = z.iso.datetime({ offset: true }).transform(Date.parse);
+const beaconReport = z.object({
+  calculatedAt: instant,
+  validUntil: instant,
+  staleSince: z.null(),
+  sourceHealth: z.array(z.unknown()).length(0),
+  publicationState: z.string(),
+  answer: z.object({
+    state: z.string(),
+    deadline: instant.nullable(),
+    posts: z.array(
+      z.object({
+        postId: z.string(),
+        authorHandle: z.string(),
+        sourceUrl: z.string(),
+        publishedAt: instant,
+      })
+    ),
+  }),
+});
+
+/** Compare two interpretations of the same post. This is still one source. */
+function crossCheck(state: ResetNoticeState, response: ResetTransportResult) {
+  const unavailable = { corroboration: "unavailable" } as const;
+  const post = state.notice;
+  if (state.health !== "ok" || post?.status !== "scheduled" || response.kind !== "ok") {
+    return unavailable;
+  }
+  const parsed = beaconReport.safeParse(response.payload);
+  if (!parsed.success) return unavailable;
+  const { answer, calculatedAt, validUntil, publicationState } = parsed.data;
+  if (
+    calculatedAt > state.checkedAt ||
+    validUntil <= state.checkedAt ||
+    calculatedAt < post.announcedAt
+  )
+    return unavailable;
+  const [source] = answer.posts;
+  if (
+    publicationState !== "scheduled" ||
+    answer.state !== "scheduled" ||
+    answer.deadline !== post.deadline ||
+    answer.posts.length !== 1 ||
+    !source ||
+    source.authorHandle !== "thsottiaux" ||
+    source.postId !== post.id ||
+    source.sourceUrl !== post.sourceUrl ||
+    source.publishedAt !== post.announcedAt
+  ) {
+    return { corroboration: "disagreed" } as const;
+  }
+  return { corroboration: "agreed", corroboratedUntil: validUntil } as const;
+}
+
+/** Only the enrolled Ops loop persists results. No catch-up burst after sleep. */
+export async function runResetCheck(io: ResetCheckIo, mode: "tick" | "preview" = "tick") {
+  const previous = mode === "tick" ? await io.read() : null;
+  const started = io.now();
+  if (previous && started < previous.checkedAt) throw new Error("reset reader clock regressed");
+  if (previous && started < previous.nextCheckAt) return { checked: false, state: previous };
+
+  const backoff = previous?.beaconBackoff;
+  const [response, beacon] = await Promise.all([
+    io.fetch(started),
+    backoff && started < backoff.until ? null : io.beacon(started),
+  ]);
+  const received = io.now();
+  if (received < started) throw new Error("reset reader clock regressed");
+  const reading = updateResetNotice(previous, response, received);
+  const state: ResetNoticeState = {
+    ...reading,
+    ...(beacon ? crossCheck(reading, beacon) : { corroboration: "unavailable" as const }),
+  };
+  if (beacon?.kind === "error") {
+    const failures = backoff?.failures ?? 0;
+    state.beaconBackoff = {
+      until: retryResetRead(received, failures, beacon.retryAt),
+      failures: failures + 1,
+    };
+  } else if (!beacon && backoff) {
+    state.beaconBackoff = backoff;
+  } else {
+    delete state.beaconBackoff;
+  }
+  if (mode === "tick") await io.write(state);
+  return { checked: true, state };
+}
+
+async function main() {
+  const args = Bun.argv.slice(2);
+  const preview = args.length === 1 && args[0] === "--preview";
+  if (!preview && (args.length > 0 || process.env.CAPACITY_OPS !== "1")) {
+    console.error("Use --preview to check the public Codex feed without changing stored notices.");
+    return 2;
+  }
+  const { state } = await runResetCheck(
+    {
+      now: Date.now,
+      read: readResetCache,
+      fetch: fetchResetStatus,
+      beacon: fetchResetBeacon,
+      write: writeResetCache,
+    },
+    preview ? "preview" : "tick"
+  );
+  if (preview) {
+    console.log(
+      JSON.stringify({
+        health: state.health,
+        checkedAt: state.checkedAt,
+        nextCheckAt: state.nextCheckAt,
+        corroboration: state.corroboration,
+        reason: state.reason,
+        status: state.notice?.status ?? null,
+        deadline: state.notice?.deadline ?? null,
+      })
+    );
+  }
+  const failed = state.health === "error" || state.health === "stale";
+  if (failed) console.error(`Codex reset feed check failed (${state.reason ?? state.health}).`);
+  return failed ? 1 : 0;
+}
+
+if (import.meta.main) {
+  try {
+    process.exitCode = await main();
+  } catch {
+    // A host error may contain a local path. The supervisor records the nonzero exit.
+    console.error("Could not check the public Codex reset schedule.");
+    process.exitCode = 1;
+  }
+}
