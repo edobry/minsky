@@ -15,7 +15,12 @@ import { classifyRuleType, RuleType } from "../../rules/rule-classifier";
 import type { Rule } from "../../rules/types";
 import type { MinskyCompileTarget, MinskyTargetOptions, MinskyCompileFsDeps } from "../types";
 import { evaluateSizeBudget } from "../size-budget";
-import { loadShortText, readShortTextSetting, type ReadShortTextSetting } from "../short-text";
+import {
+  loadShortText,
+  readShortTextSetting,
+  SHORT_TEXT_MAX_BYTES,
+  type ReadShortTextSetting,
+} from "../short-text";
 import { DEFAULT_AGENTS_MD_SIZE_BUDGET } from "../agents-md-size-budget";
 import type { MinskyMonolithicCompileResult } from "../size-budget-report";
 import {
@@ -162,14 +167,37 @@ export function buildContent(
 /** A project using the Codex target without Claude rules gets pointers for on-demand file use.
  * Keep the repository's existing multi-client output and its separate short text unchanged.
  */
-function buildProjectInstructions(rules: Rule[], targets: string[] | undefined) {
-  if (!targets?.includes("agents.md") || targets.includes("claude-rules")) {
-    return buildContent(rules, DEFAULT_AGENTS_MD_SECTIONS);
+function buildProjectInstructions(
+  rules: Rule[],
+  targets: string[] | undefined,
+  shortText?: string
+) {
+  const ownIndex = targets?.includes("agents.md") && !targets.includes("claude-rules");
+  const remaining = rules.filter((rule) => rule.alwaysApply !== true);
+  const hasModule = remaining.some(
+    (rule) => rule.path.endsWith("/rule.ts") && parseGlobsField(rule.globs).length
+  );
+  // Markdown carries its own globs. Only the compiler can safely recover the
+  // patterns of a TypeScript rule, so keep the index when a project needs one.
+  if (shortText !== undefined) {
+    const content = ownIndex && hasModule ? withIndex(shortText, remaining, true) : shortText;
+    if (content !== shortText && Buffer.byteLength(content) > SHORT_TEXT_MAX_BYTES) {
+      throw new Error(
+        "The short Codex guide and file-specific rule index exceed 32,768 bytes. " +
+          "Shorten the guide or reduce the selected rules before compiling."
+      );
+    }
+    return { content, rulesIncluded: [], rulesSkipped: rules.map((rule) => rule.id) };
   }
+  if (!ownIndex) return buildContent(rules, DEFAULT_AGENTS_MD_SECTIONS);
   const always = rules.filter((rule) => rule.alwaysApply === true);
   const result = buildContent(always, DEFAULT_AGENTS_MD_SECTIONS);
-  const remaining = rules.filter((rule) => rule.alwaysApply !== true);
   result.rulesSkipped = remaining.map((rule) => rule.id);
+  result.content = withIndex(result.content, remaining, hasModule);
+  return result;
+}
+
+function withIndex(content: string, remaining: Rule[], hasModule: boolean): string {
   const entries = remaining
     .flatMap((rule) => {
       const globs = parseGlobsField(rule.globs);
@@ -177,23 +205,19 @@ function buildProjectInstructions(rules: Rule[], targets: string[] | undefined) 
     })
     .sort();
   if (entries.length > 0) {
-    result.content += [
+    content += [
       "",
       FILE_SPECIFIC_RULES_HEADING,
       "",
       "Before editing a file, read the rules whose globs match its path.",
       "",
-      ...(remaining.some(
-        (rule) => rule.path.endsWith("/rule.ts") && parseGlobsField(rule.globs).length
-      )
-        ? ["Read matching TypeScript modules as text. Do not run them.", ""]
-        : []),
+      ...(hasModule ? ["Read matching TypeScript modules as text. Do not run them.", ""] : []),
       ...entries,
       FILE_SPECIFIC_RULES_END,
       "",
     ].join("\n");
   }
-  return result;
+  return content;
 }
 
 /** Build the agents.md target, injecting fs/dynamicImport/skip-log/setting for tests. */
@@ -235,14 +259,11 @@ function makeAgentsMdTarget(
       const shortText = (await readShortText(workspacePath, fs, "codex"))
         ? await loadShortText(workspacePath, "codex", fs)
         : undefined;
-      const { content, rulesIncluded, rulesSkipped } =
-        shortText === undefined
-          ? buildProjectInstructions(rules, await readDeclaredCompileTargets(workspacePath, fs))
-          : {
-              content: shortText,
-              rulesIncluded: [],
-              rulesSkipped: rules.map((rule) => rule.id),
-            };
+      const { content, rulesIncluded, rulesSkipped } = buildProjectInstructions(
+        rules,
+        await readDeclaredCompileTargets(workspacePath, fs),
+        shortText
+      );
 
       const sizeEvaluation = evaluateSizeBudget({
         sizeChars: content.length,

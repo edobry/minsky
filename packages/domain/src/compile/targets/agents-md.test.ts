@@ -292,6 +292,33 @@ describe("agentsMdTarget (end-to-end via fake fs + .mdc sources)", () => {
     expect(pointer?.content).toBeUndefined();
     expect(pointer?.omitted).toContain("Read");
     expect(reads).not.toContain(`${WORKSPACE}/${modulePath}`);
+    files[project] += "  shortText: codex\n";
+    files[`${WORKSPACE}/.minsky/rules/always-loaded/short.md`] = ["BASE", "CLAUDE", "CODEX"]
+      .map((part) => `<!-- ${part} START -->\n${part}.\n<!-- ${part} END -->\n`)
+      .join("");
+    expect(findScopedRules(WORKSPACE, [file], loader)?.rules).toEqual([modulePath]);
+    const short = await target.compile({ dryRun: true }, WORKSPACE, makeFakeFs(files));
+    expect(short.content).toContain("CODEX.");
+    expect(short.content).not.toContain(GLOB_RULE_CONTENT);
+    if (!short.content) throw new Error("Missing short guide");
+    files[`${WORKSPACE}/AGENTS.md`] = short.content;
+    expect(findScopedRules(WORKSPACE, [file], loader)?.rules).toEqual([modulePath]);
+    expect(findScopedRules(WORKSPACE, ["src/app.test.ts"], loader)?.rules ?? []).toEqual([]);
+    expect(reads).not.toContain(`${WORKSPACE}/${modulePath}`);
+    // A short guide that fits alone may no longer fit with a module index.
+    const source = `${WORKSPACE}/.minsky/rules/always-loaded/short.md`;
+    const template = files[source];
+    const selected = files[project];
+    if (!template || !selected) throw new Error("Missing test project inputs");
+    files[source] = template.replace("BASE.", "a".repeat(32_640));
+    await expect(target.compile({}, WORKSPACE, makeFakeFs(files))).rejects.toThrow(
+      "file-specific rule index"
+    );
+    expect(files[`${WORKSPACE}/AGENTS.md`]).toBe(short.content);
+    files[project] += "rules:\n  disabled: [backend]\n";
+    expect(findScopedRules(WORKSPACE, [file], loader)?.rules ?? []).toEqual([]);
+    files[project] = selected.replace("  shortText: codex\n", "");
+    files[`${WORKSPACE}/AGENTS.md`] = result.content;
     files[project] += "rules:\n  disabled: [backend]\n";
     expect(findScopedRules(WORKSPACE, [file], loader)?.rules ?? []).toEqual([]);
   });
