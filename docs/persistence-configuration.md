@@ -851,6 +851,63 @@ The helper starts a disposable server on loopback and removes it when the test c
 finishes. The output says `supabase-preview` because that is the wrapper's label. The URL
 points to the local container, so expect four tests against raw Postgres (`53300`).
 
+#### If no local Bun works
+
+If `command -v bun` finds nothing, try `"$HOME/.bun/bin/bun" --version` or the
+absolute path of another installed copy. If it runs, use that path in the example
+above. Only a run reporting four passing tests establishes that the suite passed.
+
+Without a working copy, check the local Docker engine and cached image first.
+Use a local Docker context with no remote host override. Stop if either command fails.
+
+```bash
+docker version --format '{{.Server.Version}}'
+docker image inspect --format '{{.Id}}' pgvector/pgvector:pg16
+```
+
+A server version confirms the engine answered. An image ID confirms the image is
+cached. To check Postgres itself, start a fresh cluster inside a disposable container.
+This command disables pulls and networking, publishes no ports and uses only a
+private Unix socket. It needs no database URL or password.
+
+```bash
+(
+  set -eu
+  id=$(docker run -d --rm --pull=never --network=none \
+    -e POSTGRES_HOST_AUTH_METHOD=trust pgvector/pgvector:pg16 \
+    -c listen_addresses= -c max_connections=10)
+  trap 'docker stop "$id"' EXIT
+  docker exec "$id" sh -ec '
+    for i in $(seq 1 60); do
+      if [ "$(cat /proc/1/comm)" = postgres ] && pg_isready -q -U postgres; then
+        exec psql -X -w -U postgres -d postgres -At -v ON_ERROR_STOP=1 \
+          -c "SELECT 1" -c "SHOW max_connections"
+      fi
+      sleep 1
+    done
+    echo "Postgres did not become ready" >&2
+    exit 1
+  '
+)
+```
+
+The loop waits for the final server to replace the image's startup process, then
+checks socket readiness. Expect `1` and `10` on separate lines, followed by the
+container ID when Docker stops it.
+Those numbers confirm a SQL round trip and the configured connection limit.
+A startup failure points to the fixture. If startup succeeds but the query fails,
+check the socket and client errors.
+
+**This runs zero saturation tests.** Both wrappers import the same `bun:test` suite.
+The probe cannot establish concurrent retry success, absence of duplicate writes,
+provider initialization under load or vector search after backoff. Run the four
+tests with a working Bun once one is available.
+
+The previously suggested Node fallback has no supported entry point. Both wrappers
+depend on Bun's test runner, and the repository requires Bun for JavaScript and
+TypeScript commands, including documentation examples. A supported Node route would
+require both a change to that policy and a port of the suite.
+
 ### Choosing a harness
 
 | Scenario                                                 | Harness                           |
