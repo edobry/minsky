@@ -81,19 +81,22 @@ export async function searchEligibleMemories(
       // The L2 index is useful for discovery beyond the ID window, never for
       // the cosine floor or final order. Limit and recheck this second batch.
       issue = "candidate-limit";
-      const nearest = await vectorStorage.search(
-        vector.map((value) => value / norm),
-        {
-          limit: MEMORY_CANDIDATE_LIMIT,
+      try {
+        const nearest = await vectorStorage.search(
+          vector.map((value) => value / norm),
+          { limit: MEMORY_CANDIDATE_LIMIT }
+        );
+        const extras = nearest
+          .slice(0, MEMORY_CANDIDATE_LIMIT)
+          .map(({ id }) => id)
+          .filter((id) => !ids.has(id) && id !== sourceId && UUID_RE.test(id));
+        if (extras.length > 0) {
+          const allowed = and(predicate, inArray(memoriesTable.id, extras));
+          for (const id of await eligibleIds(db, allowed, sourceId)) ids.add(id);
         }
-      );
-      const extras = nearest
-        .slice(0, MEMORY_CANDIDATE_LIMIT)
-        .map(({ id }) => id)
-        .filter((id) => !ids.has(id) && id !== sourceId && UUID_RE.test(id));
-      if (extras.length > 0) {
-        const allowed = and(predicate, inArray(memoriesTable.id, extras));
-        for (const id of await eligibleIds(db, allowed, sourceId)) ids.add(id);
+      } catch {
+        // Keep the eligible window and its incomplete status. Never log query parameters.
+        warnings.warn("Additional memory candidates unavailable", { operation });
       }
     }
 

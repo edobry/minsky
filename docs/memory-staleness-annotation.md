@@ -38,6 +38,8 @@ similarity includes hits exactly on the threshold.
 For up to 2,048 eligible IDs the service scores every available vector. Above that bound
 it also checks up to 2,048 nearest candidates from the existing L2 index. It checks their
 eligibility, reranks the combined set by cosine and marks the page `candidate-limit`.
+If the extra lookup or its eligibility check fails, the service still scores the original
+eligible IDs and keeps that warning. If scoring fails, it returns `storage-unavailable`.
 A closer memory may still be outside both windows. The service loads full bodies only for
 the final hits and the source of a related-memory lookup.
 

@@ -26,6 +26,7 @@ import type { EmbeddingService } from "../ai/embeddings/types";
 import type { VectorStorage } from "../storage/vector/types";
 import { MemoryVectorStorage } from "../storage/vector/memory-vector-storage";
 import type { MemoryCreateInput } from "./types";
+import { MEMORY_CANDIDATE_LIMIT } from "./semantic-search";
 
 // ---------------------------------------------------------------------------
 // Test infrastructure
@@ -286,6 +287,76 @@ describe("MemoryService create-search round-trip", () => {
       expect(count).toBeGreaterThan(2048);
       expect(count).toBeLessThanOrEqual(4096);
     }
+  });
+
+  test("keeps exact hits for search and similar when extra discovery fails", async () => {
+    const driverDetail = "private neighbor query";
+    class MissingNeighbors extends MemoryVectorStorage {
+      override async search(): Promise<never> {
+        throw new Error(driverDetail);
+      }
+    }
+    const vectors = new MissingNeighbors(DIMENSION);
+    const source = "10000000-0000-4000-8000-000000000000";
+    const best = "10000000-0000-4000-8000-000000000001";
+    const sample = { content: "private test text", type: "feedback", scope: "user" };
+    const vector = [1, 0, 0];
+    rows.set(source, { ...sample, id: source });
+    rows.set(best, { ...sample, id: best });
+    await vectors.store(source, vector);
+    await vectors.store(best, vector);
+    for (let i = 0; i < MEMORY_CANDIDATE_LIMIT; i++) {
+      const id = `20000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+      rows.set(id, { ...sample, id });
+      await vectors.store(id, [0, 1, 0]);
+    }
+    const warnings: unknown[] = [];
+    const service = new MemoryService({
+      db,
+      vectorStorage: vectors,
+      embeddingService: { ...embeddingService, generateEmbedding: async () => vector },
+      embeddingWarnings: { warn: (...args) => warnings.push(args) },
+    });
+
+    const search = await service.search(sample.content, { threshold: 1 });
+    const similar = await service.similarWithStatus(source, { threshold: 1 });
+
+    const partial = { backend: "embeddings", degraded: false, issue: "candidate-limit" };
+    expect(search).toMatchObject(partial);
+    expect(search.results.map((hit) => hit.record.id)).toEqual([source, best]);
+    expect(similar).toMatchObject(partial);
+    expect(similar.results.map((hit) => hit.record.id)).toEqual([best]);
+    expect(warnings).toHaveLength(2);
+    expect(Bun.inspect(warnings)).not.toContain(driverDetail);
+    expect(Bun.inspect(warnings)).not.toContain(sample.content);
+  });
+
+  test("reports a storage failure when the eligible window itself cannot be scored", async () => {
+    class BrokenScoring extends MemoryVectorStorage {
+      override async cosineScores(): Promise<never> {
+        throw new Error("private score parameters");
+      }
+    }
+    const id = "30000000-0000-4000-8000-000000000001";
+    rows.set(id, { id, content: "example", type: "feedback", scope: "user" });
+    const warnings: unknown[] = [];
+    const service = new MemoryService({
+      db,
+      vectorStorage: new BrokenScoring(DIMENSION),
+      embeddingService,
+      embeddingWarnings: { warn: (...args) => warnings.push(args) },
+    });
+
+    const page = await service.search("example");
+
+    expect(page).toEqual({
+      backend: "none",
+      results: [],
+      degraded: true,
+      issue: "storage-unavailable",
+    });
+    expect(warnings).toHaveLength(1);
+    expect(Bun.inspect(warnings)).not.toContain("private score parameters");
   });
 
   test("a failed source read is distinct from a missing source and never echoes input", async () => {
