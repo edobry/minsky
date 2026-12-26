@@ -91,6 +91,8 @@ export async function readResetHistory(
 ): Promise<readonly ResetHistoryReading[] | null> {
   const from = now - RECENT_WINDOW_MS;
   const ordinaryFrom = comparison ? now - ORDINARY_EVIDENCE_MS : null;
+  // Keep newer readings visible to this snapshot. The timestamp checks below reject the whole
+  // read if the sampler advanced after the caller checked its clock.
   const result = await sql`with recent as (
     select h.subscription_id, h.native_session_id, h.plan_type,
            h.duration_minutes,h.used_percent,h.observed_at_ms,h.received_at_ms,h.reset_at_ms
@@ -99,7 +101,6 @@ export async function readResetHistory(
     join public.capacity_quota_history h on h.subscription_id=s.id and h.provider=s.provider
     where a.provider='openai' and a.native_id=${account}::uuid
       and h.source='codex-session-log' and h.limit_id='codex' and h.scope='none'
-      and h.observed_at_ms <= ${now}
       and (h.observed_at_ms >= ${from} or (h.used_percent=100 and h.reset_at_ms > ${now}))
     order by h.observed_at_ms desc limit ${MAX_RECENT_ROWS + 1}
   )

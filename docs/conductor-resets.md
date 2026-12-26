@@ -135,4 +135,6 @@ uncertain, the balance can still appear without a run-out estimate.
 Before showing a suggestion to increase work, the Cockpit checks each displayed
 window against the latest usage history read during the same request. A missing
 or different reading, or exhaustion in any active window, hides the suggestion.
-The original balance and its observation time remain visible.
+If the database already contains a reading newer than the request's time, the
+Cockpit waits for the next refresh to compare the limits. The original balance
+and its observation time remain visible.
