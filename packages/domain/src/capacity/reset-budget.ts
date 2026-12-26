@@ -4,6 +4,9 @@
  * the announcement nor a future period supplies points. All times are epoch milliseconds.
  */
 import { z } from "zod";
+import type { ResetOffer } from "./reset-pace";
+import type { ResetHistoryReading } from "./reset-history";
+import { measuredWindow, type ResetMeter } from "./reset-meters";
 import { FULL_PERCENT } from "./pace-forecast";
 import { HOUR_MS } from "./pace-measure";
 import { WEEK_MINUTES } from "./reset-use";
@@ -216,5 +219,159 @@ export function estimateResetBudget(input: ResetBudgetInput): ResetBudget {
     attainableHigh,
     extraLow: week.extraLow,
     extraHigh: week.extraHigh,
+  };
+}
+
+/** The supervisor attests to one available review, its measured comparison
+ * and protected demand. The service supplies both rates and the cost, using
+ * only the signed-in subscription's passive readings. No work text or IDs. */
+const reviewMode = operating.extend({ speed: z.literal("standard") });
+const reviewEvidence = z.strictObject({
+  binding: z.string().regex(/^[a-f0-9]{64}$/),
+  post: z.string().regex(/^[1-9]\d{0,19}$/),
+  deadline: instant,
+  announcedAt: instant,
+  checkedAt: instant,
+  plan: label,
+  kind: z.literal("supplied-review"),
+  ready: z.literal(1),
+  slots: z.literal(1),
+  operating: reviewMode,
+  maximumMs: z.int().positive(),
+  comparison: z.strictObject({
+    before: instant,
+    after: instant,
+    isolated: z.literal(true),
+    operating: reviewMode,
+  }),
+  windows: z
+    .array(limit.omit({ rates: true }).strict())
+    .min(1)
+    .max(16),
+});
+
+export function parseReviewEvidence(value: unknown) {
+  return reviewEvidence.parse(value);
+}
+
+type Review = ReturnType<typeof parseReviewEvidence>;
+type ReviewContext = {
+  binding: string;
+  offer: ResetOffer | null;
+  meter: ResetMeter | null;
+  history: readonly ResetHistoryReading[];
+  now: number;
+};
+
+function reviewLimit(
+  window: Review["windows"][number],
+  review: Review,
+  context: ReviewContext
+): ResetLimitBudget | null {
+  const { now, meter, history } = context;
+  const { before, after } = review.comparison;
+  const { durationMinutes, resetAt, usedPercent } = window;
+  const current = meter?.direct.find((r) => r.durationMinutes === durationMinutes);
+  if (!current || current.usedPercent !== usedPercent || current.resetAt !== resetAt) return null;
+  const ordinary = measuredWindow(current, history, Math.min(review.deadline, resetAt), now);
+  // Keep the isolated comparison out of the ordinary baseline.
+  if (!ordinary || after >= ordinary.from) return null;
+  const span = history
+    .filter(
+      (r) =>
+        r.limitId === current.limitId &&
+        r.scope === current.scope &&
+        r.durationMinutes === durationMinutes &&
+        r.observedAt >= before &&
+        r.observedAt <= after
+    )
+    .sort((a, b) => a.observedAt - b.observedAt);
+  const first = span[0];
+  const last = span.at(-1);
+  if (
+    !first ||
+    !last ||
+    first.observedAt !== before ||
+    last.observedAt !== after ||
+    first.usedPercent === null ||
+    last.usedPercent === null ||
+    last.usedPercent > usedPercent ||
+    span.some(
+      (r, i) =>
+        r.resetAt !== resetAt ||
+        r.receivedAt < r.observedAt ||
+        r.receivedAt > review.checkedAt ||
+        (r.planType != null && r.planType !== review.plan) ||
+        r.usedPercent === null ||
+        r.observedAt < resetAt - durationMinutes * MINUTE_MS ||
+        r.observedAt <= (span[i - 1]?.observedAt ?? 0) ||
+        r.usedPercent < (span[i - 1]?.usedPercent ?? 0)
+    )
+  )
+    return null;
+  const cost = last.usedPercent - first.usedPercent;
+  // Rounded counters can introduce a whole point of error in a difference.
+  if (cost <= 1) return null;
+  const hours = (after - before) / HOUR_MS;
+  return {
+    ...window,
+    rates: {
+      ...review.comparison.operating,
+      ordinaryLow: ordinary.low,
+      ordinaryHigh: ordinary.high,
+      attainableLow: (cost - 1) / hours,
+      attainableHigh: (cost + 1) / hours,
+      jobUpperPoints: cost + 1,
+    },
+  };
+}
+
+export function reviewBudget(value: unknown, context: ReviewContext) {
+  const { now, binding, offer, meter } = context;
+  const parsed = reviewEvidence.safeParse(value);
+  if (
+    !parsed.success ||
+    !offer ||
+    !meter ||
+    offer.status !== "scheduled" ||
+    !offer.verifiedUntil ||
+    offer.verifiedUntil <= now
+  )
+    return null;
+  const review = parsed.data;
+  const { comparison, checkedAt, maximumMs } = review;
+  const expiresAt = checkedAt + 2 * MINUTE_MS;
+  if (
+    review.binding !== binding ||
+    review.plan !== meter.plan ||
+    review.post !== offer.id ||
+    review.announcedAt !== offer.announcedAt ||
+    review.deadline !== offer.deadline ||
+    checkedAt < offer.announcedAt ||
+    checkedAt > now ||
+    now >= expiresAt ||
+    comparison.before >= comparison.after ||
+    comparison.after > checkedAt ||
+    comparison.after - comparison.before > maximumMs ||
+    comparison.operating.model !== review.operating.model ||
+    comparison.operating.effort !== review.operating.effort ||
+    review.windows.length !== meter.direct.length
+  )
+    return null;
+  const windows: ResetLimitBudget[] = [];
+  for (const window of review.windows) {
+    const evaluated = reviewLimit(window, review, context);
+    if (!evaluated) return null;
+    windows.push(evaluated);
+  }
+  return {
+    expiresAt,
+    work: {
+      ready: review.ready,
+      slots: review.slots,
+      perJobMs: maximumMs,
+      operating: review.operating,
+      windows,
+    },
   };
 }

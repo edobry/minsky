@@ -11,11 +11,15 @@ import type { ResetFrame, ResetInterval, matchResetInterval } from "./reset-inte
 import type { ResetHistoryReading } from "./reset-history";
 import { WEEK_MINUTES } from "./reset-use";
 
+/** Keep both clocks across restarts. A direct read can advance while the
+ * passive sampler is still serving the previous event. */
+type PairedFrame = ResetFrame & { readonly passiveAt: number };
+
 export interface ResetJournal {
   binding: string;
   post: string | null;
   deadline: number | null;
-  frames: readonly ResetFrame[];
+  frames: readonly PairedFrame[];
   /** All active limits observed together. A later viewer cannot drop a short limit. */
   windows: readonly {
     observedAt: number;
@@ -42,7 +46,7 @@ export interface ResetCycleInput {
 
 // Leave the baseline in place. Retain the first break and its neighbours, so
 // restarts cannot promote an unresolved rollover into a brand new baseline.
-function anchors(frames: readonly ResetFrame[]) {
+function anchors(frames: readonly PairedFrame[]) {
   const first = frames[0];
   if (!first || frames.length <= 5) return frames;
   const split = frames.findIndex(
@@ -58,17 +62,9 @@ function anchors(frames: readonly ResetFrame[]) {
   );
 }
 
-function state(frames: readonly ResetFrame[], row: ResetFrame) {
+function state(frames: readonly PairedFrame[], row: PairedFrame) {
   const last = frames.at(-1);
-  if (
-    last &&
-    row.observedAt === last.observedAt &&
-    row.usedPercent === last.usedPercent &&
-    row.resetAt === last.resetAt &&
-    row.plan === last.plan &&
-    row.availableResetCredits === last.availableResetCredits
-  )
-    return frames;
+  if (last && (row.observedAt <= last.observedAt || row.passiveAt <= last.passiveAt)) return frames;
   return [...frames, row];
 }
 
@@ -110,9 +106,18 @@ export function assessResetCycle(
   const readings = meter && !changed ? matchResetMeters(meter, now) : null;
   const current = meter?.direct.find((row) => row.durationMinutes === WEEK_MINUTES);
   let frames = previous?.frames ?? [];
-  if (readings && meter && current && offer && current.observedAt >= offer.announcedAt) {
+  const sampled = meter?.passive.find((row) => row.durationMinutes === WEEK_MINUTES);
+  if (
+    readings &&
+    meter &&
+    current &&
+    sampled &&
+    offer &&
+    Math.min(current.observedAt, sampled.observedAt) >= offer.announcedAt
+  ) {
     frames = state(frames, {
       observedAt: current.observedAt,
+      passiveAt: sampled.observedAt,
       receivedAt: current.receivedAt,
       accountRef: binding,
       limitId: current.limitId,

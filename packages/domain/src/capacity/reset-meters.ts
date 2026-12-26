@@ -107,7 +107,7 @@ export function measuredResetPace(
     : null;
 }
 
-function measuredWindow(
+export function measuredWindow(
   current: RecentReading,
   history: readonly RecentReading[],
   finishBy: number,

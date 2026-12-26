@@ -11,6 +11,7 @@ const percent = z.number().min(0).max(100);
 const pace = z.enum(RESET_PACES);
 const rate = z.number().nonnegative().nullable();
 const observation = z.strictObject({
+  passiveAt: stamp,
   observedAt: stamp,
   receivedAt: stamp,
   accountRef: key,
@@ -111,7 +112,11 @@ export function parseResetJournal(raw: unknown): ResetJournal {
         !summary.usablePoints ||
         end)) ||
     frames.some(
-      (f) =>
+      (f, i) =>
+        f.passiveAt > asOf ||
+        f.passiveAt >= f.resetAt ||
+        f.passiveAt <= (frames[i - 1]?.passiveAt ?? 0) ||
+        f.observedAt <= (frames[i - 1]?.observedAt ?? 0) ||
         f.accountRef !== binding ||
         f.observedAt > f.receivedAt ||
         f.receivedAt > asOf ||

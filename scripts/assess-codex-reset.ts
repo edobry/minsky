@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { nodeLocalFs, DEFAULT_DEADLINE_MS } from "@minsky/domain/capacity/live";
 import { createCodexSessionReader } from "@minsky/domain/capacity/local-sources";
+import { parseReviewEvidence } from "@minsky/domain/capacity/reset-budget";
 import { readCodexLimits, readCodexPlan } from "@minsky/domain/capacity/codex-client";
 import { collectCodexQuota } from "@minsky/domain/capacity/codex-quota";
 import { liveAccountDeps } from "@minsky/domain/capacity/live-account";
@@ -54,6 +55,7 @@ export function privateInputs(): ResetInputs {
     owner: localAccount,
     source: () => readResetCache(),
     previous: () => readPrivateReset("pace", parseResetJournal),
+    review: () => readPrivateReset("review", parseReviewEvidence),
     direct: localRead,
     passive: (key) =>
       withRecentHistory((sql) => readResetHistory(sql, key, Date.now(), readNativeEvent)),

@@ -17,7 +17,11 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 const MAX_BYTES = 64 * 1024;
-const MARKERS = { notice: "codex-reset-notice.json", pace: "codex-reset-pace.json" } as const;
+const MARKERS = {
+  review: "codex-reset-review.json",
+  notice: "codex-reset-notice.json",
+  pace: "codex-reset-pace.json",
+} as const;
 type Purpose = keyof typeof MARKERS;
 const PRIVATE_MODE = 0o600;
 const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;

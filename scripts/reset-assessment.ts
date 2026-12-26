@@ -1,4 +1,5 @@
 /** Local private tick. No requests to public trackers are made from this process. */
+import { reviewBudget } from "@minsky/domain/capacity/reset-budget";
 import type { ResetNoticeState } from "@minsky/domain/capacity/codex-reset-notice";
 import {
   assessResetCycle,
@@ -16,6 +17,7 @@ export interface ResetInputs {
   source(): Promise<ResetNoticeState | null>;
   owner(): Promise<string | null>;
   previous(): Promise<ResetJournal | null>;
+  review?(): Promise<unknown>;
   direct(key: string): Promise<Omit<ResetMeter, "passive"> | null>;
   passive(key: string): Promise<ResetCycleInput["rows"] | null>;
   host(): Promise<ResetCycleInput["host"]>;
@@ -45,6 +47,16 @@ export async function assessAnnouncedReset(io: ResetInputs) {
   const [direct, history, host] = observe
     ? await Promise.all([io.direct(account), io.passive(account), io.host()])
     : ([null, null, null] as const);
+  let evidence: unknown = null;
+  if (observe && initial.verifiedUntil && io.review) {
+    try {
+      evidence = await io.review();
+    } catch {
+      // intentional-swallow: untrusted or missing review evidence can only suppress an increase.
+      // Still record the account check so a corrupt review cannot suppress refill confirmation.
+      evidence = null;
+    }
+  }
   const current = await io.source();
   if ((await io.owner()) !== account) throw new Error("Account changed during assessment");
   const now = io.now();
@@ -55,6 +67,9 @@ export async function assessAnnouncedReset(io: ResetInputs) {
     initial.status !== offer.status ||
     initial.announcedAt !== offer.announcedAt;
   const meter = direct ? buildResetMeter(direct, history, now) : null;
+  const review = changed
+    ? null
+    : reviewBudget(evidence, { now, binding, offer, meter, history: history ?? [] });
   const record = parseResetJournal(
     assessResetCycle(
       {
@@ -66,8 +81,12 @@ export async function assessAnnouncedReset(io: ResetInputs) {
         meter,
         offer: changed && offer ? { ...offer, verifiedUntil: null } : offer,
         // Only the Conductor supervisor chooses workers. There is no launch path in this tick.
-        policy: { supervisorOnly: true, enabled: true, until: initial.deadline },
-        work: null,
+        policy: {
+          supervisorOnly: true,
+          enabled: true,
+          until: Math.min(initial.deadline, review?.expiresAt ?? initial.deadline),
+        },
+        work: review?.work ?? null,
         applied: null,
       },
       io.match

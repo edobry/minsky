@@ -50,7 +50,12 @@ function fixture() {
     applied: null,
   } satisfies ResetCycleInput;
 }
-const frame = (at: number, usedPercent: number, resetAt = OLD): ResetFrame => ({
+const frame = (
+  at: number,
+  usedPercent: number,
+  resetAt = OLD
+): ResetFrame & { passiveAt: number } => ({
+  passiveAt: at - MIN,
   observedAt: at,
   receivedAt: at,
   usedPercent,

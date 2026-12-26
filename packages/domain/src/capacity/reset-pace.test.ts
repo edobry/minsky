@@ -320,7 +320,8 @@ describe("Conductor supplemental pace", () => {
     expect(decision).toMatchObject({
       starts: 0,
       stage: "prepare",
-      outlook: { recommended: "elevated", applied: null, usablePoints: null, forecast: null },
+      // A quantified option is still advice. Only the supervisor may dispatch it.
+      outlook: { recommended: "elevated", applied: null, usablePoints: 3, forecast: null },
     });
     expect(decision.outlook.reason).toContain("supervisor");
     for (const budget of [

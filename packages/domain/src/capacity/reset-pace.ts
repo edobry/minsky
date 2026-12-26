@@ -159,7 +159,7 @@ export function decideResetPace(input: ResetPaceInput) {
         forecast: null,
         confirmation,
         expiresAt,
-        usablePoints: active ? (budget?.usablePoints ?? null) : null,
+        usablePoints: active || recommended === "elevated" ? (budget?.usablePoints ?? null) : null,
         targetPointsPerHour: measuredRequired
           ? (usableEstimate?.targetPointsPerHour ?? null)
           : active
@@ -329,7 +329,7 @@ export function decideResetPace(input: ResetPaceInput) {
         "prepare",
         "scheduled",
         "elevated",
-        "Below the pace to use this week. The Conductor supervisor can route more light work.",
+        "Below the target pace. The Conductor supervisor can consider one review on supplied material.",
         Math.min(until, budget.validUntil)
       );
     return reply(

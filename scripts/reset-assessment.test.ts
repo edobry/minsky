@@ -98,6 +98,122 @@ describe("enrolled private reset assessment", () => {
     expect(JSON.stringify(result)).not.toContain(resetBinding(account));
   });
 
+  test("the enrolled tick prices one verified review without granting a worker start", async () => {
+    const { io, writes } = example();
+    const hour = 60 * minute;
+    const before = now - 2 * hour;
+    const after = before + minute;
+    const seen = (at: number, usedPercent: number) => ({
+      ...row,
+      observedAt: at,
+      receivedAt: at,
+      usedPercent,
+    });
+    const history = [row, seen(now - hour, 33), seen(after, 33), seen(before, 30)];
+    const mode = { model: "astra", effort: "persistent", speed: "standard" };
+    const review = {
+      binding: resetBinding(account),
+      post: post.id,
+      deadline,
+      announcedAt: post.announcedAt,
+      plan: "promax",
+      checkedAt: now - minute - 5000,
+      kind: "supplied-review",
+      ready: 1,
+      slots: 1,
+      operating: mode,
+      comparison: { before, after, isolated: true, operating: mode },
+      maximumMs: 2 * minute,
+      windows: [
+        {
+          durationMinutes: row.durationMinutes,
+          resetAt: row.resetAt,
+          usedPercent: row.usedPercent,
+          pendingPoints: 1,
+          interactivePoints: 2,
+          reservePoints: 8,
+        },
+      ],
+    };
+    const prior = {
+      ...(await baseline()),
+      host: { at: now - minute, cores: 16, loadOne: 4, pressure: 1, idle: 75, swapouts: 50 },
+    };
+    async function baseline() {
+      await assessAnnouncedReset(io);
+      const journal = writes[0];
+      if (!journal) throw new Error("Missing assessment");
+      return journal;
+    }
+    const assess = (evidence: unknown, samples = history) =>
+      runPrivateAssessment("1", [], {
+        ...io,
+        previous: async () => prior,
+        passive: async () => samples,
+        review: async () => evidence,
+      });
+    expect(await assess(review)).toBe(0);
+    expect(writes.at(-1)?.decision).toMatchObject({
+      starts: 0,
+      stage: "prepare",
+      outlook: {
+        recommended: "elevated",
+        applied: null,
+        usablePoints: 4,
+        expiresAt: now + minute - 5000,
+      },
+    });
+    expect(
+      await runPrivateAssessment("1", [], {
+        ...io,
+        previous: async () => prior,
+        passive: async () => history,
+        review: async () => {
+          throw new Error("Unreadable local review");
+        },
+      })
+    ).toBe(0);
+    expect(writes.at(-1)?.decision.outlook.usablePoints).toBeNull();
+    for (const patch of [
+      { binding: "b".repeat(64) },
+      { plan: "pro" },
+      { post: "99" },
+      { deadline: deadline + 1 },
+      { announcedAt: post.announcedAt + 1 },
+      { checkedAt: now - 2 * minute },
+      { checkedAt: now + 1 },
+      { slots: 0 },
+      { ready: 0 },
+      { kind: "install" },
+      { maximumMs: hour },
+      { windows: [] },
+      { operating: { ...mode, effort: "high" } },
+      { operating: { ...mode, speed: "fast" } },
+      { comparison: { ...review.comparison, isolated: false } },
+      ...[
+        { resetAt: row.resetAt + 1 },
+        { usedPercent: 10 },
+        { reservePoints: 99 },
+        { pendingPoints: undefined },
+      ].map((update) => ({ windows: [{ ...review.windows[0], ...update }] })),
+    ]) {
+      expect(await assess({ ...review, ...patch })).toBe(0);
+      expect(writes.at(-1)?.decision).toMatchObject({
+        starts: 0,
+        outlook: { recommended: "normal", usablePoints: null },
+      });
+    }
+    for (const samples of [
+      history.slice(0, 3),
+      [...history, seen(before, 29)],
+      [...history, seen(before + 1000, 26)],
+      [...history.slice(0, 3), { ...seen(before, 30), resetAt: row.resetAt - 1 }],
+    ]) {
+      expect(await assess(review, samples)).toBe(0);
+      expect(writes.at(-1)?.decision.outlook.usablePoints).toBeNull();
+    }
+  });
+
   test("a restart cannot confirm the wrong passive plan even on identical limits", async () => {
     for (const planType of ["pro", null, undefined]) {
       const { io, writes } = example();
@@ -148,7 +264,7 @@ describe("enrolled private reset assessment", () => {
     const oldEnd = deadline + 2 * 24 * 60 * minute;
     const firstNew = deadline + minute;
     const newEnd = firstNew + 7 * 24 * 60 * minute;
-    async function check(at: number, usedPercent: number, resetAt: number) {
+    async function check(at: number, usedPercent: number, resetAt: number, sampledAt = at) {
       const current = { ...row, observedAt: at, receivedAt: at, usedPercent, resetAt };
       return assessAnnouncedReset({
         ...io,
@@ -165,12 +281,17 @@ describe("enrolled private reset assessment", () => {
             direct: [current],
           };
         },
-        passive: async () => [current],
+        passive: async () => [{ ...current, observedAt: sampledAt, receivedAt: sampledAt }],
         host: async () => ({ at, cores: 16, loadOne: 6, pressure: 1, idle: 48, swapouts: 50 }),
       });
     }
     expect((await check(deadline, 73, oldEnd))?.outlook.status).toBe("expired");
     expect((await check(firstNew, 0, newEnd))?.outlook.confirmation).toBe("pending");
+    // A second direct check can still see the first passive sample, even across a restart.
+    const repeated = await check(firstNew + minute / 2, 0, newEnd, firstNew);
+    expect(repeated?.end).toBeNull();
+    expect(repeated?.outlook.confirmation).toBe("pending");
+    expect(writes.at(-1)?.frames).toHaveLength(2);
     const confirmed = await check(firstNew + minute, 1, newEnd);
     expect(confirmed).toMatchObject({
       stage: "ended",
@@ -182,8 +303,9 @@ describe("enrolled private reset assessment", () => {
       id: post.id,
       by: firstNew,
     });
-    expect(requests).toBe(3);
-    expect(writes).toHaveLength(4);
+    // The additional unconfirmed tick reads and saves once. The post-confirmation tick stays quiet.
+    expect(requests).toBe(4);
+    expect(writes).toHaveLength(5);
   });
 
   test("an expired notice outside the private evidence window does not keep launching clients", async () => {
