@@ -900,8 +900,13 @@ check the socket and client errors.
 
 **This runs zero saturation tests.** Both wrappers import the same `bun:test` suite.
 The probe cannot establish concurrent retry success, absence of duplicate writes,
-provider initialization under load or vector search after backoff. Running those
-checks requires a working Bun or a separately ported suite.
+provider initialization under load or vector search after backoff. Run the four
+tests with a working Bun once one is available.
+
+The previously suggested Node fallback has no supported entry point. Both wrappers
+depend on Bun's test runner, and the repository requires Bun for JavaScript and
+TypeScript commands, including documentation examples. A supported Node route would
+require both a change to that policy and a port of the suite.
 
 ### Choosing a harness
 
