@@ -1,110 +1,27 @@
 /** Private Codex limits for the signed-in host. No provider call or request-selected identity. */
-import { constants, type Stats } from "node:fs";
-import { lstat, open } from "node:fs/promises";
-import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import {
+  resetNoticeStateSchema,
+  type ResetNoticeState,
+} from "@minsky/domain/capacity/codex-reset-notice";
+import { currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
+import { codexRunout } from "@minsky/domain/capacity/reset-meters";
+import { readResetHistory } from "@minsky/domain/capacity/reset-history";
+import { withRecentHistory, type RecentReading } from "@minsky/domain/capacity/recent-history";
 import postgres from "postgres";
 import { z } from "zod";
-import { UUID_SHAPE } from "@minsky/domain/capacity/collector";
+import { localAccount } from "../commands/ops/codex-identity";
+export { signedInAccount, safeMetadata, supportsFileAccount } from "../commands/ops/codex-identity";
 import { configuredUrl, localHistoryOptions } from "@minsky/domain/capacity/local-history-store";
 import { ASSESSMENT_HORIZON_MS } from "@minsky/domain/capacity/provider-assessment";
 import type { ConductorUnavailableReason } from "./conductor-claude-reading";
 
-const MAX_BYTES = 64 * 1024;
+import { parseResetJournal, projectResetOutlook } from "@minsky/domain/capacity/reset-journal";
+import type { ResetJournal } from "@minsky/domain/capacity/reset-cycle";
+import { readPrivateReset, resetBinding } from "../commands/ops/reset-store";
+
 const MAX_TIME = 8_640_000_000_000_000;
 const CODEX = "codex";
 const DB_TIMEOUT_SECONDS = 5;
-const binding = z.object({
-  auth_mode: z.literal("chatgpt"),
-  tokens: z.object({ account_id: z.string().regex(UUID_SHAPE) }),
-});
-
-export function signedInAccount(input: unknown): string | null {
-  const parsed = binding.safeParse(input);
-  return parsed.success ? parsed.data.tokens.account_id : null;
-}
-
-export function safeMetadata(
-  file: Pick<Stats, "uid" | "mode" | "nlink" | "size" | "isFile">,
-  uid: number
-) {
-  return (
-    file.isFile() &&
-    file.uid === uid &&
-    file.nlink === 1 &&
-    (file.mode & 0o077) === 0 &&
-    file.size > 0 &&
-    file.size <= MAX_BYTES
-  );
-}
-
-// A file may remain after switching to a different credential store.
-export function supportsFileAccount(config: Record<string, unknown>, account: string) {
-  const {
-    cli_auth_credentials_store: store,
-    forced_login_method: method,
-    forced_chatgpt_workspace_id: workspace,
-  } = config;
-  return (
-    (store === undefined || store === "file") &&
-    (method === undefined || method === "chatgpt") &&
-    (workspace === undefined || workspace === account)
-  );
-}
-
-async function matchesConfig(root: string, uid: number, account: string) {
-  const config = await open(
-    join(root, "config.toml"),
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-  ).catch((err: NodeJS.ErrnoException) => {
-    if (err.code === "ENOENT") return null;
-    throw err;
-  });
-  if (!config) return true;
-  try {
-    const info = await config.stat();
-    if (!info.isFile() || info.uid !== uid || (info.mode & 0o022) !== 0 || info.size > MAX_BYTES)
-      return false;
-    const bytes = Buffer.alloc(info.size + 1);
-    const { bytesRead } = await config.read(bytes);
-    return (
-      bytesRead === info.size &&
-      supportsFileAccount({ ...Bun.TOML.parse(bytes.toString("utf8", 0, bytesRead)) }, account)
-    );
-  } finally {
-    await config.close();
-  }
-}
-
-// Only the native account key leaves this function. Never log parser errors or file contents.
-async function localAccount() {
-  const uid = process.getuid?.();
-  const root = process.env.CODEX_HOME ?? join(homedir(), ".codex");
-  if (uid === undefined || !isAbsolute(root)) return null;
-  try {
-    const dir = await lstat(root);
-    if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o022) !== 0) return null;
-    const file = await open(
-      join(root, "auth.json"),
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-    );
-    try {
-      const info = await file.stat();
-      if (!safeMetadata(info, uid)) return null;
-      const bytes = Buffer.alloc(info.size + 1);
-      const { bytesRead } = await file.read(bytes);
-      if (bytesRead !== info.size) return null;
-      const key = signedInAccount(JSON.parse(bytes.toString("utf8", 0, bytesRead)));
-      return key && (await matchesConfig(root, uid, key)) ? key : null;
-    } finally {
-      await file.close();
-    }
-  } catch {
-    // intentional-swallow: missing, rotating and malformed sign-in data disclose no details.
-    return null;
-  }
-}
-
 async function latestCodexRows(account: string) {
   const sql = postgres({
     ...localHistoryOptions(await configuredUrl()),
@@ -123,7 +40,7 @@ async function latestCodexRows(account: string) {
     return await sql`
       with latest as (
         select h.subscription_id,h.native_session_id,h.plan_type,h.observed_at_ms,
-               h.duration_minutes,h.used_percent,h.reset_at_ms
+               h.duration_minutes,h.used_percent,h.reset_at_ms,h.received_at_ms
         from public.capacity_accounts a
         join public.capacity_subscriptions s on s.account_id=a.id and s.provider=a.provider
         join public.capacity_quota_history h on h.subscription_id=s.id and h.provider=s.provider
@@ -132,7 +49,7 @@ async function latestCodexRows(account: string) {
         order by h.observed_at_ms desc fetch first 1 row with ties
       )
       select duration_minutes::float8 as "durationMinutes", used_percent as "usedPercent",
-             observed_at_ms::float8 as "observedAt",reset_at_ms::float8 as "resetAt",
+             received_at_ms::float8 as "receivedAt",observed_at_ms::float8 as "observedAt",reset_at_ms::float8 as "resetAt",
              (select count(distinct (subscription_id,native_session_id,plan_type))=1
                 and bool_and(native_session_id is not null) from latest) as coherent
       from latest order by duration_minutes limit 17`;
@@ -148,6 +65,7 @@ const sample = z
       durationMinutes: z.int().positive(),
       usedPercent: z.number().min(0).max(100),
       observedAt: instant,
+      receivedAt: instant.nullable().catch(null),
       resetAt: instant.nullable(),
       coherent: z.literal(true),
     })
@@ -159,17 +77,50 @@ interface Source {
   account: () => Promise<string | null>;
   latest: (key: string) => Promise<readonly unknown[]>;
   now: () => number;
+  history?: (key: string, assessedAt: number) => Promise<readonly RecentReading[] | null>;
+  resetJournal?: () => Promise<ResetJournal | null>;
+  resetNotice?: () => Promise<ResetNoticeState | null>;
 }
 
 function unavailable(reason: ConductorUnavailableReason) {
   return { status: "unavailable" as const, reason };
 }
 
-export async function readCodexReading({ account, latest, now }: Source) {
+export async function readCodexReading({
+  account,
+  latest,
+  now,
+  resetJournal,
+  resetNotice,
+  history,
+}: Source) {
   try {
     const key = await account();
     if (!key) return unavailable("not-signed-in");
     const rows = await latest(key);
+    // A broken or rotating decision file must never hide the original quota.
+    let journal: ResetJournal | null = null;
+    try {
+      journal = (await resetJournal?.()) ?? null;
+    } catch {
+      // intentional-swallow: the optional private file may be absent or unreadable.
+    }
+    let readings: readonly RecentReading[] | null = null;
+    try {
+      if (history && rows.length) readings = await history(key, now());
+    } catch {
+      // intentional-swallow: timing is optional. Preserve the balance without private diagnostics.
+    }
+    // The public reader can withdraw the announcement during the history query.
+    // Use its current local cache, without contacting a tracker on a page visit.
+    let notice: ResetNoticeState | null = null;
+    if (journal && resetNotice) {
+      try {
+        notice = await resetNotice();
+      } catch {
+        // intentional-swallow: suppress extra pace advice but retain the original balance.
+      }
+    }
     if ((await account()) !== key) return unavailable("not-signed-in");
     if (!rows.length) return unavailable("no-reading");
     const parsed = sample.safeParse(rows);
@@ -182,6 +133,14 @@ export async function readCodexReading({ account, latest, now }: Source) {
     ) {
       return unavailable("unavailable");
     }
+    const outlook = codexRunout(windows, readings, assessedAt);
+    const resetOutlook = projectResetOutlook(
+      journal,
+      resetBinding(key),
+      windows,
+      assessedAt,
+      currentResetOffer(notice, assessedAt)
+    );
     const observations = windows.map(({ durationMinutes, usedPercent, observedAt, resetAt }) => {
       const expiresAt = Math.min(observedAt + ASSESSMENT_HORIZON_MS, resetAt ?? MAX_TIME);
       return {
@@ -201,6 +160,8 @@ export async function readCodexReading({ account, latest, now }: Source) {
     });
     return {
       status: "ok" as const,
+      ...(outlook && { outlook }),
+      ...(resetOutlook && { resetOutlook }),
       reading: {
         kind: "assessment",
         provider: "openai",
@@ -219,5 +180,8 @@ export const liveCodexReading = () =>
   readCodexReading({
     account: localAccount,
     latest: latestCodexRows,
+    history: (key, at) => withRecentHistory((sql) => readResetHistory(sql, key, at)),
+    resetJournal: () => readPrivateReset("pace", parseResetJournal),
+    resetNotice: () => readPrivateReset("notice", (v) => resetNoticeStateSchema.parse(v)),
     now: Date.now,
   });

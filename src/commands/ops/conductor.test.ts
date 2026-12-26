@@ -28,6 +28,8 @@ const refreshName = "capacity-claude-refresh";
 const samplerName = "capacity-sampler";
 const calibrationName = "capacity-calibration";
 const noticesName = "capacity-notices";
+const paceName = "capacity-codex-pace";
+const paceScript = "assess-codex-reset.ts";
 const resetsName = "capacity-codex-resets";
 const resetsScript = "check-codex-reset.ts";
 const nativeRole = "minsky_native_ops";
@@ -82,6 +84,7 @@ describe("local Conductor enrollment", () => {
         [noticesName, { ...enrolledOn, intervalMs: 60_000 }],
         // Public reset notices have their own clock and never consume a sampler tick.
         [resetsName, { ...enrolledOn, intervalMs: 60_000 }],
+        [paceName, { ...enrolledOn, intervalMs: 60_000 }],
       ]);
     }
   });
@@ -312,6 +315,7 @@ describe("restricted database identity for scheduled children", () => {
       calibrationName,
       noticesName,
       resetsName,
+      paceName,
       refreshName,
     ]);
     for (const loop of loops) await loop.tick({} as AppContainerInterface);
@@ -326,6 +330,7 @@ describe("restricted database identity for scheduled children", () => {
       { ...common, ...pair },
       // The public reader gets neither the database pair nor the private client pin.
       common,
+      { ...common, ...pair },
       // Refresh gets no database pair; only its per-tick usage wait is added.
       { ...common, [REFRESH_USAGE_ENV]: String(REFRESH_DEADLINES.usageMs) },
     ]);
@@ -339,6 +344,7 @@ describe("restricted database identity for scheduled children", () => {
       [...command("calibrate-capacity.ts"), "--evaluate", expect.stringMatching(/^\d+$/)],
       command("notice-capacity.ts"),
       command(resetsScript),
+      command(paceScript),
       [...command("refresh-claude-usage.ts"), "--tick", ...pin],
     ]);
   });
@@ -390,9 +396,12 @@ describe("restricted database identity for scheduled children", () => {
       calibrationName,
       noticesName,
       resetsName,
+      paceName,
       refreshName,
     ]);
-    for (const { tick } of loops.slice(0, 3)) {
+    for (const { tick } of loops.filter(
+      (loop) => loop.name !== refreshName && loop.name !== resetsName
+    )) {
       await expect(tick({} as AppContainerInterface)).rejects.toThrow(childFailed);
     }
   });
@@ -528,7 +537,7 @@ describe("Claude usage enrollment", () => {
         () => marker,
         () => true
       ).map((loop) => loop.name);
-    const passive = [samplerName, calibrationName, noticesName, resetsName];
+    const passive = [samplerName, calibrationName, noticesName, resetsName, paceName];
     expect(names(enabled)).toEqual([...passive, refreshName]);
     expect(names(JSON.stringify({ enabled: true, disabled: "client-missing" }))).toEqual(passive);
     expect(

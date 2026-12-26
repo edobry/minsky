@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readCodexLimits } from "./codex-client";
+import { installedCodex, readCodexLimits, readCodexPlan } from "./codex-client";
 import { CapacitySourceError } from "./collector";
 
 const INIT = '{"id":1,"result":{}}\n';
@@ -157,4 +157,83 @@ describe("readCodexLimits", () => {
 
     await expect(reading).rejects.toEqual(UNAVAILABLE);
   });
+});
+
+describe("Codex for the signed-in host", () => {
+  test("Bun's workspace shim cannot shadow the installed account client", () => {
+    const seen: string[] = [];
+    const location = installedCodex(
+      "/work/node_modules/.bin:/work/other/node_modules/.bin/:.:/opt/bin::/usr/bin",
+      (path) => {
+        seen.push(path);
+        return "/opt/bin/codex";
+      }
+    );
+    expect(seen).toEqual(["/opt/bin:/usr/bin"]);
+    expect(location).toBe("/opt/bin/codex");
+  });
+  test("an empty or workspace-only search never falls back to default executable discovery", () => {
+    for (const path of [
+      undefined,
+      "",
+      ":./bin",
+      "/work/node_modules/.bin",
+      "/app/node_modules/.bin/../.bin",
+    ]) {
+      expect(
+        installedCodex(path, () => {
+          throw new Error("unexpected search");
+        })
+      ).toBeNull();
+    }
+  });
+  test("a missing host installation leaves quota unavailable", () => {
+    expect(installedCodex("/opt/bin", () => null)).toBeNull();
+    expect(installedCodex("/opt/bin", () => "/project/node_modules/.bin/codex")).toBeNull();
+    expect(installedCodex("/opt/bin", () => "codex")).toBeNull();
+  });
+});
+
+describe("local plan check", () => {
+  test("independently checks the tier without refreshing a token or forwarding identity", async () => {
+    const app = server();
+    const result = readCodexPlan(new AbortController().signal, () => app.child);
+    await app.initialized;
+    app.output.enqueue(
+      encode(
+        `${
+          INIT +
+          JSON.stringify({
+            id: 2,
+            result: {
+              account: {
+                type: "chatgpt",
+                planType: "promax",
+                email: PRIVATE,
+                workspaceName: PRIVATE,
+              },
+            },
+          })
+        }\n`
+      )
+    );
+    expect(await result).toBe("promax");
+    expect(app.sent.at(-1)).toEqual({
+      id: 2,
+      method: "account/read",
+      params: { refreshToken: false },
+    });
+    expect(app.stopped).toContain("kill");
+  });
+
+  test.each([null, { type: "apiKey", planType: "pro" }, { type: "chatgpt", planType: "unknown" }])(
+    "does not infer an account tier from %j",
+    async (account) => {
+      const app = server();
+      const result = readCodexPlan(new AbortController().signal, () => app.child);
+      await app.initialized;
+      app.output.enqueue(encode(`${INIT + JSON.stringify({ id: 2, result: { account } })}\n`));
+      expect(await result).toBeNull();
+    }
+  );
 });
