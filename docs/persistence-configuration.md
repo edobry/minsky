@@ -871,17 +871,29 @@ This command disables pulls and networking, publishes no ports and uses only a
 private Unix socket. It needs no database URL or password.
 
 ```bash
-docker run --rm --pull=never --network=none --user postgres --entrypoint sh \
-  pgvector/pgvector:pg16 -ec '
-    initdb -D /tmp/probe --auth-local=trust --auth-host=reject
-    pg_ctl -D /tmp/probe -o "-c listen_addresses= -k /tmp -c max_connections=10" -w start
-    trap "pg_ctl -D /tmp/probe -m fast -w stop" EXIT
-    psql -X -w -h /tmp -U postgres -d postgres -At -v ON_ERROR_STOP=1 \
-      -c "SELECT 1" -c "SHOW max_connections"
+(
+  set -eu
+  id=$(docker run -d --rm --pull=never --network=none \
+    -e POSTGRES_HOST_AUTH_METHOD=trust pgvector/pgvector:pg16 \
+    -c listen_addresses= -c max_connections=10)
+  trap 'docker stop "$id"' EXIT
+  docker exec "$id" sh -ec '
+    for i in $(seq 1 60); do
+      if [ "$(cat /proc/1/comm)" = postgres ] && pg_isready -q -U postgres; then
+        exec psql -X -w -U postgres -d postgres -At -v ON_ERROR_STOP=1 \
+          -c "SELECT 1" -c "SHOW max_connections"
+      fi
+      sleep 1
+    done
+    echo "Postgres did not become ready" >&2
+    exit 1
   '
+)
 ```
 
-Look for `server started`, then `1` and `10` on separate lines, then `server stopped`.
+The loop waits for the final server to replace the image's startup process, then
+checks socket readiness. Expect `1` and `10` on separate lines, followed by the
+container ID when Docker stops it.
 Those numbers confirm a SQL round trip and the configured connection limit.
 A startup failure points to the fixture. If startup succeeds but the query fails,
 check the socket and client errors.
