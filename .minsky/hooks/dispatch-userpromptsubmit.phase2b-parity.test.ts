@@ -20,7 +20,15 @@
 // @see mt#2687 — this migration
 
 import { describe, test, expect, afterEach } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import type { ClaudeHookInput } from "./types";
@@ -225,7 +233,7 @@ function makeTmpDir(prefix: string): string {
   return dir;
 }
 
-// Both hooks close over a fixed diagnostic path, even for silent inputs.
+// The skill staleness hook closes over a fixed diagnostic path, even for silent inputs.
 // Stage the same source for run() and the CLI, relocating only that constant.
 // Verify the binding before either entry point can write or rotate anything.
 function stageDiagnosticHook(filename: string, originalLog: string) {
@@ -430,14 +438,15 @@ describe("Phase 2b parity: inject-dispatch-watchdog", () => {
 
 describe("Phase 2b parity: memory-search", () => {
   test("both silent on a trivial (affirmative) prompt", async () => {
-    const original = await import("./memory-search");
-    const fixture = stageDiagnosticHook("memory-search.ts", original.LOG_PATH);
-    const { run, LOG_PATH } = (await import(fixture.path)) as typeof original;
-    expect(LOG_PATH).toBe(fixture.log);
-    const input = makeInput({ prompt: "ok" } as Partial<ClaudeHookInput>);
-    const env = { HOME: fixture.home, BRAINTRUST_API_KEY: "" };
-
-    const cliResult = await invokeHookCli(fixture.path, input, env);
+    const { run, memoryLogPath } = await import("./memory-search");
+    // macOS's temp path starts with /var, a symlink. Exercise a trusted physical path.
+    const home = realpathSync(makeTmpDir("phase2b-memory-"));
+    const env = { HOME: home, MINSKY_STATE_DIR: home, BRAINTRUST_API_KEY: "" };
+    // The hook now resolves its log under the per-invocation state directory.
+    const log = join(home, "memory-search", "diagnostics.jsonl");
+    expect(await withEnv(env, () => memoryLogPath())).toBe(log);
+    const input = makeInput({ prompt: "ok" });
+    const cliResult = await invokeHookCli("memory-search.ts", input, env);
     const outcome = await withEnv(env, () => run(input, makeCtx()));
 
     expect(outcome).toBeNull();
