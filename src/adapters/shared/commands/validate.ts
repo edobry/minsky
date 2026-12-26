@@ -328,6 +328,17 @@ async function readTsgoVersion(binaryPath: string): Promise<string | null> {
   }
 }
 
+interface TypecheckRuntime {
+  env: Record<string, string | undefined>;
+  spawn: (
+    argv: string[],
+    options: { cwd: string; stdout: "pipe"; stderr: "pipe" }
+  ) => Pick<
+    Bun.Subprocess<"ignore", "pipe", "pipe">,
+    "stdout" | "stderr" | "exited" | "signalCode"
+  >;
+}
+
 /**
  * Run `tsgo --noEmit` for one target and parse its errors.
  *
@@ -344,11 +355,15 @@ async function runTypecheckTarget(
   cwd: string,
   workspaceLabel: string,
   binaryPath: string,
-  projectPath?: string
+  projectPath?: string,
+  runtime: TypecheckRuntime = {
+    env: process.env,
+    spawn: (argv, options) => Bun.spawn(argv, options),
+  }
 ): Promise<TypecheckError[]> {
-  const args = [binaryPath, ...tsgoCheckArgs(binaryPath, projectPath)];
+  const args = [binaryPath, ...tsgoCheckArgs(binaryPath, projectPath, runtime.env)];
 
-  const proc = Bun.spawn(args, {
+  const proc = runtime.spawn(args, {
     cwd,
     stdout: "pipe",
     stderr: "pipe",
@@ -496,12 +511,7 @@ export interface ValidateCommandDeps {
   readTsgoVersion: (binaryPath: string) => Promise<string | null>;
   readPinnedTsgoVersion: (root: string) => string | null;
   listTypecheckProjects: (root: string) => Promise<TypecheckProjectList>;
-  runTypecheckTarget: (
-    cwd: string,
-    workspaceLabel: string,
-    binaryPath: string,
-    projectPath?: string
-  ) => Promise<TypecheckError[]>;
+  runTypecheckTarget: typeof runTypecheckTarget;
   /** Independent pools for lint and type checks. Undefined disables admission. */
   lintPlaces: () => LintPlaces;
   lintClock?: SlotClock;
