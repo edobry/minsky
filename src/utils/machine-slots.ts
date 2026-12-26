@@ -252,6 +252,9 @@ function* slotPolls(
     if (!told) request.onWait?.();
     told = true;
     yield Math.min(POLL_MS, remaining);
+    // The first attempt is unconditional. A retry must still be within budget,
+    // even if another process released its place during an oversleep.
+    if (now() >= request.waitUntil) return without("wait-limit");
   }
 }
 

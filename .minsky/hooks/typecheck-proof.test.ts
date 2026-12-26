@@ -25,6 +25,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  checkEditedRoot,
   checkRootWithProof,
   fingerprintRoot,
   parseStatus,
@@ -36,6 +37,7 @@ import { repeatStateFile, retainedRootsFile } from "./typecheck-on-stop";
 import { execSync, typecheckRootsStateFile } from "./types";
 import type { ExecOptions, ExecResult } from "./types";
 
+const PROOF_AFTER_WAIT = "proof-after-wait";
 const HOOK_PATH = join(import.meta.dir, "typecheck-on-stop.ts");
 const scratch = mkdtempSync(join(tmpdir(), "typecheck-proof-"));
 const home = join(scratch, "home");
@@ -317,7 +319,7 @@ describe("typecheck-on-stop reuses a pass for an unchanged tree", () => {
     expect(starts(p)).toBe(1);
     const seen = outcomes(p);
     expect(seen.filter((o) => o === "checked-pass")).toHaveLength(1);
-    expect(seen.filter((o) => o === "proof" || o === "proof-after-wait")).toHaveLength(9);
+    expect(seen.filter((o) => o === "proof" || o === PROOF_AFTER_WAIT)).toHaveLength(9);
     expect(existsSync(proofPaths(p.root, p.env).lock)).toBe(false);
   }, 60_000);
 
@@ -410,6 +412,43 @@ describe("checkRootWithProof", () => {
     }
   });
 
+  test("reports a slow edit error even when every place is taken", async () => {
+    const p = makeProject();
+    const places = { dir: p.control, defaultLimit: 1 };
+    const holder = await takeMachineSlot({ ...places, waitUntil: 0 });
+    const diagnostic = "a.ts(1,7): error TS2322: wrong type";
+    let elapsed = 0;
+    const compileMs = 23_000;
+    try {
+      const result = checkEditedRoot(p.root, p.checker, {
+        places,
+        env: p.env,
+        now: () => elapsed,
+        sleep: (ms) => {
+          elapsed += ms;
+        },
+        exec(cmd, options) {
+          if (cmd[0] === "git") return execSync(cmd, options);
+          expect(options?.timeout).toBeUndefined();
+          elapsed += compileMs;
+          return { exitCode: 2, stdout: diagnostic, stderr: "" };
+        },
+      });
+
+      expect(result).toMatchObject({
+        via: "check",
+        kind: "fail",
+        output: diagnostic,
+        waitedForPlaceMs: 0,
+        ranWithoutPlace: "wait-limit",
+      });
+      expect(elapsed).toBe(compileMs);
+      expect(elapsed).toBeLessThan(30_000);
+    } finally {
+      holder.release();
+    }
+  });
+
   test("does not reuse a late proof for an input that changed in the queue", () => {
     const p = makeProject();
     const { proof, lock } = proofPaths(p.root, p.env);
@@ -434,12 +473,58 @@ describe("checkRootWithProof", () => {
           writeFileSync(proof, JSON.stringify({ v: 1, fingerprint: fp.value }));
           rmSync(lock);
         },
-        exec,
+        exec(cmd, options) {
+          if (cmd[0] === p.checker) expect(existsSync(lock)).toBe(true);
+          return exec(cmd, options);
+        },
       },
     });
 
     expect(result).toMatchObject({ kind: "fail", via: "check", proofWritten: false });
     expect(calls.checker).toBe(1);
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  test("waits for the new holder after a late proof no longer matches", () => {
+    const p = makeProject();
+    const { proof, lock } = proofPaths(p.root, p.env);
+    const fp = fingerprintRoot(p.root, p.checker);
+    if (!fp.ok) throw new Error(fp.reason);
+    mkdirSync(dirname(lock), { recursive: true });
+    const holder = (token: string) =>
+      writeFileSync(lock, JSON.stringify({ pid: process.pid, token, expiresAt: 30_000 }));
+    holder("old");
+    const { exec, calls } = countingExec(p, { exitCode: 2 });
+    let at = 0;
+    let polls = 0;
+    const result = checkRootWithProof({
+      root: p.root,
+      checker: p.checker,
+      waitDeadlineMs: 1000,
+      deps: {
+        env: p.env,
+        places: { dir: p.control, defaultLimit: 1 },
+        now: () => at,
+        sleep(ms) {
+          at += ms;
+          if (++polls === 1) {
+            writeFileSync(join(p.root, "a.ts"), "export const a = 2;");
+            writeFileSync(proof, JSON.stringify({ v: 1, fingerprint: fp.value }));
+            holder("new");
+          } else {
+            const next = fingerprintRoot(p.root, p.checker);
+            if (!next.ok) throw new Error(next.reason);
+            writeFileSync(proof, JSON.stringify({ v: 1, fingerprint: next.value }));
+          }
+        },
+        exec,
+      },
+    });
+
+    expect(result).toMatchObject({ kind: "pass", via: PROOF_AFTER_WAIT });
+    expect(calls.checker).toBe(0);
+    expect(polls).toBe(2);
+    expect(existsSync(lock)).toBe(true);
   });
 
   test("proof and admission waits share one deadline and a fallback reports the error", async () => {
@@ -569,7 +654,7 @@ describe("checkRootWithProof", () => {
         },
       },
     });
-    expect(result).toMatchObject({ kind: "pass", via: "proof-after-wait", waitedMs: 600 });
+    expect(result).toMatchObject({ kind: "pass", via: PROOF_AFTER_WAIT, waitedMs: 600 });
     expect(calls.checker).toBe(0);
   });
 

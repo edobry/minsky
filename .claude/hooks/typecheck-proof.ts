@@ -568,10 +568,8 @@ export interface ProofCheckParams {
   checker: string;
   /** The checker is killed after this long. Absent: no limit. */
   timeoutMs?: number;
-  /** Until this moment (ms since epoch) the caller may wait for another process's proof. */
+  /** Absolute deadline (ms since epoch) shared by proof and machine waits. */
   waitDeadlineMs: number;
-  /** Absolute deadline for machine admission. Stop shares its existing proof wait budget. */
-  placeDeadlineMs?: number;
   deps?: ProofDeps;
 }
 
@@ -589,6 +587,19 @@ export interface ProofCheckResult {
   /** Absent on proof hits and CI, which request no machine place. */
   waitedForPlaceMs?: number;
   ranWithoutPlace?: WithoutPlace;
+}
+
+function proofHit(via: "proof" | "proof-after-wait", waitedMs: number): ProofCheckResult {
+  return { kind: "pass", via, output: "", proofWritten: false, waitedMs };
+}
+
+/**
+ * The 30s edit hook budget covers every root. There is no per-check limit to
+ * subtract from it. Try a free place once and leave all remaining time for
+ * diagnostics, including any subsequent roots.
+ */
+export function checkEditedRoot(root: string, checker: string, deps?: ProofDeps): ProofCheckResult {
+  return checkRootWithProof({ root, checker, waitDeadlineMs: 0, deps });
 }
 
 /**
@@ -609,9 +620,8 @@ export function checkRootWithProof(params: ProofCheckParams): ProofCheckResult {
   const isAlive = deps.isAlive ?? processIsAlive;
   const { proof, lock } = proofPaths(params.root, deps.env);
   const token = randomUUID();
-  // How long this process may hold the lock: its check, the fingerprints around it, a margin.
+  // After machine admission allow for the check, the fingerprints and a margin.
   const holdMs = (params.timeoutMs ?? UNLIMITED_CHECK_HOLD_MS) + LOCK_MARGIN_MS;
-  const placeDeadline = params.placeDeadlineMs ?? params.waitDeadlineMs;
 
   // Resolve once so the proof always describes the command that ran, even after a wait.
   const args = checkArgs(params.checker, deps.env);
@@ -620,7 +630,7 @@ export function checkRootWithProof(params: ProofCheckParams): ProofCheckResult {
   let before = fingerprint();
   let note = before.ok ? undefined : `no fingerprint: ${before.reason}`;
   if (before.ok && readProof(proof) === before.value) {
-    return { kind: "pass", via: "proof", output: "", proofWritten: false, waitedMs: 0 };
+    return proofHit("proof", 0);
   }
 
   // Without a fingerprint nobody's proof can be used, but the lock is still taken: checks of
@@ -628,12 +638,13 @@ export function checkRootWithProof(params: ProofCheckParams): ProofCheckResult {
   const waitStartedAt = now();
   let held = false;
   let waited = false;
+  let needsRefresh = false;
   let retries = 0;
   for (;;) {
     const got = acquireLock(lock, {
       pid: process.pid,
       token,
-      expiresAt: Math.max(now(), placeDeadline) + holdMs,
+      expiresAt: Math.max(now(), params.waitDeadlineMs) + holdMs,
     });
     if (got === "held") {
       held = true;
@@ -662,34 +673,36 @@ export function checkRootWithProof(params: ProofCheckParams): ProofCheckResult {
     }
     sleep(Math.min(POLL_MS, remaining));
     waited = true;
-    // A matching proof ends the wait, but its inputs may have changed while we slept.
-    // Revalidate against the current tree below, before accepting it.
-    if (before.ok && readProof(proof) === before.value) break;
+    needsRefresh = true;
+    if (before.ok && readProof(proof) === before.value) {
+      // A late proof may describe the old tree. If it does, return to the lock
+      // with the refreshed inputs and the original deadline. A different
+      // waiter may already be checking this new tree.
+      const waitedMs = now() - waitStartedAt;
+      before = fingerprint();
+      needsRefresh = false;
+      if (!before.ok) note = `no fingerprint: ${before.reason}`;
+      else if (readProof(proof) === before.value) return proofHit("proof-after-wait", waitedMs);
+    }
   }
 
   const waitedMs = waited ? now() - waitStartedAt : 0;
   try {
-    if (waited) {
+    if (needsRefresh) {
       // The tree may have moved while waiting: the proof must describe what is checked now.
       before = fingerprint();
       if (!before.ok) note = `no fingerprint: ${before.reason}`;
     }
     // The previous holder may have stored its proof between our look and our taking the lock.
     if (before.ok && (held || waited) && readProof(proof) === before.value) {
-      return {
-        kind: "pass",
-        via: waited ? "proof-after-wait" : "proof",
-        output: "",
-        proofWritten: false,
-        waitedMs,
-      };
+      return proofHit(waited ? "proof-after-wait" : "proof", waitedMs);
     }
 
     // Never spend a machine place on a proof hit, another holder's lock or publication.
     // As in validation and commit, exhausted admission still runs the full check.
     const places = deps.places ?? machineTypecheckPlaces(deps.env);
     const hold = places
-      ? takeMachineSlotSync({ ...places, waitUntil: placeDeadline, clock: { now, sleep } })
+      ? takeMachineSlotSync({ ...places, waitUntil: params.waitDeadlineMs, clock: { now, sleep } })
       : undefined;
     let result: ExecResult;
     try {

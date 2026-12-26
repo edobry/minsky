@@ -488,9 +488,12 @@ this pool. Merge checks have their own limit because every merge waits for them.
   both waits in `waitedForPlaceMs` and lists projects that ran after a wait
   timeout or an unavailable machine folder in `ranWithoutPlace`. The commit
   hook's 60-second check limit starts after waiting.
-- **Edit and stop.** A proof hit uses no place. On a miss, the hooks wait for a
-  place within their existing deadlines. The [stop hook log](architecture/hooks/typecheck-on-stop.md)
-  records machine waits separately from waits for another check of the same root.
+- **Edit and stop.** A proof hit uses no place. Stop shares one deadline between
+  both waits. Edit tries once for a free place. If the pool is full, edit runs
+  immediately without a place and can exceed the configured limit. This keeps
+  the 30-second harness window available for diagnostics across all edited roots.
+  The [hook log](architecture/hooks/typecheck-on-stop.md) records this fallback
+  and distinguishes machine waits from waits for a proof.
 - **The number of places.** The default is two. To change it for a machine, write
   the number into the file `~/.local/state/minsky/machine-slots/typecheck/limit`
   (`0` turns the limit off):
