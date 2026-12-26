@@ -238,6 +238,40 @@ describe("scanTranscriptText", () => {
     expect(scanTranscriptText(ok).boundaries).toHaveLength(1);
   });
 
+  test("keeps a payload-only failure and excludes a harness error with the same payload", () => {
+    const payloadId = "toolu_payload";
+    const flaggedId = "toolu_flagged";
+    const result = (id: string, isError: boolean) => ({
+      type: "tool_result",
+      tool_use_id: id,
+      is_error: isError,
+      content: [{ type: "text", text: JSON.stringify({ success: false }) }],
+    });
+    const fill = 700_000;
+    const raw = [
+      assistant("m1", fill, [
+        { ...mergeCall(), id: payloadId },
+        { ...mergeCall(), id: flaggedId },
+      ]),
+      JSON.stringify({
+        type: "user",
+        message: { content: [result(flaggedId, true), result(payloadId, false)] },
+      }),
+    ].join("\n");
+
+    const kept = {
+      kind: "merge" as const,
+      fillTokens: fill,
+      requestIndex: 0,
+      toolUseId: payloadId,
+    };
+    expect(scanTranscriptText(raw).boundaries).toEqual([kept]);
+    expect(scanTranscriptText(raw, { includeFailed: true }).boundaries).toEqual([
+      kept,
+      { ...kept, toolUseId: flaggedId },
+    ]);
+  });
+
   test("captures compaction onset and its trigger", () => {
     const raw = [assistant("m1", 100), compaction(999_000), compaction(500_000, "manual")].join(
       "\n"

@@ -140,13 +140,14 @@ export async function readQueue(
   if (partial || available.length !== repos.length) unavailable.add("repositories");
   if (available.some((page) => page.partial)) unavailable.add("pull requests");
   const pulls = available.flatMap((page) => page.pulls);
-  const [records, defaultRepo] = await Promise.all([
+  const [batch, defaultRepo] = await Promise.all([
     activity(pulls, sources.query, new Date(nowMs - WINDOW_24H_MS).toISOString(), repos),
     sources.defaultRepo(),
   ]);
+  const { records } = batch;
   const keys = pulls.flatMap((item) => {
     const record = records.get(headKey(item));
-    if (!record) unavailable.add("activity");
+    if (!record) unavailable.add(batch.unavailable ? "activity query" : "activity records");
     if (record?.since) unavailable.add("earlier deliveries");
     if (!item.complete) unavailable.add("bot reviews");
     if (!item.single || !record?.iteration) return [];

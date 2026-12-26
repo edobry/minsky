@@ -88,6 +88,25 @@ error and a warning emitted side by side during the same boot used to behave dif
 
 `scripts/verify-diagnostic-sink.ts` asserts both rows against real file descriptors.
 
+### Correlating Codex MCP calls
+
+With `LOGLEVEL=debug`, look for `Unverified Codex chat correlation` at the destination
+described above. Keep stdout free for JSON-RPC when using MCP over stdio. For a recognized
+Codex client with a valid thread UUID, the record includes the registered `tool` name
+and `unverifiedCodexThreadSha256`. Calls without a thread UUID get no such record.
+
+To compare a known Desktop chat, take its thread UUID, keep the hyphens, lowercase it and
+hash its UTF-8 bytes with SHA-256, with no trailing newline. Compare the lowercase hex
+result with the field. For example, substitute the UUID in this local command.
+
+```sh
+bun -e 'console.log(new Bun.CryptoHasher("sha256").update(Bun.argv[1].toLowerCase()).digest("hex"))' 01930000-abcd-7000-8000-000000000001
+```
+
+The client supplies the ID. Anyone with that ID can reproduce the digest, and repeated
+digests link calls across connections. Redact this field before sharing logs. A match
+cannot authenticate a chat, prove ownership or authorize a change.
+
 ## Log Types
 
 Minsky makes a distinction between two types of logs:
