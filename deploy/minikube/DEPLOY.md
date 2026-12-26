@@ -34,23 +34,29 @@ bun deploy.ts --home ~/.local/share/minsky/cluster --profile local-minsky \
 1. **Trial.** The new version starts beside the running one, with the same settings and the same
    database login. Its jobs are off, it has no sign-in, it reaches only the database, and it
    changes nothing there. If it does not come up, the command stops here.
-2. **Swap.** The old Reviewer starts no new review, records what is asked for, and finishes what
-   runs. That takes as long as its longest review, 35 minutes at most. Then it ends and pending
-   Reviewer migrations are applied. A second container, `prepare`, waits until GitHub and the
-   models answer, for at most half a minute, and fetches the `claude` program if it is not there
-   in the wanted version: 350 MB, for at most 5 minutes. Then the new version starts what was
-   recorded.
-3. **Way back.** If the new version ends three times, or does not answer within three minutes after
-   `prepare` has ended, the version from before the swap starts again. The migrations and
-   `prepare` together may take 20 minutes. A migration that is applied stays applied.
+2. **Database changes.** A Job applies the pending migrations that the new image brings, while the
+   old version runs. If one lacks the operator's yes, or the Job fails for another reason, the
+   command shows the Job's last lines and stops here. The old version goes on.
+   See [Migrations](#migrations).
+3. **Swap.** The old Reviewer starts no new review, records what is asked for, and finishes what
+   runs. That takes as long as its longest review, 35 minutes at most. Then it ends. In the new
+   pod a first container, `prepare`, waits until GitHub and the models answer, for at most half a
+   minute, and fetches the `claude` program if it is not there in the wanted version: 350 MB, for
+   at most 5 minutes. Then the new version starts what was recorded.
+4. **Way back.** If the new version ends three times, or does not answer within three minutes after
+   `prepare` has ended, the command tries to restore the last verified pod template. This can
+   skip an interrupted version. `prepare` may take 20 minutes. Applied migrations stay in place.
 
 The command ends with 0 only when the new version runs, and names its commit. If interrupted,
 it records the way back in `deploy-<service>.json` in the cluster's folder. Retrying the same
 version checks its health again. A healthy retry clears the note even if it lacks a usable
 rollback revision.
 
-After the trial, the command refuses to swap if the Deployment changed, the controller has
-not observed its current generation, or the rollback revision is unclear. A concurrent change
+Run only one deployment per service at a time. Two runs for the same service share trial pods,
+migration Jobs and network policies. One run can remove resources the other is using.
+
+After the trial and again after migration, the command stops if the Deployment changed, the
+controller has not observed its current generation, or the rollback revision is unclear. A concurrent change
 can also make Kubernetes reject the replacement. Wait for the rollout to settle and compare
 the Deployment's image, generation and observed generation with its rollout history. After
 a manual undo, the restored version has a new revision. Preview the change again before retrying.
@@ -73,13 +79,13 @@ the image before this one is fetched again when it is needed.
 It is for a cluster from `migration.ts --mode prepare`.
 
 Between the end of the old pod and the start of the new one nothing answers. That is some seconds.
-It is longer when there are large migrations, and up to five and a half minutes more when the new
-version wants another `claude` program. Do not break it off then. These show what it does, one
-after the other:
+It is up to five and a half minutes more when the new version wants another `claude` program. Do not
+break it off then. The first command shows what the migration Job does while it runs, the second
+what `prepare` does:
 
 ```bash
 K=(kubectl --kubeconfig "$HOME/.local/share/minsky/cluster/kubeconfig" --context local-minsky)
-"${K[@]}" --namespace local-minsky logs deployment/reviewer -c migrate
+"${K[@]}" --namespace local-minsky logs --selector=minsky.dev/migration=reviewer --tail=40
 "${K[@]}" --namespace local-minsky logs deployment/reviewer -c prepare
 ```
 
@@ -87,12 +93,13 @@ The Reviewer's search for missed reviews finds pull requests that were pushed in
 
 ## For a tool that applies files from Git
 
-Two commands print what such a tool applies, one after the other. They change nothing, and the
-database is in neither:
+Three commands print what such a tool applies, one after the other. They change nothing, and the
+database's own objects are in none of them:
 
 ```bash
-bun service.ts --service reviewer --image IMAGE --trial   # first: must succeed
-bun service.ts --service reviewer --image IMAGE           # then: the Deployment
+bun service.ts --service reviewer --image IMAGE --trial     # first: must succeed
+bun service.ts --service reviewer --image IMAGE --migrate   # second: must succeed
+bun service.ts --service reviewer --image IMAGE             # then: the Deployment
 ```
 
 - **The trial** is a Job, `reviewer-trial` or `ops-trial`, with the two network rules it needs. It
@@ -110,23 +117,42 @@ bun service.ts --service reviewer --image IMAGE           # then: the Deployment
   the tool must be told to replace it (Flux: `force: true` on this step). Then a new version and a
   way back both run it, and applying the same files again runs nothing. Do not give it a time after
   which it is removed: the tool would make it again and run it again.
+- **The migration** is a Job too, with network rules of its own: `reviewer-migrate-<commit>` or
+  `ops-migrate-<commit>`, with the first 12 characters of the commit. It ends after 22 minutes at
+  the latest. When it failed because a change lacked the operator's yes, get the yes and delete the
+  Job, and the tool makes it again. A failed one must not let the Deployment through: with `Recreate`
+  the old pod would end, and the new one refuses to start on an older schema. A way back to an older
+  image runs that image's Job, which finds nothing to do. This step needs `force: true` as well: a
+  second image of the same commit, or a change of the chart, gives the same name.
 - The Deployment names no number of pods. A new one starts with one, and a service that was
   scaled to 0 by hand stays off.
 
 ## Migrations
 
-- The init container `migrate` applies the Reviewer's own migrations. Only it has the login
-  `minsky_migrate`, from the Secrets `migrate-env` (`MINSKY_PERSISTENCE_POSTGRES_URL`) and
-  `migrate-db-tls` (`ca.crt`, `tls.crt`, `tls.key`).
-- After a way back the old version runs on the newer schema. So a Reviewer migration must leave
-  everything in place that the version before it uses.
-- Minsky's own migrations are not applied here. Run `minsky persistence migrate` as before.
-- Both follow one rule for what goes in and when the operator is asked first:
-  [How a database change reaches the live database](../../docs/local-migration-workflow.md).
-  A Reviewer migration that lacks the operator's yes stops the init container. The old pod has
-  ended by then, so no Reviewer runs until `deploy.ts` puts the old version back. The trial names
-  what is pending, but not whether it needs a yes. So get the yes before the swap. A tool that
-  applies files from Git puts nothing back by itself.
+- With `--service reviewer` the Job applies the Reviewer's own migrations, with `--service ops`
+  Minsky's own. It runs the migrate command of the new image. When nothing is pending, it changes
+  nothing. That is also so for an image that is older than the schema.
+- Only the Job has the login `minsky_migrate`, from the Secrets `migrate-env`
+  (`MINSKY_PERSISTENCE_POSTGRES_URL`) and `migrate-db-tls` (`ca.crt`, `tls.crt`, `tls.key`). It
+  reaches the database and nothing else. The Reviewer itself only compares, and does not start on a
+  schema that lacks a change it needs.
+- What goes in, and when the operator is asked first, is one rule for both:
+  [How a database change reaches the live database](../../docs/local-migration-workflow.md). The
+  yes is an answered ask in the database, and the Job finds it there. After a refusal, get the yes
+  and repeat the command.
+- The old version runs on the newer schema until the swap, and again after a way back. So a
+  migration must leave everything in place that the version before it uses.
+- All pending changes of an image go in together or not at all. Two Jobs, or a Job and a migrate
+  command by hand, may start at the same moment: the second waits for the first.
+- The Job ends after 22 minutes at the latest, waiting included. Kubernetes then removes its pod, so
+  there may be no last lines. An interrupted transaction rolls back. A committed change stays
+  applied even if the command loses contact. Apply a change approved for a longer run
+  (`maxSeconds`) by hand first, with the migrate command.
+- If `deploy.ts` stops, its Job can continue. Check the Job and its logs before retrying.
+  The next run that reaches migration for that service removes leftover Jobs and starts its own.
+  An unchanged deployment can skip that step.
+- An image that `deploy.ts` brought in before the Job existed still has its own container for
+  this, `migrate`. A way back to it works, as long as the two Secrets stay in the cluster.
 
 ## Ops and its jobs
 

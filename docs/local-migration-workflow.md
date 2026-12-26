@@ -34,8 +34,13 @@ migrate command checks. It holds for both sets of migrations, Minsky's own
    minsky persistence migrate --execute
    ```
 
-   The Reviewer applies its own migrations when its pod starts
-   (`bun services/reviewer/scripts/migrate.ts`).
+   This is for Minsky's own migrations, because the programs on the Mac load the new code
+   right after the merge. The Reviewer's own go in when its new version is brought into
+   the cluster: [`deploy.ts`](../deploy/minikube/DEPLOY.md#migrations) runs
+   `bun services/reviewer/scripts/migrate.ts` in a Job first, and swaps the version only
+   when that has succeeded. For Ops it does the same with the command above, which
+   applies what nobody has applied until then. A refused change stops the new version,
+   and the old one goes on.
 
 5. **Check.** The command ends with one line that compares the ledger with the files.
    `/health` of the Minsky server reports the same. If they differ, the deploy check fails.

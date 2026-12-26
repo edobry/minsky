@@ -134,9 +134,10 @@ export function buildExpectedTablesQuery(
  * (`docs/local-migration-workflow.md`). The new version then does not start.
  *
  * What keeps serving meanwhile depends on how the service is rolled out. In the
- * cluster the Reviewer's Deployment has the strategy `Recreate`
- * (`deploy/minikube/deploy.ts`): its old version has ended by the time the new one
- * calls this, so a failure here means no Reviewer until the old version is put back.
+ * cluster a Job applies the migrations before the new version takes over
+ * (`deploy/minikube/deploy.ts`), and the Reviewer itself only compares
+ * (`MINSKY_REVIEWER_MIGRATIONS=verify`). A failure in that Job ends the deploy
+ * before the swap, so the old version keeps serving.
  *
  * @param db - Drizzle DB instance to run migrations against
  * @param migrationsFolder - Where the migrations are; injected by tests
