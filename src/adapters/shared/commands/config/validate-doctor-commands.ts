@@ -435,7 +435,7 @@ export const configDoctorRegistration = defineCommand({
           "@minsky/domain/ai/embedding-service-factory"
         );
         const embeddingService = await createEmbeddingServiceFromConfig();
-        await embeddingService.generateEmbedding("test");
+        await embeddingService.generateEmbedding("test", "config-doctor");
         diagnostics.push({
           check: "Embedding Provider",
           status: "pass",

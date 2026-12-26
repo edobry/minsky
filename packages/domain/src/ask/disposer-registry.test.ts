@@ -87,13 +87,29 @@ describe("mt#5046 SC1 — every disposer declares the review triple", () => {
     }
   });
 
+  test("only the stored policy population can be attributed to its disposer", () => {
+    const identified = DISPOSER_REGISTRY.filter((entry) => entry.populationQuery.isolable);
+    expect(identified.map((entry) => entry.id)).toEqual(["policy-first-route"]);
+
+    const contexts = DISPOSER_REGISTRY.filter((entry) => !entry.populationQuery.isolable);
+    expect(contexts.map((entry) => entry.id)).toEqual(["advancement-expiry", "close-as-resolved"]);
+    for (const entry of contexts) {
+      const query = entry.populationQuery;
+      if (query.isolable) throw new Error("Expected diagnostic data only");
+      expect(hasReviewTriple({ ...entry, populationQuery: { ...query, reason: " " } })).toBe(false);
+      expect(hasReviewTriple({ ...entry, populationQuery: { ...query, context: "" } })).toBe(false);
+    }
+  });
+
   test("a registration missing its population query FAILS the triple", () => {
     // The AT's negative direction: the shape check must be capable of rejecting.
-    const incomplete = {
-      ...DISPOSER_REGISTRY[0],
-      populationQuery: { sql: "", separates: [] },
-    } as DisposerRegistration;
-    expect(hasReviewTriple(incomplete)).toBe(false);
+    const [entry] = DISPOSER_REGISTRY;
+    if (!entry) throw new Error("Expected an enrolled disposer");
+    const populationQuery = { ...entry.populationQuery, sql: "" };
+    expect(hasReviewTriple({ ...entry, populationQuery })).toBe(false);
+    expect(
+      hasReviewTriple({ ...entry, populationQuery: { ...populationQuery, separates: [] } })
+    ).toBe(false);
   });
 
   test("every population query separates the two ask populations", () => {

@@ -277,7 +277,7 @@ export async function nominate(
   // exemplar vectors at build time is the obvious optimization if this shows up
   // in latency measurements.
   const outcome = await withTimeout(
-    deps.embeddingService.generateEmbeddings([...segments, ...exemplars]),
+    deps.embeddingService.generateEmbeddings([...segments, ...exemplars], "detector-nomination"),
     timeoutMs
   );
 
