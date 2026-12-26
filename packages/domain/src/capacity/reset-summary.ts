@@ -1,0 +1,173 @@
+import { isDeepStrictEqual } from "node:util";
+import type { ResetCloseout, ResetReports } from "./reset-report";
+import { reconcileResetReport, type parseSupervisorReceipt } from "./reset-receipts";
+
+/** The enrolled private assessment supplies the post and local confirmation.
+ * A public tracker and a supervisor receipt cannot assert the account event. */
+export interface EpisodeTick {
+  account: string;
+  event: string;
+  announcedAt: number;
+  deadline: number;
+  at: number;
+  status: "scheduled" | "confirmed" | "cancelled" | "uncertain" | "expired";
+  refill: number | null;
+  ttl: number;
+}
+
+export function summarizeReset(
+  previous: ResetReports | null,
+  tick: EpisodeTick,
+  receipt: ReturnType<typeof parseSupervisorReceipt> | null,
+  now: number
+) {
+  const { account, event, announcedAt, deadline, at, status, refill, ttl } = tick;
+  const book = previous?.account === account ? previous : null;
+  if (
+    !Number.isSafeInteger(now) ||
+    !Number.isSafeInteger(at) ||
+    at > now ||
+    at < announcedAt ||
+    !Number.isSafeInteger(ttl) ||
+    ttl <= 0 ||
+    (refill !== null && (status !== "confirmed" || refill > at || refill <= announcedAt))
+  )
+    return book;
+  const evidence =
+    receipt?.account === account &&
+    receipt.event === event &&
+    receipt.announcedAt === announcedAt &&
+    receipt.deadline === deadline &&
+    receipt.reportedAt <= now
+      ? receipt
+      : null;
+  const state: ResetCloseout["state"] =
+    refill !== null
+      ? "confirmed"
+      : status === "cancelled"
+        ? "cancelled"
+        : now >= deadline + ttl
+          ? "missed"
+          : at >= deadline
+            ? "expired"
+            : "inconclusive";
+  if (!evidence && state === "inconclusive") return book;
+  const old = book?.entries.find((row) => row.event === event)?.summary;
+  const candidate = reconcileResetReport(
+    book,
+    {
+      account,
+      event,
+      announcedAt,
+      deadline,
+      firstRefillAt: refill,
+      observedAt: state === "missed" ? deadline + ttl : at,
+      state,
+    },
+    evidence,
+    now
+  );
+  // Repeat observations without changed evidence must not rewrite the file every minute.
+  const next = candidate?.entries.find((row) => row.event === event)?.summary;
+  if (old && next && isDeepStrictEqual({ ...next, asOf: old.asOf }, old)) return book;
+  return candidate;
+}
+
+/** The file bound applies to the complete encoding. Evict only whole, older summaries. */
+export function trimResetBook(book: ResetReports, limit: number): ResetReports {
+  const encoder = new TextEncoder();
+  const size = (value: unknown) => encoder.encode(JSON.stringify(value)).byteLength;
+  let remaining = limit - size({ account: book.account, entries: [] });
+  if (!Number.isSafeInteger(remaining) || remaining < 0)
+    throw new Error("Unrepresentable reset report");
+  let retained = 0;
+  for (const entry of book.entries) {
+    const added = size(entry) + (retained ? 1 : 0);
+    if (added > remaining) {
+      if (!retained) throw new Error("Unrepresentable reset report");
+      return { account: book.account, entries: book.entries.slice(0, retained) };
+    }
+    remaining -= added;
+    retained++;
+  }
+  return book;
+}
+
+interface ReportReader {
+  now(): number;
+  binding(): Promise<string | null>;
+  book(): Promise<ResetReports | null>;
+}
+
+export interface ReportIO extends ReportReader {
+  limit: number;
+  current(): Promise<EpisodeTick | null>;
+  receipt(): Promise<ReturnType<typeof parseSupervisorReceipt> | null>;
+  save(book: ResetReports): Promise<void>;
+}
+
+/** A receipt that arrives after the next announcement can only amend a record
+ * with independently observed local evidence. Never let it become the current notice. */
+function lateReceipt(
+  book: ResetReports | null,
+  current: EpisodeTick,
+  receipt: ReturnType<typeof parseSupervisorReceipt> | null,
+  now: number
+) {
+  if (
+    !book ||
+    !receipt ||
+    book.account !== current.account ||
+    receipt.account !== book.account ||
+    receipt.event === current.event ||
+    receipt.reportedAt > now
+  )
+    return book;
+  const prior = book.entries.find((e) => e.event === receipt.event)?.summary;
+  if (
+    !prior ||
+    prior.announcedAt !== receipt.announcedAt ||
+    prior.deadline !== receipt.deadline ||
+    prior.asOf > now
+  )
+    return book;
+  const revised = reconcileResetReport(
+    book,
+    {
+      account: current.account,
+      event: receipt.event,
+      announcedAt: prior.announcedAt,
+      deadline: prior.deadline,
+      state: prior.state,
+      observedAt: prior.asOf,
+      firstRefillAt: prior.firstRefillAt,
+    },
+    receipt,
+    now
+  );
+  return isDeepStrictEqual(revised, book) ? book : revised;
+}
+
+/** Called after the local assessment. A journal for another identity must not
+ * be used to read that user's evidence, even when the previous decision was final. */
+export async function reconcileSavedReset(io: ReportIO) {
+  const observation = await io.current();
+  if (!observation || (await io.binding()) !== observation.account) return;
+  const [book, receipt] = await Promise.all([io.book(), io.receipt()]);
+  if ((await io.binding()) !== observation.account) return;
+  const now = io.now();
+  const amended = lateReceipt(book, observation, receipt, now);
+  const next = summarizeReset(amended, observation, receipt, now);
+  if (next && next !== book) await io.save(trimResetBook(next, io.limit));
+}
+
+/** Only expose the latest aggregate. The file is scoped to the signed-in account. */
+export async function readSavedReset(io: ReportReader) {
+  const owner = await io.binding();
+  if (!owner) return null;
+  const book = await io.book();
+  if (!book || book.account !== owner || (await io.binding()) !== owner) return null;
+  const latest = book.entries[0]?.summary;
+  const now = io.now();
+  return latest && Number.isSafeInteger(now) && latest.asOf <= now ? latest : null;
+}

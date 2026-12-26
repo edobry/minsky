@@ -1,0 +1,258 @@
+import { describe, expect, test } from "bun:test";
+import { assembleResetReport, updateResetReports, type ResetCloseout } from "./reset-report";
+import type { ResetGainWindow } from "./reset-gain";
+
+const S = 1_000;
+const START = Date.parse("2026-12-25T21:52:23Z");
+const LAST = START + 3400 * S;
+const REFILL = LAST + 7_875;
+const END = REFILL + 6 * S;
+const ACCOUNT = "private-account";
+const EVENT = "private-event";
+const RUN = "private-receipt";
+const period = "private-period";
+const span = (from: number, to: number, a: number, b: number): ResetGainWindow => ({
+  start: { at: from, usedPercent: a, period },
+  end: { at: to, usedPercent: b, period },
+});
+function closeout() {
+  return {
+    account: ACCOUNT,
+    event: EVENT,
+    announcedAt: START - 2 * 3600 * S,
+    deadline: START - 3143 * S,
+    state: "confirmed",
+    firstRefillAt: REFILL,
+    asOf: END,
+    push: {
+      event: EVENT,
+      account: ACCOUNT,
+      start: START,
+      stop: END,
+      work: [{ receiptId: RUN, startMs: START, endMs: END, outcome: "merged", retries: 1 }],
+      windows: [
+        {
+          kind: "weekly",
+          accelerated: span(START, LAST, 50, 73),
+          adjacent: span(START - 2145 * S, START, 48, 50),
+          comparable: span(START - 6000 * S, START - 2600 * S, 39, 45),
+          usableRoomPoints: 50,
+          monthlyFeeUsd: 200,
+          billChangeUsd: 0,
+          displacedCostUsd: 0,
+        },
+      ],
+      localTotalTokens: 110,
+      usage: [
+        {
+          kind: "token_usage_record",
+          responseId: "private-response",
+          receiptId: RUN,
+          account: ACCOUNT,
+          atMs: LAST - 100,
+          effectiveModel: "gpt-6.3-astra",
+          effectiveTier: "standard",
+          usage: { input: 100, cacheRead: 25, output: 10 },
+        },
+      ],
+    },
+  } as const satisfies ResetCloseout;
+}
+describe("private reset closeout", () => {
+  test("replays the observed December 25 push without counting a new allowance or declaring cash savings", () => {
+    const event = closeout();
+    const report = assembleResetReport(event);
+    expect(report?.work).toMatchObject({
+      started: 1,
+      completed: 1,
+      merged: 1,
+      failures: 0,
+      retries: 1,
+    });
+    const gain = report?.windows[0];
+    expect(gain).toMatchObject({
+      kind: "weekly",
+      refillGapMs: 7875,
+      acceleratedAfterRefillMs: 6000,
+      cashChangeUsd: 0,
+      accelerated: { consumedPoints: 23, unusedPoints: 27, fractionOfStartingRoom: 0.46 },
+    });
+    expect(gain?.incrementalPoints?.low).toBeCloseTo(17, 2);
+    expect(gain?.incrementalPoints?.high).toBeCloseTo(19.83, 2);
+    expect(gain?.planValueUsd?.low).toBeCloseTo(((200 * 12) / 52) * 0.17, 2);
+    expect(report?.tokens?.coverage.attributedTokens).toBe(110);
+    expect(JSON.stringify(report)).not.toContain("private-");
+    expect(assembleResetReport(structuredClone(event))).toEqual(report);
+  });
+  test("an explicit no-push control is distinct from missing receipts", () => {
+    const input = { ...closeout(), push: null };
+    const missing = assembleResetReport(input);
+    expect(missing).toMatchObject({ activity: "unknown", work: null, tokens: null });
+    const control = assembleResetReport({ ...input, noPush: true });
+    expect(control).toMatchObject({
+      activity: "control",
+      work: { started: 0, completed: 0 },
+      tokens: null,
+    });
+    expect(assembleResetReport({ ...closeout(), noPush: true })).toBeNull();
+  });
+
+  test("a start after the local refill cannot count as work against the previous allowance", () => {
+    const input = closeout();
+    const push = input.push;
+    const late = { ...push.work[0], startMs: REFILL, receiptId: "another" };
+    const report = assembleResetReport({ ...input, push: { ...push, work: [...push.work, late] } });
+    expect(report).toMatchObject({
+      activity: "push",
+      work: { started: 1, merged: 1, excluded: 1 },
+    });
+    expect(report?.windows[0]?.acceleratedAfterRefillMs).toBe(6000);
+  });
+
+  test("a continuing worker cannot bill responses from the new week to the previous push", () => {
+    const input = closeout();
+    const push = input.push;
+    const response = push.usage[0];
+    const usage = [
+      response,
+      { ...response, responseId: "boundary", atMs: REFILL },
+      { ...response, responseId: "after", atMs: REFILL + 1 },
+    ];
+    const whole = assembleResetReport({
+      ...input,
+      state: "expired",
+      firstRefillAt: null,
+      push: { ...push, usage, localTotalTokens: 330 },
+    });
+    expect(whole?.tokens?.coverage.attributedTokens).toBe(330);
+    const report = assembleResetReport({ ...input, push: { ...push, usage } });
+    expect(report?.tokens).toMatchObject({
+      reconciliation: "matched",
+      coverage: { attributedResponses: 1, attributedTokens: 110, unattributedRecords: 2 },
+    });
+    const expected = (75 * 8 + 25 * 0.4 + 10 * 40) / 1_000_000;
+    expect(assembleResetReport(input)?.tokens?.apiEquivalentUsd).toBe(expected);
+    expect(report?.tokens?.apiEquivalentUsd).toBe(expected);
+    expect(report?.windows[0]?.acceleratedAfterRefillMs).toBe(6000);
+    const unmatched = assembleResetReport({
+      ...input,
+      push: { ...push, usage, localTotalTokens: 330 },
+    });
+    expect(unmatched?.tokens).toMatchObject({ reconciliation: "conflict", apiEquivalentUsd: null });
+  });
+
+  test("reports only aggregate host pressure and rejects counters that cannot reconcile", () => {
+    const input = closeout();
+    const host = { checked: 12, constrained: 4 };
+    const report = assembleResetReport({ ...input, host });
+    expect(report?.host).toEqual(host);
+    expect(assembleResetReport({ ...input, host: { ...host, constrained: 13 } })).toBeNull();
+    expect(assembleResetReport(input)?.host).toBeNull();
+  });
+
+  test("never credits a service recommendation or a different account with extra work", () => {
+    const event = closeout();
+    for (const change of [
+      { push: null },
+      { account: "second" },
+      { event: "new" },
+      { asOf: END - 1 },
+    ]) {
+      const report = assembleResetReport({ ...event, ...change });
+      expect(report?.work ?? null).toBeNull();
+      expect(report?.tokens ?? null).toBeNull();
+      expect(report?.windows ?? []).toEqual([]);
+    }
+  });
+  test("uses launch receipts once, keeps earlier work out and reports conflicting outcomes as unknown", () => {
+    const event = closeout();
+    const push = event.push;
+    const first = push.work[0];
+    const result = assembleResetReport({
+      ...event,
+      push: {
+        ...push,
+        work: [
+          first,
+          { ...first },
+          { ...first, receiptId: "old", startMs: START - 1 },
+          { ...first, receiptId: "second", outcome: "failed" },
+          { ...first, receiptId: "third", outcome: "failed" },
+          { ...first, receiptId: "third", outcome: "finished" },
+        ],
+      },
+    });
+    expect(result?.work).toEqual({
+      started: 2,
+      completed: 1,
+      merged: 1,
+      failures: 1,
+      retries: 2,
+      ambiguous: 1,
+      excluded: 1,
+    });
+  });
+  test("rejects a claimed confirmation without local observation and a future stop", () => {
+    const event = closeout();
+    expect(assembleResetReport({ ...event, firstRefillAt: null })).toBeNull();
+    expect(assembleResetReport({ ...event, firstRefillAt: END + 1 })).toBeNull();
+    expect(assembleResetReport({ ...event, state: "cancelled" })).toBeNull();
+    expect(assembleResetReport({ ...event, deadline: event.announcedAt })).toBeNull();
+  });
+  test("does not sum fractions of unrelated allowances", () => {
+    const event = closeout(),
+      push = event.push,
+      w = push.windows[0];
+    const result = assembleResetReport({
+      ...event,
+      push: { ...push, windows: [w, { ...w, kind: "shorter" }] },
+    });
+    expect(result?.windows.map((g) => g.kind)).toEqual(["weekly", "shorter"]);
+    expect(result?.windows[1]?.planValueUsd).toBeNull();
+    expect(result).not.toHaveProperty("totalPercent");
+  });
+});
+describe("private reset reports across ticks", () => {
+  test("a restart and repeat leave just one report, then late evidence replaces its contents", () => {
+    const input = closeout();
+    const first = updateResetReports(null, { ...input, push: null });
+    expect(first?.entries).toHaveLength(1);
+    const repeat = updateResetReports(structuredClone(first), { ...input, push: null });
+    expect(repeat).toEqual(first);
+    const late = updateResetReports(repeat, { ...input, asOf: END + S });
+    expect(late?.entries).toHaveLength(1);
+    expect(late?.entries[0]?.summary.work?.merged).toBe(1);
+    expect(updateResetReports(late, { ...input, push: null })).toEqual(late);
+    expect(updateResetReports(late, { ...input, push: null, asOf: END + 2 * S })).toEqual(late);
+    expect(JSON.stringify(late?.entries[0]?.summary)).not.toContain("private-");
+  });
+
+  test("a later local confirmation can refine expiry, without a late frame undoing it", () => {
+    const input = closeout();
+    const expired = {
+      ...input,
+      push: null,
+      state: "expired" as const,
+      asOf: LAST,
+      firstRefillAt: null,
+    };
+    const first = updateResetReports(null, expired);
+    const second = updateResetReports(first, input);
+    expect(second?.entries[0]?.summary.state).toBe("confirmed");
+    expect(updateResetReports(second, { ...expired, asOf: END + S })).toEqual(second);
+    expect(
+      updateResetReports(second, { ...input, firstRefillAt: REFILL + 1, asOf: END + S })
+    ).toEqual(second);
+  });
+
+  test("a new notice stays separate, and a change of owner cannot reveal another account", () => {
+    const old = updateResetReports(null, closeout());
+    const next = { ...closeout(), event: "new", push: null, noPush: true as const, asOf: END + S };
+    const current = updateResetReports(old, next);
+    expect(current?.entries.map((row) => row.summary.activity)).toEqual(["control", "push"]);
+    const other = updateResetReports(current, { ...next, account: "another" });
+    expect(other?.entries).toHaveLength(1);
+    expect(JSON.stringify(other)).not.toContain(ACCOUNT);
+    expect(updateResetReports(old, { ...next, announcedAt: END + 2 * S })).toEqual(old);
+  });
+});

@@ -1,4 +1,5 @@
 /** Local private tick. No requests to public trackers are made from this process. */
+import { reconcileSavedReset, type ReportIO } from "@minsky/domain/capacity/reset-summary";
 import { reviewBudget, reviewInterval } from "@minsky/domain/capacity/reset-budget";
 import type { ResetNoticeState } from "@minsky/domain/capacity/codex-reset-notice";
 import {
@@ -17,6 +18,7 @@ export interface ResetInputs {
   source(): Promise<ResetNoticeState | null>;
   owner(): Promise<string | null>;
   previous(): Promise<ResetJournal | null>;
+  reports?: Pick<ReportIO, "book" | "save" | "receipt" | "limit">;
   review?(): Promise<unknown>;
   supervisor?(): Promise<unknown>;
   direct(key: string): Promise<Omit<ResetMeter, "passive"> | null>;
@@ -111,6 +113,36 @@ export async function assessAnnouncedReset(io: ResetInputs) {
   return final.decision;
 }
 
+/** The summary reads only enrolled, locally verified evidence. Use the same
+ * invocation after restarts even when the observation window has closed. */
+async function closeReports(io: ResetInputs) {
+  if (!io.reports) return;
+  await reconcileSavedReset({
+    ...io.reports,
+    now: io.now,
+    binding: async () => {
+      const key = await io.owner();
+      return key ? resetBinding(key) : null;
+    },
+    current: async () => {
+      const saved = await io.previous();
+      if (!saved?.post || !saved.deadline) return null;
+      const { outlook, end } = saved.decision;
+      if (outlook.status === "none" || !outlook.announcedAt) return null;
+      return {
+        account: saved.binding,
+        event: saved.post,
+        deadline: saved.deadline,
+        announcedAt: outlook.announcedAt,
+        at: outlook.asOf,
+        status: outlook.status,
+        refill: end?.by ?? null,
+        ttl: RECENT_WINDOW_MS,
+      };
+    },
+  });
+}
+
 /** The tray owns enrollment. Accept only its fixed no-argument invocation. */
 export async function runPrivateAssessment(
   ops: string | undefined,
@@ -120,6 +152,7 @@ export async function runPrivateAssessment(
   if (ops !== "1" || args.length !== 0) return 2;
   try {
     await assessAnnouncedReset(io);
+    await closeReports(io);
     return 0;
   } catch {
     // intentional-swallow: report failure to Ops by exit status, never relay an identity or path.

@@ -1,0 +1,216 @@
+import { describe, expect, test } from "bun:test";
+import {
+  summarizeReset,
+  trimResetBook,
+  reconcileSavedReset,
+  readSavedReset,
+  type ReportIO,
+  type EpisodeTick,
+} from "./reset-summary";
+import { parseReportBook, parseSupervisorReceipt } from "./reset-receipts";
+const NOW = Date.parse("2026-12-26T02:30:00Z");
+const MINUTE = 60_000;
+const ACCOUNT = "c".repeat(64);
+const ID = "88";
+const announcedAt = NOW - 12 * MINUTE;
+const deadline = NOW - 3 * MINUTE;
+const tick: EpisodeTick = {
+  account: ACCOUNT,
+  event: ID,
+  announcedAt,
+  deadline,
+  at: NOW,
+  status: "expired",
+  refill: null,
+  ttl: MINUTE * 60,
+};
+const control = parseSupervisorReceipt({
+  kind: "control",
+  account: ACCOUNT,
+  event: ID,
+  announcedAt,
+  deadline,
+  reportedAt: NOW,
+});
+describe("a service tick summarizes the supervisor's observed work", () => {
+  test("while waiting, neither a recommendation nor a public confirmation proves an action", () => {
+    for (const at of [deadline - MINUTE, deadline - 1]) {
+      const waiting = { ...tick, at, status: "scheduled" as const };
+      expect(summarizeReset(null, waiting, null, at)).toBeNull();
+      expect(summarizeReset(null, { ...waiting, status: "uncertain" }, null, at)).toBeNull();
+    }
+    const after = summarizeReset(null, tick, null, NOW);
+    expect(after?.entries[0]?.summary).toMatchObject({ activity: "unknown", state: "expired" });
+    expect(summarizeReset(after, { ...tick, at: NOW + MINUTE }, null, NOW + MINUTE)).toBe(after);
+    const restored = parseReportBook(JSON.parse(JSON.stringify(after)));
+    expect(summarizeReset(restored, { ...tick, at: NOW + MINUTE }, null, NOW + MINUTE)).toBe(
+      restored
+    );
+  });
+
+  test("keeps a matching control through restart, then records the late account observation once", () => {
+    const old = summarizeReset(null, tick, control, NOW);
+    const proof = { ...tick, status: "confirmed" as const, refill: NOW + 10_000, at: NOW + MINUTE };
+    const final = summarizeReset(structuredClone(old), proof, control, NOW + MINUTE);
+    expect(final?.entries).toHaveLength(1);
+    expect(final?.entries[0]?.summary).toMatchObject({
+      state: "confirmed",
+      firstRefillAt: proof.refill,
+      activity: "control",
+      work: { started: 0 },
+    });
+    expect(summarizeReset(final, tick, control, NOW + MINUTE)).toEqual(final);
+  });
+
+  test("a terminal reading still closes an attested control if its original receipt rotated out", () => {
+    const old = summarizeReset(null, tick, control, NOW);
+    const proof = { ...tick, status: "confirmed" as const, refill: NOW + 10_000, at: NOW + MINUTE };
+    const saved = parseReportBook(JSON.parse(JSON.stringify(old)));
+    expect(summarizeReset(saved, proof, null, NOW + MINUTE)?.entries[0]?.summary).toMatchObject({
+      state: "confirmed",
+      firstRefillAt: proof.refill,
+      activity: "control",
+      work: { started: 0 },
+    });
+  });
+  test("limits the aggregate history by encoded size and retains the newest complete report", () => {
+    const first = summarizeReset(null, tick, control, NOW);
+    const latest = { ...tick, event: "89", at: NOW + MINUTE };
+    const both = summarizeReset(first, latest, null, NOW + MINUTE);
+    if (!both) throw new Error("Missing report history");
+    const one = { ...both, entries: both.entries.slice(0, 1) };
+    const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+    expect(both.entries).toHaveLength(2);
+    expect(trimResetBook(both, bytes(both))).toEqual(both);
+    expect(trimResetBook(both, bytes(one))).toEqual(one);
+    expect(() => trimResetBook(both, bytes(one) - 1)).toThrow("Unrepresentable reset report");
+  });
+  test("distinguishes an explicit cancellation, missed verification and an interrupted push", () => {
+    const cancelled = summarizeReset(null, { ...tick, status: "cancelled" }, null, NOW);
+    expect(cancelled?.entries[0]?.summary.state).toBe("cancelled");
+    const missed = summarizeReset(null, tick, null, deadline + tick.ttl);
+    expect(missed?.entries[0]?.summary.state).toBe("missed");
+    const stopped = summarizeReset(
+      null,
+      { ...tick, deadline: NOW + MINUTE, status: "scheduled" },
+      { ...control, deadline: NOW + MINUTE },
+      NOW
+    );
+    expect(stopped?.entries[0]?.summary.state).toBe("inconclusive");
+  });
+
+  test("rejects a confirmation label without observed local evidence or from a future tick", () => {
+    const without = { ...tick, status: "confirmed" as const };
+    expect(summarizeReset(null, without, null, NOW)?.entries[0]?.summary.state).toBe("expired");
+    expect(summarizeReset(null, { ...without, at: NOW + 1, refill: NOW }, control, NOW)).toBeNull();
+    expect(summarizeReset(null, { ...without, refill: NOW + 1 }, control, NOW)).toBeNull();
+  });
+});
+function reportIO() {
+  let previous: ReturnType<typeof parseReportBook> | null = null;
+  let writes = 0;
+  let reads = 0;
+  const io: ReportIO = {
+    binding: async () => ACCOUNT,
+    now: () => NOW,
+    limit: 64 * 1024,
+    current: async () => tick,
+    book: async () => {
+      reads++;
+      return previous ? parseReportBook(JSON.parse(JSON.stringify(previous))) : null;
+    },
+    receipt: async () => control,
+    save: async (next) => {
+      writes++;
+      previous = parseReportBook(next);
+    },
+  };
+  return { io, read: () => ({ reads, writes, previous }) };
+}
+
+describe("private reset report handoff", () => {
+  test("records one event on repeated service reads and publishes an aggregate only to its owner", async () => {
+    const { io, read } = reportIO();
+    await reconcileSavedReset(io);
+    await reconcileSavedReset(io);
+    expect(read().writes).toBe(1);
+    const result = await readSavedReset(io);
+    expect(result).toMatchObject({ activity: "control", state: "expired", work: { started: 0 } });
+    expect(result).not.toHaveProperty("account");
+    expect(result).not.toHaveProperty("event");
+    expect(await readSavedReset({ ...io, binding: async () => "b".repeat(64) })).toBeNull();
+    expect(await readSavedReset({ ...io, now: () => NOW - 1 })).toBeNull();
+  });
+  test("skips a missing episode or a different account before reading its receipts", async () => {
+    const { io, read } = reportIO();
+    await reconcileSavedReset({ ...io, current: async () => null });
+    await reconcileSavedReset({ ...io, binding: async () => null });
+    await reconcileSavedReset({ ...io, binding: async () => "a".repeat(64) });
+    expect(read()).toEqual({ reads: 0, writes: 0, previous: null });
+  });
+  test("an edited deadline cannot reuse an existing supervisor decision", () => {
+    const changed = { ...tick, deadline: deadline + 1 };
+    const report = summarizeReset(null, changed, control, NOW);
+    expect(report?.entries[0]?.summary).toMatchObject({
+      activity: "unknown",
+      deadline: deadline + 1,
+    });
+    expect(
+      summarizeReset(null, { ...tick, deadline: NOW + MINUTE, status: "scheduled" }, control, NOW)
+    ).toBeNull();
+  });
+  test("a late receipt can amend a prior event without displacing the latest event", async () => {
+    let book = summarizeReset(null, tick, null, NOW);
+    const next = { ...tick, event: "97", announcedAt: deadline, deadline: NOW, at: NOW + MINUTE };
+    book = summarizeReset(book, next, null, NOW + MINUTE);
+    const { io } = reportIO();
+    let writes = 0;
+    const source = {
+      ...io,
+      now: () => NOW + 2 * MINUTE,
+      current: async () => next,
+      book: async () => book,
+      receipt: async () => ({ ...control, reportedAt: NOW + 2 * MINUTE }),
+      save: async (v: NonNullable<typeof book>) => {
+        book = parseReportBook(v);
+        writes++;
+      },
+    };
+    await reconcileSavedReset(source);
+    expect(book?.entries.map((v) => [v.event, v.summary.activity])).toEqual([
+      ["97", "unknown"],
+      [ID, "control"],
+    ]);
+    expect(await readSavedReset(source)).toMatchObject({ announcedAt: deadline, deadline: NOW });
+    await reconcileSavedReset(source);
+    expect(writes).toBe(1);
+  });
+  test("an identity change during I/O suppresses both storage and display", async () => {
+    const { io, read } = reportIO();
+    let id: string | null = ACCOUNT;
+    const changing = {
+      ...io,
+      binding: async () => id,
+      book: async () => {
+        id = null;
+        return io.book();
+      },
+    };
+    await reconcileSavedReset(changing);
+    expect(read().writes).toBe(0);
+    await reconcileSavedReset(io);
+    id = ACCOUNT;
+    expect(await readSavedReset(changing)).toBeNull();
+  });
+  test("a failed read is visible and cannot replace the previous valid summary", async () => {
+    const { io, read } = reportIO();
+    await reconcileSavedReset(io);
+    const receipt = async () => {
+      throw new Error("Invalid supervisor receipt");
+    };
+    await expect(reconcileSavedReset({ ...io, receipt })).rejects.toThrow(
+      "Invalid supervisor receipt"
+    );
+    expect(read().writes).toBe(1);
+  });
+});

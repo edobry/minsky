@@ -1,3 +1,5 @@
+import type { ResetReports } from "@minsky/domain/capacity/reset-report";
+import { parseReportBook, parseSupervisorReceipt } from "@minsky/domain/capacity/reset-receipts";
 import { projectResetOutlook } from "@minsky/domain/capacity/reset-journal";
 import { currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
 import { matchResetInterval } from "@minsky/domain/capacity/reset-interval";
@@ -98,13 +100,38 @@ describe("enrolled private reset assessment", () => {
     if (!ordinary) throw new Error("Expected the baseline assessment");
     expect(ordinary.outlook.applied).toBeNull();
     const checked = await assessAnnouncedReset({ ...io, supervisor: async () => actual });
-    expect(checked?.outlook).toEqual({ ...ordinary.outlook, applied: "reduced" });
+    // The issue time comes from the instruction and stays independent of the current assessment.
+    expect(checked?.outlook).toEqual({ ...ordinary.outlook, applied: "reduced", appliedAt: now });
+    const limited = { ...actual, confirmedAt: now - 1, minutesPerHour: 25 };
+    const budgeted = await assessAnnouncedReset({ ...io, supervisor: async () => limited });
+    expect(budgeted?.outlook).toEqual({
+      ...ordinary.outlook,
+      applied: "reduced",
+      appliedAt: now - 1,
+      appliedMinutesPerHour: 25,
+    });
+    expect(budgeted?.starts).toBe(0);
+    for (const patch of [
+      { minutesPerHour: -1 },
+      { minutesPerHour: 61 },
+      { minutesPerHour: 0.5 },
+      { applied: "elevated" },
+      { post: "98" },
+    ]) {
+      const invalid = await assessAnnouncedReset({
+        ...io,
+        supervisor: async () => ({ ...limited, ...patch }),
+      });
+      expect(invalid?.outlook).toEqual(ordinary.outlook);
+    }
+    const again = await assessAnnouncedReset({ ...io, supervisor: async () => actual });
+    expect(again?.outlook).not.toHaveProperty("appliedMinutesPerHour");
     expect(checked?.starts).toBe(0);
     expect(writes.at(-1)?.decision.outlook.applied).toBe("reduced");
     expect(JSON.stringify(checked)).not.toContain(actual.binding);
     const disputed = await assessAnnouncedReset({
       ...io,
-      supervisor: async () => actual,
+      supervisor: async () => limited,
       source: async () => ({
         ...active,
         health: "conflict",
@@ -113,6 +140,8 @@ describe("enrolled private reset assessment", () => {
       }),
     });
     expect(disputed?.outlook).toMatchObject({
+      appliedAt: now - 1,
+      appliedMinutesPerHour: 25,
       status: "uncertain",
       recommended: "normal",
       applied: "reduced",
@@ -612,6 +641,85 @@ describe("enrolled private reset assessment", () => {
     // The additional unconfirmed tick reads and saves once. The post-confirmation tick stays quiet.
     expect(requests).toBe(4);
     expect(writes).toHaveLength(5);
+  });
+
+  test("enrolled closeout records a supervisor push once across restart and a late refill", async () => {
+    const { io, writes } = example();
+    const firstNew = deadline + minute;
+    const end = firstNew + 7 * 24 * 60 * minute;
+    const oldEnd = deadline + 2 * 24 * 60 * minute;
+    const saved: ResetReports[] = [];
+    const receipt = parseSupervisorReceipt({
+      account: resetBinding(account),
+      event: post.id,
+      announcedAt: post.announcedAt,
+      deadline,
+      kind: "push",
+      reportedAt: deadline,
+      start: now,
+      stop: deadline,
+      work: [
+        {
+          receiptId: "synthetic",
+          startMs: now + minute,
+          endMs: deadline - minute,
+          outcome: "merged",
+          retries: 0,
+        },
+      ],
+      usage: [],
+      localTotalTokens: null,
+      windows: [],
+      host: { checked: 4, constrained: 2 },
+    });
+    async function tick(at: number, usedPercent: number, resetAt: number) {
+      const current = { ...row, observedAt: at, receivedAt: at, usedPercent, resetAt };
+      const inputs: ResetInputs = {
+        ...io,
+        now: () => at,
+        previous: async () => writes.at(-1) ?? null,
+        match: matchResetInterval,
+        direct: async () => ({
+          matched: true,
+          plan: "promax",
+          localPlan: "promax",
+          availableResetCredits: 0,
+          direct: [current],
+        }),
+        passive: async () => [current],
+        host: async () => ({ at, cores: 16, loadOne: 12, pressure: 2, idle: 0, swapouts: 100 }),
+        reports: {
+          book: async () =>
+            saved.length ? parseReportBook(JSON.parse(JSON.stringify(saved.at(-1)))) : null,
+          receipt: async () => receipt,
+          limit: 64 * 1024,
+          save: async (report) => {
+            saved.push(parseReportBook(report));
+          },
+        },
+      };
+      expect(await runPrivateAssessment("1", [], inputs)).toBe(0);
+    }
+    await tick(now, 50, oldEnd);
+    expect(saved).toHaveLength(0);
+    await tick(deadline, 73, oldEnd);
+    expect(saved.at(-1)?.entries[0]?.summary).toMatchObject({
+      state: "expired",
+      activity: "push",
+      work: { merged: 1 },
+      host: { checked: 4, constrained: 2 },
+    });
+    await tick(firstNew, 0, end);
+    await tick(firstNew + minute, 1, end);
+    await tick(firstNew + 2 * minute, 73, oldEnd);
+    expect(saved).toHaveLength(2);
+    expect(saved.at(-1)?.entries).toHaveLength(1);
+    expect(saved.at(-1)?.entries[0]?.summary).toMatchObject({
+      state: "confirmed",
+      firstRefillAt: firstNew,
+      work: { started: 1, merged: 1 },
+    });
+    expect(writes.every((w) => w.decision.starts === 0)).toBe(true);
   });
 
   test("an expired notice outside the private evidence window does not keep launching clients", async () => {
