@@ -18,6 +18,8 @@ type PairedFrame = ResetFrame & { readonly passiveAt: number };
 export interface ResetJournal {
   binding: string;
   post: string | null;
+  /** Older journals still supply history but cannot substantiate an active notice. */
+  noticeStatus?: ResetOffer["status"] | null;
   deadline: number | null;
   frames: readonly PairedFrame[];
   /** All active limits observed together. A later viewer cannot drop a short limit. */
@@ -150,6 +152,7 @@ export function assessResetCycle(
   return {
     binding,
     post: offer?.id ?? null,
+    noticeStatus: offer?.status ?? null,
     deadline: offer?.deadline ?? null,
     frames: anchors(frames),
     windows:

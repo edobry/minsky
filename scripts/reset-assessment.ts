@@ -6,7 +6,7 @@ import {
   type ResetCycleInput,
   type ResetJournal,
 } from "@minsky/domain/capacity/reset-cycle";
-import { parseResetJournal } from "@minsky/domain/capacity/reset-journal";
+import { parseResetJournal, withSupervisorPace } from "@minsky/domain/capacity/reset-journal";
 import { buildResetMeter, currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
 import { RECENT_WINDOW_MS } from "@minsky/domain/capacity/recent-history";
 import type { ResetMeter } from "@minsky/domain/capacity/reset-meters";
@@ -18,6 +18,7 @@ export interface ResetInputs {
   owner(): Promise<string | null>;
   previous(): Promise<ResetJournal | null>;
   review?(): Promise<unknown>;
+  supervisor?(): Promise<unknown>;
   direct(key: string): Promise<Omit<ResetMeter, "passive"> | null>;
   passive(
     key: string,
@@ -61,6 +62,15 @@ export async function assessAnnouncedReset(io: ResetInputs) {
   const [direct, history, host] = observe
     ? await Promise.all([io.direct(account), io.passive(account, interval), io.host()])
     : ([null, null, null] as const);
+  let instruction: unknown = null;
+  if (observe && io.supervisor) {
+    try {
+      instruction = await io.supervisor();
+    } catch {
+      // intentional-swallow: missing confirmation leaves the applied pace unknown.
+      instruction = null;
+    }
+  }
   const current = await io.source();
   if ((await io.owner()) !== account) throw new Error("Account changed during assessment");
   const now = io.now();
@@ -96,8 +106,9 @@ export async function assessAnnouncedReset(io: ResetInputs) {
       io.match
     )
   );
-  await io.save(record);
-  return record.decision;
+  const final = changed ? record : withSupervisorPace(record, instruction);
+  await io.save(final);
+  return final.decision;
 }
 
 /** The tray owns enrollment. Accept only its fixed no-argument invocation. */
