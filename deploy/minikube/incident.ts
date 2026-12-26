@@ -3,6 +3,7 @@
  * Manual evidence capture only. Keep the four sources independent even when the daemon hangs.
  * See docs/incidents/2026-12-25-local-cluster-stall.md for interpretation and response.
  */
+import { compare, observation } from "./incident-handoff";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { MINUTE, PRODUCTION, SECOND } from "./backup-alarm";
@@ -61,6 +62,7 @@ function docker(list: Reading, inspect: Reading, nowMs: number) {
 function backup(reading: Reading, nowMs: number) {
   const unknown = {
     status: reading.status === "ok" ? "invalid" : reading.status,
+    system: undefined,
     watcher: "unknown",
     database: "unknown",
   };
@@ -96,6 +98,7 @@ function backup(reading: Reading, nowMs: number) {
   // A first failure can predate identification. A successful read always supplies the system.
   if (!failed && (typeof data.system !== "string" || !data.system.trim())) return unknown;
   return {
+    system: typeof data.system === "string" ? data.system.trim() : undefined,
     status: "ok",
     sampledAt: iso(at),
     watcher: stale ? "stale" : "fresh",
@@ -104,7 +107,7 @@ function backup(reading: Reading, nowMs: number) {
     problems: problems.length,
     warnings: warnings.length,
     protectedAt: safe && positive(safe.since) ? iso(safe.since) : null,
-    protectedThrough: safe?.end ?? null,
+    protectedThrough: safe && positive(safe.end) ? safe.end : null,
   };
 }
 
@@ -134,12 +137,12 @@ function entry(line: string) {
   }
   if (!record(row) || typeof row.msg !== "string") return null;
   const time = stamp ?? (typeof row.time === "string" ? timestamp(row.time) : null);
-  return time ? { time, text: row.msg, component: row.component } : null;
+  return time ? { time, text: row.msg, component: row.component, container: row.container } : null;
 }
 
 function history(
   reading: Reading,
-  observe: (text: string, time: LogTime, component: unknown) => void
+  observe: (text: string, time: LogTime, component: unknown, container: unknown) => void
 ) {
   let firstAt: string | null = null;
   let lastAt: string | null = null;
@@ -157,7 +160,7 @@ function history(
     if (!firstAt || at < firstAt) firstAt = at;
     if (!lastAt || at > lastAt) lastAt = at;
     entries++;
-    observe(text, time, component);
+    observe(text, time, component, event.container);
   }
   function status() {
     if (reading.status !== "ok") return reading.status;
@@ -167,7 +170,8 @@ function history(
   return { status: status(), firstAt, lastAt, entries, rejected };
 }
 
-function vm(reading: Reading) {
+function vm(reading: Reading, id?: string) {
+  let nodeExitCleanupErrorAt: string | null = null;
   let oomKills = 0;
   let panics = 0;
   let diskFull = 0;
@@ -176,7 +180,15 @@ function vm(reading: Reading) {
   let healthStartTimeouts = 0;
   let lastContainerdDeadlineAt: string | null = null;
   let lastHealthStartTimeoutAt: string | null = null;
-  const coverage = history(reading, (line, { at }, component) => {
+  const coverage = history(reading, (line, { at }, component, container) => {
+    if (
+      id &&
+      container === id &&
+      component === "command" &&
+      line === "failed to delete container from containerd" &&
+      (!nodeExitCleanupErrorAt || at > nodeExitCleanupErrorAt)
+    )
+      nodeExitCleanupErrorAt = at;
     if (/out of memory: killed process|oom-kill:/i.test(line)) oomKills++;
     if (/kernel panic/i.test(line)) panics++;
     if (/no space left on device|\bENOSPC\b/i.test(line)) diskFull++;
@@ -195,6 +207,7 @@ function vm(reading: Reading) {
     }
   });
   return {
+    nodeExitCleanupErrorAt,
     ...coverage,
     oomKills,
     panics,
@@ -320,16 +333,24 @@ async function collect(home: string, read: Read, nowMs: number) {
     older(),
   ]);
   const { id, summary } = docker(list, inspect, nowMs);
+  const { nodeExitCleanupErrorAt, ...initSummary } = vm(init, id);
+  const { nodeExitCleanupErrorAt: _unused, ...consoleSummary } = vm(consoleLog);
+  const { system, ...snapshot } = backup(status, nowMs);
   return {
-    capturedAt: iso(nowMs),
-    docker: summary,
-    backup: backup(status, nowMs),
-    vm: { console: vm(consoleLog), init: vm(init) },
-    requests: requests(current, previous, id),
+    id,
+    system,
+    nodeExitCleanupErrorAt,
+    report: {
+      capturedAt: iso(nowMs),
+      docker: summary,
+      backup: snapshot,
+      vm: { console: consoleSummary, init: initSummary },
+      requests: requests(current, previous, id),
+    },
   };
 }
 
-export async function captureIncident(home: string, run: Run, nowMs: number = Date.now()) {
+async function collectBounded(home: string, run: Run, nowMs: number = Date.now()) {
   const controller = new AbortController();
   const { signal } = controller;
   const deadline = Promise.withResolvers<undefined>();
@@ -356,6 +377,40 @@ export async function captureIncident(home: string, run: Run, nowMs: number = Da
   }
 }
 
+export async function captureIncident(home: string, run: Run, nowMs: number = Date.now()) {
+  return (await collectBounded(home, run, nowMs)).report;
+}
+
+export async function incidentCommand(
+  args: string[],
+  run: Run,
+  home: string,
+  nowMs: number,
+  read: (path: string) => Promise<string>
+) {
+  if (!args.length) return captureIncident(home, run, nowMs);
+  if (args[0] === "--compare") return compare(args, nowMs, read);
+  if (args[0] !== "--observe" || (args.length !== 2 && args.length !== 3))
+    throw new Error("Invalid incident arguments");
+  const { id, system, report, nodeExitCleanupErrorAt } = await collectBounded(home, run, nowMs);
+  const { requests, backup } = report;
+  return observation(args[1], args[2], id, system, {
+    capturedAt: report.capturedAt,
+    nodeExitCleanupErrorAt,
+    vmFirstAt: report.vm.init.firstAt,
+    vmLastAt: report.vm.init.lastAt,
+    startedAt: report.docker.startedAt,
+    databaseAnswered: backup.database === "answered",
+    sampledAt: "sampledAt" in backup ? backup.sampledAt : null,
+    protectedThrough: "protectedThrough" in backup ? backup.protectedThrough : null,
+    protectedAt: "protectedAt" in backup ? backup.protectedAt : null,
+    firstAt: requests.firstAt,
+    lastAt: requests.lastAt,
+    complete: requests.status === "ok",
+    ...requests.restarts,
+  });
+}
+
 const runLocal: Run = async (args, signal) => {
   const child = Bun.spawn(args, {
     env: { HOME: homedir(), PATH: process.env.PATH },
@@ -372,7 +427,19 @@ const runLocal: Run = async (args, signal) => {
 };
 
 if (import.meta.main) {
-  const result = await captureIncident(homedir(), runLocal);
+  const result = await incidentCommand(
+    Bun.argv.slice(2),
+    runLocal,
+    homedir(),
+    Date.now(),
+    async (path) => Bun.file(path).text()
+  ).catch(async () => {
+    await Bun.write(
+      Bun.stderr,
+      "Invalid incident evidence or arguments. Check the saved files and owner locally.\n"
+    );
+    process.exit(1);
+  });
   await Bun.write(Bun.stdout, `${JSON.stringify(result, null, 2)}\n`);
   // A wedged child may still hold a pipe open after cancellation. Never wait for it on exit.
   process.exit(0);
