@@ -513,6 +513,14 @@ Other models includes Claude on Antigravity. If a request fails, the page says
 **Limits unavailable** and stops scheduled checks until you return.
 A missing window is unknown. A passed renewal needs a newer reading.
 
+When a global **Codex reset** is announced, the notice distinguishes the public
+deadline and estimated confirmation window from a refill observed on this account.
+Only the latter confirms a new balance. Room for extra work is a share of the
+Codex week after reserving ordinary use. It expires at the displayed cutoff.
+**In use** shows the last confirmed pace and **Recommended** shows the target.
+Open the notice for the timing evidence, recent and target rates, and estimated
+extra use when measured. One weekly point is 1% of the weekly allowance.
+
 **Claude usage forecast** starts open. **Estimate a workload** uses automatic
 readings only. You can vary run counts and expected costs without changing
 a balance. When neither Claude nor Codex reports limits, the calculator is hidden.

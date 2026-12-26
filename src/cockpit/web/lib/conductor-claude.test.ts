@@ -1,3 +1,4 @@
+import { resetExample } from "./conductor-reset.fixtures";
 import { expect, test } from "bun:test";
 import { fetchClaudeReading, fetchCodexReading } from "./conductor-claude";
 
@@ -158,4 +159,42 @@ test("keeps recognized refresh state and does not infer an update from an earlie
       answer(200, { status: "ok", reading, refresh: { state: "bogus", earliestAt: 123 } })
     )
   ).toEqual({ status: "ok", text: JSON.stringify(reading) });
+});
+
+test("only a successful Codex response carries a validated reset forecast", async () => {
+  const resetOutlook = resetExample(1800000000000);
+  const body = {
+    status: "ok",
+    reading: { kind: "x" },
+    resetOutlook: { ...resetOutlook, raw: "private" },
+  };
+  const plain = { status: "ok", text: JSON.stringify(body.reading) } as const;
+  expect(await fetchCodexReading(answer(200, body))).toEqual({ ...plain, resetOutlook });
+  expect(await fetchClaudeReading(answer(200, body))).toEqual(plain);
+  expect(await fetchCodexReading(answer(403, body))).toEqual({
+    status: "unavailable",
+    reason: "denied",
+  });
+  for (const invalid of [{ usablePoints: -1 }, { applied: "invented" }, { asOf: 1e20 }]) {
+    expect(
+      await fetchCodexReading(
+        answer(200, { ...body, resetOutlook: { ...resetOutlook, ...invalid } })
+      )
+    ).toEqual(plain);
+  }
+});
+test("drops untrusted links and reversed ranges while preserving the Codex reading", async () => {
+  const valid = resetExample(1800000000000);
+  const resetOutlook = {
+    ...valid,
+    sourceUrl: "https://x.com/thsottiaux/status/1?redirect=bad",
+    forecast: { ...valid.forecast, late: 1 },
+    gains: { extraPointsLow: 8, extraPointsHigh: 1 },
+  };
+  const result = await fetchCodexReading(answer(200, { status: "ok", reading: {}, resetOutlook }));
+  expect(result).toEqual({
+    status: "ok",
+    text: "{}",
+    resetOutlook: { ...valid, sourceUrl: null, forecast: null, gains: null },
+  });
 });
