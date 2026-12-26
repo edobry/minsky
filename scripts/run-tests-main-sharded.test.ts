@@ -31,6 +31,7 @@ import {
   runShardedSuite,
   runShardsConcurrently,
   saveShardTimings,
+  shardResources,
   SLOWEST_SHOWN,
   stripAnsi,
   takePart,
@@ -656,6 +657,71 @@ describe("aggregateShardResults", () => {
 // runShardsConcurrently -- empty-command guard (#3) + timeout/abort (#1)
 // ---------------------------------------------------------------------------
 
+describe("shardResources", () => {
+  it("distinguishes a real zero from unavailable counters and ignores unrelated fields", () => {
+    const snapshot = {
+      cpuTime: { user: 0n, system: 76 },
+      maxRSS: 23n,
+      command: "unreported",
+      env: { HOME: "private" },
+    };
+    expect(shardResources(52, 89, () => snapshot)).toEqual({
+      startUnixMs: 52,
+      wallMs: 37,
+      userUs: 0,
+      systemUs: 76,
+      maxRssRaw: 23,
+    });
+    expect(shardResources(40, 40, () => undefined)).toEqual({
+      startUnixMs: 40,
+      wallMs: 0,
+      userUs: null,
+      systemUs: null,
+      maxRssRaw: null,
+    });
+  });
+
+  it("keeps safe fields when an individual reading is missing or invalid", () => {
+    for (const invalid of [-1, -1n, 0.5, NaN, Infinity, 2n ** 53n, "private", null, {}]) {
+      expect(
+        shardResources(7, 6, () => ({ cpuTime: { user: invalid, system: 0n }, maxRSS: invalid }))
+      ).toEqual({ startUnixMs: 7, wallMs: null, userUs: null, systemUs: 0, maxRssRaw: null });
+    }
+  });
+
+  it("preserves other counters if one platform getter fails", () => {
+    const snapshot = {
+      cpuTime: {
+        get user(): number {
+          throw new Error("unreported");
+        },
+        system: 101n,
+      },
+      maxRSS: 0,
+    };
+    expect(shardResources(undefined, 15, () => snapshot)).toEqual({
+      startUnixMs: null,
+      wallMs: null,
+      userUs: null,
+      systemUs: 101,
+      maxRssRaw: 0,
+    });
+  });
+
+  it("keeps the wall measurement if a platform cannot read process usage", () => {
+    const unavailable = () => {
+      throw new Error("unreported");
+    };
+    expect(shardResources(52, 89, unavailable)).toEqual({
+      startUnixMs: 52,
+      wallMs: 37,
+      userUs: null,
+      systemUs: null,
+      maxRssRaw: null,
+    });
+  });
+});
+
 describe("runShardsConcurrently", () => {
   it("throws synchronously for an empty command array WITHOUT spawning anything", async () => {
     await expect(runShardsConcurrently([{ label: "broken", command: [] }])).rejects.toThrow(
@@ -706,8 +772,26 @@ describe("runShardsConcurrently", () => {
       },
     ];
     const start = Date.now();
-    const outcomes = await runShardsConcurrently(commands, timeoutMs);
+    const reported: number[] = [];
+    const missing: (number | null)[] = [];
+    const outcomes = await runShardsConcurrently(
+      commands,
+      timeoutMs,
+      {},
+      {
+        read: () => {
+          throw new Error("counters unavailable");
+        },
+        report: (slot, sample) => {
+          reported.push(slot);
+          missing.push(sample.userUs);
+          throw new Error("diagnostic unavailable");
+        },
+      }
+    );
     const elapsed = Date.now() - start;
+    expect(reported).toEqual([0, 1]);
+    expect(missing).toEqual([null, null]);
 
     // Well under the full sleep duration -- proves both were killed near
     // the timeout boundary rather than allowed to run to completion.
@@ -729,6 +813,7 @@ describe("runShardsConcurrently", () => {
   }, 90_000);
 
   it("does not flag a healthy, fast shard as timed out under a generous timeout", async () => {
+    const samples: { slot: number; value: unknown }[] = [];
     const outcomes = await runShardsConcurrently(
       [
         {
@@ -740,8 +825,31 @@ describe("runShardsConcurrently", () => {
           ],
         },
       ],
-      60_000
+      60_000,
+      {},
+      {
+        // A missing counter is legal on some hosts. Supply known readings, and
+        // only once the real child has exited successfully.
+        read: (worker) =>
+          worker.exitCode === 0 ? { cpuTime: { user: 7n, system: 19 }, maxRSS: 53 } : undefined,
+        report: (slot, value) => {
+          samples.push({ slot, value });
+          throw new Error("diagnostic unavailable");
+        },
+      }
     );
+    expect(samples).toEqual([
+      {
+        slot: 0,
+        value: {
+          startUnixMs: expect.any(Number),
+          wallMs: expect.any(Number),
+          userUs: 7,
+          systemUs: 19,
+          maxRssRaw: 53,
+        },
+      },
+    ]);
     expect(outcomes[0]?.timedOut).toBe(false);
     const reported = outcomes.map((o) => ({ ...o, report: reportOf(1, 1) }));
     expect(aggregateShardResults(reported).passed).toBe(true);
