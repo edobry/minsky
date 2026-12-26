@@ -148,21 +148,26 @@ async function releaseManaged(
   }
   if (preview) return true;
 
-  const actor = deps.resolveActor
-    ? await deps.resolveActor(id)
-    : await resolveSessionActor(id, {
-        getRepository: () => presenceRepositoryFromProvider(deps.persistenceProvider),
-      });
-  if (
-    actor.verdict === "live" ||
-    (actor.verdict === "inconclusive" && actor.cause !== "no-claim")
-  ) {
-    throw new Error(`Refusing managed workspace release: ${actor.reason}`);
-  }
-  const disposition = await release(id, path, {
-    repository: record.repoUrl,
-    prNumber: record.pullRequest?.number,
-  });
+  const checkPresence = async () => {
+    const actor = deps.resolveActor
+      ? await deps.resolveActor(id)
+      : await resolveSessionActor(id, {
+          getRepository: () => presenceRepositoryFromProvider(deps.persistenceProvider),
+        });
+    if (
+      actor.verdict !== "not-live" &&
+      !(actor.verdict === "inconclusive" && actor.cause === "no-claim")
+    ) {
+      throw new Error(`Refusing managed workspace release: ${actor.reason}`);
+    }
+  };
+  await checkPresence();
+  const disposition = await release(
+    id,
+    path,
+    { repository: record.repoUrl, prNumber: record.pullRequest?.number },
+    checkPresence
+  );
   if (disposition !== "released") throw new Error("Managed workspace ownership changed");
   return true;
 }

@@ -13,7 +13,10 @@ export interface LifecycleHost {
   provePublication(): Promise<void>;
   recheckLocal(): Promise<void>;
   proveIdle(): Promise<void>;
+  checkPresence(): Promise<void>;
   eject(): Promise<void>;
+  verifyPurgeTool(): Promise<void>;
+  /** Start the verified command without any asynchronous preparation. */
   purge(): Promise<void>;
   checkGone(): Promise<void>;
   unlink(): void;
@@ -28,6 +31,7 @@ export async function operate(action: Operation, host: LifecycleHost) {
   const state = host.state();
   if (state === "released" && action === "release") {
     await host.checkGone();
+    await host.checkPresence();
     host.unlink();
     return;
   }
@@ -50,6 +54,10 @@ export async function operate(action: Operation, host: LifecycleHost) {
   if ((await host.check()) !== device) throw new Error("Clove mount changed before detach");
   if (action === "release") await host.recheckLocal();
   await host.proveIdle();
+  // Access holds the same exclusive profile lock for resume and release. Keep
+  // the owner mounted on refusal, then record intent and start eject without
+  // yielding to another operation after this final claim read.
+  if (action === "release") await host.checkPresence();
   host.transition("releasing");
   await host.eject();
   if (await host.check()) throw new Error("Clove detach not confirmed");
@@ -58,6 +66,10 @@ export async function operate(action: Operation, host: LifecycleHost) {
     host.transition("mounted");
     return;
   }
+  // Clove may queue removal even when it reports a busy mount. Check again
+  // after executable verification, then go straight to the named purge.
+  await host.verifyPurgeTool();
+  if (await host.check()) throw new Error("Clove remounted during removal");
   await host.purge();
   await host.checkGone();
   host.transition("released");

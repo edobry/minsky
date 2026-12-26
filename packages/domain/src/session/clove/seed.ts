@@ -213,15 +213,66 @@ export async function runChecked({
     timeout: COMMAND_BUDGET,
     killSignal: "SIGKILL",
   });
-  const [code, stdout, stderr] = await Promise.all([
-    process.exited,
-    new Response(process.stdout).text(),
-    new Response(process.stderr).text(),
-  ]);
-  if (code !== 0 || (quiet && stderr.length) || stdout.length > MAX_OUTPUT) {
-    throw new Error(`Unconfirmed Clove operation (${executable.split("/").at(-1)})`);
+  return collectCommandOutput(process, executable, MAX_OUTPUT, quiet);
+}
+
+interface CommandProcess {
+  stdout: ReadableStream<Uint8Array>;
+  stderr: ReadableStream<Uint8Array>;
+  exited: Promise<number>;
+  kill(signal: "SIGKILL"): void;
+}
+
+export async function collectCommandOutput(
+  process: CommandProcess,
+  executable: string,
+  limit: number,
+  quiet = false
+): Promise<string> {
+  const refusal = new Error(`Unconfirmed Clove operation (${executable.split("/").at(-1)})`);
+  const stdout = process.stdout.getReader();
+  const stderr = process.stderr.getReader();
+  let remaining = limit;
+  let exited = false;
+  const completion = process.exited.then((code) => {
+    exited = true;
+    if (code !== 0) throw refusal;
+  });
+
+  // Both pipes spend the same byte budget. Drain diagnostics concurrently
+  // without decoding or storing them: Git may include credentials in stderr.
+  async function drain(reader: typeof stdout, capture: boolean) {
+    const decoder = capture ? new TextDecoder() : undefined;
+    let text = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return decoder ? text + decoder.decode() : "";
+      remaining -= value.byteLength;
+      if (remaining < 0 || (quiet && !capture && value.byteLength)) throw refusal;
+      if (decoder) text += decoder.decode(value, { stream: true });
+    }
   }
-  return stdout;
+
+  const output = drain(stdout, true);
+  const diagnostics = drain(stderr, false);
+  try {
+    const [result] = await Promise.all([output, diagnostics, completion]);
+    return result;
+  } catch {
+    if (!exited) {
+      try {
+        process.kill("SIGKILL");
+      } catch {
+        // intentional-swallow: the child can exit during cancellation. Reap it below.
+      }
+    }
+    // The other reader may still be waiting for its first byte.
+    await Promise.allSettled([stdout.cancel(), stderr.cancel(), output, diagnostics, completion]);
+    throw refusal;
+  } finally {
+    stdout.releaseLock();
+    stderr.releaseLock();
+  }
 }
 
 // Bound each subprocess to the workspace command budget, including the initial warm.

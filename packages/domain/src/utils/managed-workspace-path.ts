@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, readlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { getMinskyStateDir } from "@minsky/shared/paths";
 import { z } from "zod";
@@ -20,7 +20,7 @@ export interface PathProbe {
   stateDir: string;
   exists(path: string): boolean;
   isLink(path: string): boolean;
-  real(path: string): string;
+  readLink(path: string): string;
 }
 
 export function localProbe(stateDir: string): PathProbe {
@@ -28,7 +28,7 @@ export function localProbe(stateDir: string): PathProbe {
     stateDir,
     exists: (path) => noEntry(path) !== undefined,
     isLink: (path) => noEntry(path)?.isSymbolicLink() === true,
-    real: realpathSync,
+    readLink: readlinkSync,
   };
 }
 
@@ -50,33 +50,58 @@ function reserved(probe: PathProbe, id: string) {
   );
 }
 
-function insideProtected(probe: PathProbe, candidate: string) {
+function insideProtected(probe: PathProbe, candidate: string, traversing = false) {
   const path = candidate.toLowerCase().replace(/\.deleting(?=\/|$)/g, "");
   const root = join(probe.stateDir, CLOVE).toLowerCase();
   const sessions = join(probe.stateDir, SESSIONS).toLowerCase();
   if (path === root || path.startsWith(`${root}/`)) return true;
   if (path === "/" || root.startsWith(`${path}/`) || path === sessions) {
-    return probe.exists(join(probe.stateDir, CLOVE));
+    return !traversing && probe.exists(join(probe.stateDir, CLOVE));
   }
   if (!path.startsWith(`${sessions}/`)) return false;
   const name = path.slice(sessions.length + 1).split("/")[0];
   return !!name && reserved(probe, name) === true;
 }
 
+// Bound recursive redirects even if the filesystem changes while we walk a cycle.
+const MAX_LINK_HOPS = 40;
+
 function protectedPrefix(probe: PathProbe, path: string) {
   if (insideProtected(probe, path)) return true;
-  const remains = `${path}${DELETING_SUFFIX}`;
-  if (probe.isLink(remains) && insideProtected(probe, probe.real(remains))) return true;
+  let hops = 0;
 
-  // A final realpath alone loses an earlier link that entered a managed mount
-  // before another link led outside it. Check each redirected prefix with its
-  // suffix, including missing leaves and aliases of the entire workspace root.
-  for (let current = path; current !== "/"; current = dirname(current)) {
-    if (!probe.isLink(current)) continue;
-    const target = join(probe.real(current), path.slice(current.length));
-    if (insideProtected(probe, target)) return true;
+  // Expand only the next link. realpath would discard an intermediate mount
+  // when a link inside it points outside. Do not normalize past a ".." either.
+  function walk(parent: string, suffix: string): string | undefined {
+    let current = suffix.startsWith("/") ? "/" : parent;
+    for (const part of suffix.split("/")) {
+      if (!part || part === ".") continue;
+      if (part === "..") {
+        current = dirname(current);
+        continue;
+      }
+      const next = join(current, part);
+      if (insideProtected(probe, next, true)) return undefined;
+      if (!probe.isLink(next)) {
+        current = next;
+        continue;
+      }
+      if (++hops > MAX_LINK_HOPS) return undefined;
+      const link = probe.readLink(next);
+      if (!link) return undefined;
+      const target = walk(current, link);
+      if (!target || !probe.exists(target)) return undefined;
+      current = target;
+    }
+    return current;
   }
-  return false;
+
+  const resolved = walk("/", path);
+  if (!resolved || insideProtected(probe, resolved)) return true;
+  const remains = `${path}${DELETING_SUFFIX}`;
+  if (!probe.isLink(remains)) return false;
+  const sibling = walk("/", remains);
+  return !sibling || insideProtected(probe, sibling);
 }
 
 export class ManagedWorkspaceError extends Error {

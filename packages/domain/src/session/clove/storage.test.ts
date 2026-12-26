@@ -58,7 +58,7 @@ function paths() {
     stateDir: STATE,
     exists: (path) => entries.has(path) || links.has(path),
     isLink: (path) => links.has(path),
-    real(path) {
+    readLink(path) {
       if (!links.has(path)) return path;
       const target = links.get(path);
       if (!target) throw new Error("dangling");
@@ -124,6 +124,35 @@ describe("recursive deletion exclusion", () => {
     expect(isManagedPath("/alias/out", undefined, probe)).toBe(true);
     expect(isManagedPath("/alias/out/child", undefined, probe)).toBe(true);
     expect(isManagedPath(`/parent/${OTHER}`, undefined, probe)).toBe(false);
+  });
+
+  test("retains a managed hop hidden by a single alias even if the chain ends outside", () => {
+    const { links, entries, probe } = paths();
+    entries.add("/ordinary");
+    const hidden = `${MOUNT.repoPath}/leaves`;
+    links.set("/outside", hidden);
+    links.set(hidden, "/ordinary");
+    links.set("/relative", `.${hidden}`);
+    links.set("/retired.deleting", hidden);
+    links.set("/backtrack", `${MOUNT.repoPath}/../../../../ordinary`);
+
+    for (const path of ["/outside", "/outside/missing", "/relative", "/retired", "/backtrack"]) {
+      expect(isManagedPath(path, undefined, probe)).toBe(true);
+    }
+  });
+
+  test("retains looping links and follows a relative redirect with its remaining path", () => {
+    const { links, entries, probe } = paths();
+    entries.add("/ordinary");
+    links.set("/loop", "/cycle");
+    links.set("/cycle", "loop");
+    links.set("/elsewhere/to-sessions", "../state/sessions");
+    links.set("/elsewhere/to-ordinary", "../ordinary");
+
+    expect(isManagedPath("/loop", undefined, probe)).toBe(true);
+    expect(isManagedPath(`/elsewhere/to-sessions/${ID}`, undefined, probe)).toBe(true);
+    expect(isManagedPath(`/elsewhere/to-sessions/${OTHER}`, undefined, probe)).toBe(false);
+    expect(isManagedPath("/elsewhere/to-ordinary/missing", undefined, probe)).toBe(false);
   });
 
   test("checks an ordinary UUID only once and resolves no unrelated path", () => {

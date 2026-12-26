@@ -162,10 +162,13 @@ describe("deleteSessionImpl — mt#3021 SC2 acceptance tests", () => {
     expect(retry.deleted).toBe(true);
     expect(await db.getSession(SESSION_ID)).toBeNull();
     expect(release).toHaveBeenCalledTimes(2);
-    expect(release).toHaveBeenCalledWith(SESSION_ID, workspaceDir, {
-      repository: sessionRecord.repoUrl,
-      prNumber: undefined,
-    });
+    // The release must also receive the guard it rechecks under the profile lock.
+    expect(release).toHaveBeenCalledWith(
+      SESSION_ID,
+      workspaceDir,
+      { repository: sessionRecord.repoUrl, prNumber: undefined },
+      expect.any(Function)
+    );
     expect(removeDirectory).not.toHaveBeenCalled();
   });
 

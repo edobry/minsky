@@ -356,6 +356,33 @@ describe("managed workspace cleanup", () => {
     expect(result.cleanupDecision?.outcome?.recordRemoved).toBe(false);
   });
 
+  for (const verdict of ["live", "inconclusive"] as const) {
+    it(`keeps the merged record if a claim becomes ${verdict} during publication`, async () => {
+      const deps = makeDeps(makeSessionRecord());
+      let refreshed = false;
+      const reason = "claim refreshed during publication";
+
+      const result = await applyPostMergeStateSync(params, {
+        ...deps,
+        resolveActor: async () =>
+          refreshed ? { verdict, reason } : { verdict: "not-live", reason: "finished" },
+        managed: {
+          isManaged: () => true,
+          release: async (_id, _path, _publication, checkPresence) => {
+            refreshed = true;
+            await checkPresence();
+            return "released";
+          },
+        },
+      });
+
+      expect(result.sessionCleanup?.performed).toBe(false);
+      expect(result.sessionCleanup?.errors[0]).toContain(reason);
+      expect(result.cleanupDecision?.outcome?.recordRemoved).toBe(false);
+      expect((await deps.sessionDB.getSession(SESSION_ID))?.status).toBe(SessionStatus.MERGED);
+    });
+  }
+
   it("removes a merged record only after the verified disk release completes", async () => {
     const deps = makeDeps(makeSessionRecord());
     let statusAtRelease: string | undefined;

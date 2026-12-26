@@ -187,6 +187,10 @@ export interface Publication {
   prNumber?: number;
 }
 
+interface ReleaseAuthority extends Publication {
+  checkPresence: LifecycleHost["checkPresence"];
+}
+
 const git = (cwd: string, ...args: string[]) =>
   runChecked({
     executable: GIT,
@@ -359,7 +363,7 @@ async function proveIdle(owner: Owner, paths: GenerationPaths) {
 function localLifecycle(
   initial: Owner,
   root: string,
-  publication?: Publication,
+  publication?: ReleaseAuthority,
   fixtureRemote?: string
 ): LifecycleHost {
   let owner = initial;
@@ -401,7 +405,7 @@ function localLifecycle(
     }
   };
 
-  async function clove(...args: string[]) {
+  async function verifyClove() {
     owned(cloveBinary);
     const hash = digest(await readFile(cloveBinary));
     if (hash !== CLOVE_SHA256) throw new Error("Clove executable digest mismatch");
@@ -412,9 +416,18 @@ function localLifecycle(
       arch: process.arch,
       bun: Bun.version,
     });
+  }
+
+  // No await before run: the caller has just checked the disk and the tool.
+  function invokeVerified(...args: string[]) {
     identity();
     checkRegistration(owner, paths);
-    return decode(await run(cloveBinary, [...args, "--json"]));
+    return run(cloveBinary, [...args, "--json"]).then(decode);
+  }
+
+  async function clove(...args: string[]) {
+    await verifyClove();
+    return invokeVerified(...args);
   }
 
   async function controls() {
@@ -540,17 +553,19 @@ function localLifecycle(
       }
     },
     proveIdle: () => proveIdle(owner, paths),
+    checkPresence() {
+      if (!publication?.checkPresence) throw new Error("Missing Clove presence authority");
+      return publication.checkPresence();
+    },
     async eject() {
       identity();
       checkRegistration(owner, paths);
       // Clove unmount stops daemons. Use only its backend's non-forced eject.
       await run(DISK, ["eject", mountPath]);
     },
+    verifyPurgeTool: verifyClove,
     async purge() {
-      // Clove can queue deletion before returning a response for an attached clone.
-      // Recheck after eject, under the same lock, immediately before the named purge.
-      if (await inspect()) throw new Error("Clove remounted during removal");
-      checkRemoval(await clove("remove", id, "--purge", "--no-teardown"), id);
+      checkRemoval(await invokeVerified("remove", id, "--purge", "--no-teardown"), id);
     },
     async checkGone() {
       identity();
@@ -579,7 +594,7 @@ async function access(
   operation: Operation | "confirm-release",
   id: string,
   path: string,
-  publication?: Publication,
+  publication?: ReleaseAuthority,
   fixtureState?: string
 ) {
   const state = fixtureState ?? getMinskyStateDir();
@@ -627,9 +642,11 @@ export function resumeCloveWorkspace(id: string, path: string): Promise<string |
 export async function releaseCloveWorkspace(
   id: string,
   path: string,
-  publication?: Publication
+  publication: Publication,
+  checkPresence: LifecycleHost["checkPresence"]
 ): Promise<"released" | "ordinary"> {
-  return (await access("release", id, path, publication)) ? "released" : "ordinary";
+  const authority = { ...publication, checkPresence };
+  return (await access("release", id, path, authority)) ? "released" : "ordinary";
 }
 
 /** The offline smoke script supplies only its own newly generated private root. */
@@ -649,6 +666,8 @@ export function fixtureOperation(
     {
       repository: join(state, "published.git"),
       prNumber,
+      // The isolated smoke fixture owns no database row or workspace claims.
+      checkPresence: async () => {},
     },
     state
   );

@@ -53,10 +53,12 @@ function fixture() {
     async proveIdle() {
       checkIdle("p19\nf5\n", 19, 5);
     },
+    async checkPresence() {},
     async eject() {
       actions.push("eject");
       attached = false;
     },
+    async verifyPurgeTool() {},
     async purge() {
       actions.push("purge");
       purged = true;
@@ -125,7 +127,9 @@ describe("Clove workspace ownership", () => {
     "check",
     "proveIdle",
     "provePublication",
+    "checkPresence",
     "eject",
+    "verifyPurgeTool",
     "purge",
     "checkGone",
   ] as const) {
@@ -157,6 +161,43 @@ describe("Clove workspace ownership", () => {
     expect(actions).toEqual([]);
   });
 
+  test("a claim refreshed during publication keeps the mounted checkout available for retry", async () => {
+    const { host, actions, linked } = fixture();
+    let live = false;
+    const publish = host.provePublication;
+    host.provePublication = async () => {
+      await publish();
+      live = true;
+    };
+    host.checkPresence = async () => {
+      if (live) throw new Error("active worker");
+    };
+
+    await expect(operate("release", host)).rejects.toThrow("active worker");
+    expect(actions).toEqual([]);
+    expect(host.state()).toBe("mounted");
+    expect(linked()).toBe(true);
+
+    live = false;
+    host.provePublication = publish;
+    await operate("release", host);
+    expect(actions).toEqual(["releasing", "eject", "purge", "released"]);
+  });
+
+  test("checks presence after the last open-file probe and before recording intent", async () => {
+    const { host, actions } = fixture();
+    host.recheckLocal = async () => {
+      host.proveIdle = async () => {
+        host.checkPresence = async () => {
+          throw new Error("unknown presence");
+        };
+      };
+    };
+
+    await expect(operate("release", host)).rejects.toThrow("unknown presence");
+    expect(actions).toEqual([]);
+  });
+
   test("an edit during the final disk verification prevents eject", async () => {
     const { host, actions } = fixture();
     host.recheckLocal = async () => {
@@ -175,6 +216,17 @@ describe("Clove workspace ownership", () => {
 
     await expect(operate("release", host)).rejects.toThrow("detach");
     expect(actions).toEqual(["releasing", "eject"]);
+  });
+
+  test("refuses purge if the image reattaches during the last tool verification", async () => {
+    const { host, actions, linked } = fixture();
+    host.verifyPurgeTool = async () => {
+      host.check = async () => DEVICE;
+    };
+
+    await expect(operate("release", host)).rejects.toThrow("remounted");
+    expect(actions).toEqual(["releasing", "eject"]);
+    expect(linked()).toBe(true);
   });
 
   test("a replaced backing discovered after eject prevents purge", async () => {
