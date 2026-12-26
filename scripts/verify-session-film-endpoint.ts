@@ -4,30 +4,25 @@
  * conversation (mt#3184 — the sandbox this task was implemented in has no
  * DB access, so this script is the main agent's post-PR verification step).
  *
- * Gates cleanly (exit 0, SKIP) when no Postgres connection is available,
- * matching the other DB-backed scripts in this directory (see
- * `scripts/export-gource-log.ts`'s precedent).
- *
  * Usage:
  *   bun scripts/verify-session-film-endpoint.ts [conversationId] [--port N]
  *   bun scripts/verify-session-film-endpoint.ts [conversationId] [--base-url http://host:port]
  *
- * With no `conversationId`, walks the most-recently-ingested conversations
- * (up to MAX_CANDIDATES) until one yields events — a listed conversation can
- * legitimately have none, so a single empty candidate is not a verdict on the
- * endpoint. Everything goes through the events endpoint's own DB path, NOT a
- * raw query, so this exercises the exact same code the cockpit route uses.
+ * An unreachable daemon yields SKIP. A non-OK picker response fails the check.
+ * A healthy picker can be empty even when conversations exist, for example
+ * when every row has metadata but no stored or pending turns.
  *
- * A run only SKIPs when the daemon is unreachable or the corpus is genuinely
- * empty. With a non-empty corpus and no readable film it FAILS — reporting
- * "nothing to verify" there is what let this script verify nothing from
- * mt#3268 until mt#4188 (its selector keyed on `scrubGateOk`, a field ADR-040
- * removed from the row, so `find` matched nothing on every run).
+ * With a conversationId, check only that recording. If the picker does not
+ * list it, fail even when the list is empty. Without an ID, skip an empty
+ * picker. Otherwise try up to MAX_CANDIDATES in order of most recent ingest.
+ * A listed recording may yield no events. In automatic mode only, advance
+ * on an empty events response and fail if no candidate yields events.
  *
  * What it asserts:
- *   1. GET /api/cockpit/session-film/sessions returns a non-empty list.
+ *   1. GET /api/cockpit/session-film/sessions lists the requested recording
+ *      or supplies candidates for an automatic check.
  *   2. GET /api/cockpit/session-film/events?conversationId=<id> returns 200
- *      with a non-empty `events` array for at least one listed conversation.
+ *      with a non-empty `events` array for the target or an automatic candidate.
  *   3. The returned events are ORDERED (non-decreasing `tStart`, allowing
  *      ties within a parallel batch).
  *   4. Every event has the expected SemanticEvent shape (schemaVersion,
@@ -214,25 +209,21 @@ async function main(): Promise<void> {
   }
 
   const sessionsBody = (await sessionsRes.json()) as { sessions: SessionRow[] };
-  if (sessionsBody.sessions.length === 0) {
-    console.error("SKIP: no ingested sessions found (empty picker list) — nothing to verify.");
-    process.exit(0);
-  }
-
   let candidates: SessionRow[];
   if (explicitId) {
     const requested = sessionsBody.sessions.find((s) => s.agentSessionId === explicitId);
     if (!requested) {
-      // Previously this fell through to the auto-selector and verified some
-      // OTHER conversation — a pass reported for something nobody asked about.
       console.error(
-        `FAIL: conversationId=${explicitId} was requested but /sessions does not list it ` +
-          `(${sessionsBody.sessions.length} listed).`
+        `FAIL: Requested recording unavailable (${sessionsBody.sessions.length} listed).`
       );
       process.exit(1);
     }
     candidates = [requested];
   } else {
+    if (sessionsBody.sessions.length === 0) {
+      console.error("SKIP: The filtered Film picker is empty.");
+      process.exit(0);
+    }
     candidates = [...sessionsBody.sessions]
       .sort((a, b) => String(b.ingestedAt ?? "").localeCompare(String(a.ingestedAt ?? "")))
       .slice(0, MAX_CANDIDATES);
