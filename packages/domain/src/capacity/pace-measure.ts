@@ -15,6 +15,8 @@ import { LAST_READING_MAX_AGE_MS } from "./planning-balance";
 import { SAME_RENEWAL_MS } from "./reset-use";
 
 export const HOUR_MS = 3_600_000;
+/** Covers a full five-hour session window, shared by stored reads and recent projections. */
+export const RECENT_WINDOW_MS = 6 * HOUR_MS;
 /** The same least fall that `reset-falls.ts` reads: smaller ones are corrections of the meter. */
 export const STRETCH_FALL_POINTS = 1;
 /** Two readings only make a line; the third is the least that shows the pace held in between. */
