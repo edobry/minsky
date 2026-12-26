@@ -218,6 +218,39 @@ function makeService(db: MemoryServiceDb): MemoryService {
 // ---------------------------------------------------------------------------
 
 describe("MemoryService embedding failures", () => {
+  it("distinguishes unsupported stores and invalid query vectors from no matches", async () => {
+    const db = createFakeMemoryDb().db;
+    const unsupported = new MemoryService({
+      db,
+      vectorStorage: {
+        search: async () => [],
+        store: async () => {},
+        delete: async () => {},
+      },
+      embeddingService: {
+        ...mockEmbeddingService,
+        generateEmbedding: async () => [1, 0, 0, 0],
+      },
+    });
+    const invalid = new MemoryService({
+      db,
+      vectorStorage: new MemoryVectorStorage(4),
+      embeddingService: {
+        ...mockEmbeddingService,
+        generateEmbedding: async () => [0, 0, 0, 0],
+      },
+    });
+
+    expect(await unsupported.search("sample")).toMatchObject({
+      degraded: true,
+      issue: "unsupported",
+    });
+    expect(await invalid.search("sample")).toMatchObject({
+      degraded: true,
+      issue: "embedding-unavailable",
+    });
+  });
+
   // mt#6637: a provider can echo the request text in an error, including its cause.
   it("reports search and indexing failures without forwarding provider data", async () => {
     const warnings: unknown[][] = [];
@@ -239,7 +272,13 @@ describe("MemoryService embedding failures", () => {
     const response = await service.search(query);
     const created = await service.create(makeInput({ content }));
 
-    expect(response).toEqual({ results: [], backend: "none", degraded: true });
+    // A provider failure now carries a typed cause as well as the legacy degraded flag.
+    expect(response).toEqual({
+      results: [],
+      backend: "none",
+      degraded: true,
+      issue: "embedding-unavailable",
+    });
     expect(created.content).toBe(content);
     expect(warnings).toHaveLength(2);
     expect(warnings[0]?.[1]).toEqual({ operation: "memory-search" });
