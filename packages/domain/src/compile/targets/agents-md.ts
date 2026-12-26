@@ -26,7 +26,13 @@ import {
   type DynamicImportFn,
 } from "./rule-loader";
 import { createSkipRecorder } from "./skip-recorder";
-import { MONOLITHIC_GENERATED_BANNER } from "../../rules/compile/banner-constants";
+import {
+  FILE_SPECIFIC_RULES_END,
+  FILE_SPECIFIC_RULES_HEADING,
+  MONOLITHIC_GENERATED_BANNER,
+} from "../../rules/compile/banner-constants";
+import { parseGlobsField } from "../../rules/glob-matcher";
+import { readDeclaredCompileTargets } from "../declared-targets";
 import { isForeignMonolith, monolithicSkipIfNotOurs } from "../monolithic-ownership";
 
 /**
@@ -152,6 +158,36 @@ export function buildContent(
   return { content: lines.join("\n"), rulesIncluded, rulesSkipped };
 }
 
+/** A project using the Codex target without Claude rules gets pointers for on-demand file use.
+ * Keep the repository's existing multi-client output and its separate short text unchanged.
+ */
+function buildProjectInstructions(rules: Rule[], targets: string[] | undefined) {
+  if (!targets?.includes("agents.md") || targets.includes("claude-rules")) {
+    return buildContent(rules, DEFAULT_AGENTS_MD_SECTIONS);
+  }
+  const always = rules.filter((rule) => rule.alwaysApply === true);
+  const result = buildContent(always, DEFAULT_AGENTS_MD_SECTIONS);
+  const remaining = rules.filter((rule) => rule.alwaysApply !== true);
+  result.rulesSkipped = remaining.map((rule) => rule.id);
+  const entries = remaining
+    .filter((rule) => rule.path.endsWith(".mdc") && parseGlobsField(rule.globs).length > 0)
+    .map((rule) => `- \`.minsky/rules/${rule.id}.mdc\``)
+    .sort();
+  if (entries.length > 0) {
+    result.content += [
+      "",
+      FILE_SPECIFIC_RULES_HEADING,
+      "",
+      "Before editing a file, read the rules whose globs match its path.",
+      "",
+      ...entries,
+      FILE_SPECIFIC_RULES_END,
+      "",
+    ].join("\n");
+  }
+  return result;
+}
+
 /** Build the agents.md target, injecting fs/dynamicImport/skip-log/setting for tests. */
 function makeAgentsMdTarget(
   dynamicImport?: DynamicImportFn,
@@ -193,7 +229,7 @@ function makeAgentsMdTarget(
         : undefined;
       const { content, rulesIncluded, rulesSkipped } =
         shortText === undefined
-          ? buildContent(rules, DEFAULT_AGENTS_MD_SECTIONS)
+          ? buildProjectInstructions(rules, await readDeclaredCompileTargets(workspacePath, fs))
           : {
               content: shortText,
               rulesIncluded: [],

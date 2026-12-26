@@ -3,6 +3,7 @@
  */
 import { describe, test, expect } from "bun:test";
 import { createMockFs } from "../interfaces/mock-fs";
+import { MONOLITHIC_GENERATED_BANNER } from "../rules/compile/banner-constants";
 import {
   createScopedRuleLoader,
   findScopedRules,
@@ -281,6 +282,175 @@ describe("createScopedRuleLoader — the filesystem loader", () => {
       readTextFileSync: (path) => fs.files.get(path) ?? "",
     });
   };
+
+  const sourceDir = ".minsky/rules";
+  const guide = `${ROOT}/AGENTS.md`;
+  const listed = (name: string) => `- \`${sourceDir}/${name}.mdc\``;
+  const matching = `---\ndescription: Tests\nglobs: "${TEST_TS}"\nalwaysApply: false\n---\nTest it.\n`;
+  const heading = "## File-specific rules";
+  const end = "<!-- End of Minsky file-specific rules -->";
+
+  const project = `${ROOT}/.minsky/config.yaml`;
+  const codex = "compile:\n  targets: [codex-skills, agents.md]\n";
+  const localRule = `${ROOT}/${sourceDir}/local.mdc`;
+
+  test("a fresh Codex clone without the ignored guide still delivers selected file rules", () => {
+    const tiered = (tier: string) =>
+      matching.replace("description:", `tier: ${tier}\ndescription:`);
+    const loader = loaderOver(
+      {
+        [project]: `${codex}rules:\n  disabled: [local, mandatory]\n  presets: [style]\n  rung: T0\n`,
+        [localRule]: matching,
+        [`${ROOT}/${sourceDir}/mandatory.mdc`]: tiered("base"),
+        [`${ROOT}/${sourceDir}/chosen.mdc`]: tiered("style"),
+        [`${ROOT}/${sourceDir}/later.mdc`]: tiered("style").replace(
+          "tier:",
+          "minimumRung: T3\ntier:"
+        ),
+        // Opinionated rules default on along with base, style needs explicit selection.
+        [`${ROOT}/${sourceDir}/default.mdc`]: tiered("opinionated"),
+        [`${ROOT}/${sourceDir}/both.mdc`]: matching,
+        [`${ROOT}/${sourceDir}/both/rule.ts`]: "throw new Error()",
+        [`${ROOT}/${sourceDir}/nested/other.mdc`]: matching,
+        [`${ROOT}/${sourceDir}/all.mdc`]: matching.replace("false", "true"),
+      },
+      []
+    );
+    expect(findScopedRules(ROOT, [TEST_FILE], loader)?.rules).toEqual([
+      `${sourceDir}/chosen.mdc`,
+      `${sourceDir}/default.mdc`,
+      `${sourceDir}/mandatory.mdc`,
+    ]);
+    expect(findScopedRules(ROOT, ["other.md"], loader)?.rules).toEqual([]);
+    expect(renderScopedRulesSection(ROOT, [TEST_FILE], true, loader)).not.toContain(
+      "listed in `AGENTS.md`"
+    );
+  });
+
+  test("source delivery in a fresh clone requires an explicit Codex rules target", () => {
+    for (const config of [
+      "compile: {targets: [codex-skills]}",
+      "compile: {targets: [agents.md, claude-rules]}",
+      "compile: {targets: [agents.md], shortText: true}",
+      "compile: {targets: agents.md}",
+      "compile: {targets: [agents.md, unknown]}",
+      "compile: [broken",
+    ]) {
+      const loader = loaderOver({ [project]: config, [localRule]: matching }, []);
+      expect(loader.listRuleFiles(ROOT)).toBeNull();
+    }
+    const owned = loaderOver(
+      { [project]: codex, [guide]: "Keep mine.", [localRule]: matching },
+      []
+    );
+    expect(owned.listRuleFiles(ROOT)).toBeNull();
+  });
+
+  test("a fresh clone without selection keeps all unambiguous matching markdown sources", () => {
+    const loader = loaderOver({ [project]: codex, [localRule]: matching }, []);
+    expect(findScopedRules(ROOT, [TEST_FILE], loader)?.rules).toEqual([`${sourceDir}/local.mdc`]);
+  });
+
+  test("a stale guide cannot reactivate a disabled rule or an excluded output", () => {
+    const index = [MONOLITHIC_GENERATED_BANNER, heading, listed("local"), end].join("\n");
+    const withGuide = (config: string) =>
+      loaderOver({ [project]: config, [localRule]: matching, [guide]: index }, []);
+    expect(findScopedRules(ROOT, [TEST_FILE], withGuide(codex))?.rules).toEqual([
+      `${sourceDir}/local.mdc`,
+    ]);
+    for (const config of [
+      `${codex}rules:\n  disabled: [local]\n`,
+      "compile: {targets: [codex-skills]}",
+      "compile: {targets: [agents.md], shortText: true}",
+    ]) {
+      expect(findScopedRules(ROOT, [TEST_FILE], withGuide(config))?.rules ?? []).toEqual([]);
+    }
+  });
+
+  test("uses the final generated list even if a rule quotes a similar heading", () => {
+    const loader = loaderOver(
+      {
+        [guide]: [
+          MONOLITHIC_GENERATED_BANNER,
+          heading,
+          listed("disabled"),
+          "## More instructions",
+          heading,
+          listed("ui tests"),
+          end,
+        ].join("\n"),
+        [`${ROOT}/${sourceDir}/disabled.mdc`]: matching,
+        [`${ROOT}/${sourceDir}/ui tests.mdc`]: matching,
+      },
+      []
+    );
+    expect(findScopedRules(ROOT, [TEST_FILE], loader)?.rules).toEqual([
+      `${sourceDir}/ui tests.mdc`,
+    ]);
+  });
+
+  test("an unrelated compiled rule does not hide a listed source", () => {
+    const loader = loaderOver(
+      {
+        [guide]: [MONOLITHIC_GENERATED_BANNER, heading, listed("visible"), end].join("\n"),
+        [`${ROOT}/${sourceDir}/visible.mdc`]: matching,
+        [`${ROOT}/.claude/rules/other.md`]: ruleFile(["docs/**"]),
+      },
+      []
+    );
+    expect(findScopedRules(ROOT, [TEST_FILE], loader)?.rules).toEqual([`${sourceDir}/visible.mdc`]);
+  });
+
+  test("reads only direct children named once under the generated heading", () => {
+    const names = ["before", "active", "off", "after", "nested/hidden", "../outside"];
+    const loader = loaderOver(
+      {
+        ...Object.fromEntries(names.map((name) => [`${ROOT}/${sourceDir}/${name}.mdc`, matching])),
+        [guide]: [
+          MONOLITHIC_GENERATED_BANNER,
+          listed("before"),
+          heading,
+          listed("active"),
+          listed("active"),
+          listed("nested/hidden"),
+          listed("../outside"),
+          listed("..\\elsewhere"),
+          "### Other guidance",
+          listed("after"),
+          end,
+        ].join("\r\n"),
+      },
+      []
+    );
+
+    const found = findScopedRules(ROOT, [TEST_FILE], loader);
+
+    expect(found?.rules).toEqual([`${sourceDir}/active.mdc`]);
+    expect(found?.unread).toEqual([]);
+  });
+
+  test("malformed sources stay visible as unread, while always-on rules stay out", () => {
+    const loader = loaderOver(
+      {
+        [guide]: [
+          MONOLITHIC_GENERATED_BANNER,
+          heading,
+          ...["bad", "always", "active", "refused"].map(listed),
+          end,
+        ].join("\n"),
+        [`${ROOT}/${sourceDir}/bad.mdc`]: "---\nglobs: [broken\n---\nBad.",
+        [`${ROOT}/${sourceDir}/always.mdc`]: matching.replace("false", "true"),
+        [`${ROOT}/${sourceDir}/active.mdc`]: matching,
+        [`${ROOT}/${sourceDir}/refused.mdc`]: "---javascript\ninvalid\n---\nBody.",
+      },
+      []
+    );
+
+    const found = findScopedRules(ROOT, [TEST_FILE], loader);
+
+    expect(found?.rules).toEqual([`${sourceDir}/active.mdc`]);
+    expect(found?.unread).toEqual([`${sourceDir}/bad.mdc`, `${sourceDir}/refused.mdc`]);
+  });
 
   test("returns null for a missing folder and [] for one with no rule files", () => {
     expect(loaderOver({}, []).listRuleFiles(ROOT)).toBeNull();

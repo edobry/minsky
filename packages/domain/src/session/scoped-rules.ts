@@ -14,21 +14,67 @@ import { existsSync, readdirSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve } from "node:path";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { MANUAL_COMPILE_COMMAND, isMinskySourceCheckout } from "../compile/run-checkout-compile";
-import { parseGlobsField } from "../rules/glob-matcher";
+import { extractRuleDefinitionFromMdc } from "../compile/rule-sources";
+import { COMPILE_TARGET_ORDER, declaredCompileTargets } from "../compile/declared-targets";
+import { shortTextSetting } from "../compile/short-text";
+import { parseYamlText } from "../configuration/parse-config-text";
+import { deriveRulePresets, resolveActiveRules, type RuleTierInfo } from "../rules/rule-selection";
+import {
+  isSelectionConfigured,
+  projectConfigPath,
+  ruleSelectionFromConfig,
+} from "../rules/selection-resolution";
+import {
+  FILE_SPECIFIC_RULES_END,
+  FILE_SPECIFIC_RULES_HEADING,
+  MONOLITHIC_GENERATED_BANNER,
+} from "../rules/compile/banner-constants";
+import { matchesGlobPatterns, parseGlobsField } from "../rules/glob-matcher";
 import { parseFrontMatter } from "../text/front-matter";
 
 export const SCOPED_RULES_HEADER = "## Scoped Rules";
 
-const RULES_DIR = ".claude/rules";
+export const RULES_DIR = ".claude/rules";
 /** Where the rules are written by hand; the compile generates `RULES_DIR` from it. */
 export const RULE_SOURCES_DIR = ".minsky/rules";
 const NESTED_GUIDE = "CLAUDE.md";
 
+const GUIDE_FILE = "AGENTS.md";
+const MDC_EXTENSION = ".mdc";
+const SOURCE_NAME = /^[\w-][\w. -]*\.mdc$/;
+const SOURCE_LINK_PREFIX = `- \`${RULE_SOURCES_DIR}/`;
+
+/**
+ * Only the compiler's own index opts a rule into delivery. Walking the whole
+ * sources directory would bring back disabled rules and a foreign guide might
+ * just be discussing the format. Accept flat file names, never paths from prose.
+ */
+function indexedSourceFiles(guide: string): string[] | null {
+  const lines = guide.split(/\r?\n/);
+  if (lines[0] !== MONOLITHIC_GENERATED_BANNER) return null;
+  if (lines.findLast((line) => line.trim()) !== FILE_SPECIFIC_RULES_END) return null;
+  const start = lines.lastIndexOf(FILE_SPECIFIC_RULES_HEADING);
+  if (start < 0) return null;
+
+  const names = new Set<string>();
+  for (const line of lines.slice(start + 1)) {
+    if (/^\s*#{1,6}(?:\s|$)/.test(line)) break;
+    if (!line.startsWith(SOURCE_LINK_PREFIX) || !line.endsWith("`")) continue;
+    const name = line.slice(SOURCE_LINK_PREFIX.length, -1);
+    if (SOURCE_NAME.test(name)) names.add(name);
+  }
+  return names.size > 0 ? [...names].sort() : null;
+}
+
+export function scopedRulePath(name: string): string {
+  return `${name.endsWith(MDC_EXTENSION) ? RULE_SOURCES_DIR : RULES_DIR}/${name}`;
+}
+
 /** Filesystem access for scoped rules. Tests inject an in-memory one. */
 export interface ScopedRuleLoader {
   /**
-   * Names of the `*.md` files in `<sessionDir>/.claude/rules`. `null` when the
-   * folder is absent; throws when it is present and cannot be listed.
+   * Compiled Markdown names, or indexed .mdc names in a Codex-only project.
+   * Returns null when neither exists. Throws for an unlistable compiled folder.
    */
   listRuleFiles(sessionDir: string): string[] | null;
   /** Raw text of one rule file. Throws when it cannot be read. */
@@ -50,6 +96,53 @@ export interface ScopedRuleFs {
   readTextFileSync(path: string): string;
 }
 
+/**
+ * Consumer workspaces can lack ignored outputs. Resolve the declared Codex selection
+ * using data only. Never run a checkout command or load a project's rule modules.
+ */
+function selectedSourceFiles(fs: ScopedRuleFs, root: string, guide: string): string[] | null {
+  const indexed = fs.existsSync(guide) ? indexedSourceFiles(fs.readTextFileSync(guide)) : undefined;
+  if (indexed === null) return null; // Never infer ownership from config beside a foreign guide.
+  const config = projectConfigPath(root);
+  if (!fs.existsSync(config)) return indexed ?? null;
+  const raw = parseYamlText(fs.readTextFileSync(config)) as Record<string, unknown>;
+  const targets = declaredCompileTargets(raw);
+  if (
+    !targets?.includes("agents.md") ||
+    targets.includes("claude-rules") ||
+    targets.some((target) => !COMPILE_TARGET_ORDER.includes(target)) ||
+    shortTextSetting(raw)
+  )
+    return null;
+
+  const dir = join(root, RULE_SOURCES_DIR);
+  const names = fs
+    .readdirSync(dir)
+    .filter((name) => SOURCE_NAME.test(name) && (!indexed || indexed.includes(name)))
+    .filter((name) => !fs.existsSync(join(dir, name.slice(0, -MDC_EXTENSION.length), "rule.ts")))
+    .sort();
+  if (names.length === 0) return null;
+  const selection = ruleSelectionFromConfig(raw);
+  if (!isSelectionConfigured(selection)) return names;
+
+  const ids = names.map((name) => name.slice(0, -MDC_EXTENSION.length));
+  const tiers = ids.map((id): RuleTierInfo => {
+    const path = join(dir, id + MDC_EXTENSION);
+    try {
+      const parsed = extractRuleDefinitionFromMdc(fs.readTextFileSync(path), path);
+      if ("rule" in parsed) {
+        return { id, tier: parsed.rule.tier, minimumRung: parsed.rule.minimumRung };
+      }
+    } catch {
+      // intentional-swallow: keep unread names so the normal reader reports them.
+    }
+    return { id };
+  });
+  const presets = deriveRulePresets(tiers, ids, selection.rung);
+  const active = resolveActiveRules(ids, selection, { tiers, presets });
+  return ids.filter((id) => active.has(id)).map((id) => id + MDC_EXTENSION);
+}
+
 export function createScopedRuleLoader(
   fs: ScopedRuleFs,
   /** Whether the compile command exists in the workspace. Without it nothing counts as generated. */
@@ -61,14 +154,30 @@ export function createScopedRuleLoader(
     },
     listRuleFiles(sessionDir) {
       const dir = join(sessionDir, RULES_DIR);
-      if (!fs.existsSync(dir)) return null;
-      return fs
-        .readdirSync(dir)
-        .filter((name) => name.endsWith(".md"))
-        .sort();
+      const compiled = fs.existsSync(dir)
+        ? fs
+            .readdirSync(dir)
+            .filter((name) => name.endsWith(".md"))
+            .sort()
+        : null;
+      const guide = join(sessionDir, GUIDE_FILE);
+      // Minsky's own checkout regenerates the missing folder. Never substitute its sources.
+      if (!fs.existsSync(join(sessionDir, RULE_SOURCES_DIR)) || isSourceCheckout(sessionDir)) {
+        return compiled;
+      }
+      try {
+        // Project selection can change before the next compile updates its index.
+        const indexed = selectedSourceFiles(fs, sessionDir, guide);
+        if (!indexed) return compiled;
+        const existing = new Set(compiled);
+        return [...(compiled ?? []), ...indexed.filter((name) => !existing.has(name.slice(0, -1)))];
+      } catch {
+        // intentional-swallow: unreadable ownership evidence cannot opt a project in.
+        return compiled;
+      }
     },
     readRuleFile(sessionDir, name) {
-      return fs.readTextFileSync(join(sessionDir, RULES_DIR, name));
+      return fs.readTextFileSync(join(sessionDir, scopedRulePath(name)));
     },
     fileExists(sessionDir, relativePath) {
       return fs.existsSync(join(sessionDir, relativePath));
@@ -102,7 +211,9 @@ function rulesNotGeneratedSection(readOnly: boolean): string {
 }
 
 export interface ScopedRules {
-  /** Workspace-relative rule files whose `paths` match a scope file. */
+  /** Which folder to check by hand, including when no scope file matches. */
+  directory: typeof RULES_DIR | typeof RULE_SOURCES_DIR;
+  /** Workspace-relative rule files matching a scope file. */
   rules: string[];
   /** Workspace-relative nested CLAUDE.md files above a scope file. */
   claudeMdFiles: string[];
@@ -117,8 +228,29 @@ export function toWorkspacePath(sessionDir: string, entry: string): string | nul
   return path;
 }
 
-function rulePathPatterns(raw: string, path: string): string[] {
-  return parseGlobsField(parseFrontMatter(raw, path).data["paths"]);
+export interface ParsedScopedRule {
+  patterns: string[];
+  body: string;
+  matches(files: string[]): boolean;
+}
+
+/** Use the source matcher for .mdc exclusions and Claude's compiled glob syntax for paths. */
+export function parseScopedRule(raw: string, path: string): ParsedScopedRule {
+  if (path.endsWith(MDC_EXTENSION)) {
+    const parsed = extractRuleDefinitionFromMdc(raw, path);
+    if ("error" in parsed) throw new Error(parsed.error);
+    const { alwaysApply, globs, content } = parsed.rule;
+    const patterns = alwaysApply ? [] : parseGlobsField(globs);
+    return { patterns, body: content, matches: (files) => matchesGlobPatterns(patterns, files) };
+  }
+  const parsed = parseFrontMatter(raw, path);
+  const patterns = parseGlobsField(parsed.data["paths"]);
+  const globs = patterns.map((pattern) => new Bun.Glob(pattern));
+  return {
+    patterns,
+    body: parsed.content.trim(),
+    matches: (files) => files.some((file) => globs.some((glob) => glob.match(file))),
+  };
 }
 
 function nestedGuides(sessionDir: string, files: string[], loader: ScopedRuleLoader): string[] {
@@ -158,23 +290,21 @@ export function findScopedRules(
     .map((entry) => toWorkspacePath(sessionDir, entry))
     .filter((path): path is string => path !== null);
 
+  const directory = names[0]?.endsWith(MDC_EXTENSION) ? RULE_SOURCES_DIR : RULES_DIR;
   const rules: string[] = [];
   for (const name of scope.length > 0 ? names : []) {
+    const path = scopedRulePath(name);
     try {
       const raw = loader.readRuleFile(sessionDir, name);
-      const globs = rulePathPatterns(raw, `${RULES_DIR}/${name}`).map(
-        (pattern) => new Bun.Glob(pattern)
-      );
-      if (files.some((file) => globs.some((glob) => glob.match(file)))) {
-        rules.push(`${RULES_DIR}/${name}`);
-      }
+      if (parseScopedRule(raw, path).matches(files)) rules.push(path);
     } catch {
       // intentional-swallow: reported to the worker as unread in the prompt
-      unread.push(`${RULES_DIR}/${name}`);
+      unread.push(path);
     }
   }
 
-  return { rules, claudeMdFiles: nestedGuides(sessionDir, files, loader), unread };
+  const claudeMdFiles = directory === RULES_DIR ? nestedGuides(sessionDir, files, loader) : [];
+  return { directory, rules, claudeMdFiles, unread };
 }
 
 const bullets = (paths: string[]) => paths.map((path) => `- ${path}`).join("\n");
@@ -199,8 +329,12 @@ export function renderScopedRulesSection(
   }
 
   const verb = readOnly ? "reviewing" : "editing";
+  const fromSources = found.directory === RULE_SOURCES_DIR;
+  const manualCheck = fromSources
+    ? `Where no rule comes, check the \`globs\` of the \`${RULE_SOURCES_DIR}/\` files selected by the project before ${verb}.`
+    : `Native tools bring them only in the checkout the chat started in. Where no rule comes, check \`${RULES_DIR}/\` by hand for rules whose \`paths\` match the file, before ${verb} it. Minsky's tools deliver no nested ${NESTED_GUIDE}: look in the file's folders.`;
   const parts = [
-    `Rules tied to a file come with the answer when you read, write, edit or search-and-replace it through Minsky's file tools. A rule over 8,000 characters comes as name, first sentence and path only: read it at that path before ${verb} the file. A search gives a pointer only: open the rules it names. The shell and \`session_exec\` bring no rules. Native tools bring them only in the checkout the chat started in. Where no rule comes, check \`${RULES_DIR}/\` by hand for rules whose \`paths\` match the file, before ${verb} it. Minsky's tools deliver no nested ${NESTED_GUIDE}: look in the file's folders.`,
+    `Rules tied to a file come with the answer when you read, write, edit or search-and-replace it through Minsky's file tools. A rule over 8,000 characters comes as name, first sentence and path only: read it at that path before ${verb} the file. A search gives a pointer only: open the rules it names. The shell and \`session_exec\` bring no rules. ${manualCheck}`,
   ];
 
   const unreadNote =
@@ -218,7 +352,9 @@ export function renderScopedRulesSection(
       parts.push(
         unreadNote
           ? "Nothing that could be read matches the listed scope."
-          : "No rule or nested CLAUDE.md matches the listed scope."
+          : fromSources
+            ? "No file-specific rule matches the listed scope."
+            : "No rule or nested CLAUDE.md matches the listed scope."
       );
     }
   }

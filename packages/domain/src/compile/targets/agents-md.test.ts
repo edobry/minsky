@@ -224,6 +224,27 @@ describe("agentsMdTarget (end-to-end via fake fs + .mdc sources)", () => {
     expect(files).toEqual([`${WORKSPACE}/AGENTS.md`]);
   });
 
+  it("lists the selected file rules without loading their bodies into a Codex project", async () => {
+    const fakeFs = makeFakeFs({
+      [`${WORKSPACE}/.minsky/config.yaml`]: "compile:\n  targets: [agents.md, codex-skills]\n",
+      [ruleMdcPath("general")]: SOME_RULE_MDC,
+      [ruleMdcPath("constants-management")]:
+        "---\ndescription: When editing\nglobs: ['**/*.ts']\nalwaysApply: false\n---\nFile only\n",
+      [ruleMdcPath("manual")]: "---\ndescription: Manual\nalwaysApply: false\n---\nManual only\n",
+    });
+    const target = makeAgentsMdTarget();
+    const first = await target.compile({ dryRun: true }, WORKSPACE, fakeFs);
+    if (!first.content) throw new Error("Expected a Codex guide from the dry run");
+    expect(first.content).toContain(SOME_RULE_BODY);
+    expect(first.content).toContain("## File-specific rules");
+    expect(first.content).toContain("- `.minsky/rules/constants-management.mdc`");
+    expect(first.content).not.toContain("File only");
+    expect(first.content).not.toContain("manual.mdc");
+    expect(first.definitionsIncluded).toEqual(["general"]);
+    await target.compile({}, WORKSPACE, fakeFs);
+    expect(await fakeFs.readFile(`${WORKSPACE}/AGENTS.md`, "utf-8")).toBe(first.content);
+  });
+
   it("respects a custom outputPath override", async () => {
     const target = makeAgentsMdTarget();
     const files = await target.listOutputFiles(

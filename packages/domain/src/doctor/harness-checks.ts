@@ -5,6 +5,12 @@
  */
 
 import * as path from "path";
+import { readDeclaredCompileTargets } from "../compile/declared-targets";
+import {
+  MONOLITHIC_TARGET_OUTPUTS,
+  readMonolithicOwnership,
+} from "../compile/monolithic-ownership";
+import { RULE_SOURCE_DIR } from "../rules/types";
 import { getErrorMessage } from "../errors/index";
 import { parseJsonText } from "../configuration/parse-config-text";
 import type { AgentHarness } from "../runtime/harness-detection";
@@ -141,6 +147,73 @@ function absentOutputFolders(
   });
 }
 
+const CODEX_TARGET = "agents.md";
+const CODEX_OUTPUT = MONOLITHIC_TARGET_OUTPUTS[CODEX_TARGET];
+
+type CodexIssue = Pick<ProjectDoctorDiagnostic, "status" | "message" | "suggestion">;
+
+/**
+ * A clean compile only vouches for the selected targets. Codex reads the project's AGENTS.md,
+ * so a clean skills or Cursor target cannot establish that the installed rules reached Codex.
+ * Use the same ownership and committed-target readers as compile in the named workspace.
+ */
+async function codexRulesIssue(
+  workspacePath: string,
+  summary: CompileCheckSummary,
+  deps: Deps
+): Promise<CodexIssue | undefined> {
+  const source = path.join(workspacePath, RULE_SOURCE_DIR);
+  const fs = { readFile: async (p: string) => deps.readTextFile(p) };
+  const target = summary.targets.find((t) => t.target === CODEX_TARGET);
+  try {
+    if (!deps.pathExists(source) || !deps.listDir(source).some((name) => name.endsWith(".mdc"))) {
+      return;
+    }
+    const owner = await readMonolithicOwnership(path.join(workspacePath, CODEX_OUTPUT), fs);
+    if (owner === "unreadable") {
+      return {
+        status: "error",
+        message: `${CODEX_OUTPUT} could not be read. Codex rule delivery could not be verified.`,
+        suggestion: `Check read access to ${CODEX_OUTPUT} and rerun config doctor.`,
+      };
+    }
+    if (owner === "generated" && target && !target.stale) return;
+
+    // A target omitted from both lists may have been left out by the project itself.
+    const gated = summary.gatedOut.some((g) => g.target === CODEX_TARGET);
+    const declared =
+      target || gated ? undefined : await readDeclaredCompileTargets(workspacePath, fs);
+    const exclusion =
+      declared && !declared.includes(CODEX_TARGET)
+        ? `The project's compile.targets list excludes ${CODEX_TARGET}. `
+        : "";
+    if (owner === "foreign") {
+      return {
+        status: "warning",
+        message: `${exclusion}${CODEX_OUTPUT} is project-owned. Its Codex rules are unverified.`,
+        suggestion: `Keep ${CODEX_OUTPUT} and review it against the rules in ${RULE_SOURCE_DIR}.`,
+      };
+    }
+
+    const state = owner === "absent" ? "missing" : target ? "stale" : "not checked";
+    const command = target ? GENERATE_COMMAND : `${GENERATE_COMMAND} --target ${CODEX_TARGET}`;
+    return {
+      status: exclusion || state === "not checked" ? "warning" : "error",
+      message: `${exclusion}${CODEX_OUTPUT} is ${state}. Codex reads the project's rules here.`,
+      suggestion: exclusion
+        ? `Review compile.targets if you want Minsky to manage ${CODEX_OUTPUT}.`
+        : `Run \`${command}\` in the project.`,
+    };
+  } catch {
+    // intentional-swallow: a parser error can quote private project configuration.
+    return {
+      status: "error",
+      message: `Could not verify the project's Codex rule sources and targets for ${CODEX_OUTPUT}.`,
+      suggestion: `Check access to ${RULE_SOURCE_DIR} and the project's compile.targets setting.`,
+    };
+  }
+}
+
 export async function compiledCheck(
   input: ProjectDoctorInput,
   deps: Deps,
@@ -170,6 +243,21 @@ export async function compiledCheck(
       ? ` The caller's harness "${callerHarness}" has no compiled outputs here (${dirs.join(", ")} absent) — nothing it loads is reachable.`
       : "";
   };
+  if (recorded === "codex") {
+    const issue = await codexRulesIssue(input.workspacePath, summary, deps);
+    if (issue) {
+      const others = stale.filter((target) => target !== CODEX_TARGET);
+      const staleNote = others.length ? ` Also stale or missing: ${others.join(", ")}.` : "";
+      const callerNote = callerOutputsNote();
+      return {
+        ...issue,
+        check,
+        scope: "project",
+        status: stale.length > 0 || callerNote ? "error" : issue.status,
+        message: `${issue.message}${staleNote}${callerNote}`,
+      };
+    }
+  }
   if (stale.length > 0) {
     return {
       check,

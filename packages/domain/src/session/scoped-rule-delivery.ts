@@ -14,8 +14,7 @@ import { join, resolve } from "node:path";
 import { log } from "@minsky/shared/logger";
 import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import { conversationIdFromAgentId, parseAgentId } from "../agent-identity/format";
-import { parseGlobsField } from "../rules/glob-matcher";
-import { FrontMatterRefusedError, parseFrontMatter } from "../text/front-matter";
+import { FrontMatterRefusedError } from "../text/front-matter";
 import { createRenewalSignals, type RenewedAt } from "./scoped-rule-renewal";
 import { createFileShownStore } from "./scoped-rule-shown-store";
 
@@ -28,9 +27,13 @@ import {
   type CompileResult,
 } from "../compile/run-checkout-compile";
 import {
+  RULES_DIR,
   RULE_SOURCES_DIR,
   defaultScopedRuleLoader,
+  parseScopedRule,
+  scopedRulePath,
   toWorkspacePath,
+  type ParsedScopedRule,
   type ScopedRuleLoader,
 } from "./scoped-rules";
 
@@ -84,7 +87,6 @@ export const SCOPED_RULE_UNKNOWN_CALLER_TTL_MS = 60 * 60 * 1000;
 /** While this file exists in Minsky's state folder, no rule is delivered. */
 export const SCOPED_RULE_SWITCH_FILE = "scoped-rule-delivery.off";
 
-const RULES_DIR = ".claude/rules";
 const RULE_CACHE_MS = 5_000;
 const SENTENCE_MAX_CHARS = 200;
 
@@ -191,12 +193,9 @@ export interface ScopedRuleDelivery {
   workerStarting(sessionDir: string): void;
 }
 
-interface LoadedRule {
+interface LoadedRule extends ParsedScopedRule {
   name: string;
-  file: string;
-  patterns: string[];
-  globs: Bun.Glob[];
-  body: string;
+  path: string;
 }
 
 /** The first sentence of a rule's text, skipping headings, comments and tables. */
@@ -360,19 +359,13 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     const rules: LoadedRule[] = [];
     for (const file of names) {
       try {
-        const parsed = parseFrontMatter(
+        const path = scopedRulePath(file);
+        const rule = parseScopedRule(
           deps.loader.readRuleFile(sessionDir, file),
-          `${sessionDir}/${RULES_DIR}/${file}`
+          join(sessionDir, path)
         );
-        const patterns = parseGlobsField(parsed.data["paths"]);
-        if (patterns.length === 0) continue;
-        rules.push({
-          name: file.replace(/\.md$/, ""),
-          file,
-          patterns,
-          globs: patterns.map((pattern) => new Bun.Glob(pattern)),
-          body: parsed.content.trim(),
-        });
+        if (rule.patterns.length === 0) continue;
+        rules.push({ name: file.replace(/\.mdc?$/, ""), path, ...rule });
       } catch (error) {
         // intentional-swallow: one unreadable rule must not cost the others, or the read;
         // a refused one is named all the same
@@ -404,9 +397,7 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     if (loaded === null) return notLoadedBlock(sessionDir);
     // The failed compile left no folder and one is there now: something else made it.
     if (attempt) attempts.delete(sessionDir);
-    const matching = loaded.filter((rule) =>
-      files.some((file) => rule.globs.some((glob) => glob.match(file)))
-    );
+    const matching = loaded.filter((rule) => rule.matches(files));
     if (matching.length === 0) return null;
 
     const { key, ttl, conversation } = memoryOf(request.caller, sessionDir);
@@ -426,7 +417,7 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
       if (seen === "full") continue;
       const base = {
         name: rule.name,
-        path: `${RULES_DIR}/${rule.file}`,
+        path: rule.path,
         appliesTo: rule.patterns,
       };
       const short = rule.body.length <= SCOPED_RULE_CHAR_LIMIT;

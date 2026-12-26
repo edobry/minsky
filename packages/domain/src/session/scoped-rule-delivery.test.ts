@@ -97,6 +97,24 @@ describe("scoped rule delivery", () => {
     expect(delivery.deliver(read(DOMAIN_FILE))).toBeNull();
   });
 
+  test("source globs respect exclusions and never opt in unrelated files", () => {
+    const loader = loaderOf({
+      "selected.mdc": [
+        "---",
+        "description: Production files",
+        "globs: ['packages/domain/**', '!**/*.test.ts']",
+        "alwaysApply: false",
+        "---",
+        DB_BODY,
+      ].join("\n"),
+    });
+    const { delivery } = setup({ loader });
+
+    expect(delivery.deliver(read("docs/overview.md"))).toBeNull();
+    expect(delivery.deliver(read("packages/domain/src/tasks/service.test.ts"))).toBeNull();
+    expect(delivery.deliver(read(DOMAIN_FILE))?.rules[0]?.content).toBe(DB_BODY);
+  });
+
   test("a rule above the limit arrives as name, one sentence and path", () => {
     const { delivery } = setup();
     const block = delivery.deliver(read(".minsky/hooks/guard.ts"));

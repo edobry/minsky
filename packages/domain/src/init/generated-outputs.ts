@@ -23,10 +23,13 @@ import type { FsLike } from "../interfaces/fs-like";
 import { getErrorMessage } from "../errors/index";
 import { runMinskyCompile } from "../compile/compile";
 import { COMPILE_TARGET_ORDER, readDeclaredCompileTargets } from "../compile/declared-targets";
+import {
+  MONOLITHIC_TARGET_OUTPUTS,
+  readMonolithicOwnership,
+} from "../compile/monolithic-ownership";
 import { MINSKY_OUTPUT_MARKS, type MinskyOutputMark } from "./minsky-output-marks";
 import {
   LEFT_OUT_CONSEQUENCE,
-  describeSkippedSource,
   isMinskySourceCheckout,
   type SkippedSource,
 } from "../compile/run-checkout-compile";
@@ -48,6 +51,7 @@ import { safeShellQuote } from "@minsky/shared/exec";
 export const REGENERATE_COMMAND = "minsky compile";
 
 const PROJECT_CONFIG_PATH = ".minsky/config.yaml";
+const AGENTS_FILE = MONOLITHIC_TARGET_OUTPUTS["agents.md"];
 
 /**
  * Where each compile target writes, relative to the project root. A folder ends in `/`.
@@ -58,7 +62,7 @@ export const TARGET_OUTPUT_PATHS: Readonly<Record<string, readonly string[]>> = 
   "codex-skills": [".agents/skills/"],
   "cursor-rules-ts": [".cursor/rules/"],
   "claude.md": ["CLAUDE.md"],
-  "agents.md": ["AGENTS.md"],
+  "agents.md": [AGENTS_FILE],
   "claude-rules": [".claude/rules/"],
   "claude-agents": [".claude/agents/"],
   "claude-hooks": [".claude/hooks/"],
@@ -81,12 +85,19 @@ export interface InitTargetChoice {
 }
 
 /**
- * The targets `init` declares for a harness, in compile order. The same choice `init` made before
- * the list existed for rules and skills. Under Claude Code also its agents and hooks, where the
- * project has such sources, as a compile without a list picks them.
+ * Derive targets from installed sources. A Codex project that already chose its outputs
+ * keeps the list, including omissions. Only an explicit Cursor request adds that output.
  */
-export function declaredTargetsForInit(choice: InitTargetChoice): string[] {
+export function declaredTargetsForInit(
+  choice: InitTargetChoice,
+  existing: readonly string[] = []
+): string[] {
   const { client, sources } = choice;
+  if (client === "codex" && existing.length > 0) {
+    return choice.ruleFormat === "cursor"
+      ? mergeDeclaredTargets(existing, ["cursor-rules-ts"])
+      : [...existing];
+  }
   const wanted = new Set<string>();
   if (client === "claude-code") {
     if (sources.rules) {
@@ -97,12 +108,14 @@ export function declaredTargetsForInit(choice: InitTargetChoice): string[] {
     if (sources.agents) wanted.add("claude-agents");
     if (sources.hooks) wanted.add("claude-hooks");
   }
-  // Codex gets what `init` compiled for it before the list existed, and no more here.
-  if (client === "codex" && sources.skills) wanted.add("codex-skills");
+  if (client === "codex") {
+    if (sources.skills) wanted.add("codex-skills");
+    if (sources.rules && choice.ruleFormat === "minsky") wanted.add("agents.md");
+  }
   if (sources.rules && (client === "cursor" || choice.ruleFormat === "cursor")) {
     wanted.add("cursor-rules-ts");
   }
-  return COMPILE_TARGET_ORDER.filter((target) => wanted.has(target));
+  return mergeDeclaredTargets(existing, [...wanted]);
 }
 
 /**
@@ -258,13 +271,14 @@ export async function recordGeneratedOutputs(
         : [];
     for (const file of candidates) {
       if (generatedFiles.includes(file) || handWritten.includes(file)) continue;
+      // A project can replace AGENTS.md between compile and verification. Neither
+      // the earlier write nor an old ignore block proves we still own this file.
+      const filePath = path.join(repoPath, file);
       const ours =
-        written.has(file) ||
-        (await carriesMinskyMark(
-          path.join(repoPath, file),
-          MINSKY_OUTPUT_MARKS[place],
-          fileSystem
-        ));
+        file === AGENTS_FILE
+          ? (await readMonolithicOwnership(filePath, fileSystem)) === "generated"
+          : written.has(file) ||
+            (await carriesMinskyMark(filePath, MINSKY_OUTPUT_MARKS[place], fileSystem));
       (ours ? generatedFiles : handWritten).push(file);
     }
     const files = generatedFiles.length - before;
@@ -410,6 +424,7 @@ export interface DeclaredCompileOutcome {
 /** The part of a compile result this module reads. */
 export interface DeclaredCompileResult {
   filesWritten: string[];
+  skippedForeignOutputs?: { path: string; reason: string }[];
   skippedSources?: SkippedSource[];
   stale?: boolean;
   staleFile?: string;
@@ -476,11 +491,22 @@ export async function compileDeclaredTargets(
     reason: source.reason,
   }));
 
+  // The compiler deliberately omits user-owned files from the staleness check.
+  // A skipped AGENTS.md means Codex lacks the declared rules, even if skills compiled.
+  const noteProtectedInstructions = (result: DeclaredCompileResult): void => {
+    const skipped = result.skippedForeignOutputs?.find(
+      (entry) => path.basename(entry.path) === AGENTS_FILE
+    );
+    if (skipped) failures.push({ subject: AGENTS_FILE, reason: skipped.reason });
+  };
+  noteProtectedInstructions(written);
+
   // A compile can end without an error and still leave an output missing or out of date. The
   // comparison is the one `minsky compile --check` runs.
   if (failures.length === 0) {
     try {
       const checked = await compile(repoPath, true);
+      noteProtectedInstructions(checked);
       const stale = (checked.targets ?? [{ target: targets.join(", "), ...checked }]).filter(
         (target) => target.stale
       );
@@ -579,9 +605,7 @@ export function describeDeclaredCompile(outcome: DeclaredCompileOutcome): string
   return [
     "Generating the files from .minsky/ FAILED. The files your agent reads may be missing or " +
       "out of date:",
-    ...(outcome.skippedSources.length > 0
-      ? outcome.skippedSources.map((source) => `  - ${describeSkippedSource(source)}`)
-      : outcome.failures.map((failure) => `  - ${failure.subject}: ${failure.reason}`)),
+    ...outcome.failures.map((failure) => `  - ${failure.subject}: ${failure.reason}`),
     ...kinds.map((kind) => LEFT_OUT_CONSEQUENCE[kind]),
     `Repair what is named above, then run: ${REGENERATE_COMMAND}`,
   ];
