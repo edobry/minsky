@@ -10,6 +10,7 @@ import type { Server } from "http";
 import express from "express";
 import {
   assembleFilmEvents,
+  filmPickerQuery,
   filmSpawnLinkQuery,
   mountSessionFilmRoutes,
   filterAdmissiblePickerRows,
@@ -25,6 +26,10 @@ const servers: Server[] = [];
 async function makeHarness(opts: SessionFilmRouteOptions = {}): Promise<{ url: string }> {
   const app = express();
   mountSessionFilmRoutes(app, opts);
+  return listen(app);
+}
+
+async function listen(app: express.Express): Promise<{ url: string }> {
   const server = app.listen(0, "127.0.0.1");
   servers.push(server);
   await new Promise<void>((resolve) => server.once("listening", resolve));
@@ -41,6 +46,96 @@ afterEach(async () => {
 
 const VALID_ID = "12345678-1234-1234-1234-123456789012";
 const AGENT_ID = "agent-a1000000000000001";
+
+describe("film picker query", () => {
+  const pageSize = 50;
+  const stored = JSON.stringify([{ type: "user" }]);
+  const project = "north";
+  const earlier = "2026-01-01T00:00:00.000Z";
+  const later = "2026-01-02T00:00:00.000Z";
+
+  function pickerFixture() {
+    const fixture = new Database(":memory:");
+    fixture.exec(`CREATE TABLE agent_transcripts (
+      agent_session_id TEXT PRIMARY KEY, project_id TEXT, started_at TEXT,
+      cwd TEXT, ingested_at TEXT, last_ingested_jsonl_timestamp TEXT, transcript TEXT
+    )`);
+    return fixture;
+  }
+
+  // SQLite returns SQL NULLs in these raw rows even though values() omits them in its type.
+  function pick(fixture: Database, projectId?: string): unknown[][] {
+    const { sql, params } = filmPickerQuery(drizzle.mock(), projectId).toSQL();
+    if (!params.every((param) => typeof param === "string" || typeof param === "number")) {
+      throw new TypeError("Expected only project and limit bindings");
+    }
+    // Synthetic JSON text and UTC timestamps only. SQLite also accepts non-arrays in
+    // json_array_length, so a PostgreSQL run must check the CASE guard and index plan.
+    const query = sql
+      .replaceAll("jsonb_typeof", "json_type")
+      .replaceAll("jsonb_array_length", "json_array_length");
+    return fixture.query(query).values(...params);
+  }
+
+  const insert = `INSERT INTO agent_transcripts VALUES (?, ?, ?, NULL, ?, ?, ?)`;
+  const id = (n: number) => `agent-a${n.toString(16).padStart(16, "0")}`;
+
+  test("looks past a page without turns and returns only picker metadata in scope", () => {
+    using fixture = pickerFixture();
+    const rows = fixture.query(insert);
+    const unavailable = [null, "null", "[]", "{}", '"text"', "7"];
+    for (let i = 0; i < pageSize; i++) {
+      rows.run(id(i), project, later, later, later, unavailable[i % unavailable.length] ?? null);
+    }
+    rows.run(VALID_ID, project, earlier, earlier, null, stored);
+    rows.run(AGENT_ID, "south", later, later, null, stored);
+
+    expect(pick(fixture, project)).toEqual([[VALID_ID, earlier, null, earlier]]);
+    expect(pick(fixture)).toEqual([
+      [AGENT_ID, later, null, later],
+      [VALID_ID, earlier, null, earlier],
+    ]);
+  });
+
+  test("only a strictly newer pending batch can admit a row without stored turns", () => {
+    using fixture = pickerFixture();
+    const rows = fixture.query(insert);
+    rows.run(id(1), project, later, earlier, later, null);
+    rows.run(id(2), project, earlier, earlier, later, "[]");
+    rows.run(id(3), project, later, later, later, null);
+    rows.run(id(4), project, later, later, earlier, "[]");
+    rows.run(id(5), project, later, null, later, "[]");
+    rows.run(id(6), project, later, later, null, null);
+    rows.run(id(7), "south", later, earlier, later, null);
+
+    expect(pick(fixture, project).map(([key]) => key)).toEqual([id(1), id(2)]);
+  });
+
+  test("keeps undated films last and caps the newest eligible rows", () => {
+    using fixture = pickerFixture();
+    const rows = fixture.query(insert);
+    rows.run(VALID_ID, project, null, later, null, stored);
+    rows.run(AGENT_ID, project, earlier, earlier, null, stored);
+    expect(pick(fixture).map(([key]) => key)).toEqual([AGENT_ID, VALID_ID]);
+
+    for (let i = 0; i < pageSize; i++) {
+      rows.run(id(i), project, later, later, null, stored);
+    }
+
+    const page = pick(fixture);
+    expect(page).toHaveLength(pageSize);
+    expect(page.every(([, startedAt]) => startedAt === later)).toBe(true);
+  });
+
+  test("returns an empty list for an empty database", () => {
+    using fixture = pickerFixture();
+    expect(pick(fixture)).toEqual([]);
+  });
+
+  test("reports an unavailable database instead of claiming there are no films", () => {
+    expect(() => filmPickerQuery(null)).toThrow("Film picker database unavailable");
+  });
+});
 
 describe("film spawn projection", () => {
   test("requires a known project shared by the parent and child", () => {
@@ -364,6 +459,270 @@ describe("GET /api/cockpit/session-film/content (mt#3262 SC 5 / AT 5)", () => {
     const body = (await res.json()) as { blocks: unknown[]; ingestedAt: string | null };
     expect(body.blocks).toHaveLength(1);
     expect(body.ingestedAt).toBe("2026-01-01T00:00:00.000Z");
+  });
+});
+
+describe("Film verifier selection", () => {
+  const requested = "agent-a1111111111111111";
+  const other = "agent-a2222222222222222";
+
+  const marker = "invented-private-value";
+  const timestamp = "2026-07-25T12:34:56Z";
+  const earlier = "2026-07-23T00:00:00Z";
+  const first = { agentSessionId: requested, label: marker, ingestedAt: timestamp };
+  const second = { agentSessionId: other, label: marker, ingestedAt: null };
+  const event = { ...fakeEvent(), tStart: timestamp, payload: marker };
+  const validList = { sessions: [first] };
+  const validEvents = { events: [event], ingestedAt: marker };
+  const empty = { events: [] };
+
+  // Both streams are captured independently. Never put a raw stream into an assertion:
+  // even a failing disclosure check should report only which contract failed.
+  async function runVerifier(url: string, extra: string[] = []) {
+    const script = `${import.meta.dir}/../../../scripts/verify-session-film-endpoint.ts`;
+    const args = [process.execPath, script, "--base-url", url, ...extra];
+    const child = Bun.spawn(args, {
+      env: { NODE_ENV: "test" },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 15_000,
+    });
+    const [exitCode, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    const privateValues = [requested, other, marker, timestamp, earlier, VALID_ID, event.target.id];
+    const disclosed = privateValues.some(
+      (value) => stdout.includes(value) || stderr.includes(value)
+    );
+    const reports = (...facts: string[]) => facts.every((fact) => stderr.includes(fact));
+    return { exitCode, disclosed, reports };
+  }
+
+  // The command owns the exit status. Run it against only the in-process fixture
+  // so an empty-list skip cannot be mistaken for successful explicit verification.
+  async function verify(listed: string[], target?: string) {
+    let lists = 0;
+    const events: string[] = [];
+    const { url } = await makeHarness({
+      overrideListSessions: async () => {
+        lists++;
+        return listed.map((agentSessionId) => ({
+          agentSessionId,
+          label: marker,
+          startedAt: null,
+          cwd: null,
+          ingestedAt: null,
+        }));
+      },
+      overrideFetchEvents: async (key) => {
+        events.push(key);
+        return { events: [fakeEvent()], ingestedAt: null };
+      },
+    });
+    const result = await runVerifier(url, target ? [target] : []);
+    if (listed.length === 0 && !target) {
+      expect(result.reports("SKIP:", "picker is empty")).toBe(true);
+    } else if (target && !listed.includes(target)) {
+      expect(
+        result.reports("FAIL: Requested recording unavailable", `${listed.length} listed`)
+      ).toBe(true);
+    }
+    return { exitCode: result.exitCode, lists, events, disclosedId: result.disclosed };
+  }
+
+  test("fails an explicit request when the filtered picker is empty", async () => {
+    const result = await verify([], requested);
+    expect(result).toEqual({ exitCode: 1, lists: 1, events: [], disclosedId: false });
+  });
+
+  test("skips an empty automatic selection without fetching events", async () => {
+    const result = await verify([]);
+    expect(result).toEqual({ exitCode: 0, lists: 1, events: [], disclosedId: false });
+  });
+
+  test("never substitutes an unrelated recording for a missing target", async () => {
+    const result = await verify([other], requested);
+    expect(result).toEqual({ exitCode: 1, lists: 1, events: [], disclosedId: false });
+  });
+
+  test("checks exactly the requested recording when it is listed", async () => {
+    const result = await verify([other, requested], requested);
+    expect(result.exitCode).toBe(0);
+    expect(result.events).toEqual([requested]);
+    expect(result.disclosedId).toBe(false);
+  });
+
+  // Exercise malformed wire responses the typed route fakes cannot produce.
+  async function probe({
+    list = validList,
+    responses = [validEvents],
+    listStatus = 200,
+    eventsStatus = 200,
+    args = [],
+  }: {
+    list?: unknown;
+    responses?: readonly unknown[];
+    listStatus?: number;
+    eventsStatus?: number;
+    args?: string[];
+  } = {}) {
+    const app = express();
+    const keys: string[] = [];
+    app.get("/api/cockpit/session-film/sessions", (_req, res) => {
+      res.statusMessage = marker;
+      res.status(listStatus).send(list);
+    });
+    app.get("/api/cockpit/session-film/events", (req, res) => {
+      keys.push(String(req.query.conversationId));
+      res.statusMessage = marker;
+      res.status(eventsStatus).send(responses[keys.length - 1] ?? validEvents);
+    });
+    const { url } = await listen(app);
+    const result = await runVerifier(url, args);
+    expect(result.disclosed).toBe(false);
+    return { ...result, keys };
+  }
+
+  test("reports the event count without exposing the recording or ingestion time", async () => {
+    const result = await probe();
+    expect(result.exitCode).toBe(0);
+    expect(result.keys).toEqual([requested]);
+    expect(result.reports("PASS: 1 ordered SemanticEvent", "candidate 1/1")).toBe(true);
+  });
+
+  test("advances in ingest order only after an empty response", async () => {
+    const result = await probe({
+      list: { sessions: [second, first] },
+      responses: [empty, { events: [event, event] }],
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.keys).toEqual([requested, other]);
+    expect(result.reports("candidate 1/2", "candidate 2/2", "PASS: 2 ordered SemanticEvent")).toBe(
+      true
+    );
+  });
+
+  test("fails an all-empty selection with counts and no list of identifiers", async () => {
+    const result = await probe({ list: { sessions: [first, second] }, responses: [empty, empty] });
+    expect(result.exitCode).toBe(1);
+    expect(result.keys).toEqual([requested, other]);
+    expect(result.reports("FAIL: none of the 2", "listed 2")).toBe(true);
+  });
+
+  test.each(["unrelated", "requested"])(
+    "ignores the %s recording's sort key when checking an explicit ID",
+    async (invalid) => {
+      const sessions = [
+        invalid === "requested" ? { ...first, ingestedAt: 1 } : first,
+        invalid === "unrelated" ? { ...second, ingestedAt: 1 } : second,
+      ];
+
+      const result = await probe({ list: { sessions }, args: [requested] });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.keys).toEqual([requested]);
+      expect(result.reports("PASS: 1 ordered SemanticEvent")).toBe(true);
+    }
+  );
+
+  test("does not advance past an explicitly requested empty recording", async () => {
+    const result = await probe({
+      list: { sessions: [first, second] },
+      args: [other],
+      responses: [empty],
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.keys).toEqual([other]);
+    expect(result.reports("FAIL: none of the 1", "listed 2")).toBe(true);
+  });
+
+  const invalidKeyField = "sessions[0].agentSessionId";
+  test.each([
+    ["missing", {}, "sessions array"],
+    ["non-array", { sessions: marker }, "sessions array"],
+    ["null row", { sessions: [null] }, "sessions[0]"],
+    ["missing key", { sessions: [{ label: marker }] }, invalidKeyField],
+    ["blank key", { sessions: [{ agentSessionId: " " }] }, invalidKeyField],
+    ["numeric key", { sessions: [{ agentSessionId: 1 }] }, invalidKeyField],
+    ["bad sort key", { sessions: [{ ...first, ingestedAt: {} }] }, "sessions[0].ingestedAt"],
+    ["invalid JSON", marker, "invalid JSON"],
+  ] as const)(
+    "rejects a malformed picker (%s) before requesting events",
+    async (_, list, field) => {
+      const result = await probe({ list });
+      expect(result.exitCode).toBe(1);
+      expect(result.keys).toEqual([]);
+      expect(result.reports("FAIL:", "/sessions", field)).toBe(true);
+    }
+  );
+
+  test.each([
+    ["picker", { listStatus: 503, list: marker }, "/sessions returned HTTP 503"],
+    ["events", { eventsStatus: 502, responses: [marker] }, "/events returned HTTP 502"],
+    ["bad JSON", { responses: [marker] }, "/events returned invalid JSON"],
+    ["missing events", { responses: [{}] }, "events array"],
+    ["non-array events", { responses: [{ events: marker }] }, "events array"],
+  ] as const)("reports the failure category without the %s response", async (_, options, fact) => {
+    const result = await probe(options);
+    expect(result.exitCode).toBe(1);
+    expect(result.reports("FAIL:", fact)).toBe(true);
+  });
+
+  test.each([
+    [null, "event[1]"],
+    [{ ...event, schemaVersion: null }, "event[1].schemaVersion"],
+    [{ ...event, verb: 1 }, "event[1].verb"],
+    [{ ...event, actor: null }, "event[1].actor.kind"],
+    [{ ...event, adapterVersion: null }, "event[1].adapterVersion"],
+    [{ ...event, target: null }, "event[1].target.realm"],
+    [{ ...event, target: { realm: marker } }, "event[1].target.id"],
+    [{ ...event, tStart: marker }, "event[1].tStart"],
+    [{ ...event, tStart: [timestamp] }, "event[1].tStart"],
+    [{ ...event, tStart: earlier }, "not ordered"],
+  ] as const)("identifies the bad event without echoing its value (%#)", async (bad, field) => {
+    const result = await probe({
+      list: { sessions: [first, second] },
+      responses: [{ events: [event, bad] }],
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.keys).toEqual([requested]);
+    expect(result.reports("FAIL:", "event[1]", field)).toBe(true);
+  });
+
+  test.each([
+    ["--port", marker],
+    ["--base-url", marker],
+    ["--base-url", `file:///${marker}`],
+  ])("reports the malformed option without repeating its value (%s)", async (flag, value) => {
+    const result = await probe({ args: [flag, value] });
+    expect(result.exitCode).toBe(2);
+    expect(result.reports("USAGE ERROR:", flag)).toBe(true);
+  });
+
+  test("fails when the event request disconnects without echoing the request or exception", async () => {
+    const app = express();
+    app.get("/api/cockpit/session-film/sessions", (_req, res) => res.json(validList));
+    app.use((req) => req.socket.destroy());
+    const { url } = await listen(app);
+    const result = await runVerifier(url);
+    expect(result.exitCode).toBe(1);
+    expect(result.disclosed).toBe(false);
+    expect(result.reports("FAIL:", "/events request failed")).toBe(true);
+  });
+
+  test("distinguishes an unreachable picker from a failed assertion", async () => {
+    const app = express();
+    app.use((req) => req.socket.destroy());
+    const { url } = await listen(app);
+    const base = new URL(url);
+    base.username = marker;
+    base.password = marker;
+    const result = await runVerifier(base.href);
+    expect(result.exitCode).toBe(0);
+    expect(result.disclosed).toBe(false);
+    expect(result.reports("SKIP:", "could not reach")).toBe(true);
   });
 });
 

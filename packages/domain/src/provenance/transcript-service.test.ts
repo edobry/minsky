@@ -19,10 +19,15 @@
  */
 
 import { describe, test, expect } from "bun:test";
+import { join } from "node:path";
 import { AgentTranscriptService } from "./transcript-service";
 import type { TranscriptMessage } from "./transcript-service";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { AgentSessionId } from "../transcripts/transcript-source";
+import { ClaudeCodeTranscriptSource } from "../transcripts/claude-code-transcript-source";
+import { SingleFileTranscriptSource } from "../transcripts/single-file-transcript-source";
+import { makeDb, type FakeRow } from "../transcripts/__fixtures__/fake-ingest-db";
+import { asPgDb, FakeTranscriptSource } from "../transcripts/__fixtures__/ingest-service-fakes";
 
 /** The live stored shape: raw harness JSONL, text nested under `message`. */
 function storedMessage(type: "user" | "assistant", content: unknown): TranscriptMessage {
@@ -78,6 +83,97 @@ const CORRECTION_REPLY = "no, use Postgres instead";
 function statsFor(messages: TranscriptMessage[] | null) {
   return new StubbedTranscriptService(messages).computeMessageStats(SESSION);
 }
+
+describe("Claude transcript retention", () => {
+  const fixtures = join(import.meta.dir, "__fixtures__");
+  const path = join(fixtures, "authorship-pair.jsonl");
+  const sideMaterial = ["attachment", "system", "queue-operation", "last-prompt"];
+  const ignored = ["permission-mode", "unknown", "constructor", ""];
+
+  function makeWriter() {
+    const rows = new Map<string, FakeRow>();
+    return { rows, service: new AgentTranscriptService(asPgDb(makeDb(rows))) };
+  }
+
+  test("a single declaration owns transcript retention across both source roots", () => {
+    // Equal behavior alone would miss two independent copies of the same policy.
+    const result = Bun.spawnSync(
+      [
+        "grep",
+        "-rnE",
+        "--include=*.ts",
+        "--include=*.tsx",
+        "--include=*.js",
+        "--include=*.jsx",
+        "^[[:space:]]*(export[[:space:]]+)?(const|let|var)[[:space:]]+RETAINED_TYPES([^[:alnum:]_]|$)",
+        "packages/domain/src",
+        "src",
+      ],
+      { cwd: join(import.meta.dir, "../../../.."), timeout: 30_000 }
+    );
+
+    expect(result.exitCode).toBe(0);
+    const declarations = result.stdout.toString().trim().split("\n");
+    expect(declarations).toHaveLength(1);
+    expect(declarations[0]).toStartWith("packages/domain/src/transcripts/transcript-source.ts:");
+  });
+
+  test("discovery, the file watcher and the ingest fake retain the same six types", () => {
+    const retained = ["user", "assistant", ...sideMaterial];
+    const types = [...retained, ...ignored];
+    const sources = [
+      new ClaudeCodeTranscriptSource({ claudeProjectsDir: fixtures }),
+      new SingleFileTranscriptSource(path),
+      new FakeTranscriptSource(),
+    ];
+
+    for (const source of sources) {
+      expect(types.filter((type) => source.isRetainedLine({ type }))).toEqual(retained);
+    }
+  });
+
+  test("authorship excludes side material without breaking the correction pair", async () => {
+    const { rows, service } = makeWriter();
+    const proposal = "I used a queue.";
+
+    const stats = await service.ingestTranscript(SESSION, path);
+
+    expect(stats).toEqual({
+      humanMessages: 1,
+      assistantMessages: 1,
+      totalMessages: 2,
+      corrections: 1,
+    });
+    expect(rows.get(SESSION)?.transcript).toEqual([
+      { type: "assistant", role: "assistant", content: proposal },
+      { type: "user", role: "user", content: CORRECTION_REPLY },
+    ]);
+  });
+
+  test("a retained compact summary counts as a message but never a human correction", async () => {
+    const { rows, service } = makeWriter();
+    const summary = join(fixtures, "authorship-summary.jsonl");
+
+    const stats = await service.ingestTranscript(SESSION, summary);
+
+    expect(stats).toEqual({
+      humanMessages: 0,
+      assistantMessages: 1,
+      totalMessages: 2,
+      corrections: 0,
+    });
+    expect(rows.get(SESSION)?.transcript[1]?.isCompactSummary).toBe(true);
+  });
+
+  test("authorship rejects malformed JSONL before storing a partial transcript", async () => {
+    const { rows, service } = makeWriter();
+
+    await expect(
+      service.ingestTranscript(SESSION, join(fixtures, "authorship-malformed.jsonl"))
+    ).rejects.toThrow(SyntaxError);
+    expect(rows.size).toBe(0);
+  });
+});
 
 describe("computeMessageStats resolves both transcript shapes (mt#4225)", () => {
   test("counts a correction in a STORED-shape transcript", async () => {

@@ -29,9 +29,12 @@
  */
 
 import realFs from "fs/promises";
-import { join } from "path";
+import { basename, join } from "path";
 
-import { GENERATION_BANNER_PATTERNS } from "../rules/compile/banner-constants";
+import {
+  GENERATION_BANNER_PATTERNS,
+  MONOLITHIC_GENERATED_BANNER,
+} from "../rules/compile/banner-constants";
 
 /**
  * The only capability this module needs: read a file as text.
@@ -132,6 +135,10 @@ export async function readMonolithicOwnership(
     return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT"
       ? "absent"
       : "unreadable";
+  }
+  // Other tools also generate AGENTS.md. Their banners do not make the file ours.
+  if (basename(outputPath).toLowerCase() === MONOLITHIC_TARGET_OUTPUTS["agents.md"].toLowerCase()) {
+    return content.split(/\r?\n/, 1)[0] === MONOLITHIC_GENERATED_BANNER ? "generated" : "foreign";
   }
   return hasGenerationBanner(content) ? "generated" : "foreign";
 }

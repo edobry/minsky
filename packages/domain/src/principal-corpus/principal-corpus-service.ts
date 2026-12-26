@@ -73,7 +73,7 @@ export class PrincipalCorpusService {
       // ignore metadata read errors
     }
 
-    const vector = await this.embeddingService.generateEmbedding(content);
+    const vector = await this.embeddingService.generateEmbedding(content, "principal-index");
     const metadata: Record<string, unknown> = {
       text: tweet.text,
       created_at: tweet.createdAt,
@@ -102,7 +102,7 @@ export class PrincipalCorpusService {
     }
 
     try {
-      const vector = await this.embeddingService.generateEmbedding(query);
+      const vector = await this.embeddingService.generateEmbedding(query, "principal-search");
       const rawResults = await this.vectorStorage.search(vector, { limit });
       const results = await this.enrichResults(rawResults);
       return { results, backend: "embeddings", degraded: false };

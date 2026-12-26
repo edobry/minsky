@@ -7,6 +7,12 @@ At the end of every turn the hook type-checks each project root that was edited 
 and, when none was, the current folder. A root with type errors blocks the stop (exit 2). The
 same error set three times in a row ends the turn as UNRESOLVED instead of blocking again.
 
+Local edit and stop hooks, pre-commit and `validate.typecheck` run a full
+`tsgo --noEmit --checkers 2` per selected project. The limit applies inside each process.
+A pass from a different set of checker arguments cannot satisfy the hook. CI keeps the
+compiler defaults, as do the root `typecheck:*` scripts even when run locally. CI runs
+those scripts directly and its coverage check reads the projects from their commands.
+
 ## A pass is reused while the tree is the same
 
 A full check costs 1 to 2 GB and several seconds, and most turns end in a checkout that

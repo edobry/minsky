@@ -377,6 +377,19 @@ The runner assigns the longest files first to the least loaded worker, then dist
 the rest round-robin in sorted order. Test discovery decides which files run. An obsolete
 weight cannot add a file, and a new test needs no entry.
 
+**Reading worker costs.** With `CI=true`, look for one `[shard-resources]` record per
+worker before the shard output. Match `shard` to the assignment in that suite and part.
+The Pacific job runs main and hooks together, each with its own shard zero. The runner
+uses a monotonic clock anchored to Unix time for `startUnixMs`. Add `wallMs` to get the
+observed exit time. Compare these intervals on the same machine to see overlap. The
+suite clock also includes draining the output pipes and stops before logging the records.
+
+`userUs` and `systemUs` are CPU microseconds reported by Bun for that worker. Zero is
+a reading. A `null` means the reading was missing or invalid. The counters cannot tell
+you how busy the whole machine was or which descendant processes they include.
+`maxRssRaw` is the raw peak resident memory reading in the platform's units. Workers
+can peak at different times, so adding their peaks does not give the machine's peak.
+
 To refresh the table, use a clean checkout and set aside the original
 `scripts/test-duration-cache.json` if it exists. Take three successful runs of
 `TEST_SHARD_COUNT=8 bun run test:sharded` at the same revision. Start **each** run

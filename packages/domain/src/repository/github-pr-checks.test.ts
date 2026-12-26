@@ -82,6 +82,8 @@ describe("getCheckRunsForRef — fail-closed on total fetch failure (mt#2888 / m
     const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
     expect(result.checks).toHaveLength(1);
     expect(result.allPassed).toBe(true);
+    // Legacy status rejection is nonfatal for existing consumers. Show the missing source separately.
+    expect(result.legacyStatusesUnreadable).toBe(true);
   });
 
   test("both fetches succeeding with zero checks returns a genuine empty result (not a failure)", async () => {
@@ -89,6 +91,7 @@ describe("getCheckRunsForRef — fail-closed on total fetch failure (mt#2888 / m
     const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
     expect(result.checks).toHaveLength(0);
     expect(result.summary.total).toBe(0);
+    expect(result.legacyStatusesUnreadable).toBeUndefined();
     expect(result.allPassed).toBe(false);
   });
 });

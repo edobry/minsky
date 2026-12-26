@@ -4,7 +4,8 @@ import { ConductorWindows } from "./ConductorWindows";
 import { ConductorPlan } from "./ConductorPlan";
 import { fetchPaceRead } from "../lib/conductor-plan";
 import { useConductorPlan, type PlanLoader } from "../lib/use-conductor-plan";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
+import { useIsFetching, onlineManager } from "@tanstack/react-query";
 import { useConductorReading } from "../lib/use-conductor-reading";
 import { LoadingState } from "../components/LoadingState";
 import {
@@ -535,8 +536,48 @@ function Planner({
 
 const claudeSource = "Claude";
 
-// The cadence other cockpit pages use for local reads.
+// As on the Agents board, reread local state while the page is visible.
+// The plan and the external Antigravity checker retain their slower cadence.
+const LOCAL_READING_MS = 5_000;
 const REREAD_MS = 30_000;
+
+const onConnection = (notify: () => void) => onlineManager.subscribe(notify);
+const connected = () => onlineManager.isOnline();
+
+function ReadingActivity({ checkedAt }: { checkedAt: number }) {
+  const online = useSyncExternalStore(onConnection, connected, connected);
+  const active = useIsFetching({ queryKey: ["conductor"] }) > 0;
+  const last = checkedAt > 0 ? new Date(checkedAt) : null;
+  return (
+    <div
+      className="mb-2 flex h-5 items-center justify-end gap-2 text-xs tabular-nums text-muted-foreground"
+      role="group"
+      aria-label="Reading activity"
+      aria-busy={active}
+    >
+      <span
+        aria-hidden="true"
+        className={
+          active
+            ? "size-3 rounded-full border-2 border-primary border-t-transparent motion-safe:animate-spin"
+            : "size-2 rounded-full bg-current opacity-60"
+        }
+      />
+      {active ? (
+        "Checking for updates"
+      ) : !online ? (
+        "Waiting for connection"
+      ) : last ? (
+        <span title="When Cockpit last checked for saved readings. Provider times are shown with the limits.">
+          Last check <time dateTime={last.toISOString()}>{last.toLocaleTimeString()}</time>
+        </span>
+      ) : (
+        "Automatic updates on"
+      )}
+    </div>
+  );
+}
+
 const codexSource = "Codex";
 type Loader = ((signal?: AbortSignal, visit?: boolean) => Promise<ReadingResult>) | null;
 
@@ -546,7 +587,7 @@ export function ConductorPage({
   loadCodex = (signal) => fetchCodexReading(fetch, signal),
   loadAntigravity = checkGroups,
   loadPlan = (signal) => fetchPaceRead(fetch, signal),
-  refreshMs = REREAD_MS,
+  refreshMs,
 }: {
   now?: () => number;
   loadClaude?: Loader;
@@ -555,9 +596,10 @@ export function ConductorPage({
   loadPlan?: PlanLoader;
   refreshMs?: number;
 }) {
-  const claude = useConductorReading(claudeSource, loadClaude, now, refreshMs);
-  const codex = useConductorReading(codexSource, loadCodex, now, refreshMs);
-  const plan = useConductorPlan(loadPlan, now, refreshMs);
+  const localInterval = refreshMs ?? LOCAL_READING_MS;
+  const claude = useConductorReading(claudeSource, loadClaude, now, localInterval);
+  const codex = useConductorReading(codexSource, loadCodex, now, localInterval);
+  const plan = useConductorPlan(loadPlan, now, refreshMs ?? REREAD_MS);
   const loading = claude.loading || codex.loading;
   const snapshots = useMemo(
     () => [claude.snapshot, codex.snapshot].flatMap((s) => (s ? [s] : [])),
@@ -589,14 +631,19 @@ export function ConductorPage({
   const visibleStamp = claude.checksStopped || claude.notice ? claude.snapshot : null;
   return (
     <div className="mx-auto max-w-5xl p-4 pb-12 sm:p-6 lg:px-10">
+      {(loadClaude || loadCodex || loadPlan || loadAntigravity) && (
+        <ReadingActivity checkedAt={Math.max(claude.at, codex.at)} />
+      )}
       <ConductorAllowance
         snapshots={snapshots}
         last={[claude.last, codex.last]}
+        resetOutlook={codex.resetOutlook}
+        timings={{ claude: claude.outlook, codex: codex.outlook }}
         plan={plan.reading}
         refresh={claude.refresh}
         nowMs={time}
         load={loadAntigravity}
-        refreshMs={refreshMs}
+        refreshMs={refreshMs ?? REREAD_MS}
         claudeLoading={claude.loading}
         codexLoading={codex.loading}
       />

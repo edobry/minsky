@@ -104,6 +104,8 @@ describe("compile.shortText", () => {
     const { fs } = makeFs(config === undefined ? {} : { [CONFIG]: config });
 
     expect(await readShortTextSetting(WORKSPACE, fs)).toBe(false);
+    expect(await readShortTextSetting(WORKSPACE, fs, "claude")).toBe(false);
+    expect(await readShortTextSetting(WORKSPACE, fs, "codex")).toBe(false);
   });
 
   test("is off when the config cannot be read", async () => {
@@ -122,20 +124,36 @@ describe("compile.shortText", () => {
     const { fs } = makeFs({ [CONFIG]: setting("true") });
 
     expect(await readShortTextSetting(WORKSPACE, fs)).toBe(true);
+    expect(await readShortTextSetting(WORKSPACE, fs, "claude")).toBe(true);
+    expect(await readShortTextSetting(WORKSPACE, fs, "codex")).toBe(true);
   });
 
-  test.each(['"true"', '"off"', "1", "", "[]"])("%p is refused as not a boolean", async (value) => {
-    const { fs } = makeFs({ [CONFIG]: setting(value) });
+  test("codex selects AGENTS.md only, leaving unqualified reads on Claude", async () => {
+    const { fs } = makeFs({ [CONFIG]: setting("codex") });
 
-    await expect(readShortTextSetting(WORKSPACE, fs)).rejects.toThrow(
-      /compile\.shortText.*must be true or false/
-    );
+    expect(await readShortTextSetting(WORKSPACE, fs, "codex")).toBe(true);
+    expect(await readShortTextSetting(WORKSPACE, fs, "claude")).toBe(false);
+    expect(await readShortTextSetting(WORKSPACE, fs)).toBe(false);
   });
 
-  test("the configuration schema takes a boolean and nothing else", () => {
+  test.each(['"true"', '"off"', "1", "", "[]", "claude", "Codex"])(
+    "rejects the unsupported setting %p for both platforms",
+    async (value) => {
+      const { fs } = makeFs({ [CONFIG]: setting(value) });
+      const expected = /compile\.shortText.*must be true or false.*"codex"/;
+
+      await expect(readShortTextSetting(WORKSPACE, fs)).rejects.toThrow(expected);
+      await expect(readShortTextSetting(WORKSPACE, fs, "codex")).rejects.toThrow(expected);
+    }
+  );
+
+  test("the configuration schema accepts booleans and the exact codex selector", () => {
     expect(compileConfigSchema.safeParse({ shortText: false }).success).toBe(true);
     expect(compileConfigSchema.safeParse({ shortText: true }).success).toBe(true);
+    expect(compileConfigSchema.parse({ shortText: "codex" })).toEqual({ shortText: "codex" });
     expect(compileConfigSchema.safeParse({ shortText: "false" }).success).toBe(false);
+    expect(compileConfigSchema.safeParse({ shortText: "Codex" }).success).toBe(false);
+    expect(compileConfigSchema.safeParse({ shortText: "claude" }).success).toBe(false);
   });
 });
 
@@ -209,6 +227,28 @@ describe.each(PLATFORMS)("the $platform target", ({ platform, make, output, own,
     await make().compile({}, WORKSPACE, fs);
 
     expect(written.get(output)).toBe(assembleShortText(SHORT, platform));
+  });
+
+  test("selects only the Codex output and restores the rules when switched back", async () => {
+    const original = makeFs(files);
+    await make().compile({}, WORKSPACE, original.fs);
+    const longGuide = original.written.get(output);
+    if (longGuide === undefined) throw new Error(`Missing original ${output}`);
+    expect(longGuide).toContain("Rule body.");
+
+    const selected = makeFs({ ...files, [CONFIG]: setting("codex") });
+    await make().compile({}, WORKSPACE, selected.fs);
+    expect(selected.written.get(output)).toBe(
+      platform === "codex" ? assembleShortText(SHORT, platform) : longGuide
+    );
+
+    const restored = makeFs({
+      ...files,
+      [output]: selected.written.get(output) as string,
+      [CONFIG]: setting("false"),
+    });
+    await make().compile({}, WORKSPACE, restored.fs);
+    expect(restored.written.get(output)).toBe(longGuide);
   });
 
   test("writes the same rules text with the key absent and false", async () => {
