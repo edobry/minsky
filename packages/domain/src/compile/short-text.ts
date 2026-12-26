@@ -43,13 +43,17 @@ export const readShortTextSetting: ReadShortTextSetting = async (workspacePath, 
     // intentional-swallow: see above; off is today's output.
     return false;
   }
+  return shortTextSetting(parsed);
+};
+
+export function shortTextSetting(parsed: unknown): boolean {
   const value = (parsed as { compile?: { shortText?: unknown } } | null)?.compile?.shortText;
   if (value === undefined) return false;
   if (typeof value !== "boolean") {
     throw new Error("compile.shortText in .minsky/config.yaml must be true or false.");
   }
   return value;
-};
+}
 
 /** The lines of each part, without the marker lines. Throws on any fault in the markers. */
 function parseShortText(source: string): Record<(typeof PARTS)[number], string> {

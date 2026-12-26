@@ -18,6 +18,9 @@ import {
   type PostMergeStateSyncParams,
   type PostMergeStateSyncDeps,
 } from "./session-merge-operations";
+import { FakePersistenceProvider } from "../persistence/fake-persistence-provider";
+import { FakeEventProvider } from "../events/fake-event-provider";
+import type { SystemEventInsert } from "../storage/schemas/system-events-schema";
 import { FakeSessionProvider } from "./fake-session-provider";
 import { FakeTaskService } from "../tasks/fake-task-service";
 import { SessionStatus } from "./types";
@@ -84,6 +87,179 @@ function makeDeps(sessionRecord: SessionRecord): PostMergeStateSyncDeps {
   const taskService = new FakeTaskService({ initialTasks: [fakeTask] });
   return { sessionDB, taskService };
 }
+
+// mt#4574: a normal merge used to write DONE without a task status event.
+const COMPLETION_EVENT = {
+  eventType: "task.status_changed",
+  relatedTaskId: TASK_ID,
+  payload: { taskId: TASK_ID, previousStatus: TASK_STATUS.IN_REVIEW, newStatus: TASK_STATUS.DONE },
+};
+
+describe("applyPostMergeStateSync completion events", () => {
+  const sync = { sessionId: SESSION_ID, mergedAt: MERGED_AT, cleanupSession: false };
+
+  it("writes one event for a committed change and none on a repeated sync", async () => {
+    const persistenceProvider = new FakeEventProvider();
+    const deps = { ...makeDeps(makeSessionRecord()), persistenceProvider };
+
+    const first = await applyPostMergeStateSync({ ...sync, trigger: "webhook" }, deps);
+    const again = await applyPostMergeStateSync({ ...sync, trigger: "sweeper" }, deps);
+
+    expect(first.taskStatusUpdated).toBe(true);
+    expect(again.taskStatusUpdated).toBe(false);
+    expect(persistenceProvider.rows).toEqual([expect.objectContaining(COMPLETION_EVENT)]);
+  });
+
+  it("records the actual prior status and keeps GitHub issue writes on their supported path", async () => {
+    const taskId = "gh#42";
+    const persistenceProvider = new FakeEventProvider();
+    const sessionDB = new FakeSessionProvider({ initialSessions: [makeSessionRecord({ taskId })] });
+    const taskService = Object.assign(
+      new FakeTaskService({
+        initialTasks: [{ id: taskId, title: "Issue", status: TASK_STATUS.IN_PROGRESS }],
+      }),
+      {
+        setTaskStatusIfUnchanged: async () => {
+          throw new Error("Unsupported by GitHub Issues");
+        },
+      }
+    );
+
+    const result = await applyPostMergeStateSync(sync, {
+      taskService,
+      sessionDB,
+      persistenceProvider,
+    });
+
+    expect(result.taskStatusUpdated).toBe(true);
+    expect(persistenceProvider.rows).toEqual([
+      expect.objectContaining({
+        eventType: COMPLETION_EVENT.eventType,
+        relatedTaskId: taskId,
+        payload: { taskId, previousStatus: TASK_STATUS.IN_PROGRESS, newStatus: TASK_STATUS.DONE },
+      }),
+    ]);
+  });
+
+  it("reports a no-op when another sync commits DONE between the read and write", async () => {
+    const persistenceProvider = new FakeEventProvider();
+    const { taskService, sessionDB } = makeDeps(makeSessionRecord());
+    const competing = Object.assign(taskService, {
+      setTaskStatusIfUnchanged: async () => {
+        await taskService.setTaskStatus(TASK_ID, TASK_STATUS.DONE);
+        return { recordsAffected: 0 };
+      },
+    });
+
+    const result = await applyPostMergeStateSync(sync, {
+      taskService: competing,
+      sessionDB,
+      persistenceProvider,
+    });
+
+    expect(result.taskStatusUpdated).toBe(false);
+    expect(result.partialFailure).toBe(false);
+    expect(persistenceProvider.rows).toEqual([]);
+  });
+
+  it("preserves a competing change and reports a failed transition without an event", async () => {
+    const persistenceProvider = new FakeEventProvider();
+    const { taskService, sessionDB } = makeDeps(makeSessionRecord());
+    const competing = Object.assign(taskService, {
+      setTaskStatusIfUnchanged: async () => {
+        await taskService.setTaskStatus(TASK_ID, TASK_STATUS.BLOCKED);
+        return { recordsAffected: 0 };
+      },
+    });
+
+    const result = await applyPostMergeStateSync(sync, {
+      taskService: competing,
+      sessionDB,
+      persistenceProvider,
+    });
+
+    expect(await taskService.getTaskStatus(TASK_ID)).toBe(TASK_STATUS.BLOCKED);
+    expect(result.taskStatusUpdated).toBe(false);
+    expect(result.taskUpdateError).toContain(TASK_ID);
+    expect(result.partialFailure).toBe(true);
+    // The retry and the PR_OPEN sweeper both need the original record.
+    expect(result.sessionStatusUpdated).toBe(false);
+    expect(result.pullRequestRecordUpdated).toBe(false);
+    expect(await sessionDB.getSession(SESSION_ID)).toMatchObject({
+      status: SessionStatus.PR_OPEN,
+      pullRequest: { state: "open" },
+    });
+    expect(persistenceProvider.rows).toEqual([]);
+  });
+
+  it.each([0, 2])(
+    "rejects a status write affecting %i rows without emitting a completion",
+    async (recordsAffected) => {
+      const persistenceProvider = new FakeEventProvider();
+      const { taskService, sessionDB } = makeDeps(makeSessionRecord());
+      const cannotWrite = Object.assign(taskService, {
+        setTaskStatusIfUnchanged: undefined,
+        setTaskStatus: async () => ({ recordsAffected }),
+      });
+
+      const result = await applyPostMergeStateSync(sync, {
+        taskService: cannotWrite,
+        sessionDB,
+        persistenceProvider,
+      });
+
+      expect(result.taskStatusUpdated).toBe(false);
+      expect(result.taskUpdateError).toContain(TASK_ID);
+      expect(result.partialFailure).toBe(true);
+      expect(persistenceProvider.rows).toEqual([]);
+    }
+  );
+
+  it("records no event when the status write throws", async () => {
+    const persistenceProvider = new FakeEventProvider();
+    const { taskService, sessionDB } = makeDeps(makeSessionRecord());
+    const cannotWrite = Object.assign(taskService, {
+      setTaskStatusIfUnchanged: async () => {
+        throw new Error("status write refused");
+      },
+    });
+
+    const result = await applyPostMergeStateSync(sync, {
+      taskService: cannotWrite,
+      sessionDB,
+      persistenceProvider,
+    });
+
+    expect(result.taskStatusUpdated).toBe(false);
+    expect(result.taskUpdateError).toContain("status write refused");
+    expect(result.partialFailure).toBe(true);
+    expect(persistenceProvider.rows).toEqual([]);
+  });
+
+  it("keeps the completed merge successful when event persistence throws", async () => {
+    const attempts: string[] = [];
+    const persistenceProvider = Object.assign(new FakePersistenceProvider(), {
+      getDatabaseConnection: async () => ({
+        insert: () => ({
+          values: async (row: SystemEventInsert) => {
+            attempts.push(row.eventType);
+            throw new Error("event insert refused");
+          },
+        }),
+      }),
+    });
+
+    const result = await applyPostMergeStateSync(sync, {
+      ...makeDeps(makeSessionRecord()),
+      persistenceProvider,
+    });
+
+    expect(attempts).toEqual([COMPLETION_EVENT.eventType]);
+    expect(result.taskStatusUpdated).toBe(true);
+    expect(result.sessionStatusUpdated).toBe(true);
+    expect(result.partialFailure).toBe(false);
+  });
+});
 
 // ---------------------------------------------------------------------------
 describe("managed workspace cleanup", () => {
@@ -534,16 +710,13 @@ describe("applyPostMergeStateSync — graceful degradation (SC#7)", () => {
 
 describe("applyPostMergeStateSync — partial-failure surfacing (mt#1841)", () => {
   it("sessionUpdateError populated and flags=false when updateSession throws", async () => {
-    const sessionRecord = makeSessionRecord();
-    const sessionDB = new FakeSessionProvider({ initialSessions: [sessionRecord] });
+    const deps = makeDeps(makeSessionRecord());
+    const { sessionDB } = deps;
     // Override updateSession to throw, simulating the silent-failure mode that
     // produced the mt#1813 drift.
     sessionDB.updateSession = (async () => {
       throw new Error("Simulated DB failure during session-record update");
     }) as typeof sessionDB.updateSession;
-
-    const taskService = new FakeTaskService();
-    const deps: PostMergeStateSyncDeps = { sessionDB, taskService };
 
     const result = await applyPostMergeStateSync(
       {
@@ -575,10 +748,7 @@ describe("applyPostMergeStateSync — partial-failure surfacing (mt#1841)", () =
   });
 
   it("session-update success: sessionUpdateError stays undefined and flags=true", async () => {
-    const sessionRecord = makeSessionRecord();
-    const sessionDB = new FakeSessionProvider({ initialSessions: [sessionRecord] });
-    const taskService = new FakeTaskService();
-    const deps: PostMergeStateSyncDeps = { sessionDB, taskService };
+    const deps = makeDeps(makeSessionRecord());
 
     const result = await applyPostMergeStateSync(
       {
@@ -653,9 +823,7 @@ describe("applyPostMergeStateSync — partial-failure surfacing (mt#1841)", () =
               mergedAt: MERGED_AT,
             },
     });
-    const sessionDB = new FakeSessionProvider({ initialSessions: [alreadyMerged] });
-    const taskService = new FakeTaskService();
-    const deps: PostMergeStateSyncDeps = { sessionDB, taskService };
+    const deps = makeDeps(alreadyMerged);
 
     const result = await applyPostMergeStateSync(
       {
@@ -737,6 +905,7 @@ describe("mergeSessionPr → applyPostMergeStateSync (regression guard SC#4)", (
       getConfig: () => ({ owner: "owner", repo: "repo", type: "github" }),
     } as any;
 
+    const persistenceProvider = new FakeEventProvider();
     let thrown: unknown = null;
     try {
       await mergeSessionPr(
@@ -748,6 +917,7 @@ describe("mergeSessionPr → applyPostMergeStateSync (regression guard SC#4)", (
         {
           sessionDB,
           mergeTurn: mergeTurnForTest(),
+          persistenceProvider,
           taskService,
           createRepositoryBackend: async () => stubBackend,
         }
@@ -761,6 +931,12 @@ describe("mergeSessionPr → applyPostMergeStateSync (regression guard SC#4)", (
       throw thrown;
     }
 
+    expect(
+      persistenceProvider.rows.filter((row) => row.eventType === COMPLETION_EVENT.eventType)
+    ).toEqual([expect.objectContaining(COMPLETION_EVENT)]);
+    expect(persistenceProvider.rows).toContainEqual(
+      expect.objectContaining({ eventType: "pr.merged" })
+    );
     // Verify session is MERGED (applyPostMergeStateSync fired).
     const updated = await sessionDB.getSession(SESSION_ID);
     expect(updated?.status).toBe(SessionStatus.MERGED);
