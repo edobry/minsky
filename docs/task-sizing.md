@@ -241,7 +241,10 @@ so the two populations can differ.
 - Inspect each linked PR, including replacement attempts and the reviewed revisions.
   The forge merge time takes priority for that PR, followed by an explicit Minsky
   merge event. The timeline ends there. The current task status is shown separately.
-  A later revision cannot supply opening size. Reviews on new commits after a change
+  An action after merge may identify a PR that opened earlier and link its earlier
+  reviews. The late action contributes no status, file count or reviewed commit. If
+  the first PR lacks an opening file count, a replacement cannot supply it.
+  Reviews on new commits after a change
   request are a rework indicator. A review decision cannot prove production quality.
   An attempt crossing the merge is retained without charging its entire usage.
 

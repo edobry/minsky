@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { WorkerReading } from "./task-sizing-feedback";
 import { sizingComparison } from "./task-sizing";
+import { readHistoryTasks } from "./task-sizing-history-store";
 import { buildSizingHistory, type HistoryRow } from "./task-sizing-history";
 
 const born = Date.parse("2026-12-24T23:59:59Z");
@@ -365,6 +366,44 @@ describe("prospective scores", () => {
 });
 
 describe("lifecycle evidence boundaries", () => {
+  test("a later close proves an earlier opening without substituting the replacement's file count", async () => {
+    const mergedAt = born + 5000;
+    const first = { ...opened, action: "closed", files: 27, changed: mergedAt + 1000 };
+    const replacement = {
+      ...opened,
+      number: 100,
+      at: born + 4000,
+      changed: born + 4000,
+      delivery: "replacement",
+      files: 17,
+    };
+    const raw = {
+      ...record,
+      events: [
+        { at: born + 1200, status: "READY" },
+        { at: mergedAt, mergedPr: replacement.number },
+      ],
+      receipts: [first, replacement],
+      reviews: [review, { ...review, at: mergedAt + 100, iteration: 2, head: "post" }],
+    };
+    const stored = await readHistoryTasks(project, {}, async () => [raw], measuredAt);
+    const result = report(stored.rows);
+    const task = result.cases[0];
+
+    expect(task?.excluded).toBeNull();
+    expect(task?.pulls.map((p) => p.number)).toEqual([first.number, replacement.number]);
+    expect(task?.pulls[0]).toMatchObject({
+      openedAt: first.at,
+      files: null,
+      state: "unknown",
+      revisions: null,
+      openingReview: null,
+    });
+    expect(task?.pulls[0]?.reviews.map((r) => r.at)).toEqual([review.at]);
+    expect(task?.pulls[1]).toMatchObject({ files: replacement.files, state: "merged" });
+    expect(result.byVersion[0]?.breadth.primary.n).toBe(0);
+  });
+
   test("pre-creation evidence cannot supply outcomes, worker costs, or earlier work", () => {
     const old = born - 4000;
     const launch = record.launches[0];

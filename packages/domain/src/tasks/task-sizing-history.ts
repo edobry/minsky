@@ -27,6 +27,8 @@ export interface HistoryRow {
   forecast: unknown;
   comparison: unknown;
   incomplete: boolean;
+  // A later action can attest to an earlier opening without establishing its size.
+  openings?: { number: number; at: number }[];
   // Selected independently of the capped arrays, including a late webhook.
   merge?: {
     at: number;

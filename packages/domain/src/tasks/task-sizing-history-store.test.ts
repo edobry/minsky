@@ -128,6 +128,8 @@ test("a merge fixes the upper limit before any post-merge series can overflow", 
   const linked = { at: mergedAt, mergedPr: 8 };
   const clean = {
     ...entry,
+    // Hold the opening fact constant. A late action carries that fact too.
+    openings: [{ number: 8, at: start }],
     events: [{ at: start, status: "PLANNING" }, linked],
   };
   const noisy: HistoryRow = {

@@ -54,6 +54,7 @@ function pull(row: HistoryRow, number: number, through: number, merged: boolean)
   const opening = receipts.find((r) => r.action === "opened" && r.changed <= through);
   const linked = row.events.filter((e) => e.createdPr === number && e.at <= through);
   const openedAt = earliest([
+    ...(row.openings ?? []).filter((o) => o.number === number).map((o) => o.at),
     ...linked.map((e) => e.at),
     ...receipts.map((r) => r.at),
     ...(merged && row.merge?.openedAt != null ? [row.merge.openedAt] : []),
@@ -107,9 +108,18 @@ export function historyEvidence(input: HistoryRow, measuredAt: number): HistoryR
   const merge = firstMerge(input, measuredAt);
   const through = merge?.at ?? measuredAt;
   const inside = (t: number) => t >= from && t <= through;
+  // Keep only the PR number and its original timestamp from late actions.
+  // An opening receipt is still required for file counts and the first head.
+  const openings = new Map<number, number>();
+  const receipts = input.receipts.filter((r) => r.changed >= from);
+  for (const r of [...(input.openings ?? []), ...receipts]) {
+    if (!validPr(r.number) || !inside(r.at)) continue;
+    openings.set(r.number, Math.min(openings.get(r.number) ?? Infinity, r.at));
+  }
   return {
     ...input,
     merge,
+    openings: Array.from(openings, ([number, at]) => ({ number, at })),
     ...(input.recorded !== null && input.recorded > through
       ? { recorded: null, forecast: null, comparison: null }
       : {}),
@@ -131,6 +141,7 @@ export function taskTimeline(input: HistoryRow, measuredAt: number) {
   const numbers = new Set(
     [
       accepted?.number,
+      ...(row.openings ?? []).map((o) => o.number),
       ...events.flatMap((e) => [e.createdPr, e.mergedPr]),
       ...row.receipts.filter((r) => r.at <= through).map((r) => r.number),
     ].filter(validPr)

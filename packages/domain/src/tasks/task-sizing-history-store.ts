@@ -58,6 +58,12 @@ function historyQuery(project: string, { since, until }: HistoryWindow, measured
       FROM cohort c LEFT JOIN first_merge m ON m.id=c.id
     ), task_events AS MATERIALIZED (
       SELECT e.* FROM lifecycle e JOIN bounded c ON e.id=c.id AND e.created_at<=c.through
+    ), openings AS MATERIALIZED (
+      -- Even if the action was later, the receipt establishes this PR existed.
+      -- Never take a file count or a commit from this projection.
+      SELECT r.id,r.number,min(r.opened) AS opened FROM receipts r JOIN bounded c ON r.id=c.id
+      WHERE r.number>0 AND r.opened<=extract(epoch FROM c.through)*1000
+      GROUP BY r.id,r.number
     ), actions AS MATERIALIZED (
       SELECT r.* FROM receipts r JOIN bounded c ON r.id=c.id
       WHERE r.opened<=extract(epoch FROM c.through)*1000
@@ -67,7 +73,7 @@ function historyQuery(project: string, { since, until }: HistoryWindow, measured
       WHERE event_type='task.status_changed' AND status='READY' AND forecast IS NOT NULL
       ORDER BY id,created_at,event_id
     ), links AS MATERIALIZED (
-      SELECT id,number FROM actions
+      SELECT id,number FROM openings
       UNION SELECT id,number FROM task_events WHERE number>0
       UNION SELECT id,number FROM first_merge
     ), decisions AS MATERIALIZED (
@@ -81,6 +87,8 @@ function historyQuery(project: string, { since, until }: HistoryWindow, measured
       (extract(epoch FROM s.created_at)*1000)::double precision AS recorded,s.forecast,s.comparison,
       EXISTS(SELECT 1 FROM archive a WHERE a.cutoff>=ws.since) AS incomplete,
       ${evidence.workers},
+      to_jsonb(ARRAY(SELECT jsonb_build_object('number',o.number,'at',o.opened)
+        FROM openings o WHERE o.id=c.id ORDER BY o.opened,o.number LIMIT ${limit})) AS openings,
       to_jsonb(ARRAY(SELECT jsonb_strip_nulls(jsonb_build_object(
         'at',extract(epoch FROM e.created_at)*1000,'status',e.status,
         'mergedPr',CASE WHEN e.event_type='pr.merged' THEN e.number END,
@@ -116,7 +124,7 @@ export async function readHistoryTasks(
     const r = historyEvidence(input, nowMs);
     if (
       r.incomplete ||
-      [r.workspaces, r.launches, r.receipts, r.events, r.reviews].some(
+      [r.workspaces, r.launches, r.openings ?? [], r.receipts, r.events, r.reviews].some(
         (a) => a.length > EVIDENCE_CAP
       )
     ) {
@@ -126,6 +134,7 @@ export async function readHistoryTasks(
         incomplete: true,
         workspaces: [],
         launches: [],
+        openings: [],
         receipts: [],
         events: [],
         reviews: [],
