@@ -1,7 +1,7 @@
 /**
  * mt#4417 — `session.commit`'s result is trimmed for MCP and untouched elsewhere.
  *
- * The cases below are built from the ACTUAL stored notification behind the
+ * The size test uses the actual stored notification behind the
  * report (session `322e94eb`, turnIndex 177), not from an invented payload, so
  * the size assertion measures the real ratio rather than a made-up one.
  */
@@ -62,7 +62,43 @@ describe("shapeCommitResultForTransport — non-MCP transports are untouched", (
   });
 });
 
-describe("shapeCommitResultForTransport — MCP drops only the caller's own echo", () => {
+describe("Git author metadata in commit results", () => {
+  const author = { authorName: "Fixture Writer", authorEmail: "writer@example.invalid" };
+
+  test.each([
+    { pushed: true, pushState: "landed" },
+    { pushed: true, pushState: "landed", pushConfirmedVia: "remote-check" },
+    { pushed: false, pushState: "unknown", pushUnconfirmed: true, pushError: "remote unavailable" },
+  ])("MCP omits author fields and preserves the push outcome for %p", (push) => {
+    const result = { ...observedResult(), ...author, ...push, success: push.pushed };
+    const original = structuredClone(result);
+
+    const shaped = shapeCommitResultForTransport(result, OBSERVED_MESSAGE, "mcp");
+
+    expect(shaped).not.toHaveProperty("authorName");
+    expect(shaped).not.toHaveProperty("authorEmail");
+    const payload = JSON.stringify(shaped);
+    expect(payload).not.toContain(author.authorName);
+    expect(payload).not.toContain(author.authorEmail);
+    expect(shaped).toMatchObject({
+      ...push,
+      success: push.pushed,
+      commitHash: original.commitHash,
+    });
+    expect(result).toEqual(original);
+  });
+
+  test("the CLI keeps the original Git author fields", () => {
+    const result = { ...observedResult(), ...author };
+
+    const shaped = shapeCommitResultForTransport(result, OBSERVED_MESSAGE, "cli");
+
+    expect(shaped).toBe(result);
+    expect(shaped).toMatchObject(author);
+  });
+});
+
+describe("shapeCommitResultForTransport — MCP suppresses the caller's own message", () => {
   test("a message byte-identical to the caller's input is dropped and marked", () => {
     const shaped = shapeCommitResultForTransport(observedResult(), OBSERVED_MESSAGE, "mcp");
 
