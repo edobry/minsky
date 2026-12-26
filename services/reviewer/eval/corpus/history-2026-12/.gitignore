@@ -1,0 +1,8 @@
+# The unpacked content of data.tar.gz. The archive is what is committed (see README.md).
+/sample.json
+/findings-sample.json
+/sizes.json
+/pulls.tsv
+/models.txt
+/results/
+/checks/
