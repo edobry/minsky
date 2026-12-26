@@ -1,6 +1,6 @@
 /** Inputs to a full native TypeScript invocation, independent of Git's index and ignore rules. */
 import { lstatSync, readdirSync, readFileSync, realpathSync, type Dirent } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import type { ProofStore, TypecheckRequest } from "./typecheck-proof";
 
@@ -10,6 +10,18 @@ const PACKAGE = "package.json";
 const METADATA = /(?:\.json|^bun\.lock)$/i;
 const CONFIG = "tsconfig.json";
 const NANOSECONDS_PER_MS = 1_000_000n;
+
+/**
+ * The wrapper uses /usr/bin/env. A relative or empty PATH segment is
+ * interpreted from the checker cwd, which may differ from the validator's.
+ * Unknown search paths and custom module loading always get a full check.
+ */
+export function interpreterSearchPath(env: Record<string, string | undefined>): string | undefined {
+  if (env.NODE_OPTIONS || env.NODE_PATH || !env.PATH?.split(delimiter).every(isAbsolute)) {
+    return undefined;
+  }
+  return env.PATH;
+}
 
 function inside(root: string, path: string) {
   return path.startsWith(`${root}/`) && !path.startsWith(`${root}/.git/`);
@@ -119,20 +131,30 @@ export function localLookups(root: string, trace: string): boolean {
   return true;
 }
 
+function interpreter(root: string): string {
+  const PATH = interpreterSearchPath(process.env);
+  const loader = PATH && Bun.which("node", { PATH, cwd: root });
+  if (!loader) throw new Error("Unknown typecheck interpreter");
+  return loader;
+}
+
 /**
- * Only these two names participate in ancestor lookups. Other entries in the
- * parent include Minsky's own changing state. Record existence before checking,
- * too: a removed lookup would otherwise leave no stamp in the final inventory.
- * A resolved external source in the compiler's list also refuses publication.
+ * Check the selected interpreter and ancestor package lookups on both sides
+ * of validation and each scan. A retargeted link or removed lookup could
+ * otherwise leave no stamp in the final inventory. Other entries in the
+ * parent include Minsky's own changing state.
  */
 export function ancestorInputs(root: string): string {
-  const names: string[] = [];
+  const loader = interpreter(root);
+  const names = [realpathSync(loader)];
+  function remember(path: string) {
+    const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (entry) names.push(`${path}:${entry.dev}:${entry.ino}:${entry.ctimeNs}`);
+  }
+  // The original link may have been restored after the child started.
+  remember(loader);
   for (let parent = dirname(root); ; parent = dirname(parent)) {
-    for (const name of [MODULES, PACKAGE]) {
-      const path = join(parent, name);
-      const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-      if (entry) names.push(`${path}:${entry.dev}:${entry.ino}:${entry.ctimeNs}`);
-    }
+    for (const name of [MODULES, PACKAGE]) remember(join(parent, name));
     if (dirname(parent) === parent) return JSON.stringify(names);
   }
 }
@@ -247,11 +269,12 @@ function typecheckFingerprint(
 
   // The pinned executable is a JS wrapper. Its interpreter, resolver and platform
   // binary can all change in place, independently of the dependency version.
-  const loader = Bun.which("node");
-  if (!loader || process.env.NODE_OPTIONS || process.env.NODE_PATH) return undefined;
+  const loader = interpreter(root);
+  const executable = realpathSync(loader);
+  if (loader !== executable) stamp(loader);
   const compiler = join(root, MODULES, "@typescript", "native-preview");
   for (const path of [
-    realpathSync(loader),
+    executable,
     realpathSync(checker),
     join(compiler, "lib/getExePath.js"),
     join(`${compiler}-${process.platform}-${process.arch}`, "lib/tsgo"),

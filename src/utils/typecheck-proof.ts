@@ -14,7 +14,12 @@ import {
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { takeMachineSlot } from "./machine-slots";
-import { ancestorInputs, createInputReader, localLookups } from "./typecheck-inputs";
+import {
+  ancestorInputs,
+  createInputReader,
+  interpreterSearchPath,
+  localLookups,
+} from "./typecheck-inputs";
 import { ALWAYS_CHECKED } from "./typecheck-projects";
 import { TSGO_BIN_RELATIVE } from "./tsgo-binary";
 
@@ -99,7 +104,12 @@ export function localTypecheckStore(
   env: Record<string, string | undefined> = process.env,
   account: () => Pick<ReturnType<typeof userInfo>, "homedir" | "uid"> = userInfo
 ): ProofStore | undefined {
-  if (env.CI === "true" || env.CI === "1" || checker !== join(root, TSGO_BIN_RELATIVE)) {
+  if (
+    env.CI === "true" ||
+    env.CI === "1" ||
+    checker !== join(root, TSGO_BIN_RELATIVE) ||
+    !interpreterSearchPath(env)
+  ) {
     return undefined;
   }
   try {
@@ -204,7 +214,8 @@ export async function runWithProof(
   const project = args.indexOf("-p");
   const config = project < 0 ? undefined : args[project + 1];
   if (!ALWAYS_CHECKED.some(({ tsconfig }) => tsconfig === config)) return run();
-  const key = digest([5, root, checker, args, LIST_INPUTS]);
+  // Older proofs may have recorded the parent process's interpreter.
+  const key = digest([6, root, checker, args, LIST_INPUTS]);
   let release: (() => void) | undefined;
   try {
     release = await store.lock(key, waitUntil, (ms) => request.onWait?.(ms));

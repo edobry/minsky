@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { interpreterSearchPath } from "./typecheck-inputs";
 import {
   runWithProof,
   splitTypecheckOutput,
@@ -56,6 +57,22 @@ function fixture() {
     },
   };
 }
+
+describe("interpreter search for local type checks", () => {
+  test.each([undefined, "", ":/bin", "/bin:", "/bin::/usr/bin", ".", "tools:/bin", "/bin:../bin"])(
+    "refuses a missing or working-directory-dependent search path %p",
+    (PATH) => {
+      expect(interpreterSearchPath({ PATH })).toBeUndefined();
+    }
+  );
+
+  test("accepts absolute entries with spaces unless the runtime has loader overrides", () => {
+    const PATH = "/opt/tool chain/bin:/usr/bin";
+    expect(interpreterSearchPath({ PATH })).toBe(PATH);
+    expect(interpreterSearchPath({ PATH, NODE_OPTIONS: "--require ./init" })).toBeUndefined();
+    expect(interpreterSearchPath({ PATH, NODE_PATH: "/opt/modules" })).toBeUndefined();
+  });
+});
 
 describe("local typecheck proof", () => {
   test("only removes an independently counted compiler list, preserving diagnostics", () => {

@@ -5,6 +5,7 @@
  */
 import { strict as assert } from "node:assert";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -17,7 +18,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { execAsync } from "@minsky/shared/exec";
 import {
   liveValidateCommandDeps,
@@ -81,7 +82,8 @@ async function smoke() {
   mkdirSync(dirname(checker), { recursive: true });
   symlinkSync(join(root, compiler, "bin/tsgo.js"), checker);
   const account = () => ({ homedir: join(base, "home"), uid: userInfo().uid });
-  const store = localTypecheckStore(root, checker, process.env, account);
+  const openStore = () => localTypecheckStore(root, checker, process.env, account);
+  const store = openStore();
   assert(store, "Run this local smoke outside CI");
   let calls = 0;
   const exec: typeof execAsync = async (command, options) => {
@@ -89,7 +91,7 @@ async function smoke() {
     return execAsync(command, options);
   };
   const places = machineTypecheckPlaces();
-  const check = (fresh = false, proof = store) =>
+  const check = (fresh = false, proof = openStore()) =>
     runTypecheckTargets(
       targets,
       checker,
@@ -104,8 +106,7 @@ async function smoke() {
   let onEnd: (() => void) | undefined;
   registerValidateCommands(undefined, {
     ...liveValidateCommandDeps,
-    cwd: () => root,
-    typecheckStore: () => store,
+    typecheckStore: openStore,
     runTypecheckTarget: async (...args) => {
       validationRuns++;
       onStart?.();
@@ -149,6 +150,62 @@ async function smoke() {
   assert.deepEqual(await committing, []);
   assert.equal(calls + validationRuns, first + 1, "concurrent callers must re-read the first pass");
   console.log("PASS simultaneous validation and commit share one real compiler process");
+
+  // Start validation outside the checkout. The wrapper looks for "node" in
+  // its child's working directory, so a relative PATH can select another file.
+  assert.notEqual(realpathSync(process.cwd()), root);
+  const search = process.env.PATH;
+  assert(search);
+  const originalLoader = Bun.which("node");
+  assert(originalLoader);
+  const bin = "relative-interpreter";
+  const interpreter = join(bin, "node");
+  put(
+    interpreter,
+    `#!/bin/sh\nshift\nexec "$PWD/${compiler}-${process.platform}-${process.arch}/lib/tsgo" "$@"\n`
+  );
+  chmodSync(join(root, interpreter), 0o755);
+  try {
+    process.env.PATH = `${bin}${delimiter}${search}`;
+    await validatePass();
+    await validatePass();
+    put(interpreter, "#!/bin/sh\necho 'interpreter changed' >&2\nexit 47\n");
+    const reference = await check(true);
+    assert.match(reference[0]?.output ?? "", /interpreter changed/);
+    assert.deepEqual(await check(), reference);
+    assert.equal(openStore(), undefined);
+    console.log("PASS relative interpreter changed in the target checkout");
+
+    // Retarget an absolute search entry outside the checkout between the
+    // successful checker exit and publication. Both executables already exist.
+    const other = join(base, "absolute-bin");
+    const link = join(other, "node");
+    mkdirSync(other);
+    symlinkSync(originalLoader, link);
+    const retarget = (target: string) => {
+      rmSync(link);
+      symlinkSync(target, link);
+    };
+    process.env.PATH = `${other}${delimiter}${search}`;
+    onEnd = () => retarget(join(root, interpreter));
+    await validatePass();
+    onEnd = undefined;
+    assert.deepEqual(await check(true), reference);
+    assert.deepEqual(await check(), reference);
+    console.log("PASS interpreter retargeted during validation");
+
+    // The same final target can hide a switch while the child was running.
+    onStart = () => retarget(originalLoader);
+    onEnd = () => retarget(join(root, interpreter));
+    await validatePass();
+    onStart = undefined;
+    onEnd = undefined;
+    assert.deepEqual(await check(), reference);
+    console.log("PASS interpreter link restored during validation");
+  } finally {
+    process.env.PATH = search;
+    rmSync(join(root, bin), { recursive: true });
+  }
 
   for (const [path, replacement] of Object.entries({
     "src/global.d.ts": "declare const ambient: number;",
