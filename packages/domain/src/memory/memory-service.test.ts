@@ -217,6 +217,40 @@ function makeService(db: MemoryServiceDb): MemoryService {
 // Tests
 // ---------------------------------------------------------------------------
 
+describe("MemoryService embedding failures", () => {
+  // mt#6637: a provider can echo the request text in an error, including its cause.
+  it("reports search and indexing failures without forwarding provider data", async () => {
+    const warnings: unknown[][] = [];
+    const providerDetail = "sensitive provider detail";
+    const query = "private prompt";
+    const content = "private memory";
+    const service = new MemoryService({
+      db: createFakeMemoryDb().db,
+      vectorStorage: new MemoryVectorStorage(4),
+      embeddingService: {
+        ...mockEmbeddingService,
+        async generateEmbedding(input: string): Promise<number[]> {
+          throw new Error(providerDetail, { cause: new Error(input) });
+        },
+      },
+      embeddingWarnings: { warn: (...args: unknown[]) => warnings.push(args) },
+    });
+
+    const response = await service.search(query);
+    const created = await service.create(makeInput({ content }));
+
+    expect(response).toEqual({ results: [], backend: "none", degraded: true });
+    expect(created.content).toBe(content);
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]?.[1]).toEqual({ operation: "memory-search" });
+    expect(warnings[1]?.[1]).toEqual({ operation: "memory-index", id: created.id });
+    const emitted = Bun.inspect(warnings);
+    expect(emitted).not.toContain(providerDetail);
+    expect(emitted).not.toContain(query);
+    expect(emitted).not.toContain(content);
+  });
+});
+
 describe("MemoryService — mem#N short id minting (mt#2966)", () => {
   it("mints mem#1 then mem#2 on sequential creates against the real minting path", async () => {
     const { db } = createFakeMemoryDb();

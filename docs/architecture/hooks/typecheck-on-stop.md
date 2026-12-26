@@ -7,8 +7,10 @@ At the end of every turn the hook type-checks each project root that was edited 
 and, when none was, the current folder. A root with type errors blocks the stop (exit 2). The
 same error set three times in a row ends the turn as UNRESOLVED instead of blocking again.
 
-Local edit and stop hooks, pre-commit and `validate.typecheck` run a full
-`tsgo --noEmit --checkers 2` per selected project. The limit applies inside each process.
+Local edit and stop hooks, pre-commit and `validate.typecheck` run the native TypeScript
+compiler with `--noEmit --checkers 2` per selected project. The limit applies inside each
+process. The edit and stop hooks execute the platform binary under `node_modules/@typescript`
+directly, so replacing the executable in place invalidates the hook's saved result.
 A pass from a different set of checker arguments cannot satisfy the hook. CI keeps the
 compiler defaults, as do the root `typecheck:*` scripts even when run locally. CI runs
 those scripts directly and its coverage check reads the projects from their commands.

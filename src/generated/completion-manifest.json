@@ -2598,6 +2598,31 @@
           "commandId": "tasks.estimate"
         },
         {
+          "name": "sizing-feedback",
+          "description": "Compare recorded forecasts with worker usage, opening reviews and revisions in one project. Local CLI or stdio MCP for worker usage.",
+          "options": [
+            {
+              "flags": ["--json"],
+              "description": "Output in JSON format"
+            },
+            {
+              "flags": ["--workspace"],
+              "description": "Workspace path for the project",
+              "takesValue": true
+            },
+            {
+              "flags": ["--repo"],
+              "description": "Project repository path or owner/name",
+              "takesValue": true
+            },
+            {
+              "flags": ["--details"],
+              "description": "Include per-task forecasts, outcomes and worker measurements"
+            }
+          ],
+          "commandId": "tasks.sizing-feedback"
+        },
+        {
           "name": "analyze",
           "description": "Gather task context and generate an analysis prompt for spec completeness and readiness",
           "options": [
@@ -7013,6 +7038,10 @@
           "description": "Semantic search over memory records. Returns ranked results with similarity scores. For a web `link`, call `refs_status`.",
           "options": [
             {
+              "flags": ["--query-stdin"],
+              "description": "Read the exact query from standard input. Use '-' as the query argument."
+            },
+            {
               "flags": ["--limit"],
               "description": "Maximum number of results to return (default 10)",
               "takesValue": true
@@ -7036,7 +7065,11 @@
             },
             {
               "flags": ["--exclude-superseded"],
-              "description": "When true, exclude superseded memories from results"
+              "description": "Return only current versions (default). In MCP, false includes history."
+            },
+            {
+              "flags": ["--include-superseded"],
+              "description": "Include historical versions unless explicitly excluded."
             },
             {
               "flags": ["--workspace"],
@@ -7443,33 +7476,38 @@
             },
             {
               "flags": ["--scope"],
-              "description": "Scope for the replacement memory",
+              "description": "Use the original scope. A replacement cannot move between scopes.",
               "takesValue": true,
               "values": ["project", "user", "cross_project"]
             },
             {
               "flags": ["--project-id"],
-              "description": "Project identifier for the replacement (uuid)",
+              "description": "Omit or pass null to inherit the existing project. A different project is rejected.",
               "takesValue": true
             },
             {
               "flags": ["--tags"],
-              "description": "Tags for the replacement memory",
+              "description": "Tags for the replacement. Omit to inherit or supply an empty list to clear.",
               "takesValue": true
             },
             {
               "flags": ["--source-agent-id"],
-              "description": "Source agent for the replacement",
+              "description": "Source agent. Omit to inherit or pass null to clear.",
               "takesValue": true
             },
             {
               "flags": ["--source-session-id"],
-              "description": "Source session for the replacement",
+              "description": "Source conversation. Omit to inherit or pass null to clear.",
               "takesValue": true
             },
             {
               "flags": ["--confidence"],
-              "description": "Confidence score for the replacement",
+              "description": "Confidence score. Omit to inherit or pass null to clear.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--associations"],
+              "description": "Omit keys to inherit their links. Supply a list to replace a link or [] to remove it. Non-empty lists must use an ADR-012 association type.",
               "takesValue": true
             },
             {

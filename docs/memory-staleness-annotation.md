@@ -14,6 +14,20 @@ This annotates the record at read time with the observed delta: the tracking tas
 memory itself names has reached a completed status. It does not edit, retire, or rank the
 record.
 
+## Current and historical versions
+
+By default, `memory_search` and related results from `memory_similar` omit superseded
+versions. Vector search filters a fixed set of candidates. A short or empty page can still
+leave eligible memories outside that set.
+
+To search history, run `minsky memory search --include-superseded` with your query or set
+`excludeSuperseded` to `false` in MCP. An explicit `excludeSuperseded` value takes precedence
+over `includeSuperseded` when both are supplied.
+
+`memory_get` still returns the version its ID names. Its `supersededBy` field points to the
+next version. Use `memory_lineage` to follow the chain. Ordinary `memory_list` results also
+include historical versions.
+
 ## Which reads are annotated
 
 **Both `memory_search` and `memory_get`.** Annotating only inside `search()` would be the wrong
@@ -50,14 +64,16 @@ Two sources, in priority order.
 
 **2. Retirement-clause patterns over the body**, used when the association is absent.
 
-The association is **absent on records written before the write path derived it and not yet
-covered by the backfill** (`scripts/backfill-memory-associations.ts`, idempotent, dry-run by
-default). Until a record has an association, the text scan carries it, and source (1) takes over
-for free afterwards.
+Older records may lack `tracksTask` until the backfill runs
+(`scripts/backfill-memory-associations.ts`, idempotent and dry-run by default).
+Removing a tracking link also leaves that key absent. In both cases the reader checks
+the description and body for a retirement clause.
 
-Consequence worth stating plainly: **an absent `tracksTask` key means "not backfilled", never
-"no tracking task exists"**, so a record whose association map lacks the key falls THROUGH to
-the text scan rather than short-circuiting to "current".
+`memory_supersede` inherits omitted association keys. When the tracking task changes,
+pass the new task IDs in `associations.tracksTask` so the replacement uses them from
+its first read. To remove the link in the same write, pass `{"tracksTask":[]}` as
+`associations`. If the clause no longer applies, remove it from the replacement's
+description and body too.
 
 ### The pattern set, and why it is narrow
 

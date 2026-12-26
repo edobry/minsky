@@ -251,3 +251,12 @@ test("observed resets retain their summary when the allowance expires or its dea
     expect(region().textContent).not.toContain("min/hour");
   }
 });
+
+test("keeps the source, deadline and both paces in view without repeating the timing caveat", () => {
+  const reason = "Reset timing is unconfirmed.";
+  render(<CodexResetOutlook view={{ ...receipt, reason }} now={now} />);
+  expect(screen.getByText(/Timing unconfirmed/).closest("details")).toBeNull();
+  expect(screen.getByRole("link", { name: "@thsottiaux" }).closest("details")).toBeNull();
+  expect(screen.getByText(reason).closest("details")).not.toBeNull();
+  expect(screen.getByText(/25 min\/hour/).closest("details")).toBeNull();
+});
