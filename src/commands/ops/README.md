@@ -98,6 +98,34 @@ does none of this: there a failed attempt waits its interval. One thing did chan
 too: when the adoption sweeper cannot list the tasks, its run now counts as failed
 (`errorCount`, `lastErrorAt`), where it used to count as finished.
 
+## Reading adoption sweeper coverage
+
+A dry run proposes follow-ups without filing them. Check the completion event before
+using the proposal count. A failed positive control stops the sweep before it checks any
+tasks (`adoption_sweeper.run_aborted`).
+
+On a completed sweep, `tasksFound` counts recent DONE tasks. Each falls into one group.
+
+- `specsRead` counts nonblank specs, including ones with no adoption signals.
+- `specsAbsent` counts successful reads with missing, empty or whitespace-only content.
+  These tasks have no signals to check.
+- `specReadFailures` counts failed reads and tasks without a usable ID. Their signals are
+  unknown. `adoption_sweeper.spec_read_failed` reports the totals without task text.
+
+`tasksChecked` equals `specsRead` plus `specsAbsent`. Any failed spec read, unavailable
+source check (`callsiteCheckUnavailableCount`) or failed search for an existing follow-up
+(`followUpLookupUnavailableCount`) produces `adoption_sweeper.run_completed_degraded`.
+The sweep finishes the other checks and Ops records the attempt as failed. Affected
+items are skipped. An unavailable search cannot establish zero consumers, so it never
+justifies a proposal or filing. Check the relevant failure event and the next sweep's
+coverage before treating the results as complete.
+
+For functions and classes, the search counts imports and identifier references in
+production TypeScript and TSX under `src/` and `packages/*/src/`. It skips declaration
+names and literal text. It cannot distinguish shadowed names or follow dynamic lookups.
+Other signal kinds and the positive control search raw text in all `.ts` files under
+`src/`, including tests.
+
 ## The `table-writes` job
 
 Once a day it compares how many rows Postgres inserted and updated per table with the reading

@@ -50,6 +50,7 @@ import {
   fetchRepoSourceSnapshot,
   checkCallsitesInSnapshot,
   isAdoptionSource,
+  isRawAdoptionSource,
   type SymbolKind,
   type SnapshotFetchResult,
 } from "./adoption-sweeper-callsite-check";
@@ -310,10 +311,13 @@ export async function checkCallsites(
   };
   let stdout: string;
   try {
+    // Raw signals and the canary keep their original search over all .ts files in src/.
+    const extraPaths = symbolKind
+      ? " ':(glob)src/**/*.tsx' ':(glob)packages/*/src/**/*.ts' ':(glob)packages/*/src/**/*.tsx'"
+      : "";
     const result = await execAsyncFn(
       `git -C ${safeShellQuoteFn(workspaceRoot)} grep -lz ${symbolKind ? "-F" : "-G"} ` +
-        `-e ${safeShellQuoteFn(pattern)} -- ':(glob)src/**/*.ts' ':(glob)src/**/*.tsx' ` +
-        `':(glob)packages/*/src/**/*.ts' ':(glob)packages/*/src/**/*.tsx'`
+        `-e ${safeShellQuoteFn(pattern)} -- ':(glob)src/**/*.ts'${extraPaths}`
     );
     if (result.stderr.trim()) return incomplete;
     stdout = result.stdout;
@@ -330,7 +334,7 @@ export async function checkCallsites(
     return incomplete;
   }
 
-  const paths = stdout.split("\0").filter(isAdoptionSource);
+  const paths = stdout.split("\0").filter(symbolKind ? isAdoptionSource : isRawAdoptionSource);
   if (paths.length === 0) return { status: "zero" };
   if (!symbolKind) return { status: "found", count: paths.length };
 

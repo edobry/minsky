@@ -852,25 +852,28 @@ describe("checkCallsitesInSnapshot", () => {
   const name = "sampleAction";
   const usage = `${name}()`;
 
-  async function expectFunctionUsers(
+  async function expectReaders(
     files: Array<{ path: string; content: string }>,
-    expected: CallsiteCheckResult
+    expected: CallsiteCheckResult,
+    rawPattern?: string
   ) {
+    const pattern = rawPattern ?? name;
+    const symbolKind = rawPattern === undefined ? "function" : undefined;
     const snapshot = extractTypeScriptSources(buildTestTarGz("repo", files));
-    expect(checkCallsitesInSnapshot(snapshot, name, "function")).toEqual(expected);
+    const archive = checkCallsitesInSnapshot(snapshot, pattern, symbolKind);
     const result = await checkCallsites(
       async () => ({ stdout: files.map(({ path }) => `${path}\0`).join(""), stderr: "" }),
       "/repo",
-      name,
+      pattern,
       (text) => text,
-      "function",
+      symbolKind,
       async (path) => {
         const file = files.find((entry) => path === `/repo/${entry.path}`);
         if (!file) throw new Error("Unknown fixture");
         return file.content;
       }
     );
-    expect(result).toEqual(expected);
+    expect({ archive, host: result }).toEqual({ archive: expected, host: expected });
   }
 
   test("host and archive count only production symbol users across both roots", async () => {
@@ -885,8 +888,8 @@ describe("checkCallsitesInSnapshot", () => {
       { path: "src/__fixtures__/other.tsx", content: usage },
       { path: "src/unrelated.ts", content: "// sampleAction()\n sampleActionLater()" },
     ];
-    await expectFunctionUsers(fixtures, { status: "zero" });
-    await expectFunctionUsers([...fixtures, { path: user, content: usage }], {
+    await expectReaders(fixtures, { status: "zero" });
+    await expectReaders([...fixtures, { path: user, content: usage }], {
       status: "found",
       count: 1,
     });
@@ -899,7 +902,7 @@ describe("checkCallsitesInSnapshot", () => {
       "packages/domain/src/principal-words/fixtures.ts",
     ];
 
-    await expectFunctionUsers(
+    await expectReaders(
       fixtures.map((path) => ({ path, content: usage })),
       { status: "zero" }
     );
@@ -917,13 +920,13 @@ describe("checkCallsitesInSnapshot", () => {
       },
     ];
 
-    await expectFunctionUsers(helpers, { status: "zero" });
+    await expectReaders(helpers, { status: "zero" });
   });
 
   test("host and archive keep production uses beside examples of test imports", async () => {
     const example = 'import { mock } from "bun:test";';
 
-    await expectFunctionUsers(
+    await expectReaders(
       [
         { path: "src/mock-server.ts", content: `// ${example}\n${usage};` },
         {
@@ -938,7 +941,7 @@ describe("checkCallsitesInSnapshot", () => {
   test("host and archive report an unavailable scan for unreadable imports", async () => {
     const content = `${usage};\nimport { mock } from "bun:test`;
 
-    await expectFunctionUsers([{ path: "src/incomplete.ts", content }], {
+    await expectReaders([{ path: "src/incomplete.ts", content }], {
       status: "unavailable",
       reason: "Cannot inspect a matching source's imports",
     });
@@ -947,12 +950,75 @@ describe("checkCallsitesInSnapshot", () => {
   test("host and archive preserve a call after an escaped slash in a regex", async () => {
     const condition = String.raw`if (/^origin\//.test(ref))`;
 
-    await expectFunctionUsers(
+    await expectReaders(
       [
         { path: "packages/domain/src/branches.ts", content: `${condition} ${usage}` },
         { path: "src/comment.ts", content: `${condition} return; // ${usage}` },
       ],
       { status: "found", count: 1 }
+    );
+  });
+
+  test("host and archive reject an incomplete source instead of inferring zero users", async () => {
+    await expectReaders([{ path: "src/broken.ts", content: `export function ${name}(` }], {
+      status: "unavailable",
+      reason: "Cannot parse a matching production source",
+    });
+  });
+
+  test("host and archive preserve a call between a quote in a regex and a string", async () => {
+    const content = `if (/"/.test(input)) ${usage};\nconst label = "x";`;
+
+    await expectReaders([{ path: "src/quoted.ts", content }], { status: "found", count: 1 });
+  });
+
+  test("host and archive ignore parameter declarations and other binding names", async () => {
+    await expectReaders(
+      [
+        { path: "src/wrapper.ts", content: `export function wrapper(${name}: () => void) {}` },
+        { path: "src/alias.ts", content: `const { action: ${name} } = actions;` },
+        { path: "src/method.ts", content: `class Example { ${name}() {} }` },
+        { path: "src/pattern.ts", content: `const matcher = /${name}/;` },
+      ],
+      { status: "zero" }
+    );
+  });
+
+  test("host and archive count imports, property access and references in expressions", async () => {
+    await expectReaders(
+      [
+        { path: "src/import.ts", content: `import { ${name} as action } from "./action";` },
+        { path: "src/access.ts", content: `service.${usage};` },
+        { path: "src/view.tsx", content: `const view = <Button onClick={${name}} />;` },
+      ],
+      { status: "found", count: 3 }
+    );
+  });
+
+  // Raw checks and the positive control keep the original src/**/*.ts search.
+  for (const pattern of [
+    '"sample.action"',
+    '"pull_request.opened"',
+    "STATUS.DONE",
+    ADOPTION_SWEEPER_POSITIVE_CONTROL_SIGNAL_NAME,
+  ]) {
+    test(`host and archive keep test files in the raw search for ${pattern}`, async () => {
+      await expectReaders(
+        [{ path: "src/example.test.ts", content: pattern }],
+        { status: "found", count: 1 },
+        pattern
+      );
+    });
+  }
+
+  test("host and archive leave packages and TSX out of the raw search", async () => {
+    await expectReaders(
+      [
+        { path: "packages/domain/src/raw.ts", content: usage },
+        { path: "src/view.tsx", content: usage },
+      ],
+      { status: "zero" },
+      name
     );
   });
 

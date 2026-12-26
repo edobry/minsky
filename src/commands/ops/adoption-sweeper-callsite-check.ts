@@ -34,15 +34,11 @@
  * (`GET /repos/{owner}/{repo}/tarball/{ref}`, authenticated with the
  * installation token — the same credential path `createTokenProvider`
  * already provides to `pr-watch-scheduler.ts` / `deploy-smoke-sweep.ts`),
- * extract production TypeScript entries into an in-memory snapshot, and run the
- * EXACT SAME pattern against that snapshot for every signal this tick —
- * translated to an equivalent JS `RegExp` via `bregToJsRegexSource`, which
- * escapes the seven characters (`+ ? | ( ) { }`) that are literal in git's
- * default BRE dialect but metacharacters in JS regex, so the two
- * mechanisms agree on every pattern `buildGrepPattern` can produce (see
- * that function's doc comment for the full dialect-parity argument). One
- * network fetch per run (24h cadence); every subsequent per-signal check
- * is a fast in-memory scan.
+ * and keep candidate TypeScript entries in memory. For function and class
+ * signals, both readers parse files containing the exact name and inspect
+ * identifiers. For the other signals and the canary, `bregToJsRegexSource`
+ * translates the raw git grep pattern to the equivalent JS `RegExp`. Every
+ * signal this tick shares the same download.
  *
  * ## Safety contract (mt#3328, preserved here)
  *
@@ -59,6 +55,7 @@
  */
 
 import { gunzipSync } from "node:zlib";
+import type * as TS from "typescript";
 import type { CallsiteCheckResult } from "./start-command";
 
 // ---------------------------------------------------------------------------
@@ -78,7 +75,7 @@ const TARBALL_FETCH_TIMEOUT_MS = 60_000;
 // In-memory source snapshot
 // ---------------------------------------------------------------------------
 
-/** An in-memory snapshot of production TypeScript file contents, keyed by repo-relative path. */
+/** An in-memory snapshot of candidate TypeScript file contents, keyed by repo-relative path. */
 export interface RepoSourceSnapshot {
   files: Map<string, string>;
 }
@@ -332,6 +329,11 @@ function walkTarEntries(
   throw new Error("Incomplete source archive");
 }
 
+/** Non-symbol signals and the positive control historically search all .ts files in src/. */
+export function isRawAdoptionSource(path: string): boolean {
+  return /^src\/.+\.ts$/.test(path) && !/(?:^|\/)\.{1,2}\//.test(path);
+}
+
 /** Both sources scan production TypeScript in the app and workspace packages. */
 export function isAdoptionSource(path: string): boolean {
   return (
@@ -346,22 +348,40 @@ export function isAdoptionSource(path: string): boolean {
 export type SymbolKind = "function" | "class";
 
 /**
- * Textual evidence only. Count imports and references as well as direct calls.
- * Skip declaration names, comments and quoted text. This does not resolve
- * shadowing, dynamic usage, aliases or references inside template expressions.
+ * Inspect syntax without resolving bindings across modules or distinguishing
+ * shadowed names. Only load the compiler for candidates, never on CLI startup.
  */
-function referencesSymbol(content: string, name: string): boolean {
-  if (!content.includes(name)) return false;
-  const tokens = content
-    // An escaped slash before a regex terminator is not a line comment.
-    .replace(/\\[\\/]/g, " ")
-    .replace(
-      /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60(?:\\.|[^\x60\\])*\x60/g,
-      " "
-    )
-    .replace(/\b(?:function\s*\*?|class|const|let|var|interface|type)\s+[\w$]+/g, " ")
-    .match(/[\w$]+/g);
-  return tokens?.includes(name) ?? false;
+function referencesSymbol(path: string, content: string, name: string): boolean {
+  const ts = require("typescript") as typeof TS;
+  const file = ts.createSourceFile(path, content, ts.ScriptTarget.Latest);
+  // createSourceFile recovers from errors with a partial tree. As in
+  // scripts/execution-inventory.ts, reject that tree before inferring absence.
+  const { parseDiagnostics } = file as TS.SourceFile & {
+    parseDiagnostics: readonly TS.Diagnostic[];
+  };
+  if (parseDiagnostics.length) throw new Error("Incomplete syntax tree");
+
+  function visit(parent: TS.Node): true | undefined {
+    return ts.forEachChild<true>(parent, (node) => {
+      if (!ts.isIdentifier(node)) return visit(node);
+      if (node.text !== name) return undefined;
+      // A declaration's name is a binding. Its initializer, body and type
+      // may still reference the symbol. Imports and shorthand uses count.
+      if ("name" in parent && parent.name === node) {
+        return ts.isPropertyAccessExpression(parent) ||
+          ts.isShorthandPropertyAssignment(parent) ||
+          ts.isImportOrExportSpecifier(parent) ||
+          ts.isImportClause(parent) ||
+          ts.isNamespaceImport(parent) ||
+          ts.isImportEqualsDeclaration(parent)
+          ? true
+          : undefined;
+      }
+      return true;
+    });
+  }
+
+  return visit(file) === true;
 }
 
 /**
@@ -376,7 +396,7 @@ export function extractTypeScriptSources(gzipped: Uint8Array): RepoSourceSnapsho
   walkTarEntries(tarBuffer, (entryPath, data) => {
     const slashIdx = entryPath.indexOf("/");
     const relativePath = slashIdx === -1 ? entryPath : entryPath.slice(slashIdx + 1);
-    if (!isAdoptionSource(relativePath)) return;
+    if (!isRawAdoptionSource(relativePath) && !isAdoptionSource(relativePath)) return;
     files.set(relativePath, textDecoder.decode(data));
   });
 
@@ -440,12 +460,11 @@ export function checkCallsitesInSnapshot(
   const testRuntime = "bun:test";
   let matchedFiles = 0;
   for (const [path, content] of snapshot.files) {
-    if (!isAdoptionSource(path)) continue;
     if (!symbolKind) {
-      if (regex.test(content)) matchedFiles++;
+      if (isRawAdoptionSource(path) && regex.test(content)) matchedFiles++;
       continue;
     }
-    if (!referencesSymbol(content, pattern)) continue;
+    if (!isAdoptionSource(path) || !content.includes(pattern)) continue;
 
     // Some test helpers have ordinary module names. Require a real import to
     // exclude one, since production modules can mention bun:test in examples.
@@ -458,7 +477,11 @@ export function checkCallsitesInSnapshot(
         return { status: "unavailable", reason: "Cannot inspect a matching source's imports" };
       }
     }
-    matchedFiles++;
+    try {
+      if (referencesSymbol(path, content, pattern)) matchedFiles++;
+    } catch {
+      return { status: "unavailable", reason: "Cannot parse a matching production source" };
+    }
   }
 
   return matchedFiles > 0 ? { status: "found", count: matchedFiles } : { status: "zero" };
