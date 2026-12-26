@@ -9,6 +9,7 @@ import {
   deriveVariantTag,
   emitBraintrust,
   estimateTokens,
+  handlePrompt,
   HOOK_VERSION,
   isTrivialPrompt,
   MIN_PROMPT_LENGTH,
@@ -20,6 +21,7 @@ import {
   TRUNCATION_MARKER,
   writeLog,
   type LogFsDeps,
+  type MemoryHookDeps,
   type MemorySearchResultLite,
 } from "./memory-search";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- mt#3004: the canary stub seam's contract IS a real fixture file read by the hook's own readFileSync; mirrors canary-runner.test.ts's exemption
@@ -32,8 +34,12 @@ import type { DispatchContext } from "./registry";
 // mt#1778 R1 NON-BLOCKING #1: read shared-emitter API directly from its
 // canonical module rather than through the hook's re-export, which was
 // fragile coupling per reviewer feedback.
-import { readBraintrustConfig } from "../../packages/domain/src/observability/braintrust";
+import {
+  readBraintrustConfig,
+  type BraintrustEvent,
+} from "../../packages/domain/src/observability/braintrust";
 
+const PROMPT_EVENT = "UserPromptSubmit";
 const TRUNCATION_MARKER_TEXT = TRUNCATION_MARKER.trim();
 
 // ---------------------------------------------------------------------------
@@ -43,34 +49,56 @@ const TRUNCATION_MARKER_TEXT = TRUNCATION_MARKER.trim();
 
 interface MockFs extends LogFsDeps {
   files: Map<string, string>;
+  modes: Map<string, number>;
+  links: Set<string>;
   renameCalls: Array<{ from: string; to: string }>;
 }
 
 function makeMockFs(initial: Record<string, string> = {}): MockFs {
   const files = new Map<string, string>(Object.entries(initial));
   const renameCalls: Array<{ from: string; to: string }> = [];
+  const modes = new Map(Object.keys(initial).map((path) => [path, 0o644]));
+  const links = new Set<string>();
   return {
     files,
+    modes,
+    links,
     renameCalls,
-    existsSync: (path: string) => files.has(path),
-    statSync: (path: string) => {
-      const content = files.get(path);
-      if (content === undefined) throw new Error(`ENOENT: ${path}`);
-      return { size: content.length };
+    mkdirSync: (path, options) => {
+      if (!modes.has(path)) modes.set(path, options.mode);
+    },
+    lstatSync: (path) => {
+      if (!modes.has(path) && !links.has(path)) return undefined;
+      return {
+        isDirectory: () => !files.has(path) && !links.has(path),
+        isFile: () => files.has(path) && !links.has(path),
+        nlink: 1,
+        uid: 42,
+        size: files.get(path)?.length ?? 0,
+      };
+    },
+    userId: () => 42,
+    chmodSync: (path, mode) => {
+      modes.set(path, mode);
     },
     renameSync: (from: string, to: string) => {
       const content = files.get(from);
-      if (content === undefined) throw new Error(`ENOENT: ${from}`);
+      const mode = modes.get(from);
+      if (content === undefined || mode === undefined) throw new Error(`ENOENT: ${from}`);
       files.delete(from);
+      modes.delete(from);
       files.set(to, content);
+      modes.set(to, mode);
       renameCalls.push({ from, to });
     },
-    appendFileSync: (path: string, data: string, _encoding: "utf8") => {
+    appendFileSync: (path, data, options) => {
+      if (!modes.has(path)) modes.set(path, options.mode);
       files.set(path, (files.get(path) ?? "") + data);
     },
     unlinkSync: (path: string) => {
       if (!files.has(path)) throw new Error(`ENOENT: ${path}`);
       files.delete(path);
+      modes.delete(path);
     },
   };
 }
@@ -734,33 +762,20 @@ describe("rotateLogIfNeeded", () => {
     // Simulates Windows-style fs where rename(from, to) throws if `to` exists.
     // Without the pre-unlink, this would silently fail rotation.
     const newContent = "x".repeat(2000);
-    const files = new Map<string, string>([
-      ["/mock/rotate.log", newContent],
-      ["/mock/rotate.log.1", "old rotated content"],
-    ]);
+    const mockFiles = makeMockFs({
+      "/mock/rotate.log": newContent,
+      "/mock/rotate.log.1": "old rotated content",
+    });
+    const { files, renameCalls } = mockFiles;
     const unlinkCalls: string[] = [];
-    const renameCalls: Array<{ from: string; to: string }> = [];
     const winLikeFs: LogFsDeps = {
-      existsSync: (path: string) => files.has(path),
-      statSync: (path: string) => {
-        const c = files.get(path);
-        if (c === undefined) throw new Error("ENOENT");
-        return { size: c.length };
-      },
-      renameSync: (from: string, to: string) => {
+      ...mockFiles,
+      renameSync: (from, to) => {
         if (files.has(to)) throw new Error("EEXIST");
-        const c = files.get(from);
-        if (c === undefined) throw new Error("ENOENT");
-        files.delete(from);
-        files.set(to, c);
-        renameCalls.push({ from, to });
+        mockFiles.renameSync(from, to);
       },
-      appendFileSync: (path: string, data: string, _e: "utf8") => {
-        files.set(path, (files.get(path) ?? "") + data);
-      },
-      unlinkSync: (path: string) => {
-        if (!files.has(path)) throw new Error("ENOENT");
-        files.delete(path);
+      unlinkSync: (path) => {
+        mockFiles.unlinkSync(path);
         unlinkCalls.push(path);
       },
     };
@@ -773,13 +788,87 @@ describe("rotateLogIfNeeded", () => {
 });
 
 describe("writeLog", () => {
+  it("drops legacy prompt and error fields", () => {
+    const fs = makeMockFs();
+    const entry = {
+      ts: "t",
+      sessionId: "s",
+      promptLength: 10,
+      skipped: true,
+      promptPrefix: "synthetic-prefix",
+      error: "synthetic-error",
+    };
+    writeLog(entry, "/mock/test.log", fs);
+    const saved = JSON.parse(fs.files.get("/mock/test.log") ?? "{}");
+    expect(saved).not.toHaveProperty("promptPrefix");
+    expect(saved).not.toHaveProperty("error");
+  });
+
+  const privatePath = "/mock/memory/diagnostics.log";
+  const priorPath = `${privatePath}.1`;
+  const entry = { ts: "t", sessionId: "s", promptLength: 10, skipped: true };
+
+  it("creates a private directory and file", () => {
+    const fs = makeMockFs();
+    writeLog(entry, privatePath, fs);
+    expect(fs.modes.get("/mock/memory")).toBe(0o700);
+    expect(fs.modes.get(privatePath)).toBe(0o600);
+    expect(JSON.parse(fs.files.get(privatePath) ?? "{}")).toEqual({ ...entry, v: HOOK_VERSION });
+  });
+
+  it("restricts existing diagnostics before append and after rotation", () => {
+    const fs = makeMockFs({ [privatePath]: "older\n", [priorPath]: "oldest\n" });
+    fs.modes.set("/mock/memory", 0o755);
+    writeLog(entry, privatePath, fs);
+    expect(fs.modes.get("/mock/memory")).toBe(0o700);
+    expect(fs.modes.get(privatePath)).toBe(0o600);
+    expect(fs.modes.get(priorPath)).toBe(0o600);
+    const oldText = "x".repeat(1_000_001);
+    fs.files.set(privatePath, oldText);
+    fs.modes.set(privatePath, 0o644);
+    writeLog(entry, privatePath, fs);
+    expect(fs.files.get(priorPath)).toBe(oldText);
+    expect(fs.modes.get(priorPath)).toBe(0o600);
+    expect(fs.modes.get(privatePath)).toBe(0o600);
+    expect(JSON.parse(fs.files.get(privatePath) ?? "{}")).toMatchObject(entry);
+  });
+
+  it("rejects foreign ownership and hard links before changing file permissions", () => {
+    for (const changes of [{ uid: 43 }, { nlink: 2 }]) {
+      const fs = makeMockFs({ [privatePath]: "preserved" });
+      const inspect = fs.lstatSync;
+      fs.lstatSync = (path) => {
+        const info = inspect(path);
+        return path === privatePath && info ? { ...info, ...changes } : info;
+      };
+      writeLog(entry, privatePath, fs);
+      expect(fs.files.get(privatePath)).toBe("preserved");
+      expect(fs.modes.get(privatePath)).toBe(0o644);
+    }
+  });
+
+  it("does not follow symlinks or append if privacy cannot be established", () => {
+    for (const target of ["/mock/memory", privatePath, priorPath]) {
+      const fs = makeMockFs();
+      fs.links.add(target);
+      writeLog(entry, privatePath, fs);
+      expect(fs.files.size).toBe(0);
+    }
+    const fs = makeMockFs({ [privatePath]: "preserved" });
+    fs.chmodSync = () => {
+      throw new Error("permission denied");
+    };
+    writeLog(entry, privatePath, fs);
+    expect(fs.files.get(privatePath)).toBe("preserved");
+  });
+
   it("appends a JSON line", () => {
     const fs = makeMockFs();
     writeLog(
       {
         ts: "2026-05-06T00:00:00.000Z",
         sessionId: "s1",
-        promptPrefix: "hello",
+
         promptLength: 50,
         skipped: true,
         skipReason: "trivial",
@@ -796,37 +885,25 @@ describe("writeLog", () => {
 
   it("stamps each entry with HOOK_VERSION under key 'v'", () => {
     const fs = makeMockFs();
-    writeLog(
-      { ts: "t", sessionId: "s", promptPrefix: "p", promptLength: 1, skipped: true },
-      "/mock/v.log",
-      fs
-    );
+    writeLog({ ts: "t", sessionId: "s", promptLength: 1, skipped: true }, "/mock/v.log", fs);
     const parsed = JSON.parse((fs.files.get("/mock/v.log") ?? "").trim());
     expect(parsed.v).toBe(HOOK_VERSION);
   });
 
   it("appends multiple entries on separate lines", () => {
     const fs = makeMockFs();
-    writeLog(
-      { ts: "t1", sessionId: "s", promptPrefix: "p1", promptLength: 1, skipped: true },
-      "/mock/multi.log",
-      fs
-    );
-    writeLog(
-      { ts: "t2", sessionId: "s", promptPrefix: "p2", promptLength: 1, skipped: false },
-      "/mock/multi.log",
-      fs
-    );
+    writeLog({ ts: "t1", sessionId: "s", promptLength: 1, skipped: true }, "/mock/multi.log", fs);
+    writeLog({ ts: "t2", sessionId: "s", promptLength: 1, skipped: false }, "/mock/multi.log", fs);
     const lines = (fs.files.get("/mock/multi.log") ?? "").trim().split("\n");
     expect(lines).toHaveLength(2);
-    expect(JSON.parse(lines[0] ?? "{}").promptPrefix).toBe("p1");
-    expect(JSON.parse(lines[1] ?? "{}").promptPrefix).toBe("p2");
+    // Prompt prefixes are private. Preserve the append-order check through timestamps.
+    expect(JSON.parse(lines[0] ?? "{}").ts).toBe("t1");
+    expect(JSON.parse(lines[1] ?? "{}").ts).toBe("t2");
   });
 
   it("does not throw when fs operations fail", () => {
     const failingFs: LogFsDeps = {
-      existsSync: () => false,
-      statSync: () => ({ size: 0 }),
+      ...makeMockFs(),
       renameSync: () => {
         throw new Error("rename failed");
       },
@@ -839,7 +916,7 @@ describe("writeLog", () => {
     };
     expect(() => {
       writeLog(
-        { ts: "x", sessionId: "x", promptPrefix: "x", promptLength: 1, skipped: true },
+        { ts: "x", sessionId: "x", promptLength: 1, skipped: true },
         "/mock/whatever.log",
         failingFs
       );
@@ -943,7 +1020,7 @@ describe("emitBraintrust", () => {
       emitBraintrust({
         ts: new Date().toISOString(),
         sessionId: "test-session",
-        promptPrefix: "test prompt",
+
         promptLength: 100,
         skipped: false,
         injectedTokens: 500,
@@ -965,7 +1042,7 @@ describe("emitBraintrust", () => {
       emitBraintrust({
         ts: new Date().toISOString(),
         sessionId: "test",
-        promptPrefix: "x",
+
         promptLength: 1,
         skipped: true,
         skipReason: "trivial",
@@ -1008,7 +1085,7 @@ describe("canary stub seam (mt#3004)", () => {
     else process.env[CANARY_MODE_ENV] = prevMode;
   });
 
-  it("returns the fixture through the real parse path without invoking the CLI", () => {
+  it("returns the fixture through the real parse path without invoking the CLI", async () => {
     const dir = fixtureDir("mt3004-memory-search-stub-test-");
     const fixturePath = join(dir, "fixture.json");
     // eslint-disable-next-line custom/no-real-fs-in-tests -- mt#3004: writing the real fixture file the seam reads
@@ -1039,6 +1116,40 @@ describe("canary stub seam (mt#3004)", () => {
     expect(response?.results[0]?.record.name).toBe("stub_record");
     expect(response?.backend).toBe("embeddings");
     expect(response?.degraded).toBe(false);
+
+    const events: unknown[] = [];
+    const outcome = await handlePrompt(
+      {
+        session_id: "canary",
+        prompt: NON_TRIVIAL_PROMPT,
+        cwd: dir,
+        hook_event_name: PROMPT_EVENT,
+      },
+      1000,
+      {
+        write: (entry) => {
+          events.push(entry);
+        },
+        emit: async (event) => {
+          events.push(event);
+        },
+      }
+    );
+    expect(outcome?.additionalContext).toContain("stub_record");
+    expect(events).toEqual([]);
+  });
+
+  it("never queries live embeddings in canary mode when the fixture is missing", () => {
+    delete process.env[CANARY_STUB_ENV];
+    const calls: string[][] = [];
+    const result = runMemorySearch(NON_TRIVIAL_PROMPT, DEFAULT_K, 1000, {
+      spawn: (args) => {
+        calls.push(args);
+        return { exitCode: 1, stdout: "", stderr: "Unexpected live call" };
+      },
+    });
+    expect(calls).toEqual([]);
+    expect(result.error).toBe("canary-stub-read-failed");
   });
 
   it("an unreadable stub path degrades to a canary-stub-read-failed error, not a crash", () => {
@@ -1063,9 +1174,10 @@ describe("canary stub seam (mt#3004)", () => {
   it("PR #2145 R1 gating: stub var WITHOUT canary mode is ignored (production posture)", () => {
     delete process.env[CANARY_MODE_ENV];
     process.env[CANARY_STUB_ENV] = "/nonexistent/mt3004/fixture.json";
-    // timeoutMs 1 forces the REAL exec path to return immediately — the
-    // point is that the result error is exec-shaped, never canary-stub-*.
-    const { error } = runMemorySearch(NON_TRIVIAL_PROMPT, DEFAULT_K, 1);
+    // A failing CLI double reaches the same exec error branch without a live search.
+    const { error } = runMemorySearch(NON_TRIVIAL_PROMPT, DEFAULT_K, 1, {
+      spawn: () => ({ exitCode: 1, stdout: "", stderr: "offline" }),
+    });
     expect(error).toBeDefined();
     expect(error).not.toContain("canary-stub");
   });
@@ -1086,7 +1198,7 @@ describe("canary stub seam (mt#3004)", () => {
 
 function makeDispatchContext(hostCapSec: number): DispatchContext {
   return {
-    event: "UserPromptSubmit",
+    event: PROMPT_EVENT,
     hostCapSec,
     budgets: deriveBudgets(hostCapSec),
     transcriptCandidates: [],
@@ -1158,5 +1270,140 @@ describe("run() dispatcher path (mt#3073) — no readHostCap self-lookup", () =>
     expect(src).not.toContain("readHostCap(");
     expect(src).not.toContain("deriveSearchTimeoutMs()");
     expect(src).toContain("deriveDispatchSearchTimeoutMs(ctx)");
+  });
+});
+
+describe("private memory diagnostics", () => {
+  const marker = "MINSKY_PRIVATE_PROMPT_MARKER";
+  const longPrompt = `${marker}  --switch\n${"a".repeat(510)}`;
+  const input = {
+    prompt: longPrompt,
+    session_id: "memory-search-test",
+    hook_event_name: PROMPT_EVENT,
+    cwd: "/mock",
+  };
+  const result = makeResult("retrieved", 0.9, 100);
+  const hit = JSON.stringify({ results: [result], backend: "embeddings", degraded: false });
+  const logPath = "/mock/private/diagnostics.log";
+
+  function fixture(stdout = hit, exitCode: number | null = 0, throwOnSpawn = false) {
+    const fs = makeMockFs();
+    const args: string[][] = [];
+    const piped: string[] = [];
+    const timeouts: (number | undefined)[] = [];
+    const events: BraintrustEvent[] = [];
+    const warnings: string[] = [];
+    const deps: MemoryHookDeps = {
+      spawn: (cmd, options) => {
+        args.push(cmd);
+        piped.push(options.stdin.toString());
+        timeouts.push(options.timeout);
+        if (throwOnSpawn) throw new Error(marker);
+        return { exitCode, stdout, stderr: marker };
+      },
+      write: (entry) => writeLog(entry, logPath, fs),
+      emit: async (event) => {
+        events.push(event);
+      },
+      warn: (warning) => warnings.push(warning),
+      nowMs: () => 0,
+    };
+    function logged() {
+      const line = fs.files.get(logPath);
+      if (!line) throw new Error("missing diagnostic");
+      return JSON.parse(line);
+    }
+    function assertPrivate() {
+      const diagnostics = [args, [...fs.files.values()], events, warnings];
+      expect(JSON.stringify(diagnostics)).not.toContain(marker);
+      expect(events).toHaveLength(1);
+      expect(events[0]?.input).toEqual({ prompt_length: logged().promptLength });
+      expect(logged()).not.toHaveProperty("promptPrefix");
+    }
+    return { deps, args, piped, fs, events, warnings, logged, assertPrivate, timeouts };
+  }
+
+  it("limits the exact query on stdin while delivering ranked results", async () => {
+    const f = fixture();
+    const outcome = await run(input, makeDispatchContext(20), f.deps);
+    expect(f.args).toEqual([["minsky", "memory", "search", "-", "--query-stdin", "--limit", "3"]]);
+    expect(f.piped).toEqual([longPrompt.slice(0, 500)]);
+    const expected = buildInjection([result]);
+    if (!expected) throw new Error("Expected the ranked result to fit");
+    expect(outcome?.additionalContext).toBe(expected.text);
+    expect(f.logged()).toMatchObject({ skipped: false, k: DEFAULT_K, injectedCount: 1 });
+    expect(f.events[0]?.output).toMatchObject({ skipped: false, injectedCount: 1 });
+    f.assertPrivate();
+  });
+
+  it("reports a standalone budget warning by category and delivers before flushing", async () => {
+    const f = fixture();
+    const delivered: string[] = [];
+    const deps = { ...f.deps, deriveTimeout: () => ({ timeoutMs: 1000, warning: marker }) };
+    const outcome = await handlePrompt(input, undefined, deps, (context) => {
+      expect(f.events).toEqual([]);
+      delivered.push(context);
+    });
+    if (!outcome?.additionalContext) throw new Error("Expected context before the flush");
+    expect(delivered).toEqual([outcome.additionalContext]);
+    expect(f.timeouts).toEqual([1000]);
+    expect(f.logged().warning).toBe("host-cap-fallback");
+    expect(f.events[0]?.metadata?.["warning"]).toBe("host-cap-fallback");
+    f.assertPrivate();
+  });
+
+  it("counts a trivial prompt without sending it to the CLI or either sink", async () => {
+    const f = fixture();
+    expect(await handlePrompt({ ...input, prompt: marker }, 1000, f.deps)).toBeNull();
+    expect(f.args).toEqual([]);
+    expect(f.logged()).toMatchObject({ skipReason: "trivial", promptLength: marker.length });
+    f.assertPrivate();
+  });
+
+  it("retains the degraded warning without echoing untrusted backend text", async () => {
+    const f = fixture(JSON.stringify({ results: [], backend: marker, degraded: true }));
+    const outcome = await handlePrompt(input, 1000, f.deps);
+    expect(outcome?.additionalContext).toContain("Embeddings subsystem is degraded");
+    expect(outcome?.additionalContext).not.toContain(marker);
+    expect(f.logged()).toMatchObject({ skipReason: "degraded", backend: "none", degraded: true });
+    f.assertPrivate();
+  });
+
+  for (const [reason, stdout, code] of [
+    ["empty", JSON.stringify({ results: [], backend: "lexical" }), 0],
+    ["timeout", marker, null],
+    ["cli-exit", marker, 7],
+    ["unparseable output", marker, 0],
+  ] as const) {
+    it(`records ${reason} without forwarding stdout or stderr`, async () => {
+      const f = fixture(stdout, code);
+      expect(await handlePrompt(input, 1000, f.deps)).toBeNull();
+      expect(f.logged().skipReason).toBe(reason);
+      expect(f.events[0]?.output).toMatchObject({ skipped: true, skipReason: reason });
+      f.assertPrivate();
+    });
+  }
+
+  it("keeps a thrown spawn error out of stderr and both diagnostics", async () => {
+    const f = fixture(marker, 0, true);
+    expect(await handlePrompt(input, 1000, f.deps)).toBeNull();
+    expect(f.warnings).toHaveLength(1);
+    expect(f.logged()).toMatchObject({ skipReason: "cli-exit", exitCode: 127 });
+    f.assertPrivate();
+  });
+
+  it("does not write canary measurements even on an early return", async () => {
+    const original = process.env[CANARY_MODE_ENV];
+    try {
+      process.env[CANARY_MODE_ENV] = "1";
+      const f = fixture();
+      await handlePrompt({ ...input, prompt: marker }, 1000, f.deps);
+      expect(f.fs.files.size).toBe(0);
+      expect(f.events).toEqual([]);
+      expect(f.args).toEqual([]);
+    } finally {
+      if (original === undefined) delete process.env[CANARY_MODE_ENV];
+      else process.env[CANARY_MODE_ENV] = original;
+    }
   });
 });
