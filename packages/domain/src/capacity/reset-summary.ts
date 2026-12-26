@@ -1,3 +1,4 @@
+import type { ResetJournal, ResetObservation } from "./reset-cycle";
 import { isDeepStrictEqual } from "node:util";
 import type { ResetCloseout, ResetReports } from "./reset-report";
 import { reconcileResetReport, type parseSupervisorReceipt } from "./reset-receipts";
@@ -13,6 +14,41 @@ export interface EpisodeTick {
   status: "scheduled" | "confirmed" | "cancelled" | "uncertain" | "expired";
   refill: number | null;
   ttl: number;
+  observations?: readonly ResetObservation[];
+}
+
+/** Evidence comes from matched direct and passive samples. Stop at the first
+ * weekly boundary even before the second local observation confirms a refill. */
+export function oldResetObservations(saved: ResetJournal) {
+  const result: ResetObservation[] = [];
+  const first = saved.frames[0];
+  const publication = saved.decision.outlook.announcedAt;
+  if (!first || !publication) return result;
+  let used = 0;
+  for (const f of saved.frames) {
+    if (
+      f.plan !== first.plan ||
+      f.resetAt !== first.resetAt ||
+      f.availableResetCredits !== first.availableResetCredits ||
+      f.accountRef !== saved.binding ||
+      f.usedPercent === null ||
+      f.usedPercent < used ||
+      f.resetAt === null
+    )
+      break;
+    used = f.usedPercent;
+    if (f.passiveAt < publication) continue;
+    result.push(
+      {
+        observedAt: f.passiveAt,
+        durationMinutes: f.durationMinutes,
+        usedPercent: f.usedPercent,
+        resetAt: f.resetAt,
+      },
+      ...(f.shorter ?? []).filter((p) => p.observedAt >= publication)
+    );
+  }
+  return result;
 }
 
 export function summarizeReset(
@@ -61,6 +97,7 @@ export function summarizeReset(
       announcedAt,
       deadline,
       firstRefillAt: refill,
+      observations: tick.observations,
       observedAt: state === "missed" ? deadline + ttl : at,
       state,
     },

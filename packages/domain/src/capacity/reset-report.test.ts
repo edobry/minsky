@@ -10,7 +10,12 @@ const END = REFILL + 6 * S;
 const ACCOUNT = "private-account";
 const EVENT = "private-event";
 const RUN = "private-receipt";
-const period = "private-period";
+const resetAt = END + 7 * 24 * 3600 * S;
+const period = `10080:${resetAt}`;
+const verified = [
+  { observedAt: START, usedPercent: 50, resetAt, durationMinutes: 10080 },
+  { observedAt: LAST, usedPercent: 73, resetAt, durationMinutes: 10080 },
+];
 const span = (from: number, to: number, a: number, b: number): ResetGainWindow => ({
   start: { at: from, usedPercent: a, period },
   end: { at: to, usedPercent: b, period },
@@ -24,6 +29,7 @@ function closeout() {
     state: "confirmed",
     firstRefillAt: REFILL,
     asOf: END,
+    observations: verified,
     push: {
       event: EVENT,
       account: ACCOUNT,
@@ -84,6 +90,63 @@ describe("private reset closeout", () => {
     expect(JSON.stringify(report)).not.toContain("private-");
     expect(assembleResetReport(structuredClone(event))).toEqual(report);
   });
+  test("only locally verified endpoints for this allowance can establish gain", () => {
+    const sample = closeout();
+    for (const observations of [
+      [],
+      verified.slice(1),
+      ...[
+        { resetAt: resetAt + 1 },
+        { usedPercent: 99 },
+        { durationMinutes: 300 },
+        { observedAt: LAST + 1 },
+      ].map((patch) => verified.map((v) => (v.observedAt === LAST ? { ...v, ...patch } : v))),
+    ]) {
+      const summary = assembleResetReport({ ...sample, observations });
+      expect(summary?.windows[0]).toMatchObject({
+        accelerated: null,
+        incrementalPoints: null,
+        planValueUsd: null,
+      });
+      expect(summary?.work?.merged).toBe(1);
+    }
+    const w = sample.push.windows[0];
+    const change = (p: string) => ({
+      ...w,
+      accelerated: {
+        start: { at: START, usedPercent: 50, period: p },
+        end: { at: LAST, usedPercent: 73, period: p },
+      },
+    });
+    const wrong = assembleResetReport({
+      ...sample,
+      push: { ...sample.push, windows: [change("different-week")] },
+    });
+    expect(wrong?.windows[0]?.incrementalPoints).toBeNull();
+  });
+
+  test("credits a merge after the push while cutting usage off at the stop", () => {
+    const sample = closeout();
+    const first = sample.push.usage[0];
+    const report = assembleResetReport({
+      ...sample,
+      push: {
+        ...sample.push,
+        stop: LAST,
+        usage: [
+          first,
+          { ...first, atMs: LAST, responseId: "at-stop" },
+          { ...first, atMs: LAST + 1, responseId: "ordinary" },
+        ],
+      },
+    });
+    expect(report?.work).toMatchObject({ started: 1, completed: 1, merged: 1 });
+    expect(report?.tokens?.coverage).toMatchObject({
+      attributedTokens: 110,
+      unattributedRecords: 2,
+    });
+  });
+
   test("an explicit no-push control is distinct from missing receipts", () => {
     const input = { ...closeout(), push: null };
     const missing = assembleResetReport(input);

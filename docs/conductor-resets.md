@@ -204,7 +204,17 @@ After work stops, the supervisor records a complete local snapshot using
 `writePrivateReset("receipt", snapshot, parseSupervisorReceipt)`. The schema
 in `packages/domain/src/capacity/reset-receipts.ts` checks the owner binding,
 announcement ID, announcement time and deadline. Include only measured work,
-observations and prices with known provenance. Supply a later complete snapshot
+observations with known provenance. For each accelerated reading set `period`
+to the window duration in minutes, a colon and its renewal in epoch milliseconds.
+Both endpoints must match retained local samples for that account, including
+the passive observation time and used percentage. Otherwise the comparison
+stays unknown. The private history retains only the samples needed to check
+these values. The printed report omits the period keys.
+
+Use the original start and the end of the push for its interval. Workers that
+finish later still count toward the result if they started during the push.
+Usage stops at the earlier of that cutoff and the first observed refill.
+Supply a later complete snapshot
 to correct missing evidence. Keep it within the private file limit. The service
 checks for it after each local assessment, including after a restart.
 

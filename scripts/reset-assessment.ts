@@ -1,5 +1,9 @@
 /** Local private tick. No requests to public trackers are made from this process. */
-import { reconcileSavedReset, type ReportIO } from "@minsky/domain/capacity/reset-summary";
+import {
+  reconcileSavedReset,
+  oldResetObservations,
+  type ReportIO,
+} from "@minsky/domain/capacity/reset-summary";
 import { reviewBudget, reviewInterval } from "@minsky/domain/capacity/reset-budget";
 import type { ResetNoticeState } from "@minsky/domain/capacity/codex-reset-notice";
 import {
@@ -109,13 +113,23 @@ export async function assessAnnouncedReset(io: ResetInputs) {
     )
   );
   const final = changed ? record : withSupervisorPace(record, instruction);
+  // A previous assessment may have committed just before interruption.
+  // Do not overwrite the only local evidence for its receipts on the next launch.
+  if (
+    prior?.binding === binding &&
+    prior.post &&
+    (prior.post !== final.post || prior.deadline !== final.deadline)
+  ) {
+    await closeReports(io, prior);
+    if ((await io.owner()) !== account) throw new Error("Account changed during closeout");
+  }
   await io.save(final);
   return final.decision;
 }
 
 /** The summary reads only enrolled, locally verified evidence. Use the same
  * invocation after restarts even when the observation window has closed. */
-async function closeReports(io: ResetInputs) {
+async function closeReports(io: ResetInputs, outgoing?: ResetJournal) {
   if (!io.reports) return;
   await reconcileSavedReset({
     ...io.reports,
@@ -125,12 +139,13 @@ async function closeReports(io: ResetInputs) {
       return key ? resetBinding(key) : null;
     },
     current: async () => {
-      const saved = await io.previous();
+      const saved = outgoing ?? (await io.previous());
       if (!saved?.post || !saved.deadline) return null;
       const { outlook, end } = saved.decision;
       if (outlook.status === "none" || !outlook.announcedAt) return null;
       return {
         account: saved.binding,
+        observations: oldResetObservations(saved),
         event: saved.post,
         deadline: saved.deadline,
         announcedAt: outlook.announcedAt,

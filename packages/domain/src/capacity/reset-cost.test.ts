@@ -219,7 +219,14 @@ describe("priceResetUsage", () => {
     const first = record("copy", { usage });
     const second = record("copy", {
       requestedTier: null,
-      usage: { ...usage, cacheWrite: 0, cacheWrite30m: 0, cacheWrite12h: 0, total: 7 },
+      usage: {
+        ...usage,
+        cacheWrite: 0,
+        cacheWrite30m: 0,
+        cacheWrite12h: 0,
+        reasoning: 0,
+        total: 7,
+      },
     });
 
     const report = priceResetUsage([first, second], OPTIONS);

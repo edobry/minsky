@@ -13,7 +13,17 @@ import { WEEK_MINUTES } from "./reset-use";
 
 /** Keep both clocks across restarts. A direct read can advance while the
  * passive sampler is still serving the previous event. */
-type PairedFrame = ResetFrame & { readonly passiveAt: number };
+export interface ResetObservation {
+  observedAt: number;
+  durationMinutes: number;
+  usedPercent: number;
+  resetAt: number;
+}
+
+type PairedFrame = ResetFrame & {
+  readonly passiveAt: number;
+  readonly shorter?: readonly ResetObservation[];
+};
 
 export interface ResetJournal {
   binding: string;
@@ -23,12 +33,7 @@ export interface ResetJournal {
   deadline: number | null;
   frames: readonly PairedFrame[];
   /** All active limits observed together. A later viewer cannot drop a short limit. */
-  windows: readonly {
-    observedAt: number;
-    durationMinutes: number;
-    usedPercent: number;
-    resetAt: number;
-  }[];
+  windows: readonly ResetObservation[];
   host: ResetHostSample | null;
   decision: ResetDecision;
 }
@@ -62,6 +67,19 @@ function anchors(frames: readonly PairedFrame[]) {
   return frames.filter(
     (_, i) => i === 0 || (i >= split - 1 && i <= split + 1) || i === frames.length - 1
   );
+}
+
+// Retain the same bounded anchors as the weekly readings. Only matched pairs reach here.
+function shorterObservations(meter: ResetMeter, from: number) {
+  const shorter = meter.passive.flatMap(({ observedAt, durationMinutes, usedPercent, resetAt }) =>
+    durationMinutes === WEEK_MINUTES ||
+    observedAt < from ||
+    usedPercent === null ||
+    resetAt === null
+      ? []
+      : [{ observedAt, durationMinutes, usedPercent, resetAt }]
+  );
+  return shorter.length ? { shorter } : {};
 }
 
 function state(frames: readonly PairedFrame[], row: PairedFrame) {
@@ -120,6 +138,7 @@ export function assessResetCycle(
     frames = state(frames, {
       observedAt: current.observedAt,
       passiveAt: sampled.observedAt,
+      ...shorterObservations(meter, offer.announcedAt),
       receivedAt: current.receivedAt,
       accountRef: binding,
       limitId: current.limitId,

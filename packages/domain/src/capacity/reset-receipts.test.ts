@@ -101,21 +101,26 @@ describe("supervisor observations and the private report", () => {
   });
 
   test("late account confirmation preserves pre-refill work when the original snapshot was replaced", () => {
+    const periodEnd = NOW + 600 * MINUTE;
     const action = parseSupervisorReceipt({
       ...receipt,
       windows: [
         {
           kind: "weekly",
           accelerated: {
-            start: { at: receipt.start, usedPercent: 15, period: "before" },
-            end: { at: receipt.stop, usedPercent: 17, period: "before" },
+            start: { at: receipt.start, usedPercent: 15, period: `10080:${periodEnd}` },
+            end: { at: receipt.stop, usedPercent: 17, period: `10080:${periodEnd}` },
           },
           adjacent: null,
           comparable: null,
         },
       ],
     });
-    const first = reconcileResetReport(null, marker, action, NOW);
+    const observations = [
+      { durationMinutes: 10080, observedAt: receipt.start, resetAt: periodEnd, usedPercent: 15 },
+      { durationMinutes: 10080, observedAt: receipt.stop, resetAt: periodEnd, usedPercent: 17 },
+    ];
+    const first = reconcileResetReport(null, { ...marker, observations }, action, NOW);
     const next = {
       ...marker,
       observedAt: NOW + MINUTE,
@@ -157,6 +162,13 @@ describe("supervisor observations and the private report", () => {
       tokens: null,
       work: null,
     });
+    const stale = parseSupervisorReceipt({
+      ...receipt,
+      reportedAt: NOW - MINUTE,
+      work: [],
+      usage: [],
+    });
+    expect(reconcileResetReport(partial, next, stale, NOW + MINUTE)).toEqual(partial);
     const restored = reconcileResetReport(
       partial,
       next,

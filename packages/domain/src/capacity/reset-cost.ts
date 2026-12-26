@@ -185,7 +185,7 @@ function sameResponse(a: ResetUsageRecord, b: ResetUsageRecord): boolean {
     x.cacheWrite30m === y.cacheWrite30m &&
     x.cacheWrite12h === y.cacheWrite12h &&
     x.output === y.output &&
-    a.usage.reasoning === b.usage.reasoning
+    (a.usage.reasoning ?? 0) === (b.usage.reasoning ?? 0)
   );
 }
 

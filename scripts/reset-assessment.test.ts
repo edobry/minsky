@@ -1,3 +1,6 @@
+import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import { conductorLoops } from "../src/commands/ops/conductor";
+import { OPS_LOCAL_DAEMON_PORT } from "../src/commands/ops/local-daemon";
 import type { ResetReports } from "@minsky/domain/capacity/reset-report";
 import { parseReportBook, parseSupervisorReceipt } from "@minsky/domain/capacity/reset-receipts";
 import { projectResetOutlook } from "@minsky/domain/capacity/reset-journal";
@@ -82,7 +85,155 @@ function example() {
   return { io, writes, calls };
 }
 
+/** Real enrollment, command selection, child status and assessment, with the
+ * process boundary replaced so the replay cannot contact any live services. */
+async function enrolledTick(input: ResetInputs) {
+  const loops = conductorLoops(
+    { port: OPS_LOCAL_DAEMON_PORT, statePath: null },
+    () => JSON.stringify({ enabled: true, disabled: "client-missing" }),
+    () => false,
+    () => ({}),
+    (argv, options) => {
+      if (!argv[2]?.endsWith("/assess-codex-reset.ts") || argv[1] !== "--no-env-file")
+        throw new Error("Unexpected assessment command");
+      return {
+        exited: runPrivateAssessment(options.env.CAPACITY_OPS, argv.slice(3), input),
+        send() {},
+        kill() {},
+      };
+    },
+    input.now
+  );
+  const loop = loops.find((x) => x.name === "capacity-codex-pace");
+  if (!loop) throw new Error("Missing private Conductor tick");
+  await loop.tick({} as AppContainerInterface);
+}
+
 describe("enrolled private reset assessment", () => {
+  test("an interrupted closeout survives a restart with a new announcement", async () => {
+    const { io, writes } = example();
+    let prior: ResetReports | null = null;
+    let interrupted = true;
+    const nextPost = {
+      ...post,
+      id: "43",
+      announcedAt: deadline,
+      deadline: deadline + 6 * minute,
+      firstSeenAt: deadline,
+      updatedAt: deadline,
+      sourceUrl: "https://x.com/thsottiaux/status/43",
+    };
+    const newNotice = {
+      ...active,
+      notice: nextPost,
+      checkedAt: deadline + minute,
+      lastSuccessAt: deadline + minute,
+      nextCheckAt: deadline + 2 * minute,
+      corroboratedUntil: deadline + 2 * minute,
+    };
+    // All three limits can next renew within the shortest, five-hour window.
+    const periodEnd = now + 180 * minute;
+    const point = (at: number, usedPercent: number, duration = 10080) => ({
+      at,
+      usedPercent,
+      period: `${duration}:${periodEnd}`,
+    });
+    const receipt = parseSupervisorReceipt({
+      account: resetBinding(account),
+      event: post.id,
+      kind: "push",
+      announcedAt: post.announcedAt,
+      deadline,
+      start: now,
+      stop: deadline,
+      reportedAt: deadline,
+      work: [
+        { receiptId: "synthetic", startMs: now, endMs: deadline, outcome: "finished", retries: 0 },
+      ],
+      windows: [
+        {
+          kind: "weekly",
+          accelerated: { start: point(now, 34), end: point(deadline, 40) },
+          adjacent: { start: point(now - 6 * minute, 33), end: point(now, 34) },
+          comparable: { start: point(now - 12 * minute, 31), end: point(now - 6 * minute, 33) },
+        },
+        ...[1440, 300].map((duration) => ({
+          kind: duration === 1440 ? "daily" : "shorter",
+          accelerated: { start: point(now, 21, duration), end: point(deadline, 25, duration) },
+          adjacent: { start: point(now - 6 * minute, 20, duration), end: point(now, 21, duration) },
+          comparable: {
+            start: point(now - 12 * minute, 17, duration),
+            end: point(now - 6 * minute, 20, duration),
+          },
+          monthlyFeeUsd: 100,
+        })),
+      ],
+      usage: [],
+      localTotalTokens: null,
+    });
+    function inputs(at: number, source: ResetNoticeState): ResetInputs {
+      const current = {
+        ...row,
+        observedAt: at,
+        receivedAt: at,
+        resetAt: periodEnd,
+        usedPercent: at === now ? 34 : 40,
+      };
+      const limits = [
+        current,
+        ...[1440, 300].map((durationMinutes) => ({
+          ...current,
+          durationMinutes,
+          usedPercent: at === now ? 21 : 25,
+        })),
+      ];
+      return {
+        ...io,
+        source: async () => source,
+        now: () => at,
+        match: matchResetInterval,
+        previous: async () => structuredClone(writes.at(-1) ?? null),
+        direct: async () => ({
+          matched: true,
+          plan: row.planType,
+          localPlan: row.planType,
+          availableResetCredits: 0,
+          direct: limits,
+        }),
+        passive: async () => limits,
+        host: async () => ({ at, cores: 16, loadOne: 8, pressure: 2, idle: 1, swapouts: 82 }),
+        reports: {
+          limit: 64 * 1024,
+          receipt: async () => (at < deadline ? null : receipt),
+          book: async () => (prior === null ? null : parseReportBook(structuredClone(prior))),
+          save: async (report) => {
+            if (interrupted) throw new Error("Operator interrupted the closeout");
+            prior = parseReportBook(report);
+          },
+        },
+      };
+    }
+    await enrolledTick(inputs(now, active));
+    await expect(enrolledTick(inputs(deadline, active))).rejects.toThrow("Conductor child failed");
+    expect(writes.at(-1)?.post).toBe(post.id);
+    expect(prior).toBeNull();
+    interrupted = false;
+    await enrolledTick(inputs(deadline + minute, newNotice));
+    expect(writes.at(-1)?.post).toBe(nextPost.id);
+    const old = parseReportBook(prior).entries.filter((entry) => entry.event === post.id);
+    expect(old).toHaveLength(1);
+    expect(old[0]?.summary).toMatchObject({
+      activity: "push",
+      work: { completed: 1 },
+      windows: [
+        { incrementalPoints: { low: 4, high: 5 } },
+        { kind: "daily", incrementalPoints: { low: 1, high: 3 }, planValueUsd: null },
+        { kind: "shorter", incrementalPoints: { low: 1, high: 3 }, planValueUsd: null },
+      ],
+    });
+    expect(writes.every((j) => j.decision.starts === 0)).toBe(true);
+  });
+
   test("the service reports the supervisor's applied pace separately from its recommendation", async () => {
     const { io, writes } = example();
     const actual = {
@@ -698,7 +849,7 @@ describe("enrolled private reset assessment", () => {
           },
         },
       };
-      expect(await runPrivateAssessment("1", [], inputs)).toBe(0);
+      await enrolledTick(inputs);
     }
     await tick(now, 50, oldEnd);
     expect(saved).toHaveLength(0);

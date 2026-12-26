@@ -113,6 +113,7 @@ export interface ReportSource {
   observedAt: number;
   firstRefillAt: number | null;
   state: ResetCloseout["state"];
+  observations?: ResetCloseout["observations"];
 }
 
 export function reconcileResetReport(
@@ -160,6 +161,7 @@ export function reconcileResetReport(
     firstRefillAt,
     state,
     push,
+    observations: source.observations,
     asOf: Math.max(observedAt, r?.reportedAt ?? 0),
     ...(r ? { reportedAt: r.reportedAt } : {}),
     ...(r?.kind === "control" ? { noPush: true } : {}),
@@ -292,7 +294,26 @@ const summary = z.discriminatedUnion("activity", [
     windows: z.array(comparison),
   }),
 ]);
-const reports = z.strictObject({ account, entries: z.array(z.strictObject({ event, summary })) });
+const observations = z
+  .array(
+    z.strictObject({
+      observedAt: ms,
+      resetAt: ms,
+      usedPercent: pct,
+      durationMinutes: count.positive(),
+    })
+  )
+  .max(5 * 16);
+const reports = z.strictObject({
+  account,
+  entries: z.array(
+    z.strictObject({
+      event,
+      summary,
+      observations: observations.optional(),
+    })
+  ),
+});
 
 /** Strict local projection. Never replay an arbitrary field or string from disk to a caller. */
 export function parseReportBook(input: unknown): ResetReports {
@@ -301,7 +322,10 @@ export function parseReportBook(input: unknown): ResetReports {
     !p.success ||
     new Set(p.data.entries.map((r) => r.event)).size !== p.data.entries.length ||
     p.data.entries.some(
-      ({ summary: s }) =>
+      ({ summary: s, observations: points }) =>
+        points?.some(
+          (p) => p.observedAt >= p.resetAt || p.observedAt < s.announcedAt || p.observedAt > s.asOf
+        ) ||
         s.announcedAt >= s.deadline ||
         s.asOf < s.announcedAt ||
         (s.reportedAt !== null && (s.reportedAt < s.announcedAt || s.reportedAt > s.asOf)) ||

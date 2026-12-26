@@ -1,3 +1,5 @@
+import type { ResetObservation } from "./reset-cycle";
+import { WEEK_MINUTES } from "./reset-use";
 import { priceResetUsage, type ResetUsageRecord, type ResetUsageRun } from "./reset-cost";
 import { confirmEndedWindow, measureResetGain, type ResetGainInput } from "./reset-gain";
 
@@ -28,6 +30,8 @@ export interface ResetCloseout {
   firstRefillAt: number | null;
   asOf: number;
   reportedAt?: number;
+  /** Supplied by the private journal, never the supervisor's receipt. */
+  observations?: readonly ResetObservation[];
   push: RecordedPush | null;
   /** A supervisor attests that no extra starts were authorized. Absence is unknown. */
   noPush?: true;
@@ -35,7 +39,7 @@ export interface ResetCloseout {
 }
 
 const stamp = (n: number) => Number.isSafeInteger(n) && n > 0;
-function uniqueWork(push: RecordedPush, firstRefillAt: number | null) {
+function uniqueWork(push: RecordedPush, firstRefillAt: number | null, reportedAt: number) {
   const seen = new Map<string, Run | null>();
   let excluded = 0;
   for (const r of push.work) {
@@ -47,7 +51,7 @@ function uniqueWork(push: RecordedPush, firstRefillAt: number | null) {
       (firstRefillAt !== null && r.startMs >= firstRefillAt) ||
       !stamp(r.endMs) ||
       r.endMs <= r.startMs ||
-      r.endMs > push.stop ||
+      r.endMs > reportedAt ||
       !Number.isSafeInteger(r.retries) ||
       r.retries < 0
     ) {
@@ -78,6 +82,35 @@ function uniqueWork(push: RecordedPush, firstRefillAt: number | null) {
       excluded,
     },
   };
+}
+
+/** Require both exact old-period samples, including the allowance identity.
+ * A pair of internally consistent supervisor labels is insufficient. */
+function verifiedWindow(w: Window, source: ResetCloseout) {
+  if (!w.accelerated || !source.observations?.length) return null;
+  const { start, end } = w.accelerated;
+  if (start.period !== end.period) return null;
+  for (const endpoint of [start, end]) {
+    if (
+      endpoint.at < source.announcedAt ||
+      endpoint.at > source.asOf ||
+      (source.firstRefillAt !== null && endpoint.at >= source.firstRefillAt)
+    )
+      return null;
+    const points = source.observations.filter(
+      (p) =>
+        p.observedAt === endpoint.at &&
+        endpoint.period === `${p.durationMinutes}:${p.resetAt}` &&
+        p.observedAt < p.resetAt &&
+        (p.durationMinutes === WEEK_MINUTES
+          ? "weekly"
+          : p.durationMinutes === 24 * 60
+            ? "daily"
+            : "shorter") === w.kind
+    );
+    if (!points.length || points.some((p) => p.usedPercent !== endpoint.usedPercent)) return null;
+  }
+  return w.accelerated;
 }
 
 /** No raw IDs or account details in this projection. Recompute the same report for late receipts.
@@ -146,16 +179,10 @@ export function assembleResetReport(event: ResetCloseout) {
   ) {
     return { ...summary, activity: "unknown" as const, work: null, tokens: null, windows: [] };
   }
-  const { runs, totals } = uniqueWork(push, firstRefillAt);
-  // A worker can finish after the refill. Credit its outcome to the start, but price
-  // only responses strictly before the account first showed the new week.
-  const priorRuns =
-    firstRefillAt === null
-      ? runs
-      : runs.map((run) => ({
-          ...run,
-          endMs: Math.min(run.endMs, firstRefillAt),
-        }));
+  const { runs, totals } = uniqueWork(push, firstRefillAt, event.reportedAt ?? asOf);
+  // Credit eventual outcomes to their start. Only responses before both cutoffs belong here.
+  const cutoff = Math.min(push.stop, firstRefillAt ?? push.stop);
+  const priorRuns = runs.map((run) => ({ ...run, endMs: Math.min(run.endMs, cutoff) }));
   const tokens = priceResetUsage(push.usage, {
     account,
     runs: priorRuns,
@@ -164,6 +191,7 @@ export function assembleResetReport(event: ResetCloseout) {
   const windows = push.windows.map((w) =>
     measureResetGain({
       ...w,
+      accelerated: verifiedWindow(w, event),
       pushStartedAt: push.start,
       stoppedAt: push.stop,
       firstRefillAt,
@@ -187,7 +215,11 @@ type Summary = NonNullable<ReturnType<typeof assembleResetReport>>;
 export interface ResetReports {
   /** Opaque local binding, never exposed in the public or owner summary. */
   readonly account: string;
-  readonly entries: readonly { event: string; summary: Summary }[];
+  readonly entries: readonly {
+    event: string;
+    summary: Summary;
+    observations?: readonly ResetObservation[];
+  }[];
 }
 
 /** A newer account reading can arrive after the private snapshot has rotated.
@@ -210,7 +242,7 @@ function advanceObservation(old: Summary, next: Summary): Summary {
       asOf,
       state,
       firstRefillAt,
-      reportedAt: null,
+      reportedAt: old.reportedAt,
       activity: "unknown",
       work: null,
       tokens: null,
@@ -235,29 +267,35 @@ export function updateResetReports(
 ): ResetReports | null {
   const { account, event } = input;
   const book = previous?.account === account ? previous : null;
-  let summary = assembleResetReport(input);
+  const prior = book?.entries.find((row) => row.event === event);
+  const reuse =
+    prior?.summary.announcedAt === input.announcedAt && prior.summary.deadline === input.deadline;
+  const observations = input.observations?.length
+    ? input.observations
+    : reuse
+      ? prior.observations
+      : undefined;
+  let summary = assembleResetReport({ ...input, observations });
   if (!summary) return book;
   const entries = book?.entries ?? [];
-  const old = entries.find((row) => row.event === event)?.summary;
+  const old = prior?.summary;
   if (old) {
     if (old.asOf > summary.asOf || old.announcedAt !== summary.announcedAt) return book;
     if (old.firstRefillAt !== null && old.firstRefillAt !== summary.firstRefillAt) return book;
     if (old.state === "cancelled" && summary.state !== "cancelled") return book;
     if (old.deadline !== summary.deadline && old.activity !== "unknown") return book;
     if (
-      old.activity !== "unknown" &&
-      (summary.activity !== old.activity ||
-        (old.reportedAt !== null &&
-          (summary.reportedAt === null || summary.reportedAt < old.reportedAt)))
+      (old.activity !== "unknown" && summary.activity !== old.activity) ||
+      (old.reportedAt !== null &&
+        (summary.reportedAt === null || summary.reportedAt < old.reportedAt))
     ) {
       summary = advanceObservation(old, summary);
       if (summary === old) return book;
     }
   }
+  const item = { event, summary, ...(observations?.length ? { observations } : {}) };
   return {
     account,
-    entries: old
-      ? entries.map((row) => (row.event === event ? { event, summary } : row))
-      : [{ event, summary }, ...entries],
+    entries: old ? entries.map((row) => (row.event === event ? item : row)) : [item, ...entries],
   };
 }

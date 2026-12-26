@@ -13,7 +13,14 @@ const percent = z.number().min(0).max(100);
 const pace = z.enum(RESET_PACES);
 const minutesPerHour = z.int().min(0).max(60);
 const rate = z.number().nonnegative().nullable();
+const windowPoint = z.strictObject({
+  observedAt: stamp,
+  durationMinutes: z.int().positive().max(WEEK_MINUTES),
+  usedPercent: percent,
+  resetAt: stamp,
+});
 const observation = z.strictObject({
+  shorter: z.array(windowPoint).max(15).optional(),
   passiveAt: stamp,
   observedAt: stamp,
   receivedAt: stamp,
@@ -61,16 +68,7 @@ const schema = z.strictObject({
   deadline: stamp.nullable(),
   host: host.nullable(),
   frames: z.array(observation).max(5),
-  windows: z
-    .array(
-      z.strictObject({
-        observedAt: stamp,
-        durationMinutes: z.int().positive().max(WEEK_MINUTES),
-        usedPercent: percent,
-        resetAt: stamp,
-      })
-    )
-    .max(16),
+  windows: z.array(windowPoint).max(16),
   decision: z.strictObject({
     version: z.literal(1),
     stage: z.enum(["prepare", "accelerate", "reduce", "verify", "ended"]),
@@ -130,6 +128,10 @@ export function parseResetJournal(raw: unknown): ResetJournal {
         end)) ||
     frames.some(
       (f, i) =>
+        f.shorter?.some(
+          (p) =>
+            p.durationMinutes >= WEEK_MINUTES || p.observedAt > asOf || p.observedAt >= p.resetAt
+        ) ||
         f.passiveAt > asOf ||
         f.passiveAt >= f.resetAt ||
         f.passiveAt <= (frames[i - 1]?.passiveAt ?? 0) ||
