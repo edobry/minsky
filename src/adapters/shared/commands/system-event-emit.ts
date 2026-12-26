@@ -6,7 +6,7 @@
  * `DrizzleEventEmitter`. Never throws: event emission must never affect the
  * primary operation's outcome (mt#2092's non-fatal emit contract). When
  * persistence is absent or non-SQL (CLI without a DB, tests), it is a silent
- * no-op.
+ * no-op unless the caller supplies its own failure reporter.
  *
  * This DRYs the provider→db→emitter dance that `emitTaskStatusChangedEvent`
  * (status-commands.ts, mt#2340) does inline; new container-holding command
@@ -25,11 +25,12 @@ interface ContainerLike {
 
 export async function emitSystemEventBestEffort(
   container: ContainerLike | undefined,
-  event: SystemEventInput
+  event: SystemEventInput,
+  onFailure?: () => void
 ): Promise<void> {
   try {
     const persistence = container?.has("persistence") ? container.get("persistence") : undefined;
-    if (!persistence || typeof persistence !== "object") return;
+    if (!persistence || typeof persistence !== "object") return onFailure?.();
 
     // Duck-type the SQL capability rather than `instanceof PersistenceProvider`:
     // a strict instanceof is brittle across DI/test setups that bind a
@@ -40,18 +41,21 @@ export async function emitSystemEventBestEffort(
       getDatabaseConnection?: unknown;
     };
     if (!candidate.capabilities?.sql || typeof candidate.getDatabaseConnection !== "function") {
-      return;
+      return onFailure?.();
     }
 
     // Cast to the SQL-capable subinterface so getDatabaseConnection() is typed
     // as PostgresJsDatabase (the container surfaces it as unknown).
     const sqlProvider = persistence as SqlCapablePersistenceProvider;
     const db = await sqlProvider.getDatabaseConnection();
-    if (!db) return;
+    if (!db) return onFailure?.();
 
     const { DrizzleEventEmitter } = await import("@minsky/domain/events/emitter");
-    await new DrizzleEventEmitter(db).emit(event);
+    // The emitter handles insert failures itself. Keep query details out of custom reports.
+    const reporter = onFailure ? { warn: () => onFailure() } : undefined;
+    await new DrizzleEventEmitter(db, reporter).emit(event);
   } catch (err: unknown) {
+    if (onFailure) return onFailure();
     log.warn(`${event.eventType}: system-event emission failed (best-effort, swallowed)`, {
       error: getLoggableErrorSummary(err),
     });
