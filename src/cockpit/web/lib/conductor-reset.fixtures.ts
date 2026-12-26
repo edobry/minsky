@@ -8,7 +8,6 @@ export function resetExample(now: number) {
     announcedAt: now - hour,
     status: "scheduled",
     sourceUrl: "https://x.com/thsottiaux/status/123456789",
-    forecast: { early: now + hour, typical: now + 2 * hour, late: now + 3 * hour, samples: 7 },
     confirmation: "pending",
     usablePoints: 9,
     expiresAt: now + hour,
@@ -17,6 +16,5 @@ export function resetExample(now: number) {
     recommended: "elevated",
     applied: "normal",
     reason: "Waiting for available workers.",
-    gains: null,
   } satisfies ResetView;
 }

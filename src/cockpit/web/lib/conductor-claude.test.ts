@@ -161,7 +161,7 @@ test("keeps recognized refresh state and does not infer an update from an earlie
   ).toEqual({ status: "ok", text: JSON.stringify(reading) });
 });
 
-test("only a successful Codex response carries a validated reset forecast", async () => {
+test("only a successful Codex response carries a validated reset announcement", async () => {
   const resetOutlook = resetExample(1800000000000);
   const body = {
     status: "ok",
@@ -183,18 +183,16 @@ test("only a successful Codex response carries a validated reset forecast", asyn
     ).toEqual(plain);
   }
 });
-test("drops untrusted links and reversed ranges while preserving the Codex reading", async () => {
+test("drops untrusted announcement links while preserving the Codex reading", async () => {
   const valid = resetExample(1800000000000);
   const resetOutlook = {
     ...valid,
     sourceUrl: "https://x.com/thsottiaux/status/1?redirect=bad",
-    forecast: { ...valid.forecast, late: 1 },
-    gains: { extraPointsLow: 8, extraPointsHigh: 1 },
   };
   const result = await fetchCodexReading(answer(200, { status: "ok", reading: {}, resetOutlook }));
   expect(result).toEqual({
     status: "ok",
     text: "{}",
-    resetOutlook: { ...valid, sourceUrl: null, forecast: null, gains: null },
+    resetOutlook: { ...valid, sourceUrl: null },
   });
 });
