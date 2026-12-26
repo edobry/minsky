@@ -271,7 +271,11 @@ describe("findScopedRules — missing and unreadable input", () => {
 });
 
 describe("createScopedRuleLoader — the filesystem loader", () => {
-  const loaderOver = (files: Record<string, string>, directories: string[]) => {
+  const loaderOver = (
+    files: Record<string, string>,
+    directories: string[],
+    unreadable?: string
+  ) => {
     const fs = createMockFs(files, new Set(directories));
     return createScopedRuleLoader({
       existsSync: (path) => fs.files.has(path) || fs.directories.has(path),
@@ -279,7 +283,10 @@ describe("createScopedRuleLoader — the filesystem loader", () => {
         [...fs.files.keys()]
           .filter((path) => path.startsWith(`${dir}/`))
           .map((path) => path.slice(dir.length + 1)),
-      readTextFileSync: (path) => fs.files.get(path) ?? "",
+      readTextFileSync: (path) => {
+        if (path === unreadable) throw new Error("EACCES");
+        return fs.files.get(path) ?? "";
+      },
     });
   };
 
@@ -387,6 +394,9 @@ describe("createScopedRuleLoader — the filesystem loader", () => {
     ]);
   });
 
+  const manualFile = "manual.md";
+  const manualRule = `.claude/rules/${manualFile}`;
+
   test("a stale generated Claude rule cannot mask or restore a Codex-only rule", () => {
     const claude = `${ROOT}/.claude/rules`;
     const load = (config: string, pattern: string) =>
@@ -396,19 +406,17 @@ describe("createScopedRuleLoader — the filesystem loader", () => {
           [project]: config,
           [localRule]: matching,
           [`${claude}/local.md`]: ruleFile([pattern], `${MONOLITHIC_GENERATED_BANNER}\n\nStale`),
-          [`${claude}/manual.md`]: ruleFile([TEST_TS]),
+          [`${claude}/${manualFile}`]: ruleFile([TEST_TS]),
         },
         [claude, `${ROOT}/${sourceDir}`]
       );
     const active = load(codex, "docs/**");
     expect(findScopedRules(ROOT, [TEST_FILE], active)?.rules).toEqual([
-      ".claude/rules/manual.md",
+      manualRule,
       `${sourceDir}/local.mdc`,
     ]);
     const disabled = load(`${codex}rules:\n  disabled: [local]\n`, TEST_TS);
-    expect(findScopedRules(ROOT, [TEST_FILE], disabled)?.rules).toEqual([
-      ".claude/rules/manual.md",
-    ]);
+    expect(findScopedRules(ROOT, [TEST_FILE], disabled)?.rules).toEqual([manualRule]);
   });
 
   test("Codex-only output never falls back to old generated Claude files if sources disappear or short text is selected", () => {
@@ -430,6 +438,26 @@ describe("createScopedRuleLoader — the filesystem loader", () => {
       );
       expect(findScopedRules(ROOT, [TEST_FILE], loader)?.rules).toEqual([".claude/rules/kept.md"]);
     }
+  });
+
+  test("an unreadable guide cannot restore excluded Claude output or hide a handwritten rule", () => {
+    const claude = `${ROOT}/.claude/rules`;
+    const files = {
+      [guide]: MONOLITHIC_GENERATED_BANNER,
+      [localRule]: matching,
+      [`${claude}/local.md`]: ruleFile([TEST_TS], `${MONOLITHIC_GENERATED_BANNER}\n\nStale`),
+      [`${claude}/${manualFile}`]: ruleFile([TEST_TS]),
+    };
+    const dirs = [claude, `${ROOT}/${sourceDir}`];
+    const excluded = loaderOver(
+      { ...files, [project]: `${codex}rules:\n  disabled: [local]\n` },
+      dirs,
+      guide
+    );
+    expect(findScopedRules(ROOT, [TEST_FILE], excluded)?.rules).toEqual([manualRule]);
+    expect(excluded.listRuleFiles(ROOT)).toEqual([manualFile]);
+    // Without a declared target or readable index, the Claude folder remains authoritative.
+    expect(loaderOver(files, dirs, guide).listRuleFiles(ROOT)).toEqual(["local.md", manualFile]);
   });
 
   test("a handwritten override can quote the generated marker in its body", () => {

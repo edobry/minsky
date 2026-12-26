@@ -101,9 +101,26 @@ function selectedSourceFiles(
       !targets.some((target) => target === "agents.md" || target.startsWith("codex-"))
     )
       return null;
-    if (!targets.includes("agents.md") || shortTextSetting(raw) || !fs.existsSync(dir)) return [];
-  } else if (!fs.existsSync(dir)) return null;
+    if (!targets.includes("agents.md")) return [];
+  }
 
+  try {
+    if (!fs.existsSync(dir)) return hasConfig ? [] : null;
+    if (hasConfig && shortTextSetting(raw)) return [];
+    return indexedOrSelectedSources(fs, dir, guide, hasConfig ? raw : undefined);
+  } catch {
+    // intentional-swallow: an unreadable guide or source cannot undo a declared
+    // exclusion of Claude output. A project without a declaration needs a valid index.
+    return hasConfig ? [] : null;
+  }
+}
+
+function indexedOrSelectedSources(
+  fs: ScopedRuleFs,
+  dir: string,
+  guide: string,
+  raw: Record<string, unknown> | undefined
+): ScopedRuleFile[] | null {
   const entries = fs.existsSync(guide) ? indexedSourceFiles(fs.readTextFileSync(guide)) : undefined;
   const indexed = entries?.filter((file) => {
     const id = sourceId(file);
@@ -112,7 +129,7 @@ function selectedSourceFiles(
       ? !moduleExists
       : moduleExists && !fs.existsSync(join(dir, id + MDC_EXTENSION));
   });
-  if (!hasConfig) return indexed ?? null;
+  if (!raw) return indexed ?? null;
   // An empty selection still excludes previously generated Claude outputs.
   // Never infer which sources to deliver beside a foreign or unindexed guide.
   if (entries === null) return [];
