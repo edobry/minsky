@@ -1,4 +1,11 @@
 /** Local private tick. No requests to public trackers are made from this process. */
+import {
+  reconcileSavedReset,
+  hasUnframedBalance,
+  retainReportConflicts,
+  oldResetObservations,
+  type ReportIO,
+} from "@minsky/domain/capacity/reset-summary";
 import { reviewBudget, reviewInterval } from "@minsky/domain/capacity/reset-budget";
 import type { ResetNoticeState } from "@minsky/domain/capacity/codex-reset-notice";
 import {
@@ -17,6 +24,7 @@ export interface ResetInputs {
   source(): Promise<ResetNoticeState | null>;
   owner(): Promise<string | null>;
   previous(): Promise<ResetJournal | null>;
+  reports?: Pick<ReportIO, "book" | "save" | "receipt" | "limit">;
   review?(): Promise<unknown>;
   supervisor?(): Promise<unknown>;
   direct(key: string): Promise<Omit<ResetMeter, "passive"> | null>;
@@ -106,9 +114,65 @@ export async function assessAnnouncedReset(io: ResetInputs) {
       io.match
     )
   );
-  const final = changed ? record : withSupervisorPace(record, instruction);
+  const final = retainReportConflicts(
+    changed ? record : withSupervisorPace(record, instruction),
+    prior
+  );
+  // A previous assessment may have committed just before interruption.
+  // Do not overwrite the only local evidence for its receipts on the next launch.
+  if (prior?.binding === binding && prior.post) {
+    const replacing = prior.post !== final.post || prior.deadline !== final.deadline;
+    if (replacing || hasUnframedBalance(prior)) {
+      // For an edit of the same announcement, let a newly paired balance
+      // contradict the outgoing report before the journal write. Only the old
+      // frames and decision can supply its elapsed time or refill evidence.
+      const edited =
+        replacing &&
+        prior.post === final.post &&
+        prior.decision.outlook.announcedAt === final.decision.outlook.announcedAt;
+      const journal = edited ? { ...prior, windows: [...prior.windows, ...final.windows] } : prior;
+      await closeReports(io, { journal, replacing });
+      if ((await io.owner()) !== account) throw new Error("Account changed during closeout");
+    }
+  }
   await io.save(final);
   return final.decision;
+}
+
+/** The summary reads only enrolled, locally verified evidence. Use the same
+ * invocation after restarts even when the observation window has closed. */
+async function closeReports(
+  io: ResetInputs,
+  previous?: { journal: ResetJournal; replacing: boolean }
+) {
+  if (!io.reports) return;
+  await reconcileSavedReset({
+    ...io.reports,
+    now: io.now,
+    binding: async () => {
+      const key = await io.owner();
+      return key ? resetBinding(key) : null;
+    },
+    current: async () => {
+      const saved = previous?.journal ?? (await io.previous());
+      if (!saved?.post || !saved.deadline) return null;
+      const { outlook, end } = saved.decision;
+      if (outlook.status === "none" || !outlook.announcedAt) return null;
+      return {
+        account: saved.binding,
+        observations: oldResetObservations(saved),
+        matched: [...(saved.reportConflicts ?? []), ...saved.windows],
+        replacing: previous?.replacing ?? false,
+        event: saved.post,
+        deadline: saved.deadline,
+        announcedAt: outlook.announcedAt,
+        at: outlook.asOf,
+        status: outlook.status,
+        refill: end?.by ?? null,
+        ttl: RECENT_WINDOW_MS,
+      };
+    },
+  });
 }
 
 /** The tray owns enrollment. Accept only its fixed no-argument invocation. */
@@ -120,6 +184,7 @@ export async function runPrivateAssessment(
   if (ops !== "1" || args.length !== 0) return 2;
   try {
     await assessAnnouncedReset(io);
+    await closeReports(io);
     return 0;
   } catch {
     // intentional-swallow: report failure to Ops by exit status, never relay an identity or path.
