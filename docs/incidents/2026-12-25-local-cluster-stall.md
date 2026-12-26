@@ -89,6 +89,72 @@ have been lost. Four other services needed a separate start. The checks confirme
 archiving and working services. They did not test a restore, establish the outcome of
 every interrupted write or verify every client reconnection.
 
+## Check a proposed memory increase offline
+
+The [budget check](../../deploy/minikube/memory-budget.ts) reads one JSON document
+from standard input (64 KiB maximum). It makes no live calls. Run it from the
+repository root, outside the repair path. This invented example leaves 414 MiB
+in the model. Increasing the proposal by that amount would use the entire budget.
+
+```sh
+bun --no-env-file deploy/minikube/memory-budget.ts <<'JSON'
+{
+  "allocatableKiB": 28689608,
+  "dockerBytes": 8589934592,
+  "maxBytes": 8589934592,
+  "systemBytes": 1073741824,
+  "increaseBytes": 0,
+  "complete": true,
+  "workloads": [
+    {"requestBytes": 1073741824, "limitBytes": 3936354304},
+    {"requestBytes": 1073741824, "limitBytes": 3145728000}
+  ]
+}
+JSON
+```
+
+Use scheduler allocatable memory, Docker's node memory limit and the outer
+controller's `memory.max` from the same configuration. The smallest of the three
+bounds the whole node. Enter positive integer bytes except for the scheduler
+value in KiB and the proposed increase, which can be zero. Leave missing or
+unlimited values unknown. The check reports known subtotals and missing counts.
+Requests describe scheduling demand. The calculation subtracts limits once,
+plus the system allowance and proposed increase.
+
+Set `complete` only for a complete inventory across namespaces. Include init
+peaks, pod overhead, node services and a measured reserve in the allowance
+where they are outside workload limits. Count shared file cache only once.
+Measure concurrent peaks and pressure on an isolated profile. Account for
+PostgreSQL connections, per-query memory and shared buffers within its pod
+budget. Coordinate sizing with the database owner. Withdraw a proposal if
+measurements or limits are incomplete. Lowering a running database limit can
+itself cause a kill.
+
+Exit 0 means the model leaves positive space. It grants no rollout authority.
+Exit 1 means unknown, exactly full or over capacity. Exit 2 means unreadable,
+oversized or malformed JSON. The original inventory fails the check because
+ten containers had no bound.
+
+### Preserve evidence across recovery
+
+Never wait for these optional inputs before repairing service. Keep the ordinary
+incident capture separately from the recovery observations. If samples already
+exist, retain each sanitized sample privately before restarting and add a later
+sample separately. Supply them as optional `before` and `after` objects alongside
+the budget. Omit unavailable fields. Do not paste raw logs or environment data.
+
+- Use UTC epoch milliseconds for `atMs`. Use consistent 32 or 64 lowercase hex
+  identifiers for `node`, kernel `boot` and `controller` (one controller lifetime).
+  Omit uncertain identities. A container name or reused path cannot establish
+  continuity. The report fingerprints these inputs.
+- Record `current` and `inactiveFile` in bytes, cumulative memory pressure
+  `some total` in microseconds as `pressureUs`, and `memory.events` counters
+  `max`, `oom` and `oomKill` (kernel `oom_kill`). Keep the observed node
+  `exitCode` separately. Neither exit 137 nor a limit contact proves a kill.
+- Only compare ordered samples with matching identities and nondecreasing
+  counters. A null delta leaves the interval unknown. A new boot's zero cannot
+  explain the previous one. The check cannot recover a missing sample.
+
 ## Response procedure
 
 1. Identify the response owner, coordinate a write hold and preserve the original database
