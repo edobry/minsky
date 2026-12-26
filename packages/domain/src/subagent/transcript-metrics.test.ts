@@ -31,6 +31,7 @@ import { SYNTHETIC_MODEL_SENTINEL } from "../ai/dispatch-models";
 // Fixture builders
 // ---------------------------------------------------------------------------
 
+const TRANSCRIPT_FILE = "transcript.jsonl";
 const fixtureRoots: string[] = [];
 
 /** An agent id that never matches the id under test — the negative-attribution case. */
@@ -67,7 +68,7 @@ function userLine(opts: { agentId?: string } = {}): Record<string, unknown> {
 function writeTranscript(lines: Record<string, unknown>[]): string {
   const root = mkdtempSync(join(tmpdir(), "transcript-metrics-test-"));
   fixtureRoots.push(root);
-  const path = join(root, "transcript.jsonl");
+  const path = join(root, TRANSCRIPT_FILE);
   writeFileSync(path, `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
   return path;
 }
@@ -127,7 +128,7 @@ describe("extractActualModel", () => {
   test("skips malformed JSON lines and still finds the genuine model", async () => {
     const root = mkdtempSync(join(tmpdir(), "transcript-metrics-test-"));
     fixtureRoots.push(root);
-    const path = join(root, "transcript.jsonl");
+    const path = join(root, TRANSCRIPT_FILE);
     writeFileSync(
       path,
       ["not valid json {{{", JSON.stringify(assistantLine({ model: "claude-sonnet-5" })), ""].join(
@@ -291,6 +292,96 @@ describe("mt#3256 — attribution requires a positive id match", () => {
     expect(extractActualModel(path, "")).toBeNull();
     // ...and the genuinely-not-provided case is unaffected.
     expect(extractActualModel(path, undefined)).toBe("claude-opus-4-8");
+  });
+});
+
+describe("readTranscriptMetrics token totals", () => {
+  const assistant = { type: "assistant", agentId: "worker" };
+  const messageId = "msg_1";
+
+  function metrics(...records: object[]) {
+    const lines = records.map((record) => JSON.stringify({ ...assistant, ...record }));
+    return readTranscriptMetrics(TRANSCRIPT_FILE, assistant.agentId, lines);
+  }
+
+  test("counts one message across three content blocks but keeps each tool call", async () => {
+    // mt#5844: Claude Code repeats message usage on each content line.
+    const usage = { input_tokens: 11, output_tokens: 7 };
+    const records = ["text", "tool_use", "tool_use"].map((type) => ({
+      timestamp: "2026-12-15T00:00:01Z",
+      message: { id: messageId, usage, content: [{ type }] },
+    }));
+
+    const result = await metrics(...records);
+
+    expect(result.totalTokens).toBe(18);
+    expect(result.toolUseCount).toBe(2);
+  });
+
+  test("takes the largest snapshot per class and adds distinct messages", async () => {
+    const result = await metrics(
+      { message: { id: messageId, usage: { input_tokens: 11, cache_read_input_tokens: 100 } } },
+      { message: { id: messageId, usage: { input_tokens: 2, output_tokens: 8 } } },
+      { message: { id: "msg_2", usage: { cache_creation_input_tokens: 20 } } }
+    );
+
+    expect(result.totalTokens).toBe(139);
+  });
+
+  test("counts cache writes once when a lifetime is specified", async () => {
+    const usage = {
+      cache_creation_input_tokens: 17,
+      cache_creation: { ephemeral_1h_input_tokens: 17 },
+      cache_read_input_tokens: 21,
+    };
+
+    const result = await metrics({ message: { id: messageId, usage } });
+
+    expect(result.totalTokens).toBe(38);
+  });
+
+  test("reads usage reported only by iterations and cache lifetimes", async () => {
+    const usage = {
+      input_tokens: 0,
+      iterations: [{ input_tokens: 4 }, { output_tokens: 7, cache_read_input_tokens: 13 }],
+      cache_creation: { ephemeral_5m_input_tokens: 19 },
+    };
+
+    const result = await metrics({ message: { id: messageId, usage } });
+
+    expect(result.totalTokens).toBe(43);
+  });
+
+  test("ignores request copies, user usage and other agents but keeps time bounds", async () => {
+    const message = { id: messageId, usage: { input_tokens: 99 } };
+    const result = await metrics(
+      { type: "user", message, timestamp: "2026-12-15T00:00:00Z" },
+      { agentId: OTHER_AGENT_ID, message, timestamp: "2026-12-14T00:00:00Z" },
+      { message: { id: messageId, usage: { output_tokens: 5 } } },
+      { type: "api-request-blob", message, timestamp: "2026-12-15T00:00:03Z" }
+    );
+
+    expect(result.totalTokens).toBe(5);
+    expect(result.durationMs).toBe(3000);
+  });
+
+  test("keeps untimed lines without IDs distinct and prefers nested usage", async () => {
+    const result = await metrics(
+      { usage: { input_tokens: 42 }, message: { usage: { cache_read_input_tokens: 9 } } },
+      { usage: { output_tokens: 6 } }
+    );
+
+    expect(result.totalTokens).toBe(15);
+    expect(result.durationMs).toBeNull();
+  });
+
+  test("returns null when the assistant reports no positive usage", async () => {
+    const result = await metrics(
+      { message: { id: messageId } },
+      { message: { model: SYNTHETIC_MODEL_SENTINEL, usage: { input_tokens: 0, output_tokens: 0 } } }
+    );
+
+    expect(result.totalTokens).toBeNull();
   });
 });
 

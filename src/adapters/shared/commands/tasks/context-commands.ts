@@ -17,6 +17,13 @@ import {
   generateEstimatePrompt,
   generateAnalyzePrompt,
 } from "@minsky/domain/tasks/task-prompt-generation";
+import {
+  estimateTasks,
+  sizingReference,
+  type SizingReader,
+} from "@minsky/domain/tasks/task-sizing";
+import { sizingFrom } from "./task-sizing";
+import { outputFormatParams } from "./task-parameters";
 import { log } from "@minsky/shared/logger";
 
 const taskContextParams = {
@@ -32,6 +39,24 @@ const taskContextParams = {
   },
 } satisfies CommandParameterMap;
 
+const estimateParams = {
+  ...taskContextParams,
+  ...outputFormatParams,
+  sizingOnly: {
+    schema: z.boolean().optional(),
+    description: "Return the sizing result without the specification, prompt or child lookups",
+    required: false,
+  },
+} satisfies CommandParameterMap;
+
+/** Only a task resolved by the caller's task service may reach the SQL reader. */
+async function forecast(taskId: string, resolvedId: string | undefined, read: SizingReader) {
+  const id = resolvedId ?? taskId;
+  const reader: SizingReader = resolvedId ? read : async () => new Map();
+  const sizing = (await estimateTasks([id], reader)).get(id);
+  return { sizing, sizingReference };
+}
+
 /**
  * Gather full context for a task: spec, children, deps, similar tasks.
  * Shared by all context commands.
@@ -41,7 +66,7 @@ async function gatherTaskContext(
   _similarLimit: number,
   getTaskGraphService: () => TaskGraphService,
   getTaskService: () => TaskServiceInterface
-): Promise<TaskContext> {
+): Promise<{ context: TaskContext; resolvedId?: string }> {
   const taskService = getTaskService();
 
   const task = await taskService.getTask(taskId);
@@ -106,15 +131,18 @@ async function gatherTaskContext(
   const similarTasks: TaskContext["similarTasks"] = [];
 
   return {
-    taskId,
-    title,
-    status,
-    spec,
-    children,
-    dependencies,
-    dependents,
-    parent,
-    similarTasks,
+    resolvedId: task?.id,
+    context: {
+      taskId,
+      title,
+      status,
+      spec,
+      children,
+      dependencies,
+      dependents,
+      parent,
+      similarTasks,
+    },
   };
 }
 
@@ -122,7 +150,8 @@ function createContextCommand(
   type: TaskPromptType,
   description: string,
   getTaskGraphService: () => TaskGraphService,
-  getTaskService: () => TaskServiceInterface
+  getTaskService: () => TaskServiceInterface,
+  readSizing: SizingReader = sizingFrom()
 ) {
   return {
     id: `tasks.${type}`,
@@ -135,7 +164,12 @@ function createContextCommand(
 
       log.debug(`[tasks.${type}] Gathering context`, { taskId });
 
-      const context = await gatherTaskContext(
+      if (type === "estimate" && "sizingOnly" in params && params.sizingOnly === true) {
+        const task = await getTaskService().getTask(taskId);
+        return { success: true, taskId, ...(await forecast(taskId, task?.id, readSizing)) };
+      }
+
+      const { context, resolvedId } = await gatherTaskContext(
         taskId,
         similarLimit,
         getTaskGraphService,
@@ -157,10 +191,9 @@ function createContextCommand(
         similarCount: context.similarTasks.length,
       });
 
-      return {
-        success: true,
-        ...result,
-      };
+      const response = { success: true, ...result };
+      if (type !== "estimate") return response;
+      return { ...response, ...(await forecast(taskId, resolvedId, readSizing)) };
     },
   };
 }
@@ -179,14 +212,17 @@ export function createTasksDecomposeCommand(
 
 export function createTasksEstimateCommand(
   getTaskGraphService: () => TaskGraphService,
-  getTaskService: () => TaskServiceInterface
+  getTaskService: () => TaskServiceInterface,
+  readSizing?: SizingReader
 ) {
-  return createContextCommand(
+  const command = createContextCommand(
     "estimate",
-    "Gather task context and generate an estimation prompt for complexity/effort",
+    "Estimate task scope and first-worker demand and include the estimation prompt",
     getTaskGraphService,
-    getTaskService
+    getTaskService,
+    readSizing
   );
+  return { ...command, parameters: estimateParams };
 }
 
 export function createTasksAnalyzeCommand(

@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { stringify as yamlStringify } from "yaml";
+import { ConfigParseError, parseYamlText } from "../configuration/parse-config-text";
 import { enumSchemas } from "../configuration/schemas/base";
+import { compileConfigSchema } from "../configuration/schemas/compile";
 import type { ResolvedRepositoryConfig } from "../session/repository-backend-detection";
 import { deriveSlugFromGitRemote } from "../project/slug";
 
@@ -34,6 +36,30 @@ export interface ProjectSlugOptions {
 }
 
 /**
+ * Re-init replaces the entire compile section when it writes targets. Keep the raw selector,
+ * including explicit false, without importing unrelated keys into the generated section.
+ */
+function existingShortText(existingConfigYaml: string | null) {
+  if (existingConfigYaml === null) return undefined;
+
+  let parsed: unknown;
+  try {
+    parsed = parseYamlText(existingConfigYaml);
+  } catch (error) {
+    if (!(error instanceof ConfigParseError)) throw error;
+    // intentional-swallow: mergeProjectConfigYaml reports malformed YAML with the config path.
+    return undefined;
+  }
+
+  const value = (parsed as { compile?: { shortText?: unknown } } | null)?.compile?.shortText;
+  const selection = compileConfigSchema.unwrap().shape.shortText.safeParse(value);
+  if (!selection.success) {
+    throw new Error('compile.shortText in .minsky/config.yaml must be true, false or "codex".');
+  }
+  return selection.data;
+}
+
+/**
  * Returns the content for the main Minsky config file in YAML format.
  * Stamps `project.slug` if it can be derived from the git remote or is
  * provided explicitly via `projectSlugOptions`.
@@ -50,7 +76,9 @@ export function getMinskyConfigContentYaml(
    * The compile targets to declare as `compile.targets`: what a bare `minsky compile` writes in
    * every checkout of the project. Left out when empty, as an empty list is refused on reading.
    */
-  compileTargets: readonly string[] = []
+  compileTargets: readonly string[] = [],
+  /** Existing project YAML on re-init. The caller merges untouched top-level sections. */
+  existingConfigYaml: string | null = null
 ): string {
   const config: Record<string, unknown> = {
     // `tasks.strictIds` is deliberately NOT emitted (mt#4699). It had no
@@ -114,8 +142,12 @@ export function getMinskyConfigContentYaml(
     config.project = { slug };
   }
 
+  const shortText = existingShortText(existingConfigYaml);
   if (compileTargets.length > 0) {
-    config.compile = { targets: [...compileTargets] };
+    config.compile = {
+      targets: [...compileTargets],
+      ...(shortText === undefined ? {} : { shortText }),
+    };
   }
 
   return yamlStringify(config);

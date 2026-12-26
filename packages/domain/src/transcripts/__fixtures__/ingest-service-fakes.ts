@@ -6,6 +6,7 @@
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
 import type { ConversationId } from "../../ids";
+import { isRetainedClaudeLine } from "../transcript-source";
 import type { DiscoveredSession, RawTurnLine, TranscriptSource } from "../transcript-source";
 import { AgentTranscriptIngestService } from "../agent-transcript-ingest-service";
 import type { SpawnsExtractor, ToolCallProjector } from "../agent-transcript-ingest-service";
@@ -22,26 +23,6 @@ export const TS1 = "2026-01-01T10:00:00.000Z";
 export const TS3 = "2026-01-01T12:00:00.000Z";
 
 // ── Fake TranscriptSource ────────────────────────────────────────────────────
-
-/**
- * Mirrors `RETAINED_TYPES` in `claude-code-transcript-source.ts` /
- * `single-file-transcript-source.ts` (mt#3836).
- *
- * Duplicated rather than imported because those are deliberately module-private
- * per-source constants (`custom/no-domain-singleton`). The duplication is the
- * point of failure this list is guarding, so `single-file-transcript-source.test.ts`
- * asserts each retained type end-to-end against a real file — if a type is added
- * there and not here, the fake silently under-reports and this comment is the
- * pointer to why that matters.
- */
-const FAKE_RETAINED_TYPES = new Set([
-  "user",
-  "assistant",
-  "attachment",
-  "system",
-  "queue-operation",
-  "last-prompt",
-]);
 
 export class FakeTranscriptSource implements TranscriptSource {
   readonly harness = "claude_code";
@@ -107,7 +88,7 @@ export class FakeTranscriptSource implements TranscriptSource {
   // which is what lets a test exercise the capture path: `readSessionRaw`
   // yields the unretained lines, and only the legacy destinations drop them.
   isRetainedLine(line: RawTurnLine): boolean {
-    return FAKE_RETAINED_TYPES.has(typeof line.type === "string" ? line.type : "");
+    return isRetainedClaudeLine(line);
   }
 
   async *readSession(agentSessionId: string, jsonlPath?: string): AsyncIterable<RawTurnLine> {

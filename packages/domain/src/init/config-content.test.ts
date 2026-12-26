@@ -8,7 +8,58 @@
 import { describe, test, expect } from "bun:test";
 import { parse as yamlParse } from "yaml";
 import { getMinskyConfigContentYaml } from "./config-content";
+import { mergeProjectConfigYaml, UnmergeableConfigError } from "./config-merge";
 import { resolveProjectIdentity, type ProjectIdentityDeps } from "../project/identity";
+
+describe("compile.shortText on re-init", () => {
+  const targets = ["claude.md", "agents.md"];
+
+  function reinitialize(existing: string | null, declared: readonly string[] = targets): string {
+    const fresh = getMinskyConfigContentYaml("minsky", undefined, undefined, declared, existing);
+    return mergeProjectConfigYaml(existing, fresh).merged;
+  }
+
+  function compileBlock(yaml: string): unknown {
+    return (yamlParse(yaml) as { compile?: unknown }).compile;
+  }
+
+  test.each([true, false, "codex"])("keeps %p when refreshing the targets", (shortText) => {
+    const existing = `compile:\n  targets: [agents.md]\n  shortText: ${shortText}\n`;
+
+    const updated = reinitialize(existing);
+
+    expect(compileBlock(updated)).toEqual({ targets, shortText });
+    expect(reinitialize(updated)).toBe(updated);
+  });
+
+  test.each([null, "compile:\n  targets: [agents.md]\n"])(
+    "leaves an unset selection absent when refreshing %p",
+    (existing) => {
+      expect(compileBlock(reinitialize(existing))).toEqual({ targets });
+    }
+  );
+
+  test("preserves the existing compile section when no target list is emitted", () => {
+    const existing = "compile:\n  shortText: codex\n";
+
+    expect(compileBlock(reinitialize(existing, []))).toEqual({ shortText: "codex" });
+    expect(compileBlock(reinitialize(null, []))).toBeUndefined();
+  });
+
+  test.each(["claude", '"false"', "null", "[codex]"])(
+    "refuses an invalid selector %p even when no targets are emitted",
+    (value) => {
+      const existing = `compile:\n  shortText: ${value}\n`;
+
+      expect(() => reinitialize(existing)).toThrow(/compile\.shortText/);
+      expect(() => reinitialize(existing, [])).toThrow(/compile\.shortText/);
+    }
+  );
+
+  test("keeps the merge error for malformed project YAML", () => {
+    expect(() => reinitialize("compile: [")).toThrow(UnmergeableConfigError);
+  });
+});
 
 // ─────────────────────────────────────────────────────────────────────────────
 // getMinskyConfigContentYaml — slug stamping

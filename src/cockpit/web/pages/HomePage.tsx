@@ -383,6 +383,11 @@ function SubstrateBand() {
             const { Card } = entry;
             return (
               <ErrorBoundary key={id} id={id}>
+                {id === "reviewer-bot-status" && (
+                  <Link className="text-sm underline underline-offset-2" to="/reviewer">
+                    Open Reviewer
+                  </Link>
+                )}
                 <Card />
               </ErrorBoundary>
             );
@@ -403,7 +408,7 @@ function SubstrateBand() {
             <span key={s.id}>
               {i > 0 && " · "}
               <Link
-                to={`/services#${s.id}`}
+                to={s.id === "reviewer-bot-status" ? "/reviewer" : `/services#${s.id}`}
                 className="hover:text-foreground transition-colors underline-offset-2 hover:underline"
                 data-testid={`calm-link-${s.id}`}
               >

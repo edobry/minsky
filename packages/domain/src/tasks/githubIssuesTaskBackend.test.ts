@@ -43,6 +43,12 @@ describe("GitHubIssuesTaskBackend", () => {
     }) as GitHubIssuesTaskBackend;
   });
 
+  test("refuses an unsupported exact title query instead of loading all issues", async () => {
+    await expect(backend.listTasks({ exactTitles: ["candidate"] })).rejects.toThrow(
+      "bounded title lookup"
+    );
+  });
+
   describe("configuration", () => {
     test("should create instance with correct configuration", () => {
       expect(backend.name).toBe("github");

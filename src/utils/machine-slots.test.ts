@@ -9,6 +9,8 @@ import { join } from "path";
 import {
   describeSlotWait,
   machineTypecheckPlaces,
+  machineLintPlaces,
+  runInLintPlace,
   POLL_MS,
   takeMachineSlot,
   type SlotClock,
@@ -216,5 +218,74 @@ describe("machineTypecheckPlaces", () => {
   test("limits nothing on CI", () => {
     expect(machineTypecheckPlaces({ CI: "true" })).toBeUndefined();
     expect(machineTypecheckPlaces({ CI: "1" })).toBeUndefined();
+  });
+});
+
+describe("full-workspace lint", () => {
+  test("uses a separate single place locally and bypasses it on CI", async () => {
+    expect(machineLintPlaces({})).toEqual({
+      dir: join(userInfo().homedir, ".local/state/minsky/machine-slots/lint"),
+      defaultLimit: 1,
+    });
+    expect(machineLintPlaces({ CI: "true" })).toBeUndefined();
+    expect(machineLintPlaces({ CI: "1" })).toBeUndefined();
+    expect(await runInLintPlace(undefined, async () => 7)).toEqual({
+      result: 7,
+      waitedForPlaceMs: 0,
+    });
+  });
+
+  test("reports an unavailable home even when the lookup throws", async () => {
+    for (const home of [
+      () => "",
+      () => {
+        throw new Error("no such user");
+      },
+    ]) {
+      const places = machineLintPlaces({}, home);
+      expect(await runInLintPlace(places, async () => 1)).toEqual({
+        result: 1,
+        waitedForPlaceMs: 0,
+        ranWithoutPlace: "no-folder",
+      });
+    }
+  });
+
+  test("waits for the holder, excludes a third job, and releases on return", async () => {
+    const places = { dir: folder(), defaultLimit: 1 };
+    const first = await take(places.dir, 1);
+    const clock = fakeClock(() => first.release());
+    const run = await runInLintPlace(
+      places,
+      async () => {
+        const other = await takeMachineSlot({ ...places, waitUntil: 0, clock });
+        expect(other.without).toBe("wait-limit");
+        return 1;
+      },
+      clock
+    );
+    expect(run).toEqual({ result: 1, waitedForPlaceMs: POLL_MS });
+    expect((await take(places.dir, 1)).held).toBe(true);
+  });
+
+  test("releases a place on runner failure", async () => {
+    const places = { dir: folder(), defaultLimit: 1 };
+    await expect(
+      runInLintPlace(places, async () => {
+        throw new Error("spawn failed");
+      })
+    ).rejects.toThrow("spawn failed");
+    expect((await take(places.dir, 1)).held).toBe(true);
+  });
+
+  test("reports exhaustion and preserves the lint verdict", async () => {
+    const dir = folder();
+    await take(dir, 1);
+    const run = await runInLintPlace({ dir, defaultLimit: 1 }, async () => 2, fakeClock());
+    expect(run).toMatchObject({
+      result: 2,
+      waitedForPlaceMs: 300_000,
+      ranWithoutPlace: "wait-limit",
+    });
   });
 });

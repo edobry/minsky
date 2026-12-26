@@ -297,6 +297,19 @@ reproducibility if the same class of drift recurs — not part of any ongoing pi
 | `report-claude-cost.ts`                     | Points of the weekly allowances per million weighted tokens, from the signed-in Claude account's stored readings and this machine's transcripts. Read-only. See `docs/conductor-demand.md`.                                                                                                               |
 | `mcp-start-cold-start-results.json`         | Output data from `measure-mcp-start-cold-start.ts` (not a script).                                                                                                                                                                                                                                        |
 
+### Preview missing transcript lines
+
+Obtain separate authorization for the live database before running this read-only report.
+Check `bun --no-env-file scripts/preview-transcript-restore.ts --help` without opening a connection.
+
+After authorization, run `bun --no-env-file scripts/preview-transcript-restore.ts --use-configured-database`.
+The script uses the configured Postgres connection and rejects connection arguments and
+`--execute`. It prints aggregate JSON only. `candidates` estimates the ordinary restore work,
+including incremental embedding tokens under the reported model assumption. `workers`
+estimates worker conversations separately and does not authorize their restoration.
+`excluded` counts unsupported harnesses, pending appends, missing data and unsafe records.
+The command makes no repairs.
+
 ## Historical research (not code)
 
 | File              | Description                                                                                                                                                |

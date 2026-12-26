@@ -330,6 +330,34 @@ function countingExec(p: Project, opts: { gitTimesOut?: boolean; exitCode?: numb
 }
 
 describe("checkRootWithProof", () => {
+  test("shares a pass only when the actual checker options match", () => {
+    const p = makeProject();
+    const commands: string[][] = [];
+    const exec = (cmd: string[], options?: ExecOptions): ExecResult => {
+      if (cmd[0] === "git") return execSync(cmd, options);
+      commands.push(cmd);
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+    const run = (CI: string | undefined) =>
+      checkRootWithProof({
+        root: p.root,
+        checker: p.checker,
+        waitDeadlineMs: 0,
+        deps: { exec, env: { ...p.env, CI } },
+      });
+
+    // Seed the old --noEmit-only pass, then change options without touching the tree.
+    expect(run("true").via).toBe("check");
+    expect(run(undefined).via).toBe("check");
+    expect(run("false").via).toBe("proof");
+    expect(run("1").via).toBe("check");
+    expect(commands).toEqual([
+      [p.checker, "--noEmit"],
+      [p.checker, "--noEmit", "--checkers", "2"],
+      [p.checker, "--noEmit"],
+    ]);
+  });
+
   test("waits for a live holder, and passes on the proof once it arrives", () => {
     const p = makeProject();
     const { calls, exec } = countingExec(p);

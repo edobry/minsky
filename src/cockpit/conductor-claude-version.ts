@@ -11,10 +11,12 @@
  * looked up on every read. When the path cannot be resolved or the stamp cannot
  * be read there is no evidence the remembered version still applies, so the
  * answer is `null` ("version unknown") and nothing is served from memory. A
- * failed version read is never remembered. Account and source validation are
- * unaffected: only the version string is reused.
+ * failed version read is never remembered. Overlapping reads of the same
+ * executable share its probe. Each request still verifies the account and
+ * reads the source independently.
  */
 import { statSync } from "fs";
+import { ClaudeVersionProbeError } from "@minsky/domain/capacity/provider-assessment";
 
 export interface CachedVersionDeps {
   /** Absolute path of the `claude` executable on the daemon's PATH, or null. */
@@ -26,16 +28,39 @@ export interface CachedVersionDeps {
 }
 
 export function createCachedVersionReader(deps: CachedVersionDeps): () => Promise<string | null> {
-  let remembered: { key: string; version: string } | null = null;
-  return async () => {
+  const executableKey = () => {
     const path = deps.locate();
-    const stamp = path === null ? null : deps.identify(path);
-    if (path === null || stamp === null) return null;
-    const key = `${path}\u0000${stamp}`;
-    if (remembered?.key === key) return remembered.version;
-    const version = await deps.readVersion();
-    remembered = version === null ? null : { key, version };
-    return version;
+    if (path === null) return null;
+    const stamp = deps.identify(path);
+    return stamp === null ? null : `${path}\u0000${stamp}`;
+  };
+
+  let cached: { key: string; result: Promise<string | null> } | undefined;
+  return async () => {
+    const key = executableKey();
+    if (key === null) {
+      cached = undefined;
+      return null;
+    }
+    if (cached?.key === key) return cached.result;
+
+    const result: Promise<string | null> = deps
+      .readVersion()
+      .then((version) => {
+        // The executable can change during a probe, even without another caller.
+        if (cached?.result !== result || executableKey() !== key) {
+          throw new ClaudeVersionProbeError("version-interrupted");
+        }
+        if (version === null) cached = undefined;
+        return version;
+      })
+      .catch((error: unknown) => {
+        // A superseded probe must never discard a newer result.
+        if (cached?.result === result) cached = undefined;
+        throw error;
+      });
+    cached = { key, result };
+    return result;
   };
 }
 

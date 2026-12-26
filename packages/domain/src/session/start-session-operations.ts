@@ -1,5 +1,8 @@
 import { existsSync } from "fs";
+import { rm } from "node:fs/promises";
 import { join } from "path";
+import { getSessionDir } from "@minsky/shared/paths";
+import { assertOrdinaryWorkspace, type ManagedPathCheck } from "../utils/managed-workspace-path";
 import {
   MinskyError,
   ResourceNotFoundError,
@@ -96,6 +99,7 @@ export type SessionStartResult = Session & {
 };
 
 export interface StartSessionDependencies {
+  isManaged?: ManagedPathCheck;
   sessionDB: SessionProviderInterface;
   gitService: GitServiceInterface;
   taskService: TaskServiceInterface;
@@ -609,6 +613,19 @@ Navigate to your main workspace and try again:
   // refuse BEFORE the stale-record delete, not after.
   const existingSessions = taskId ? await deps.sessionDB.listSessions({ taskId }) : [];
   const taskSession = existingSessions[0];
+  const sessionDir = getSessionDir(sessionId);
+  assertOrdinaryWorkspace(sessionDir, sessionId, deps.isManaged);
+  if (params.recover) {
+    // Recovery is destructive for ordinary stale clones. A missing mount or a
+    // failed owner lookup is never grounds to replace an existing allocation.
+    for (const previous of existingSessions) {
+      assertOrdinaryWorkspace(
+        previous.repoPath || getSessionDir(previous.sessionId),
+        previous.sessionId,
+        deps.isManaged
+      );
+    }
+  }
 
   // mt#3166: `--recover` is honored or explicitly REFUSED on every path.
   //
@@ -767,9 +784,6 @@ Navigate to your main workspace and try again:
     normalizedRepoName = repoName.replace(/[^a-zA-Z0-9-_]/g, "-");
   }
 
-  const sessionBaseDir = process.env.XDG_STATE_HOME || join(process.env.HOME || "", ".local/state");
-  const sessionDir = join(sessionBaseDir, "minsky", "sessions", sessionId);
-
   return {
     sessionId,
     taskId,
@@ -796,20 +810,7 @@ async function executeMutations(
   params: SessionStartParametersWithIntent,
   deps: StartSessionDependencies
 ): Promise<SessionStartResult> {
-  const fsAdapter = deps.fs || {
-    exists: (p: string) => existsSync(p),
-    rm: async (p: string, o: { recursive: boolean; force: boolean }) => {
-      try {
-        const fsp = await import("fs/promises");
-        if (typeof fsp.rm === "function") return fsp.rm(p, o);
-        if (typeof fsp.rmdir === "function")
-          return fsp.rmdir(p, { recursive: o.recursive } as Parameters<typeof fsp.rmdir>[1]);
-      } catch (_e) {
-        void 0;
-      }
-      return;
-    },
-  };
+  const fsAdapter = deps.fs ?? { exists: existsSync, rm };
 
   const {
     sessionId,
@@ -834,8 +835,12 @@ async function executeMutations(
     );
   }
 
-  // Clean up stale session directory if one exists
-  if (await Promise.resolve(fsAdapter.exists(sessionDir))) {
+  const checkTarget = () => assertOrdinaryWorkspace(sessionDir, sessionId, deps.isManaged);
+
+  // Check after the asynchronous probe, even when a dangling link looks absent.
+  const stale = await fsAdapter.exists(sessionDir);
+  checkTarget();
+  if (stale) {
     try {
       await fsAdapter.rm(sessionDir, { recursive: true, force: true });
     } catch (error) {
@@ -946,7 +951,7 @@ async function executeMutations(
     projectId: resolvedProjectId,
   };
 
-  let sessionAdded = false;
+  checkTarget();
 
   try {
     const _gitCloneResult = await deps.gitService.clone({
@@ -956,6 +961,7 @@ async function executeMutations(
       referenceRepo,
     });
 
+    checkTarget();
     if (recoverFromRemoteBranch) {
       // mt#3166: recovery bases the session on the task's EXISTING remote branch.
       // `branchWithoutSession` is a bare `checkout -b`, which would branch off
@@ -998,22 +1004,14 @@ async function executeMutations(
       });
     }
 
+    // The insert is the last operation here. A failed insert cannot prove we
+    // own a row to delete, particularly when two starts raced for the same id.
+    checkTarget();
     await deps.sessionDB.addSession(sessionRecord);
-    sessionAdded = true;
   } catch (gitError) {
-    if (sessionAdded) {
-      try {
-        await deps.sessionDB.deleteSession(sessionId);
-      } catch (cleanupError) {
-        log.error("Failed to cleanup session record after git error", {
-          sessionId,
-          gitError: getLoggableErrorSummary(gitError),
-          cleanupError: getLoggableErrorSummary(cleanupError),
-        });
-      }
-    }
-
-    if (await Promise.resolve(fsAdapter.exists(sessionDir))) {
+    const remains = await fsAdapter.exists(sessionDir);
+    checkTarget();
+    if (remains) {
       try {
         await fsAdapter.rm(sessionDir, { recursive: true, force: true });
       } catch (cleanupError) {

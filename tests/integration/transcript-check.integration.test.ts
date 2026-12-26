@@ -52,6 +52,7 @@ import {
 import { SingleFileTranscriptSource } from "@minsky/domain/transcripts/single-file-transcript-source";
 import { appendWaitingLines } from "@minsky/domain/transcripts/stored-transcript";
 
+import { previewRuntime, runPreview } from "../../scripts/preview-transcript-restore";
 import { realSaveDelayIo } from "../../src/cockpit/transcript-save-delay";
 import {
   checkTranscripts,
@@ -102,7 +103,8 @@ describe.skipIf(!GATED)("chats stored late or with lines missing", () => {
     async function isolated(
       work: (
         writer: ReturnType<typeof postgres>,
-        reader: ReturnType<typeof postgres>
+        reader: ReturnType<typeof postgres>,
+        schema: string
       ) => Promise<void>
     ) {
       const name = `aggregate_${crypto.randomUUID().replaceAll("-", "")}`;
@@ -124,7 +126,7 @@ describe.skipIf(!GATED)("chats stored late or with lines missing", () => {
         await writer`CREATE TABLE agent_spawns (LIKE public.agent_spawns INCLUDING ALL)`;
         await writer`CREATE TABLE agent_transcript_turns (LIKE public.agent_transcript_turns INCLUDING ALL)`;
         await writer`CREATE TABLE subagent_invocations (LIKE public.subagent_invocations INCLUDING ALL)`;
-        await work(writer, reader);
+        await work(writer, reader, name);
       } finally {
         await reader.end();
         try {
@@ -134,6 +136,65 @@ describe.skipIf(!GATED)("chats stored late or with lines missing", () => {
         }
       }
     }
+
+    test("command closes its real client after aggregate success and database failure", async () => {
+      await isolated(async (writer, _reader, schema) => {
+        const target = new URL(url);
+        target.searchParams.set("search_path", schema);
+        const runtime = await previewRuntime(async () => ({
+          backend: "postgres",
+          source: "user",
+          connectionString: target.href,
+        }));
+        const command = async () => {
+          const clients: ReturnType<typeof postgres>[] = [];
+          const result = await runPreview(["--use-configured-database"], {
+            ...runtime,
+            connect: (connection) => {
+              const client = runtime.connect(connection);
+              clients.push(client);
+              return client;
+            },
+          });
+          const [client] = clients;
+          if (!client) throw new Error("No preview connection");
+          await expect(client`SELECT 1`).rejects.toMatchObject({ code: "CONNECTION_ENDED" });
+          return result;
+        };
+        await writer`INSERT INTO fixtures(agent_session_id,harness,transcript)
+          VALUES ('sensitive-id','claude_code','[]'), ('agent-worker','claude_code','[]'),
+          ('excluded-id','codex','[]')`;
+        await writer`INSERT INTO transcript_lines(agent_session_id,line_ordinal,line_type,line)
+          SELECT agent_session_id,0,'user',${JSON.stringify(user("hello", 1))}::text::jsonb FROM fixtures`;
+        const versions = () => writer`SELECT agent_session_id, xmin::text FROM fixtures UNION ALL
+          SELECT agent_session_id, xmin::text FROM transcript_lines ORDER BY 1,2`;
+        const original = await versions();
+
+        const result = await command();
+
+        const counts = {
+          ...zero,
+          missingLines: 1,
+          affectedChats: 1,
+          addedTurns: 1,
+          embeddings: 1,
+          tokens: 1,
+        };
+        expect(result.code).toBe(0);
+        expect(JSON.parse(result.message)).toEqual({
+          model,
+          conversations: 3,
+          candidates: counts,
+          workers: counts,
+          excluded: { ...clean, unsupportedHarness: 1 },
+        });
+        expect(await versions()).toEqual(original);
+        expect(await writer`SELECT * FROM agent_transcript_turns`).toHaveLength(0);
+
+        await writer`ALTER TABLE transcript_lines RENAME TO unavailable_capture`;
+        expect(await command()).toEqual({ code: 1, message: "Transcript preview failed." });
+      });
+    });
 
     test("keeps one snapshot across sparse pages and counts candidates, workers and exclusions separately", async () => {
       await isolated(async (writer, reader) => {
