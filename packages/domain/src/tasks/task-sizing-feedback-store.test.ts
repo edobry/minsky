@@ -110,6 +110,21 @@ describe("stored sizing evidence", () => {
     expect(result.tasks[0]?.pulls[0]).toMatchObject({ closed: false, merged: false });
   });
 
+  test("an archive cutoff excludes only tasks whose evidence window was clipped", async () => {
+    const result = await readFeedbackTasks(project, async () => [
+      { ...row, incomplete: true },
+      {
+        ...row,
+        taskId: "mt#41",
+        incomplete: false,
+        receipts: [{ ...opened, branch: "task/mt-41" }],
+      },
+    ]);
+    expect(result.truncated).toBe(true);
+    expect(result.tasks[0]).toMatchObject({ taskId, incomplete: true, pulls: [] });
+    expect(result.tasks[1]?.pulls[0]?.number).toBe(opened.number);
+  });
+
   test("excludes truncated evidence instead of scoring a partial review history", async () => {
     const excessive = Array.from({ length: 501 }, (_, i) => ({
       number: 100,

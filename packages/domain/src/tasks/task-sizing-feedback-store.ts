@@ -5,6 +5,10 @@ import type { FeedbackTask, Opening } from "./task-sizing-feedback";
 // In this project's archive one PR had up to 62 blockers, a task up to 19
 // deliveries, 18 reviews and 5 implementers. Fetch one extra to detect overflow.
 const EVIDENCE_CAP = 64;
+// 16,047 webhook envelopes arrived over five days in the project archive,
+// 9,026 over the most recent 501 implementation tasks. Bound the index scan
+// itself before inspecting event type, signatures or any JSON bodies.
+const ARCHIVE_CAP = 16_384;
 
 interface Receipt {
   delivery?: string;
@@ -47,26 +51,41 @@ function history(project: string) {
     ), cohort AS MATERIALIZED (
       SELECT *, replace(id,'mt#','task/mt-') AS branch FROM earliest
       ORDER BY ready DESC, id LIMIT ${DEFAULT_LIST_CAP + 1}
-    ), window_start AS (
-      -- A task can wait months before READY. Include any earlier workspace
-      -- without scanning unrelated webhook bodies from its entire backlog age.
-      SELECT least(min(c.ready), min(s.created_at)) AS since
+    ), window_start AS MATERIALIZED (
+      SELECT c.id, least(c.ready, min(s.created_at)) AS since
       FROM cohort c LEFT JOIN system_events s
         ON s.related_task_id = c.id AND s.event_type = 'session.started'
+      GROUP BY c.id, c.ready
+    ), archive AS MATERIALIZED (
+      -- Fetch only timestamps from the received_at index to find the budget
+      -- boundary. Exclude all ties there instead of taking an arbitrary subset.
+      SELECT received_at AS cutoff FROM reviewer_webhook_events
+      WHERE received_at >= (SELECT min(since) FROM window_start)
+      ORDER BY received_at DESC OFFSET ${ARCHIVE_CAP} LIMIT 1
+    ), envelopes AS MATERIALIZED (
+      SELECT received_at, delivery_id, event_type, outcome, body
+      FROM reviewer_webhook_events
+      WHERE received_at >= (SELECT min(since) FROM window_start)
+        AND received_at > coalesce((SELECT cutoff FROM archive), '-infinity'::timestamptz)
+      LIMIT ${ARCHIVE_CAP}
+    ), branches AS MATERIALIZED (
+      -- Extract the join key once per authenticated pull event. A nested
+      -- loop must not decompress the entire webhook for every cohort task.
+      SELECT received_at, delivery_id, body, body#>>'{pull_request,head,ref}' AS branch
+      FROM envelopes WHERE event_type='pull_request' AND outcome <> 'failed_at_signature'
+    ), matched AS MATERIALIZED (
+      SELECT c.id,c.slug,w.* FROM branches w JOIN cohort c ON w.branch = c.branch
     ), raw_receipts AS MATERIALIZED (
-      SELECT c.id, w.received_at, w.delivery_id AS delivery, w.body->>'action' AS action,
+      SELECT w.id, w.received_at, w.delivery_id AS delivery, w.body->>'action' AS action,
         (w.body#>>'{pull_request,updated_at}')::timestamptz AS changed,
         w.body#>>'{repository,full_name}' AS repo, w.body#>>'{pull_request,head,repo,full_name}' AS head_repo,
-        w.body#>>'{pull_request,head,ref}' AS branch, w.body#>>'{pull_request,head,sha}' AS head,
+        w.branch, w.body#>>'{pull_request,head,sha}' AS head,
         (w.body#>>'{pull_request,number}')::int AS number, w.body#>'{pull_request,changed_files}' AS files,
         w.body#>'{pull_request,merged}' AS merged,
         extract(epoch FROM (w.body#>>'{pull_request,created_at}')::timestamptz) * 1000 AS opened
-      FROM reviewer_webhook_events w JOIN cohort c
-        ON w.body#>>'{repository,full_name}' = c.slug
-        AND w.body#>>'{pull_request,head,ref}' = c.branch
-        AND w.body#>>'{pull_request,head,repo,full_name}' = c.slug
-      WHERE w.event_type = 'pull_request' AND w.outcome <> 'failed_at_signature'
-        AND w.received_at >= (SELECT since FROM window_start)
+      FROM matched w
+      WHERE w.body#>>'{repository,full_name}' = w.slug
+        AND w.body#>>'{pull_request,head,repo,full_name}' = w.slug
         AND w.body->>'action' IN ('opened','synchronize','closed','reopened')
     ), receipts AS MATERIALIZED (
       -- The webhook store enforces unique delivery IDs. Collapse repeated
@@ -79,6 +98,7 @@ function history(project: string) {
     )
     SELECT c.id AS "taskId", c.status, c.project_id AS project, c.slug AS repo,
       (extract(epoch FROM c.ready) * 1000)::double precision AS ready, c.forecast,
+      EXISTS (SELECT 1 FROM archive a WHERE a.cutoff >= ws.since) AS incomplete,
       (EXISTS (SELECT 1 FROM receipts r WHERE r.id=c.id AND r.opened < extract(epoch FROM c.ready)*1000)
       OR EXISTS (SELECT 1 FROM system_events e WHERE e.related_task_id = c.id AND e.created_at < c.ready
         AND (e.event_type = 'changeset.created' OR e.event_type = 'pr.merged'
@@ -113,7 +133,7 @@ function history(project: string) {
       to_jsonb(ARRAY(SELECT DISTINCT pr.number FROM system_events e
         WHERE e.related_task_id=c.id AND e.event_type='pr.merged' AND e.created_at >= c.ready
           AND e.payload->'prNumber'=to_jsonb(pr.number) LIMIT 1)) AS merged
-    FROM cohort c LEFT JOIN first_pr pr ON pr.id=c.id ORDER BY c.ready DESC, c.id
+    FROM cohort c JOIN window_start ws ON ws.id=c.id LEFT JOIN first_pr pr ON pr.id=c.id ORDER BY c.ready DESC, c.id
   `;
 }
 
@@ -180,7 +200,7 @@ export async function readFeedbackTasks(project: string, query: Query) {
     const { taskId, status, ready, forecast, launches, workspaces } = row;
     const base = { taskId, status, ready, forecast };
     const evidence = [launches, workspaces, row.receipts, row.reviews, row.findings, row.merged];
-    if (evidence.some((records) => records.length > EVIDENCE_CAP)) {
+    if (row.incomplete || evidence.some((records) => records.length > EVIDENCE_CAP)) {
       return { ...base, incomplete: true, launches: [], workspaces: [], pulls: [] };
     }
     return { ...base, launches, workspaces, ...prEvidence(row) };

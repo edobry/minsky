@@ -108,7 +108,11 @@ the **first recorded READY snapshot** per task, including abstentions. It select
 latest 500 such tasks, before exclusions, and flags a truncated population. The reader
 deduplicates deliveries and considers the first observed opening. Per task it checks
 up to 64 records of each kind (workspaces, launches, PR events, reviews and findings).
-An overflow excludes the task from scoring and increments `coverage.incomplete`. An earlier
+Before checking branches, the reader uses the receipt time index to select at most
+16,384 recent webhook envelopes across the server. This covered 16,047 receipts in
+a five-day sample. All ties at the first omitted time are excluded. An overflow in
+an evidence series or a task window reaching that cutoff excludes the affected
+task from scoring and increments `coverage.incomplete`. An earlier
 implementation, PR or execution transition disqualifies a late snapshot. A closing or
 revision event can prove prior work even when the opening delivery is missing. Webhook
 history starts at the earliest snapshot or workspace in the sample, whichever came first.
