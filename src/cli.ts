@@ -80,7 +80,6 @@ import { Command } from "commander";
 import { log } from "@minsky/shared/logger";
 import { exit } from "@minsky/shared/process";
 import { enableSynchronousStdout } from "@minsky/shared/stdout-sync";
-import { setupCommonCommandCustomizations, cliFactory } from "./adapters/cli/cli-command-factory";
 import { redactParserErrors } from "./adapters/shared/bridges/cli/parser-error-redaction";
 import { validateError } from "@minsky/domain/schemas/error";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
@@ -127,9 +126,15 @@ export const cli = new Command("minsky")
  * Create the CLI command structure
  */
 export async function createCli(container: AppContainerInterface): Promise<Command> {
-  // Make the container available to CLI command execution contexts (mt#761).
-  // Execute handlers access it via context.container.get("serviceName").
-  cliFactory.setContainer(container);
+  // Compile registers its own command below. Its shared counterpart is hidden from the
+  // CLI, so skip the factory and its category customizations along with the registry.
+  const requestedCommand = registrationCommand(process.argv.slice(2));
+  const sharedCli = needsSharedCommands(requestedCommand)
+    ? await import("./adapters/cli/cli-command-factory")
+    : undefined;
+
+  // Shared command handlers access services via context.container (mt#761).
+  sharedCli?.cliFactory.setContainer(container);
 
   // mt#4218: an embeddings degradation inside a CLI process was recorded
   // nowhere. `minsky tasks index-embeddings` and its siblings run real
@@ -142,8 +147,7 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
   // keeps a degradation during init itself recordable.
   registerEmbeddingsHealthEventEmitter(() => resolveContainerPersistence(container));
 
-  // Setup common command customizations with the CLI instance
-  setupCommonCommandCustomizations(cli);
+  sharedCli?.setupCommonCommandCustomizations(cli);
 
   // mt#3067: make stdout/stderr synchronous for one-shot commands.
   //
@@ -251,16 +255,13 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
     log.debug("Container initialized (lazy, on first command)");
   });
 
-  // Compile is registered directly below. The shared compile command is hidden from the
-  // CLI, so loading the registry for each compile subprocess only adds startup work.
-  const requestedCommand = registrationCommand(process.argv.slice(2));
-  if (needsSharedCommands(requestedCommand)) {
+  if (sharedCli) {
     profileCheckpoint("before_shared_commands_load");
     const { registerAllSharedCommands } = await import("./adapters/shared/commands/index");
     profileCheckpoint("shared_commands_module_loaded");
     await registerAllSharedCommands(container);
     profileCheckpoint("shared_commands_registered");
-    cliFactory.registerAllCommands(cli);
+    sharedCli.cliFactory.registerAllCommands(cli);
     profileCheckpoint("cli_factory_registered");
   }
 
