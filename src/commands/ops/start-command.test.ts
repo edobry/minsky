@@ -13,6 +13,7 @@ import { describe, expect, test, mock } from "bun:test";
 import path from "path";
 import { gzipSync } from "node:zlib";
 import {
+  checkCallsites,
   createOpsStartCommand,
   startHostedOps,
   parsePositiveIntEnv,
@@ -32,8 +33,11 @@ import {
   extractTypeScriptSources,
   fetchRepoSourceSnapshot,
   type RepoSourceSnapshot,
+  type SymbolKind,
 } from "./adoption-sweeper-callsite-check";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import { createOpsLoopHost } from "./loop-host";
+import { ADOPTION, harness } from "./loop-host.fixture";
 
 /**
  * Test-local helper: build an `EmitEventFn` that records every call into
@@ -341,6 +345,10 @@ describe("ops start command", () => {
 // (mt#3328)
 // ---------------------------------------------------------------------------
 
+function specTexts(ids: string[], text: string) {
+  return Object.fromEntries(ids.map((id) => [id, text]));
+}
+
 /**
  * Build a minimal `AppContainerInterface` fake that resolves `"taskService"`
  * to the given fake object, regardless of key. `adoptionSweeperTick` only
@@ -365,6 +373,155 @@ const CALLSITE_CHECK_UNAVAILABLE_EVENT = "adoption_sweeper.callsite_check_unavai
 const DRY_RUN_PROPOSED_FILING_EVENT = "adoption_sweeper.dry_run_proposed_filing";
 const POSITIVE_CONTROL_SOURCE = "positive_control";
 
+describe("adoptionSweeperTick spec coverage", () => {
+  const nowMs = Date.UTC(2026, 11, 25);
+  function sweep(contents: Array<string | Error>, dates: Array<Date | string> = []) {
+    const events: Parameters<typeof collectingEmitEvent>[0] = [];
+    const tasks = contents.map((_, index) => ({
+      id: `mt#${index + 1}`,
+      status: "DONE",
+      updatedAt: dates[index],
+    }));
+    const read = mock(async (ids: string[]) => {
+      const texts: Record<string, string> = {};
+      for (const id of ids) {
+        const content = contents[tasks.findIndex((task) => task.id === id)];
+        if (content instanceof Error) throw content;
+        if (content) texts[id] = content;
+      }
+      return texts;
+    });
+    const listTasks = mock(() => tasks);
+    const container = makeFakeContainer({
+      getWorkspacePath: () => REPO_ROOT,
+      listTasks,
+      getTaskSpecTexts: read,
+    });
+    const run = adoptionSweeperTick(container, {
+      nowMs,
+      executeOverride: false,
+      hasLocalRepoOverride: false,
+      fetchRepoSourceSnapshotFn: async () => ({
+        status: "ok",
+        snapshot: {
+          files: new Map([
+            ["src/canary.ts", `${ADOPTION_SWEEPER_POSITIVE_CONTROL_SIGNAL_NAME}();`],
+          ]),
+        },
+      }),
+      emitEvent: collectingEmitEvent(events),
+    });
+    return { run, events, read, listTasks };
+  }
+
+  test("reads recent native and ISO parents together and skips historical parents", async () => {
+    const recent = new Date(nowMs);
+    const old = new Date(0);
+    const { run, read, events, listTasks } = sweep(
+      ["", "", "", ""],
+      [recent, old, recent.toISOString(), old.toISOString()]
+    );
+    await run;
+    expect(listTasks).toHaveBeenCalledWith({ status: "DONE", updatedSince: expect.any(Date) });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith(["mt#1", "mt#3"]);
+    expect(events).toEqual([]);
+  });
+
+  test("counts only the final parent when a short last batch fails", async () => {
+    const { run, events } = sweep([...Array<string>(100).fill(""), new Error("private")]);
+    await expect(run).rejects.toThrow(/^adoption_sweeper: spec read failed for 1 task$/);
+    expect(events[0]?.payload).toMatchObject({
+      tasksFound: 101,
+      specsAbsent: 100,
+      specReadFailures: 1,
+    });
+  });
+
+  test("reports aggregate partial coverage across batches without exposing task data", async () => {
+    const failure = new Error("private read detail");
+    // A failed bulk query leaves every member of that batch unverified.
+    const { run, events, read } = sweep([
+      failure,
+      ...Array<string>(99).fill(""),
+      "",
+      "private spec body",
+    ]);
+    await expect(run).rejects.toThrow(/^adoption_sweeper: spec read failed for 100 tasks$/);
+    expect(read).toHaveBeenCalledTimes(2);
+    const event = "adoption_sweeper.spec_read_failed";
+    expect(events).toEqual([
+      {
+        level: "error",
+        event,
+        payload: { event, tasksFound: 102, specsRead: 1, specsAbsent: 1, specReadFailures: 100 },
+      },
+    ]);
+  });
+
+  // mt#6516: the database can be back by the time the host sees the aggregate failure.
+  for (const [code, retry] of [
+    ["CONNECT_TIMEOUT", true],
+    ["28P01", false],
+  ] as const) {
+    test(`preserves the early retry decision for a spec read with ${code}`, async () => {
+      const h = harness();
+      const cause = Object.assign(new Error("private driver detail"), { code });
+      const failure = new Error("private query text", { cause });
+      const { run, events } = sweep([
+        failure,
+        ...Array<string>(99).fill(""),
+        "",
+        "",
+        "later readable spec",
+      ]);
+      const error = await run.catch((reason: unknown) => reason);
+      if (!(error instanceof Error)) throw new Error("Expected a failed spec read");
+      expect(error.message).toBe("adoption_sweeper: spec read failed for 100 tasks");
+      expect(error.cause).toBeUndefined();
+      expect(events).toHaveLength(1);
+      expect(events[0]?.payload).toEqual({
+        event: "adoption_sweeper.spec_read_failed",
+        tasksFound: 103,
+        specsRead: 1,
+        specsAbsent: 2,
+        specReadFailures: 100,
+      });
+
+      let attempts = 0;
+      const host = createOpsLoopHost({
+        ...h.options,
+        database: { away: () => false, answers: async () => true },
+        definitions: h.options.definitions.map((definition) =>
+          definition.name === ADOPTION
+            ? {
+                ...definition,
+                tick: async () => {
+                  if (++attempts === 1) throw error;
+                },
+              }
+            : definition
+        ),
+      });
+
+      expect(await host.attempt(ADOPTION)).toEqual({ ok: false });
+      const failedForDatabase = h.saved.state[ADOPTION]?.failedForDatabase;
+      if (retry) expect(failedForDatabase).toBe(true);
+      else expect(failedForDatabase).toBeUndefined();
+      await host.attempt(ADOPTION);
+      expect(attempts).toBe(retry ? 2 : 1);
+    });
+  }
+
+  test("finishes without a failure or proposal when a spec is absent", async () => {
+    const { run, events } = sweep([""]);
+
+    await run;
+
+    expect(events).toEqual([]);
+  });
+});
+
 describe("adoptionSweeperTick follow-up lookup", () => {
   const taskId = "mt#5544";
   const signalName = "firstExport";
@@ -372,36 +529,45 @@ describe("adoptionSweeperTick follow-up lookup", () => {
   const unavailable = "adoption_sweeper.follow_up_lookup_unavailable";
   const failure = /follow-up lookup unavailable for 1 signal/;
 
-  function fixture(execAsyncFn?: ExecAsyncFn) {
+  const secondExport = "secondExport";
+  const twoSignals = [signalName, secondExport];
+  const sameTitle = [signalName, signalName.toUpperCase()];
+
+  function fixture(execAsyncFn?: ExecAsyncFn, doneIds = [taskId]) {
     const tasks: Array<{ id: string; title: string; status: string }> = [];
     const events: Parameters<typeof collectingEmitEvent>[0] = [];
     let failNextLookup = false;
     let signals = [signalName];
+    const lookup = mock(async (titles?: readonly string[]) => {
+      if (failNextLookup) {
+        failNextLookup = false;
+        throw new Error("private backend detail");
+      }
+      return tasks.filter((task) => !titles || titles.includes(task.title.toLowerCase()));
+    });
+    const create = mock(async (name: string, _spec: string, opts: { status: string }) => {
+      const task = { id: `mt#${tasks.length + 1}`, title: name, status: opts.status };
+      tasks.push(task);
+      return task;
+    });
     const container = makeFakeContainer({
       getWorkspacePath: () => REPO_ROOT,
-      async listTasks(opts?: { status?: string }) {
-        if (opts?.status === "DONE") return [{ id: taskId, status: "DONE" }];
-        if (failNextLookup) {
-          failNextLookup = false;
-          throw new Error("private backend detail");
-        }
-        return tasks;
+      async listTasks(opts?: { status?: string; exactTitles?: readonly string[] }) {
+        if (opts?.status === "DONE") return doneIds.map((id) => ({ id, status: "DONE" }));
+        return lookup(opts?.exactTitles);
       },
-      getTaskSpecContent: () => ({
-        content: signals.map((name) => `export function ${name}() {}`).join("\n"),
-      }),
-      createTaskFromTitleAndSpec(name: string, _spec: string, opts: { status: string }) {
-        const task = { id: `mt#${tasks.length + 1}`, title: name, status: opts.status };
-        tasks.push(task);
-        return task;
-      },
+      getTaskSpecTexts: (ids: string[]) =>
+        specTexts(ids, signals.map((name) => `export function ${name}() {}`).join("\n")),
+      createTaskFromTitleAndSpec: create,
     });
     return {
       tasks,
       events,
-      run({ failLookup = false, execute = true, secondSignal = false } = {}) {
+      lookup,
+      create,
+      run({ failLookup = false, execute = true, names = [signalName] } = {}) {
         failNextLookup = failLookup;
-        signals = secondSignal ? [signalName, "secondExport"] : [signalName];
+        signals = names;
         return adoptionSweeperTick(container, {
           executeOverride: execute,
           execAsyncFn,
@@ -410,6 +576,7 @@ describe("adoptionSweeperTick follow-up lookup", () => {
             status: "ok",
             snapshot: {
               files: new Map([
+                ["src/consumer.ts", "adoptedExport();"],
                 ["src/canary.ts", `function ${ADOPTION_SWEEPER_POSITIVE_CONTROL_SIGNAL_NAME}() {}`],
               ]),
             },
@@ -440,6 +607,14 @@ describe("adoptionSweeperTick follow-up lookup", () => {
     ]);
   });
 
+  test("bounds the shared follow-up query to distinct candidate titles", async () => {
+    const { run, lookup } = fixture();
+    await run({ names: [...sameTitle, secondExport], execute: false });
+    expect(lookup.mock.calls).toEqual([
+      [[title.toLowerCase(), `${taskId} adoption: ${secondExport}`.toLowerCase()]],
+    ]);
+  });
+
   test("files a genuine miss and skips a visible exact match ignoring case", async () => {
     const { tasks, run } = fixture();
     tasks.push({ id: "mt#9", title: `${title} extra`, status: "TODO" });
@@ -450,20 +625,92 @@ describe("adoptionSweeperTick follow-up lookup", () => {
     expect(tasks).toHaveLength(2);
   });
 
-  test("files the second signal before rejecting for the first lookup", async () => {
-    const { tasks, run } = fixture();
-    await expect(run({ failLookup: true, secondSignal: true })).rejects.toThrow(failure);
-    expect(tasks.map((task) => task.title)).toEqual([`${taskId} adoption: secondExport`]);
+  test("a failed shared lookup skips both signals and recovers on the next tick", async () => {
+    const { tasks, run, lookup, events } = fixture();
+
+    // The old per-signal lookup could file the second title after an error.
+    // One failed snapshot leaves neither title verified until the next tick.
+    await expect(run({ failLookup: true, names: twoSignals })).rejects.toThrow(
+      /follow-up lookup unavailable for 2 signal/
+    );
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(tasks).toEqual([]);
+    expect(events.map(({ event, payload }) => [event, payload.signalName])).toEqual([
+      [unavailable, signalName],
+      [unavailable, secondExport],
+    ]);
+
+    await run({ names: twoSignals });
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(tasks.map((task) => task.title)).toEqual([title, `${taskId} adoption: ${secondExport}`]);
+  });
+
+  test("does not list follow-ups when every signal has a consumer", async () => {
+    const { lookup, run } = fixture();
+
+    await run({ names: ["adoptedExport"] });
+
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  test("dry run shares one title lookup across concurrent tasks and later batches", async () => {
+    const ids = [taskId, "mt#5545", "mt#5546", "mt#5547"];
+    const { tasks, lookup, run, events } = fixture(undefined, ids);
+
+    await run({ execute: false, names: twoSignals });
+
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(events.map(({ payload }) => payload.proposedTitle).sort()).toEqual(
+      ids.flatMap((id) => twoSignals.map((name) => `${id} adoption: ${name}`)).sort()
+    );
+    expect(tasks).toEqual([]);
+  });
+
+  test("records a successful filing for later signals with the same title", async () => {
+    const { tasks, lookup, create, run } = fixture();
+
+    await run({ names: sameTitle });
+
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(tasks.map((task) => task.title)).toEqual([title]);
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
+  test("concurrent copies of one task cannot file the same title twice", async () => {
+    const { tasks, lookup, create, run } = fixture(undefined, [taskId, taskId]);
+
+    await run();
+
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(tasks.map((task) => task.title)).toEqual([title]);
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
+  test("a lost create reply cannot trigger a second write in the same tick", async () => {
+    const { tasks, create, lookup, run } = fixture();
+    create.mockImplementationOnce(async () => {
+      tasks.push({ id: "mt#1", title, status: "TODO" });
+      throw new Error("reply lost after commit");
+    });
+
+    await run({ names: sameTitle });
+
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    await run();
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(tasks.map((task) => task.title)).toEqual([title]);
   });
 
   test("reports both unavailable checks in the same tick error", async () => {
     const { run, tasks } = fixture(async (command) => {
-      if (command.includes("secondExport")) throw new Error("private grep detail");
+      if (command.includes(secondExport)) throw new Error("private grep detail");
       const canary = command.includes(ADOPTION_SWEEPER_POSITIVE_CONTROL_SIGNAL_NAME);
       return { stdout: canary ? "src/canary.ts" : "", stderr: "" };
     });
 
-    const error = await run({ failLookup: true, secondSignal: true }).catch((e: unknown) => e);
+    const error = await run({ failLookup: true, names: twoSignals }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(Error);
     const message = (error as Error).message;
     expect(message).toMatch(failure);
@@ -480,6 +727,28 @@ describe("adoptionSweeperTick follow-up lookup", () => {
     expect(tasks).toHaveLength(0);
     expect(events.map((entry) => entry.event)).toEqual([DRY_RUN_PROPOSED_FILING_EVENT]);
   });
+
+  // mt#6516: a diagnostic means Git may have skipped an unreadable consumer.
+  for (const exitCode of [0, 1]) {
+    test(`dry-run skips an incomplete Git search with exit ${exitCode}`, async () => {
+      const { run, tasks, events } = fixture(async (command) => {
+        if (command.includes(ADOPTION_SWEEPER_POSITIVE_CONTROL_SIGNAL_NAME)) {
+          return { stdout: "src/canary.ts\0", stderr: "" };
+        }
+        const stderr = "error: cannot open private file";
+        if (exitCode === 1) throw Object.assign(new Error(stderr), { code: exitCode, stderr });
+        return { stdout: "src/only.test.ts\0", stderr };
+      });
+
+      await expect(run({ execute: false })).rejects.toThrow(/callsite check unavailable/);
+      expect(tasks).toEqual([]);
+      expect(events.map(({ event }) => event)).toEqual([CALLSITE_CHECK_UNAVAILABLE_EVENT]);
+      expect(events[0]?.payload.result).toEqual({
+        status: "unavailable",
+        reason: "Git reported an incomplete source search",
+      });
+    });
+  }
 
   test("dry-run rejects an unavailable lookup without proposing or writing", async () => {
     const { tasks, events, run } = fixture();
@@ -501,7 +770,7 @@ describe("adoptionSweeperTick", () => {
       // below.
       getWorkspacePath: () => REPO_ROOT,
       listTasks: mock(() => []),
-      getTaskSpecContent: mock(() => ({ content: "" })),
+      getTaskSpecTexts: mock((ids: string[]) => specTexts(ids, "")),
       createTaskFromTitleAndSpec: createTaskSpy,
     };
     const container = makeFakeContainer(taskService);
@@ -565,7 +834,7 @@ describe("adoptionSweeperTick", () => {
             ? [{ id: "mt#12345", title: "Fake done task", status: "DONE" }]
             : [] // No existing adoption follow-up task.
       ),
-      getTaskSpecContent: mock(() => ({ content: specText })),
+      getTaskSpecTexts: mock((ids: string[]) => specTexts(ids, specText)),
       createTaskFromTitleAndSpec: createTaskSpy,
     };
     const container = makeFakeContainer(taskService);
@@ -608,7 +877,7 @@ describe("adoptionSweeperTick", () => {
           ? [{ id: "mt#54321", title: "Fake done task 2", status: "DONE" }]
           : []
       ),
-      getTaskSpecContent: mock(() => ({ content: specText })),
+      getTaskSpecTexts: mock((ids: string[]) => specTexts(ids, specText)),
       createTaskFromTitleAndSpec: createTaskSpy,
     };
     const container = makeFakeContainer(taskService);
@@ -723,6 +992,230 @@ const NESTED_TS_PATH = "src/nested/bar.ts";
 const FAKE_INSTALLATION_TOKEN = "fake-installation-token";
 
 describe("checkCallsitesInSnapshot", () => {
+  const name = "sampleAction";
+  const usage = `${name}()`;
+
+  async function expectReaders(
+    files: Array<{ path: string; content: string }>,
+    expected: CallsiteCheckResult,
+    { pattern, kind: symbolKind }: { pattern: string; kind?: SymbolKind } = {
+      pattern: name,
+      kind: "function",
+    }
+  ) {
+    const snapshot = extractTypeScriptSources(buildTestTarGz("repo", files));
+    const archive = checkCallsitesInSnapshot(snapshot, pattern, symbolKind);
+    const result = await checkCallsites(
+      async () => ({ stdout: files.map(({ path }) => `${path}\0`).join(""), stderr: "" }),
+      "/repo",
+      pattern,
+      (text) => text,
+      symbolKind,
+      async (path) => {
+        const file = files.find((entry) => path === `/repo/${entry.path}`);
+        if (!file) throw new Error("Unknown fixture");
+        return file.content;
+      }
+    );
+    expect({ archive, host: result }).toEqual({ archive: expected, host: expected });
+  }
+
+  for (const [kind, definition, consumer] of [
+    [
+      "function",
+      `export function ${name}(n: number): number { return n ? ${name}(n - 1) : 0; }`,
+      `export const result = ${name}(3);`,
+    ],
+    [
+      "class",
+      `export class ${name} { static create(): ${name} { return new ${name}(); } }`,
+      `export const instance = new ${name}();`,
+    ],
+  ] as const) {
+    test(`host and archive skip a ${kind}'s own references but keep a same-file user`, async () => {
+      const path = "packages/domain/src/declared.ts";
+      const signal = { pattern: name, kind };
+
+      await expectReaders([{ path, content: definition }], { status: "zero" }, signal);
+      await expectReaders(
+        [{ path, content: `${definition}\n${consumer}` }],
+        { status: "found", count: 1 },
+        signal
+      );
+    });
+  }
+
+  test("host and archive count only production symbol users across both roots", async () => {
+    const user = "packages/domain/src/use.ts";
+    const fixtures = [
+      { path: "src/def.ts", content: "export function sampleAction() {}" },
+      { path: "src/example.test.ts", content: usage },
+      { path: "src/example.fixture.ts", content: usage },
+      { path: "src/utils/test-utils/example.ts", content: usage },
+      { path: "packages/domain/src/__tests__/other.ts", content: usage },
+      { path: "packages/shared/src/test-support/example.ts", content: usage },
+      { path: "src/__fixtures__/other.tsx", content: usage },
+      { path: "src/unrelated.ts", content: "// sampleAction()\n sampleActionLater()" },
+    ];
+    await expectReaders(fixtures, { status: "zero" });
+    await expectReaders([...fixtures, { path: user, content: usage }], {
+      status: "found",
+      count: 1,
+    });
+  });
+
+  test("host and archive ignore standalone and hyphenated test fixtures", async () => {
+    const fixtures = [
+      "src/mcp/boot-persistence-test-fixtures.ts",
+      "packages/domain/src/capacity/sign-in-fixtures.ts",
+      "packages/domain/src/principal-words/fixtures.ts",
+    ];
+
+    await expectReaders(
+      fixtures.map((path) => ({ path, content: usage })),
+      { status: "zero" }
+    );
+  });
+
+  test("host and archive exclude helpers that import Bun's test runtime", async () => {
+    const helpers = [
+      {
+        path: "packages/domain/src/tasks/mock-backend-factory.ts",
+        content: `import { mock } from "bun:test";\nexport const run = mock(() => ${usage});`,
+      },
+      {
+        path: "src/views/helpers.tsx",
+        content: `import {\n  expect as check\n} from 'bun:test';\ncheck(${usage}).toBe(1);`,
+      },
+    ];
+
+    await expectReaders(helpers, { status: "zero" });
+  });
+
+  test("host and archive keep production uses beside examples of test imports", async () => {
+    const example = 'import { mock } from "bun:test";';
+
+    await expectReaders(
+      [
+        { path: "src/mock-server.ts", content: `// ${example}\n${usage};` },
+        {
+          path: "packages/domain/src/guide.ts",
+          content: `const example = '${example}';\n${usage};`,
+        },
+      ],
+      { status: "found", count: 2 }
+    );
+  });
+
+  test("host and archive report an unavailable scan for unreadable imports", async () => {
+    const content = `${usage};\nimport { mock } from "bun:test`;
+
+    await expectReaders([{ path: "src/incomplete.ts", content }], {
+      status: "unavailable",
+      reason: "Cannot inspect a matching source's imports",
+    });
+  });
+
+  test("host and archive preserve a call after an escaped slash in a regex", async () => {
+    const condition = String.raw`if (/^origin\//.test(ref))`;
+
+    await expectReaders(
+      [
+        { path: "packages/domain/src/branches.ts", content: `${condition} ${usage}` },
+        { path: "src/comment.ts", content: `${condition} return; // ${usage}` },
+      ],
+      { status: "found", count: 1 }
+    );
+  });
+
+  test("host and archive reject an incomplete source instead of inferring zero users", async () => {
+    await expectReaders([{ path: "src/broken.ts", content: `export function ${name}(` }], {
+      status: "unavailable",
+      reason: "Cannot parse a matching production source",
+    });
+  });
+
+  test("host and archive preserve a call between a quote in a regex and a string", async () => {
+    const content = `if (/"/.test(input)) ${usage};\nconst label = "x";`;
+
+    await expectReaders([{ path: "src/quoted.ts", content }], { status: "found", count: 1 });
+  });
+
+  test("host and archive ignore parameter declarations and other binding names", async () => {
+    await expectReaders(
+      [
+        { path: "src/wrapper.ts", content: `export function wrapper(${name}: () => void) {}` },
+        { path: "src/alias.ts", content: `const { action: ${name} } = actions;` },
+        { path: "src/method.ts", content: `class Example { ${name}() {} }` },
+        { path: "src/pattern.ts", content: `const matcher = /${name}/;` },
+      ],
+      { status: "zero" }
+    );
+  });
+
+  test("host and archive count imports, property access and references in expressions", async () => {
+    await expectReaders(
+      [
+        { path: "src/import.ts", content: `import { ${name} as action } from "./action";` },
+        { path: "src/access.ts", content: `service.${usage};` },
+        { path: "src/view.tsx", content: `const view = <Button onClick={${name}} />;` },
+      ],
+      { status: "found", count: 3 }
+    );
+  });
+
+  // Raw checks and the positive control keep the original src/**/*.ts search.
+  for (const pattern of [
+    '"sample.action"',
+    '"pull_request.opened"',
+    "STATUS.DONE",
+    ADOPTION_SWEEPER_POSITIVE_CONTROL_SIGNAL_NAME,
+  ]) {
+    test(`host and archive keep test files in the raw search for ${pattern}`, async () => {
+      await expectReaders(
+        [{ path: "src/example.test.ts", content: pattern }],
+        { status: "found", count: 1 },
+        { pattern }
+      );
+    });
+  }
+
+  test("host and archive leave packages and TSX out of the raw search", async () => {
+    await expectReaders(
+      [
+        { path: "packages/domain/src/raw.ts", content: usage },
+        { path: "src/view.tsx", content: usage },
+      ],
+      { status: "zero" },
+      { pattern: name }
+    );
+  });
+
+  test("an unreadable host candidate is unavailable without exposing failure details", async () => {
+    const result = await checkCallsites(
+      async () => ({ stdout: "src/unreadable.ts\0", stderr: "" }),
+      "/repo",
+      "missingCandidate",
+      (text) => text,
+      "function",
+      async () => {
+        throw Object.assign(new Error("private source path"), { code: 1 });
+      }
+    );
+    expect(result).toEqual({
+      status: "unavailable",
+      reason: "Cannot read a matching production source",
+    });
+  });
+
+  test("a class declaration alone is not a consumer but constructing it is", () => {
+    const files = new Map([["src/model.ts", "export class SampleRecord {}"]]);
+    const check = () => checkCallsitesInSnapshot({ files }, "SampleRecord", "class");
+    expect(check()).toEqual({ status: "zero" });
+    files.set("src/use.ts", "new SampleRecord()");
+    expect(check()).toEqual({ status: "found", count: 1 });
+  });
+
   function snapshotOf(files: Record<string, string>): RepoSourceSnapshot {
     return { files: new Map(Object.entries(files)) };
   }
@@ -793,6 +1286,24 @@ describe("extractTypeScriptSources", () => {
 });
 
 describe("fetchRepoSourceSnapshot", () => {
+  test("a partial archive containing the canary cannot authorize a zero result", async () => {
+    const canary = buildTarEntry(
+      "repo/src/canary.ts",
+      ADOPTION_SWEEPER_POSITIVE_CONTROL_SIGNAL_NAME
+    );
+    const user = buildTarEntry("repo/packages/domain/src/use.ts", "sampleAction()");
+    // A valid gzip envelope can still wrap a tar cut off before a consumer's body.
+    const truncated = gzipSync(concatUint8Arrays([canary, user.subarray(0, 512)]));
+    const fetchImpl = async () => new Response(new Uint8Array(truncated));
+
+    const result = await fetchRepoSourceSnapshot({
+      acquireTokenFn: async () => FAKE_INSTALLATION_TOKEN,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+
+    expect(result.status).toBe("unavailable");
+  });
+
   test("success: extracts a snapshot from a direct 200 response (no redirect)", async () => {
     const tarGz = buildTestTarGz("edobry-minsky-def5678", [
       { path: "src/foo.ts", content: SAMPLE_TS_CONTENT },
@@ -930,7 +1441,7 @@ describe("adoptionSweeperTick — container path (mt#3351, no local .git)", () =
     const taskService = {
       getWorkspacePath: () => REPO_ROOT,
       listTasks: mock(() => []),
-      getTaskSpecContent: mock(() => ({ content: "" })),
+      getTaskSpecTexts: mock((ids: string[]) => specTexts(ids, "")),
       createTaskFromTitleAndSpec: createTaskSpy,
     };
     const container = makeFakeContainer(taskService);
@@ -974,7 +1485,7 @@ describe("adoptionSweeperTick — container path (mt#3351, no local .git)", () =
           ? [{ id: "mt#67890", title: "Fake done task 3", status: "DONE" }]
           : []
       ),
-      getTaskSpecContent: mock(() => ({ content: specText })),
+      getTaskSpecTexts: mock((ids: string[]) => specTexts(ids, specText)),
       createTaskFromTitleAndSpec: createTaskSpy,
     };
     const container = makeFakeContainer(taskService);

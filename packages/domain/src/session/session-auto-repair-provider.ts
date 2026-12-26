@@ -3,8 +3,12 @@ import type { SessionProviderInterface, SessionRecord } from "./types";
 import type { SessionListOptions } from "./types";
 import { attemptSessionAutoRepair } from "./session-auto-repair";
 import { createGitService } from "../git";
-import { getMinskyStateDir } from "@minsky/shared/paths";
-import { join } from "path";
+import { getSessionDir, getSessionsDir } from "@minsky/shared/paths";
+import {
+  isManagedPath,
+  ManagedWorkspaceError,
+  type ManagedPathCheck,
+} from "../utils/managed-workspace-path";
 import { isUuidSessionId } from "../tasks/task-id";
 import { getLoggableErrorSummary } from "../errors/index";
 
@@ -21,7 +25,10 @@ export class SessionAutoRepairProvider implements SessionProviderInterface {
   private baseProvider: SessionProviderInterface;
   private autoRepairAttempted = new Set<string>(); // Cache to prevent infinite loops
 
-  constructor(baseProvider: SessionProviderInterface) {
+  constructor(
+    baseProvider: SessionProviderInterface,
+    private readonly isManaged: ManagedPathCheck = isManagedPath
+  ) {
     log.debug("SessionAutoRepairProvider constructor called");
     this.baseProvider = baseProvider;
   }
@@ -34,6 +41,9 @@ export class SessionAutoRepairProvider implements SessionProviderInterface {
     // First try the base provider
     let sessionRecord = await this.baseProvider.getSession(session);
 
+    // Missing records stay missing. Never infer a replacement task from the
+    // mounted repository or redirect cleanup through a legacy directory.
+    if (!sessionRecord && this.isManaged(getSessionDir(session), session)) return null;
     if (!sessionRecord && !this.autoRepairAttempted.has(session)) {
       log.debug("Session not found in database, attempting auto-repair", { session });
 
@@ -76,7 +86,8 @@ export class SessionAutoRepairProvider implements SessionProviderInterface {
           const autoRepairDeps = {
             sessionDB: this.baseProvider, // Use base provider to avoid recursion
             gitService: createGitService(),
-            getSessionsBaseDir: () => join(getMinskyStateDir(), "sessions"),
+            getSessionsBaseDir: getSessionsDir,
+            isManaged: this.isManaged,
           };
 
           sessionRecord = await attemptSessionAutoRepair(taskIdFromSessionId, autoRepairDeps);
@@ -89,6 +100,10 @@ export class SessionAutoRepairProvider implements SessionProviderInterface {
           }
         }
       } catch (error) {
+        if (error instanceof ManagedWorkspaceError) {
+          this.autoRepairAttempted.delete(session);
+          throw error;
+        }
         log.debug("Auto-repair failed for session lookup", {
           session,
           error: getLoggableErrorSummary(error),
@@ -120,7 +135,8 @@ export class SessionAutoRepairProvider implements SessionProviderInterface {
         const autoRepairDeps = {
           sessionDB: this.baseProvider, // Use base provider to avoid recursion
           gitService: createGitService(),
-          getSessionsBaseDir: () => join(getMinskyStateDir(), "sessions"),
+          getSessionsBaseDir: getSessionsDir,
+          isManaged: this.isManaged,
         };
 
         sessionRecord = await attemptSessionAutoRepair(taskId, autoRepairDeps);
@@ -134,6 +150,10 @@ export class SessionAutoRepairProvider implements SessionProviderInterface {
           log.debug("Auto-repair failed - no session could be reconstructed", { taskId });
         }
       } catch (error) {
+        if (error instanceof ManagedWorkspaceError) {
+          this.autoRepairAttempted.delete(`task:${taskId}`);
+          throw error;
+        }
         log.warn("Auto-repair failed with error", {
           taskId,
           error: getLoggableErrorSummary(error),

@@ -30,6 +30,9 @@ import { REVIEWER_CALLTIME_ENV_VAR_NAMES } from "./config";
 import type { ReviewerConfig } from "./config";
 import type { Octokit } from "@octokit/rest";
 import type { SessionProviderInterface, SessionRecord } from "@minsky/domain/session";
+import { FakeEventProvider } from "@minsky/domain/events/fake-event-provider";
+import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
+import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
 import type { TaskServiceInterface } from "@minsky/domain/tasks";
 import { silenceConsoleLogs, captureConsoleLogs, findLogEvent } from "./test-helpers/log-capture";
 
@@ -328,6 +331,32 @@ describe("runMergeStateSweep — open PRs not synced", () => {
 // ---------------------------------------------------------------------------
 
 describe("runMergeStateSweep — merged PR triggers sync", () => {
+  it("records the completion when the sweep gets to a merged PR first", async () => {
+    const taskId = "mt#201";
+    const record = makePrOpenSession({ sessionId: "sweep-wins", taskId, prNumber: 21 });
+    const persistenceProvider = new FakeEventProvider();
+    const deps = {
+      persistenceProvider,
+      sessionProvider: new FakeSessionProvider({ initialSessions: [record] }),
+      taskService: new FakeTaskService({
+        initialTasks: [{ id: taskId, title: "Merged", status: "IN-REVIEW" }],
+      }),
+      env: { [REVIEWER_CALLTIME_ENV_VAR_NAMES.WORKSPACE_CLEANUP]: "false" },
+    };
+    const octokit = makeFakeOctokit({ prResponses: { 21: { merged: true } } });
+
+    const result = await runMergeStateSweep(octokit, OWNER, REPO, deps, GITHUB_TIMEOUT_MS);
+
+    expect(result.errors).toEqual([]);
+    expect(persistenceProvider.rows).toEqual([
+      expect.objectContaining({
+        eventType: "task.status_changed",
+        relatedTaskId: taskId,
+        payload: { taskId, previousStatus: "IN-REVIEW", newStatus: "DONE" },
+      }),
+    ]);
+  });
+
   it("detects a merged PR on GitHub and calls applyPostMergeStateSync", async () => {
     const sessions = [makePrOpenSession({ sessionId: "s2", taskId: "mt#200", prNumber: 20 })];
 
