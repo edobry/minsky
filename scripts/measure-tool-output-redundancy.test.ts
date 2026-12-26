@@ -70,6 +70,8 @@ describe("tool output repeats", () => {
         resultBytes: 3,
         crossedCompaction: true,
         persisted: false,
+        persistedJson: false,
+        persistedText: false,
         contained: true,
       },
     ]);
@@ -242,6 +244,90 @@ describe("tool output repeats", () => {
     );
 
     expect(measured.repeats.map((r) => r.persisted)).toEqual([false, true]);
+  });
+
+  test("a repeat after both saved formats contributes only once to the union", () => {
+    const text = "<persisted-output>folder/\nSaved to /work/tool-results/file.txt";
+    const json = "<persisted-output>Saved to /work/tool-results/file.json";
+    const measured = scan(
+      use("a", BASH, COMMAND),
+      result("a", text),
+      use("b", BASH, COMMAND),
+      result("b", json),
+      use("c", BASH, COMMAND),
+      result("c", "é")
+    );
+
+    const report = summarize([measured]);
+    const bytes = Buffer.byteLength(json) + 2;
+    expect(report.byClass.persistedText).toEqual({ calls: 2, bytes, share: 2 / 3 });
+    expect(report.byClass.persisted).toEqual({ calls: 1, bytes: 2, share: 1 / 3 });
+    expect(report.byClass.persistedJson).toEqual(report.byClass.persisted);
+    expect(report.byClass.persistedAny).toEqual({ calls: 2, bytes, share: 2 / 3 });
+    expect(report.repeats).toBe(2);
+    expect(report.repeatBytes).toBe(bytes);
+  });
+
+  test("only later calls to the same target can see a split text notice", () => {
+    const measured = scan(
+      use("a", READ, FILE, "batch"),
+      use("b", READ, FILE, "batch"),
+      result("a", [
+        { type: "text", text: "<persisted-output>Full output saved to: /work/tool-results/" },
+        { type: "text", text: "saved.txt\nPreview:\n/tool-results/example.json" },
+      ]),
+      result("b", "early"),
+      use("c", BASH, COMMAND),
+      result("c", "ordinary path /work/tool-results/result.txt"),
+      use("d", BASH, COMMAND),
+      result("d", "<persisted-output>/work/tool-results/file.bin\nPreview:\n/tool-results/foo.txt"),
+      use("e", BASH, COMMAND),
+      result("e", "unrelated"),
+      use("f", READ, FILE),
+      result("f", "late")
+    );
+
+    const report = summarize([measured]);
+    expect(report.byClass.persistedText).toEqual({ calls: 1, bytes: 4, share: 1 / 6 });
+    expect(report.byClass.persisted).toEqual({ calls: 0, bytes: 0, share: 0 });
+    expect(report.byClass.persistedAny).toEqual(report.byClass.persistedText);
+  });
+
+  test.each([
+    ["Saved to /other/a.log; related /work/tool-results/b.txt", 0],
+    ["Saved to /other/a.log; related /work/tool-results/b.json", 1],
+    ["unavailable</persisted-output> /tool-results/a.json", 1],
+    ["Preview: /tool-results/a.txt", 0],
+  ] as const)("ignores a later path in the strict counts for %s", (notice, historical) => {
+    const stored = result("a", `<persisted-output>${notice}`);
+    const report = summarize([scan(use("a", READ, FILE), stored, use("b", READ, FILE))]);
+
+    expect(report.byClass.persistedAny.calls).toBe(0);
+    expect(report.byClass.persistedJson.calls).toBe(0);
+    expect(report.byClass.persistedText.calls).toBe(0);
+    expect(report.byClass.persisted.calls).toBe(historical);
+  });
+
+  test("keeps preview-only paths out of the strict counts", () => {
+    const measured = scan(
+      use("a", READ, FILE),
+      result(
+        "a",
+        "<persisted-output>Saved to /other/a.log\nPreview (first 2KB):\n/tool-results/not.json"
+      ),
+      use("b", BASH, COMMAND),
+      result("b", "<persisted-output>unavailable</persisted-output>\n/tool-results/not.txt"),
+      use("c", READ, FILE),
+      use("d", BASH, COMMAND)
+    );
+
+    const report = summarize([measured]);
+    expect(report.repeats).toBe(2);
+    // The historical JSON counter searched the entire marked result, including preview text.
+    expect(report.byClass.persisted.calls).toBe(1);
+    expect(report.byClass.persistedJson.calls).toBe(0);
+    expect(report.byClass.persistedText.calls).toBe(0);
+    expect(report.byClass.persistedAny.calls).toBe(0);
   });
 
   test("recognizes a split harness notice without treating paths in preview text as its target", () => {
