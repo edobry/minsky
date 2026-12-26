@@ -57,20 +57,28 @@ can come from a terminal wait. The item duration alone cannot tell you how long 
 server spent on the request. Measure the child with the paired check above.
 
 In a controlled run, one terminal slept for five seconds while a supervisor requested
-an independent read. The read took 5,370 ms. Of that, 4,953 ms elapsed before the tool
-started, 354 ms in the tool and 63 ms before the result returned. When the terminal
-yielded after 250 ms, the same read took 617 ms, including 367 ms in the tool. The
-sleep still ran for five seconds. Reversing the order gave the same pattern.
+an independent read. These are the intervals in milliseconds. The shell ran for five
+seconds in both cases. Reversing the order gave the same pattern.
 
-If independent work is ready, let `exec_command` yield early and keep its process handle.
-Collect the exit status with `write_stdin`. The wait for output can also delay other
-tools. In a separate check, an empty poll requesting 1.5 seconds waited five seconds.
-Use longer waits when nothing else is ready. Preserve the command’s deadline.
+| Terminal behavior  | Before tool start | In the tool | Until return | Total |
+| ------------------ | ----------------: | ----------: | -----------: | ----: |
+| Wait for the shell |             4,953 |         354 |           63 | 5,370 |
+| Yield after 250 ms |               177 |         367 |           73 |   617 |
 
-If the turn ended, check the current owner, workers and queued messages before contacting
-the supervisor. A scheduled status reply alone does not show that work resumed. If a
-caller timed out, check for surviving processes and verify the original outcome before
-retrying. Respect holds, ownership and polling limits. A timeout alone gives no verdict.
+Most of the difference was before the tool started. When independent work is ready,
+let `exec_command` yield early. Keep the process handle and the claim on the work.
+If the deadline allows, do the independent work **before** polling for output. Then
+return to `write_stdin` and collect the actual exit status. An empty poll can delay
+other tools. In two checks, requests for 1.5 and 8.5 seconds occupied 5.001 and
+8.502 seconds respectively. Longer waits are useful when nothing else is ready.
+Keep the original command deadline and remote polling limits.
+
+A turn can end while a command is running or queued. Check the current owner,
+workers and queued messages before contacting the supervisor. A scheduled status
+reply alone does not show that work resumed. Neither a turn ending nor a caller
+timeout releases the original attempt. Collect any surviving process through its
+original handle and verify the outcome at the destination.
+**Do not relaunch pending or unreconciled work.** Keep existing holds in force.
 
 ## Check launch priority
 
