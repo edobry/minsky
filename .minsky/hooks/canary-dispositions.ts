@@ -220,6 +220,10 @@ export const CANARY_DISPOSITIONS: ReadonlyMap<string, CanaryDispositionRecord> =
   ["bridge-memory-retirement", pending()],
   ["deploy-verification-after-merge", pending()],
   ["drive-pr-to-convergence", pending()],
+  [
+    "duplicate-check-result",
+    pending("Exercise the result observer with a synthetic one-use skip record."),
+  ],
   ["guard-events-ingest-on-session-end", pending()],
   ["inject-success-criteria", pending()],
   ["post-merge-pull", pending()],
