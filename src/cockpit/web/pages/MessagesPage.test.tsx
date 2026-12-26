@@ -15,8 +15,9 @@
  *
  * Run via: bun run test:components
  */
-import { describe, test, expect, afterEach } from "bun:test";
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import { startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
+import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { MessagesPage } from "./MessagesPage";
@@ -25,8 +26,12 @@ import type { PeerMessageFeedEntry } from "@minsky/domain/transcripts/peer-messa
 
 const originalFetch = global.fetch;
 
+// Keep the map's layout frame and query timers local to each render.
+beforeEach(startFakeClock);
+
 afterEach(() => {
   cleanup();
+  stopFakeClock();
   global.fetch = originalFetch;
 });
 
@@ -43,10 +48,12 @@ function mockWidgetData(
   }) as unknown as typeof fetch;
 }
 
-function renderPage() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderPage(entry = "/messages") {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[entry]}>
       <QueryClientProvider client={client}>
         <MessagesPage />
       </QueryClientProvider>
@@ -361,5 +368,104 @@ describe("MessagesPage — the feed", () => {
 
     await waitFor(() => expect(screen.getByTestId("messages-scan-truncated")).toBeDefined());
     expect(screen.getByTestId("messages-scan-truncated").textContent).toContain("newest 500 sends");
+  });
+});
+
+describe("MessagesPage — communication network", () => {
+  test("follows a contact to its supporting receipt and returns to both feed rows", async () => {
+    const sent = sentEntry();
+    const receipt = receivedEntry();
+    mockWidgetData({ state: "ok", payload: okPayload([sent, receipt]) });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("link", { name: "Network" }));
+
+    const graph = await screen.findByRole("img", { name: "Communication network" });
+    expect(graph.querySelectorAll("circle[data-conversation]")).toHaveLength(2);
+    expect(screen.getByTestId("network-totals").textContent).toContain("1 matched message");
+    expect(screen.queryByTestId("messages-feed")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Inspect minsky-64" }));
+    expect(screen.getByRole("heading", { name: "minsky-64" })).toBeDefined();
+    expect(screen.getByTestId("network-detail").textContent).toContain("1 sent");
+    expect(screen.getByTestId("network-detail").textContent).toContain("0 received");
+    const evidence = screen.getByRole("list", { name: "Matching receipts" });
+    expect(evidence.querySelectorAll("li")).toHaveLength(1);
+    expect(evidence.textContent).toContain(receipt.body!);
+    expect(evidence.textContent).toContain("minsky-64");
+    expect(evidence.querySelector(`a[href*="${sent.agentSessionId}"]`)).not.toBeNull();
+    expect(evidence.querySelector(`a[href*="${receipt.agentSessionId}"]`)).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("link", { name: "Feed" }));
+    expect(await screen.findByTestId("messages-row-" + sent.key)).toBeDefined();
+    expect(screen.getByTestId("messages-row-" + receipt.key)).toBeDefined();
+  });
+
+  test("keeps project scope on a direct network link and exposes read failures", async () => {
+    mockWidgetData({ state: "degraded", reason: "transcripts offline" });
+    renderPage("/messages?view=network&project=blue");
+    expect((await screen.findByRole("alert")).textContent).toContain("transcripts offline");
+    expect(screen.queryByTestId("network-totals")).toBeNull();
+    expect(screen.getByRole("link", { name: "Feed" }).getAttribute("href")).toBe(
+      "/messages?project=blue"
+    );
+  });
+
+  test("distinguishes unmapped evidence from an empty or failed feed", async () => {
+    const entry = sentEntry({
+      correlation: { state: "ambiguous", candidateCount: 2 },
+      counterpartSessionId: null,
+    });
+    mockWidgetData({
+      state: "ok",
+      payload: okPayload([entry], { ...COVERAGE, senderScanTruncated: true }),
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("link", { name: "Network" }));
+
+    expect(await screen.findByText("No matched conversations")).toBeDefined();
+    expect(screen.queryByTestId("messages-empty")).toBeNull();
+    expect(screen.getByTestId("network-coverage").textContent).toContain("1 ambiguous");
+    expect(screen.getByTestId("messages-scan-truncated")).toBeDefined();
+  });
+
+  test("narrows the graph and evidence together when choosing a date or a contact", async () => {
+    const first = receivedEntry();
+    const next = receivedEntry({
+      key: "next-receipt",
+      agentSessionId: "third",
+      at: "2026-09-02T10:00:00.000Z",
+      body: "A later message",
+      correlation: { state: "paired", counterpartKey: "next-send" },
+    });
+    mockWidgetData({
+      state: "ok",
+      payload: okPayload([
+        sentEntry(),
+        first,
+        next,
+        sentEntry({
+          key: "next-send",
+          counterpartSessionId: "third",
+          correlation: { state: "paired", counterpartKey: next.key },
+        }),
+      ]),
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("link", { name: "Network" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Inspect minsky-64" }));
+    fireEvent.click(screen.getByRole("button", { name: "Messages with third" }));
+    expect(screen.getByRole("list", { name: "Matching receipts" }).textContent).toContain(
+      next.body!
+    );
+    expect(screen.queryByText(first.body!)).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Receipt date (UTC)"), {
+      target: { value: "2026-09-01" },
+    });
+    expect(screen.getByTestId("network-totals").textContent).toContain("1 matched message");
+    expect(screen.queryByText(next.body!)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Inspect third" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Inspect minsky-64" })).toBeDefined();
   });
 });
