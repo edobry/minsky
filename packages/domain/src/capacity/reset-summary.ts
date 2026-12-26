@@ -100,6 +100,26 @@ export function hasUnframedBalance(saved: ResetJournal) {
   );
 }
 
+function reportObservations(
+  tick: EpisodeTick,
+  observedAt: number,
+  previous: readonly ResetObservation[] = []
+) {
+  const observations = tick.observations?.filter((p) => p.observedAt <= observedAt) ?? [];
+  const known = [...observations, ...previous];
+  // The same passive sample can be corrected even when the receipt or the
+  // associated frame has rotated. Never establish a new endpoint from it.
+  for (const p of tick.matched ?? []) {
+    if (
+      p.observedAt <= observedAt &&
+      known.some((f) => sameSample(f, p) && f.usedPercent !== p.usedPercent)
+    ) {
+      observations.push(p);
+    }
+  }
+  return observations;
+}
+
 export function summarizeReset(
   previous: ResetReports | null,
   tick: EpisodeTick,
@@ -150,16 +170,14 @@ export function summarizeReset(
     old.announcedAt === announcedAt &&
     old.deadline !== deadline
   ) {
-    const disputed = [...(tick.matched ?? []), ...(tick.observations ?? [])].filter(
-      (p) =>
-        p.observedAt <= Math.min(at, old.asOf) &&
-        prior.observations?.some((f) => sameSample(f, p) && f.usedPercent !== p.usedPercent)
-    );
+    // The original receipt may predate its ordered endpoint. Keep evidence
+    // through that report's clock, including any conflicting passive sample.
+    const observations = reportObservations(tick, Math.min(at, old.asOf), prior.observations);
     // A correction alone never advances the clock. Only an independently
     // confirmed account renewal can close this earlier measurement.
     const confirmed = refill !== null && old.firstRefillAt === null && at >= old.asOf;
     const original = receipt?.deadline === old.deadline ? receipt : null;
-    if (!disputed.length && !confirmed && !original) return book;
+    if (!observations.length && !confirmed && !original) return book;
     return reconcileResetReport(
       book,
       {
@@ -168,7 +186,7 @@ export function summarizeReset(
         announcedAt,
         deadline: old.deadline,
         firstRefillAt: confirmed ? refill : old.firstRefillAt,
-        observations: disputed,
+        observations,
         observedAt: confirmed ? at : old.asOf,
         state: confirmed ? "confirmed" : old.state,
       },
@@ -180,18 +198,7 @@ export function summarizeReset(
   if (!evidence && state === "inconclusive" && !tick.replacing && !same) return book;
 
   const observedAt = state === "missed" ? deadline + ttl : at;
-  const observations = tick.observations?.filter((p) => p.observedAt <= observedAt) ?? [];
-  const known = [...observations, ...(same ? (prior?.observations ?? []) : [])];
-  // The same passive sample can be corrected even when the receipt or the
-  // associated frame has rotated. Never establish a new endpoint from it.
-  for (const p of tick.matched ?? []) {
-    if (
-      p.observedAt <= observedAt &&
-      known.some((f) => sameSample(f, p) && f.usedPercent !== p.usedPercent)
-    ) {
-      observations.push(p);
-    }
-  }
+  const observations = reportObservations(tick, observedAt, same ? prior?.observations : []);
   return reconcileResetReport(
     book,
     {

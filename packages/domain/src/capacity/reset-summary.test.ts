@@ -148,45 +148,75 @@ function reportIO() {
   return { io, read: () => ({ reads, writes, previous }) };
 }
 
+function observedPush() {
+  const stop = deadline - 2 * MINUTE;
+  const start = stop - MINUTE;
+  const resetAt = NOW + 60 * MINUTE;
+  const durationMinutes = 10080;
+  const period = `${durationMinutes}:${resetAt}`;
+  const span = (from: number, before: number, after: number) => ({
+    start: { at: from, usedPercent: before, period },
+    end: { at: from + MINUTE, usedPercent: after, period },
+  });
+  const reading = { durationMinutes, resetAt };
+  const point = { ...reading, observedAt: stop, usedPercent: 45 };
+  const active: EpisodeTick = {
+    ...tick,
+    status: "scheduled",
+    at: stop,
+    observations: [{ ...reading, observedAt: start, usedPercent: 30 }, point],
+  };
+  const receipt = parseSupervisorReceipt({
+    ...control,
+    reportedAt: stop,
+    kind: "push",
+    start,
+    stop,
+    windows: [
+      {
+        kind: "weekly",
+        accelerated: span(start, 30, 45),
+        adjacent: span(start - MINUTE, 29, 30),
+        comparable: span(start - 2 * MINUTE, 27, 29),
+        monthlyFeeUsd: 200,
+      },
+    ],
+    work: [{ receiptId: "run", startMs: start, endMs: stop, outcome: "finished", retries: 0 }],
+    usage: [],
+    localTotalTokens: 0,
+  });
+  return { active, point, receipt, stop };
+}
+
 describe("private reset report handoff", () => {
+  test("replaying the original receipt accepts a delayed ordered endpoint after a deadline edit", () => {
+    const { active, point, receipt, stop } = observedPush();
+    const missing = { ...active, observations: active.observations?.slice(0, 1) };
+    const prior = parseReportBook(summarizeReset(null, missing, receipt, stop));
+    expect(prior.entries[0]?.summary.windows[0]?.accelerated).toBeNull();
+    const later: EpisodeTick = {
+      ...tick,
+      deadline: NOW + MINUTE,
+      status: "confirmed",
+      refill: NOW - MINUTE,
+      matched: [point],
+    };
+    const passive = parseReportBook(summarizeReset(prior, later, receipt, NOW));
+    expect(passive.entries[0]?.summary.windows[0]?.accelerated).toBeNull();
+    const replay = { ...later, observations: [point] };
+    const restored = summarizeReset(passive, replay, receipt, NOW);
+    expect(restored?.entries[0]?.summary).toMatchObject({
+      deadline,
+      state: "confirmed",
+      firstRefillAt: later.refill,
+      windows: [{ accelerated: { consumedPoints: 15 } }],
+    });
+    expect(summarizeReset(parseReportBook(restored), replay, receipt, NOW)).toEqual(restored);
+  });
+
   test("a conflicting tick before the deadline withdraws a saved gain after receipt rotation", async () => {
     const { io, read } = reportIO();
-    const stop = deadline - 2 * MINUTE;
-    const start = stop - MINUTE;
-    const resetAt = NOW + 60 * MINUTE;
-    const durationMinutes = 10080;
-    const period = `${durationMinutes}:${resetAt}`;
-    const span = (from: number, before: number, after: number) => ({
-      start: { at: from, usedPercent: before, period },
-      end: { at: from + MINUTE, usedPercent: after, period },
-    });
-    const reading = { durationMinutes, resetAt };
-    const point = { ...reading, observedAt: stop, usedPercent: 45 };
-    const active: EpisodeTick = {
-      ...tick,
-      status: "scheduled",
-      at: stop,
-      observations: [{ ...reading, observedAt: start, usedPercent: 30 }, point],
-    };
-    const receipt = parseSupervisorReceipt({
-      ...control,
-      reportedAt: stop,
-      kind: "push",
-      start,
-      stop,
-      windows: [
-        {
-          kind: "weekly",
-          accelerated: span(start, 30, 45),
-          adjacent: span(start - MINUTE, 29, 30),
-          comparable: span(start - 2 * MINUTE, 27, 29),
-          monthlyFeeUsd: 200,
-        },
-      ],
-      work: [{ receiptId: "run", startMs: start, endMs: stop, outcome: "finished", retries: 0 }],
-      usage: [],
-      localTotalTokens: 0,
-    });
+    const { active, point, receipt, stop } = observedPush();
     await reconcileSavedReset({
       ...io,
       current: async () => active,
