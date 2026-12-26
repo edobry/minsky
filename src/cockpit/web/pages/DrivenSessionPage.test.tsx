@@ -10,12 +10,11 @@
  *   bun run test:components
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import type { Window as HappyDomWindow } from "happy-dom";
 import { render, screen, cleanup, fireEvent, waitFor, act } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { clock } from "@minsky/shared/test-support/fake-clock";
-import { startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
+import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
 import { createTestQueryClient } from "../test-utils/query-client";
 import { TabBar } from "../components/TabBar";
 import { TabsProvider } from "../lib/tabs";
@@ -68,9 +67,9 @@ class StubWebSocket {
   simulateError(): void {
     this.dispatch("error", {});
   }
-  simulateClose(): void {
+  simulateClose(code = 1006): void {
     this.readyState = StubWebSocket.CLOSED;
-    this.dispatch("close", {});
+    this.dispatch("close", { code });
   }
   private dispatch(type: string, ev: unknown): void {
     for (const l of this.listeners.get(type) ?? []) l(ev);
@@ -82,6 +81,9 @@ let originalWebSocket: typeof globalThis.WebSocket;
 let originalFetch: typeof globalThis.fetch;
 
 beforeEach(() => {
+  // Own just this page's timers. Other files in the same process can still
+  // have work scheduled on the shared browser window.
+  startFakeClock();
   localStorage.removeItem(TAB_STORAGE);
   StubWebSocket.instances = [];
   originalWebSocket = globalThis.WebSocket;
@@ -91,21 +93,25 @@ beforeEach(() => {
   globalThis.WebSocket = StubWebSocket;
 });
 
-afterEach(async () => {
+afterEach(() => {
   cleanup();
   stopFakeClock();
   localStorage.removeItem(TAB_STORAGE);
   globalThis.WebSocket = originalWebSocket;
   globalThis.fetch = originalFetch;
   StubWebSocket.instances = [];
-  // Clearing the tab label queries' timers schedules Happy DOM's own completion callback.
-  await (window as unknown as HappyDomWindow).happyDOM.waitUntilComplete();
 });
 
 function firstWs(): StubWebSocket {
   const ws = StubWebSocket.instances[0];
   if (!ws) throw new Error("expected a StubWebSocket instance to have been constructed");
   return ws;
+}
+
+function currentWs(): StubWebSocket {
+  const socket = StubWebSocket.instances.at(-1);
+  if (!socket) throw new Error("expected an active drive channel");
+  return socket;
 }
 
 function renderPage(id: string, query = "") {
@@ -123,7 +129,7 @@ function renderPage(id: string, query = "") {
       <QueryClientProvider client={client}>
         <TabsProvider>
           <TabBar />
-          <Link to="/driven/missing%20drive">Visit missing drive</Link>
+          <Link to="/driven/missing%20drive">{VISIT_MISSING}</Link>
           <Routes>
             <Route path="/driven/:id" element={<DrivenSessionPage />} />
           </Routes>
@@ -137,13 +143,57 @@ function activeTabTitle() {
   return screen.getByRole("link", { current: "location" }).getAttribute("title");
 }
 
+const VISIT_MISSING = "Visit missing drive";
 const MISSING_TAB = "missing drive (not found)";
 const HEALTHY_ID = "healthy";
 const HEALTHY_TAB = "Close healthy";
 
 describe("Drive tabs", () => {
+  test("a pre-init error followed by a driver swap leaves the tab available for the retry", () => {
+    renderPage(HEALTHY_ID);
+    const socket = currentWs();
+    act(() => {
+      socket.simulateOpen();
+      socket.simulateMessage({ type: "minsky_error", message: "Driver changing" });
+    });
+    expect(activeTabTitle()).toBe(HEALTHY_ID);
+    act(() => socket.simulateClose(4001));
+    expect(activeTabTitle()).toBe(HEALTHY_ID);
+    act(() => clock.advanceTimersByTime(300));
+    expect(currentWs()).not.toBe(socket);
+    expect(activeTabTitle()).toBe(HEALTHY_ID);
+  });
+
+  test("a failed tab returns to saved tabs only after the same drive initializes", () => {
+    const view = renderPage(HEALTHY_ID);
+    fireEvent.click(screen.getByText(VISIT_MISSING));
+    act(() => {
+      currentWs().simulateOpen();
+      currentWs().simulateMessage({ type: "minsky_error", message: "Driver unavailable" });
+      currentWs().simulateClose();
+    });
+    expect(activeTabTitle()).toBe(MISSING_TAB);
+    fireEvent.click(screen.getByRole("link", { name: HEALTHY_ID }));
+    act(() => {
+      currentWs().simulateOpen();
+      currentWs().simulateMessage({ type: "system", subtype: "init", session_id: "other" });
+    });
+    fireEvent.click(screen.getByTitle(MISSING_TAB));
+    act(() => currentWs().simulateOpen());
+    expect(activeTabTitle()).toBe(MISSING_TAB);
+
+    act(() => {
+      currentWs().simulateMessage({ type: "system", subtype: "init", session_id: "back" });
+    });
+    expect(activeTabTitle()).toBe("missing drive");
+    fireEvent.click(screen.getByRole("link", { name: HEALTHY_ID }));
+    view.unmount();
+    renderPage(HEALTHY_ID);
+    expect(screen.getByLabelText("Close missing drive")).toBeDefined();
+    expect(screen.queryByTitle(MISSING_TAB)).toBeNull();
+  });
+
   test("a crash after the drive starts keeps the tab available", () => {
-    startFakeClock();
     renderPage(HEALTHY_ID);
     act(() => {
       firstWs().simulateOpen();
@@ -156,7 +206,6 @@ describe("Drive tabs", () => {
   });
 
   test("a recoverable disconnect keeps the tab available after reload", () => {
-    startFakeClock();
     const view = renderPage(HEALTHY_ID);
     // WebSocket error can precede close. Only close decides whether to retry.
     act(() => firstWs().simulateError());
@@ -170,19 +219,18 @@ describe("Drive tabs", () => {
   });
 
   test("exhausting retries marks only the failed tab and drops it from restored tabs", () => {
-    startFakeClock();
     const view = renderPage(HEALTHY_ID);
-    fireEvent.click(screen.getByText("Visit missing drive"));
+    fireEvent.click(screen.getByText(VISIT_MISSING));
 
     for (const delayMs of [500, 1000, 1500, 2000, 2500]) {
-      const socket = StubWebSocket.instances.at(-1)!;
+      const socket = currentWs();
       act(() => socket.simulateClose());
       expect(screen.getByText("Reconnecting…")).toBeDefined();
       expect(screen.queryByTitle(MISSING_TAB)).toBeNull();
       act(() => clock.advanceTimersByTime(delayMs));
       expect(StubWebSocket.instances.at(-1)).not.toBe(socket);
     }
-    act(() => StubWebSocket.instances.at(-1)!.simulateClose());
+    act(() => currentWs().simulateClose());
     expect(screen.getByText(/Could not connect to the driven session channel/)).toBeDefined();
     expect(activeTabTitle()).toBe(MISSING_TAB);
 
@@ -502,7 +550,7 @@ describe("DrivenSessionPage — the model that runs (mt#5990)", () => {
     });
     await waitFor(() => expect(failedReads).toBeGreaterThan(0));
     // The page has the refusal now. What it makes of it takes no time, only a turn of the event loop.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    await passTime(0);
 
     expect(screen.getByTestId("driven-model-mismatch").textContent).toBe("asked for Opus 5.6");
   });

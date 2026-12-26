@@ -71,12 +71,23 @@ export function DrivenSessionPage() {
     // for a different drive can still carry the previous drive's failure.
     const changedDrive = previousId.current !== id;
     previousId.current = id;
-    // A WebSocket error precedes close, which decides whether to retry.
-    // The tab error is sticky, so wait for that decision.
-    if (activePath && !changedDrive && channelFailed && driven.connectionState !== "error") {
+    if (changedDrive || !activePath) return;
+
+    // A pre-init failure can be followed by a driver swap. Only a terminal
+    // close rules out a retry, and only init confirms recovery on a revisit.
+    if (channelFailed && driven.connectionState === "closed") {
       markTabError(activePath);
+    } else if (driven.harnessSessionId) {
+      markTabError(activePath, false);
     }
-  }, [activePath, id, channelFailed, driven.connectionState, markTabError]);
+  }, [
+    activePath,
+    id,
+    channelFailed,
+    driven.connectionState,
+    driven.harnessSessionId,
+    markTabError,
+  ]);
 
   if (!id) {
     return (

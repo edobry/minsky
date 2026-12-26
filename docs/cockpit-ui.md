@@ -469,6 +469,14 @@ operator's own credentials + the operator's own machine.
   which probes a tool from every provisioned server rather than assuming a
   declared server is a reachable one.
 
+### Reopening a drive
+
+If a drive never connects and retries run out, its tab shows an error and stays
+open for this visit. Cockpit leaves it out of the tabs it restores on reload.
+Opening the drive URL directly still tries to connect, including when you reload
+that URL. Once the drive starts successfully, Cockpit clears the marker and
+saves the tab again.
+
 ### Reading the run list
 
 Driven sessions appear in the unified `/agents` run list alongside observe-only
