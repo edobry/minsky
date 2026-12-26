@@ -36,14 +36,24 @@ Long rules and rules that do not fit come with a pointer. `session_grep_search`
 returns pointers only. Read each referenced rule before editing. The shell and
 `session_exec` do not attach rules.
 
-For a Codex project that declares `agents.md` without `claude-rules`, the generated
-`AGENTS.md` names the file-specific sources under `.minsky/rules/`. The tools
-can match selected Markdown files (`.mdc`) from the committed sources even in a
-fresh clone before the guide exists. For a TypeScript rule, they use the patterns
-saved in the generated guide and point to `<name>/rule.ts`. Read it as text.
-The tools do not execute the module. Run `minsky setup` before launching Codex in
-a fresh clone and `minsky compile` after changing the rules so that the guide
-and the TypeScript patterns are current.
+When a project declares `agents.md` without `claude-rules`, the long guide lists the
+file-specific sources. A short guide needs that index only for scoped TypeScript
+modules. The tools use the patterns in the generated index to point to
+`<name>/rule.ts`. Read the file as text. The tools never run the module. Without
+an index, they cannot verify a module's scope from an old compiled copy.
+
+The server identifies Codex callers. With the [short guide](short-always-loaded-text.md)
+selected, it checks that the guide matches the project source before adding the
+scopes from `.minsky/rules/always-loaded/switch.yaml`. Projects without this file
+still get ordinary matching Markdown rules. In a fresh clone with an explicit
+`agents.md` target, the tools can match selected `.mdc` sources before the guide
+exists. A handwritten guide does not opt in. Run `minsky setup` before starting Codex
+and `minsky compile` after changing rules or targets.
+
+Claude can keep its long guide in the same workspace. While its rules are being
+generated, Codex can use the selected sources without reading partial output.
+A read by one client does not satisfy the other client's first read. For native
+Codex tools, open the applicable rules listed in section 8 of the short guide yourself.
 
 ## Available Tools
 

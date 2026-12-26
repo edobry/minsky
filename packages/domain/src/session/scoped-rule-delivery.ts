@@ -363,15 +363,25 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     };
   }
 
-  /** The workspace's rules, or `null` when its rules folder is absent. */
+  /** A short Codex guide can use sources even when Claude's output is incomplete. */
   function loadRules(sessionDir: string, view: ScopedRuleRequest["view"]): CachedRules | null {
     const key = viewKey(sessionDir, view);
     const cached = cache.get(key);
     if (cached && deps.now() - cached.at < RULE_CACHE_MS) return cached;
 
+    // Never inspect a folder being written or left partially written. After a failure
+    // without output, only a new Claude folder ends the retry delay, not a Codex source.
+    const attempt = attempts.get(sessionDir);
+    const incomplete =
+      attempt &&
+      (attempt.running || attempt.partial || deps.loader.listRuleFiles(sessionDir) === null);
+    if (incomplete && view !== "codex") return null;
+
     const unread: string[] = [];
-    const names = deps.loader.listRuleFiles(sessionDir, unread, view);
-    if (names === null) return null;
+    const names = incomplete
+      ? deps.loader.listCodexSources?.(sessionDir, unread)
+      : deps.loader.listRuleFiles(sessionDir, unread, view);
+    if (!names) return null;
     const rules: LoadedRule[] = [];
     for (const file of names) {
       try {
@@ -393,7 +403,11 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     dropExpired(cache, deps.now(), RULE_CACHE_MS);
     const note = unread.length ? `${BLOCK_NOTE} Could not read: ${unread.join(", ")}` : BLOCK_NOTE;
     const entry = { at: deps.now(), rules, note };
-    cache.set(key, entry);
+    // A source-only answer must not hide completed output on the next read.
+    if (!incomplete) {
+      cache.set(key, entry);
+      if (attempt) attempts.delete(sessionDir);
+    }
     return entry;
   }
 
@@ -405,14 +419,8 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
       .filter((file): file is string => file !== null);
     if (files.length === 0) return null;
 
-    // While a compile started here writes the folder, and after one that failed and left a
-    // folder, what is in it is not all the rules: it is neither read nor cached.
-    const attempt = attempts.get(sessionDir);
-    if (attempt?.running || attempt?.partial) return notLoadedBlock(sessionDir);
     const loaded = loadRules(sessionDir, request.view);
     if (loaded === null) return notLoadedBlock(sessionDir);
-    // The failed compile left no folder and one is there now: something else made it.
-    if (attempt) attempts.delete(sessionDir);
     const matching = loaded.rules.filter((rule) => rule.matches(files));
     if (matching.length === 0) return null;
 

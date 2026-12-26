@@ -24,7 +24,11 @@ import {
 } from "../compile/scoped-rule-index";
 import { COMPILE_TARGET_ORDER, declaredCompileTargets } from "../compile/declared-targets";
 import { assembleShortText, SHORT_TEXT_SOURCE, shortTextSetting } from "../compile/short-text";
-import { parseShortTextScopes, SHORT_TEXT_SCOPES } from "../compile/short-text-scopes";
+import {
+  parseShortTextScopes,
+  SHORT_TEXT_SCOPES,
+  type ShortTextScopes,
+} from "../compile/short-text-scopes";
 import { rulesConfigSchema } from "../configuration/schemas/rules";
 import { parseYamlText } from "../configuration/parse-config-text";
 import { deriveRulePresets, resolveActiveRules, type RuleTierInfo } from "../rules/rule-selection";
@@ -73,6 +77,8 @@ export interface ScopedRuleLoader {
    * Returns null when neither exists. Report failed probes independently of usable matches.
    */
   listRuleFiles(sessionDir: string, unread?: string[], view?: "codex"): ScopedRuleFile[] | null;
+  /** While Claude output is incomplete, return independent short-guide sources or null. */
+  listCodexSources?(sessionDir: string, unread: string[]): ScopedRuleFile[] | null;
   /** Raw text of one rule file. Throws when it cannot be read. */
   readRuleFile(sessionDir: string, name: string): string;
   fileExists(sessionDir: string, relativePath: string): boolean;
@@ -99,19 +105,19 @@ export interface ScopedRuleFs {
 function selectedSourceFiles(
   fs: ScopedRuleFs,
   root: string,
-  guide: string,
   unread: string[],
   checkout: boolean,
-  codexCompiled?: string[]
+  view?: "codex"
 ): ScopedRuleFile[] | null {
+  const guide = join(root, GUIDE_FILE);
   const dir = join(root, RULE_SOURCES_DIR);
   const config = projectConfigPath(root);
   const hasConfig = fs.existsSync(config);
   const raw = hasConfig
     ? (parseYamlText(fs.readTextFileSync(config)) as Record<string, unknown>)
     : {};
-  if (hasConfig && codexCompiled && shortTextSetting(raw, "codex")) {
-    return shortCodexFiles(fs, root, guide, raw, codexCompiled, unread);
+  if (hasConfig && view === "codex" && shortTextSetting(raw, "codex")) {
+    return shortCodexFiles(fs, root, guide, raw, unread);
   }
   if (checkout) return null;
   if (hasConfig) {
@@ -160,7 +166,6 @@ function shortCodexFiles(
   root: string,
   guide: string,
   raw: Record<string, unknown>,
-  compiled: string[],
   unread: string[]
 ): ScopedRuleFile[] {
   const targets = declaredCompileTargets(raw);
@@ -189,7 +194,11 @@ function shortCodexFiles(
   }
   if (!entries && (text === undefined ? !targets : text !== short)) return [];
 
-  const scopes = parseShortTextScopes(fs.readTextFileSync(join(root, SHORT_TEXT_SCOPES)));
+  // Projects without moved rules can omit the list. A present but broken list still fails closed.
+  const manifest = join(root, SHORT_TEXT_SCOPES);
+  const scopes: ShortTextScopes = fs.existsSync(manifest)
+    ? parseShortTextScopes(fs.readTextFileSync(manifest))
+    : {};
   if (entries) {
     const ids = new Set(entries.map(sourceId));
     for (const id of Object.keys(scopes)) {
@@ -199,12 +208,10 @@ function shortCodexFiles(
       }
     }
   }
-  const modules = !entries && (!targets || targets.includes("claude-rules")) ? compiled : [];
-  const selected =
-    indexedOrSelectedSources(fs, dir, entries ?? undefined, raw, unread, modules) ?? [];
+  const selected = indexedOrSelectedSources(fs, dir, entries ?? undefined, raw, unread) ?? [];
   return selected.map((file): ScopedRuleFile => {
-    // Indexed modules are pointers. Others have a compiled Markdown copy.
-    if (typeof file !== "string") return entries ? file : `${file.id}.md`;
+    // Only an explicit index supplies module globs. A same-name Claude copy may be stale.
+    if (typeof file !== "string") return file;
     const id = sourceId(file);
     const added = Object.hasOwn(scopes, id) ? scopes[id] : undefined;
     return added ? { id, patterns: added, markdown: true } : file;
@@ -216,8 +223,7 @@ function indexedOrSelectedSources(
   dir: string,
   entries: IndexedRuleFile[] | null | undefined,
   raw: Record<string, unknown> | undefined,
-  unread: string[],
-  compiledModules: string[] = []
+  unread: string[]
 ): IndexedRuleFile[] | null {
   const available = (file: IndexedRuleFile): boolean => {
     const id = sourceId(file);
@@ -247,12 +253,6 @@ function indexedOrSelectedSources(
       .readdirSync(dir)
       .filter((name) => SOURCE_NAME.test(name) && available(name))
       .sort();
-  // Mixed projects can have scoped rules backed by a module, but no Markdown source.
-  // Keep only an existing compiled copy of an unambiguous, selected module. Never import it.
-  for (const name of compiledModules) {
-    const module = { id: ruleId(name), patterns: [] };
-    if (available(module)) names.push(module);
-  }
   if (names.length === 0) return [];
   const selection = ruleSelectionFromConfig(raw);
   if (!isSelectionConfigured(selection)) return names;
@@ -283,7 +283,22 @@ export function createScopedRuleLoader(
   /** Whether the compile command exists in the workspace. Without it nothing counts as generated. */
   isSourceCheckout: (sessionDir: string) => boolean = () => false
 ): ScopedRuleLoader {
+  function listSources(sessionDir: string, unread: string[], checkout: boolean, view?: "codex") {
+    try {
+      // Selection can change before the next compile updates the index.
+      return selectedSourceFiles(fs, sessionDir, unread, checkout, view);
+    } catch {
+      // intentional-swallow: unreadable configuration authorizes neither
+      // discovery nor reusing an earlier generated selection.
+      return [];
+    }
+  }
+
   return {
+    listCodexSources(sessionDir, unread) {
+      // Skip consumer fallbacks and the entire Claude folder, even seemingly manual files.
+      return listSources(sessionDir, unread, true, "codex");
+    },
     rulesAreGenerated(sessionDir) {
       return fs.existsSync(join(sessionDir, RULE_SOURCES_DIR)) && isSourceCheckout(sessionDir);
     },
@@ -302,28 +317,12 @@ export function createScopedRuleLoader(
         unread.push(`${RULES_DIR}/`);
         compiled = [];
       }
-      const guide = join(sessionDir, GUIDE_FILE);
       // The checkout normally regenerates Claude output. A short Codex guide needs its
       // own source view even when the long Claude guide and its rule files are current.
       if (!compiled && !fs.existsSync(join(sessionDir, RULE_SOURCES_DIR))) return compiled;
       const checkout = isSourceCheckout(sessionDir);
       if (checkout && view !== "codex") return compiled;
-      let indexed: ScopedRuleFile[] | null;
-      try {
-        // Project selection can change before the next compile updates its index.
-        indexed = selectedSourceFiles(
-          fs,
-          sessionDir,
-          guide,
-          unread,
-          checkout,
-          view === "codex" ? (compiled ?? []) : undefined
-        );
-      } catch {
-        // intentional-swallow: unreadable configuration authorizes neither
-        // discovery nor reusing an earlier generated selection.
-        indexed = [];
-      }
+      const indexed = listSources(sessionDir, unread, checkout, view);
       if (!indexed || (!compiled && indexed.length === 0 && view !== "codex")) return compiled;
       // Old generated Claude rules may
       // describe a different selection, but hand-written ones are independent.
@@ -381,6 +380,8 @@ function workspaceLoader(root: string): ScopedRuleLoader {
 
 export const defaultScopedRuleLoader: ScopedRuleLoader = {
   rulesAreGenerated: (root) => workspaceLoader(root).rulesAreGenerated?.(root) ?? false,
+  listCodexSources: (root, unread) =>
+    workspaceLoader(root).listCodexSources?.(root, unread) ?? null,
   listRuleFiles: (root, unread, view) => workspaceLoader(root).listRuleFiles(root, unread, view),
   readRuleFile: (root, name) => workspaceLoader(root).readRuleFile(root, name),
   fileExists: (root, path) => workspaceLoader(root).fileExists(root, path),
