@@ -15,12 +15,12 @@ export const compileConfigSchema = z
       ),
     // Read by `packages/domain/src/compile/short-text.ts`.
     shortText: z
-      .boolean()
+      .union([z.boolean(), z.literal("codex")])
       .optional()
       .describe(
-        "Compile CLAUDE.md and AGENTS.md from one short source instead of the rules, and give " +
-          "the rules listed beside that source file scopes under .claude/rules/. Read from the " +
-          "project's committed .minsky/config.yaml only."
+        'Use the short source for both guides (true), AGENTS.md only ("codex"), or neither ' +
+          "(false or unset). With true, the listed rules also get file scopes under " +
+          ".claude/rules/. Only the project's committed .minsky/config.yaml controls this."
       ),
   })
   .optional();

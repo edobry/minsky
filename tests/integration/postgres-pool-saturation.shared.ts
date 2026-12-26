@@ -35,6 +35,7 @@
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
 import postgres from "postgres";
 import { randomUUID } from "crypto";
+import { databaseTarget } from "@minsky/domain/configuration/database-address";
 import {
   withPgPoolRetry,
   isPgPoolExhaustionError,
@@ -187,6 +188,36 @@ async function assertSaturated(
   );
 }
 
+async function probeConnection(connectionString: string): Promise<void> {
+  const probe = makeSingleClient(connectionString);
+  try {
+    await probe`SELECT 1`;
+  } finally {
+    await probe.end().catch(() => {});
+  }
+}
+
+export async function checkSaturationConnection(
+  { label, connectionString }: SaturationSuiteOptions,
+  probe: (url: string) => Promise<void>,
+  env: Record<string, string | undefined>
+): Promise<void> {
+  try {
+    await probe(connectionString);
+  } catch {
+    // Both the driver message and its cause can contain the full URL. Show only a
+    // known endpoint, never the database name, userinfo or query parameters.
+    // Postgres can infer the database. Give databaseTarget a path when it is
+    // absent, preserving the original userinfo and query for its safety checks.
+    const address = connectionString.replace(/^(postgres(?:ql)?:\/\/[^/?#]+)\/?(?=\?|$)/i, "$1/_");
+    const target = databaseTarget(address, env)?.split("/")[0] ?? "an unknown target";
+    throw new Error(
+      `[saturation/${label}] connection health check failed for ${target}. ` +
+        "Check the connection settings and confirm the server is reachable."
+    );
+  }
+}
+
 /**
  * Registers the four mt#1205 acceptance tests inside a named `describe` block.
  * Call this function from the integration test wrappers (child A, child C).
@@ -226,23 +257,8 @@ export function runSaturationSuite(options: SaturationSuiteOptions): void {
 
   describe(`Postgres pool saturation suite [${label}]`, () => {
     beforeAll(async () => {
-      const probe = makeSingleClient(connectionString);
-      try {
-        await probe`SELECT 1`;
-        process.stdout.write(`[saturation/${label}] connection health check passed\n`);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        // Re-throw so bun:test marks the suite as failed rather than silently passing.
-        // "Skip when env vars absent" happens at the outer wrapper level (env-gate) and
-        // is unaffected by this throw — we only reach here when env vars ARE set but the
-        // actual connection fails, which is a genuine error.
-        throw new Error(
-          `[saturation/${label}] connection health check failed — ${msg}. ` +
-            `Verify that SUPABASE_INTEGRATION_BRANCH_URL is correct and the branch is reachable.`
-        );
-      } finally {
-        await probe.end().catch(() => {});
-      }
+      await checkSaturationConnection(options, probeConnection, process.env);
+      process.stdout.write(`[saturation/${label}] connection health check passed\n`);
     });
 
     afterAll(async () => {

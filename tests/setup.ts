@@ -14,7 +14,7 @@ import { delimiter, join } from "node:path";
 import { afterAll, beforeEach, mock } from "bun:test";
 import { dotenvVariables, machineSettings } from "../src/utils/test-utils/machine-settings";
 import { mockLogger } from "../src/utils/test-utils/mock-logger";
-import { TEST_LOGGER_SILENCED_FLAG } from "@minsky/shared/logger";
+import { TEST_LOGGER_SILENCED_FLAG } from "@minsky/shared/constants";
 import { enableSynchronousStdout } from "@minsky/shared/stdout-sync";
 import { recordTempFolders } from "../scripts/lib/temp-leftovers";
 import { installClockShift } from "./clock-shift";

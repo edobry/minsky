@@ -176,11 +176,11 @@ export class UnconfiguredPersistenceProvider extends PersistenceProvider {
     );
   }
 
-  async getDatabaseConnection(): Promise<unknown> {
+  async getDatabaseConnection(): Promise<never> {
     this.fail();
   }
 
-  async getRawSqlConnection(): Promise<unknown> {
+  async getRawSqlConnection(): Promise<never> {
     this.fail();
   }
 

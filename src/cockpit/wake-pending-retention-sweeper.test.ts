@@ -87,7 +87,7 @@ function claimsSql(db: unknown): PersistenceProvider {
 class CountingUnconfiguredProvider extends UnconfiguredPersistenceProvider {
   connectionAttempts = 0;
 
-  override async getDatabaseConnection(): Promise<unknown> {
+  override async getDatabaseConnection(): Promise<never> {
     this.connectionAttempts++;
     return super.getDatabaseConnection();
   }

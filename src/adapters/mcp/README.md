@@ -103,6 +103,17 @@ The shared-command → MCP bridge at `shared-command-integration.ts` translates 
 
 If you're writing an MCP client, parse tool results as JSON and read fields directly. Don't assume a `text` content block.
 
+### Reading a task spec once
+
+With `tasks_get`, pass `includeSpec: true` and `modelView: true` to read the full spec in the
+top-level `spec` field. If `message` contains an exact copy under its `Spec:` heading, the MCP
+adapter replaces that copy with `[see spec field]`. It keeps the surrounding text. Ambiguous
+matches and existing references leave the response unchanged.
+
+Omit `modelView` or set it to `false` for the original response, including clients that read
+only `message`. The option belongs to MCP. The CLI continues to show the full spec with
+`minsky tasks get <id> --include-spec`.
+
 ### The `json` parameter is managed by the bridge
 
 Shared commands conventionally declare a boolean `json` parameter to toggle JSON vs. text output from the CLI. In MCP this parameter is owned by the bridge, not the client:

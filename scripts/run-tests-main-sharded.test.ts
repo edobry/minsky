@@ -30,7 +30,9 @@ import {
   resolveShardTimeoutMs,
   runShardedSuite,
   runShardsConcurrently,
+  runTimedShards,
   saveShardTimings,
+  shardResources,
   SLOWEST_SHOWN,
   stripAnsi,
   takePart,
@@ -656,6 +658,71 @@ describe("aggregateShardResults", () => {
 // runShardsConcurrently -- empty-command guard (#3) + timeout/abort (#1)
 // ---------------------------------------------------------------------------
 
+describe("shardResources", () => {
+  it("distinguishes a real zero from unavailable counters and ignores unrelated fields", () => {
+    const snapshot = {
+      cpuTime: { user: 0n, system: 76 },
+      maxRSS: 23n,
+      command: "unreported",
+      env: { HOME: "private" },
+    };
+    expect(shardResources(52, 89, () => snapshot)).toEqual({
+      startUnixMs: 52,
+      wallMs: 37,
+      userUs: 0,
+      systemUs: 76,
+      maxRssRaw: 23,
+    });
+    expect(shardResources(40, 40, () => undefined)).toEqual({
+      startUnixMs: 40,
+      wallMs: 0,
+      userUs: null,
+      systemUs: null,
+      maxRssRaw: null,
+    });
+  });
+
+  it("keeps safe fields when an individual reading is missing or invalid", () => {
+    for (const invalid of [-1, -1n, 0.5, NaN, Infinity, 2n ** 53n, "private", null, {}]) {
+      expect(
+        shardResources(7, 6, () => ({ cpuTime: { user: invalid, system: 0n }, maxRSS: invalid }))
+      ).toEqual({ startUnixMs: 7, wallMs: null, userUs: null, systemUs: 0, maxRssRaw: null });
+    }
+  });
+
+  it("preserves other counters if one platform getter fails", () => {
+    const snapshot = {
+      cpuTime: {
+        get user(): number {
+          throw new Error("unreported");
+        },
+        system: 101n,
+      },
+      maxRSS: 0,
+    };
+    expect(shardResources(undefined, 15, () => snapshot)).toEqual({
+      startUnixMs: null,
+      wallMs: null,
+      userUs: null,
+      systemUs: 101,
+      maxRssRaw: 0,
+    });
+  });
+
+  it("keeps the wall measurement if a platform cannot read process usage", () => {
+    const unavailable = () => {
+      throw new Error("unreported");
+    };
+    expect(shardResources(52, 89, unavailable)).toEqual({
+      startUnixMs: 52,
+      wallMs: 37,
+      userUs: null,
+      systemUs: null,
+      maxRssRaw: null,
+    });
+  });
+});
+
 describe("runShardsConcurrently", () => {
   it("throws synchronously for an empty command array WITHOUT spawning anything", async () => {
     await expect(runShardsConcurrently([{ label: "broken", command: [] }])).rejects.toThrow(
@@ -706,8 +773,26 @@ describe("runShardsConcurrently", () => {
       },
     ];
     const start = Date.now();
-    const outcomes = await runShardsConcurrently(commands, timeoutMs);
+    const reported: number[] = [];
+    const missing: (number | null)[] = [];
+    const outcomes = await runShardsConcurrently(
+      commands,
+      timeoutMs,
+      {},
+      {
+        read: () => {
+          throw new Error("counters unavailable");
+        },
+        report: (slot, sample) => {
+          reported.push(slot);
+          missing.push(sample.userUs);
+          throw new Error("diagnostic unavailable");
+        },
+      }
+    );
     const elapsed = Date.now() - start;
+    expect(reported).toEqual([0, 1]);
+    expect(missing).toEqual([null, null]);
 
     // Well under the full sleep duration -- proves both were killed near
     // the timeout boundary rather than allowed to run to completion.
@@ -729,7 +814,9 @@ describe("runShardsConcurrently", () => {
   }, 90_000);
 
   it("does not flag a healthy, fast shard as timed out under a generous timeout", async () => {
-    const outcomes = await runShardsConcurrently(
+    const samples: { slot: number; value: unknown }[] = [];
+    let nowMs = 40;
+    const { outcomes, wallClockMs } = await runTimedShards(
       [
         {
           label: "fast",
@@ -740,8 +827,39 @@ describe("runShardsConcurrently", () => {
           ],
         },
       ],
-      60_000
+      60_000,
+      {},
+      {
+        // A missing counter is legal on some hosts. Supply known readings, and
+        // only once the real child has exited successfully.
+        read: (worker) => {
+          nowMs += 17;
+          return worker.exitCode === 0
+            ? { cpuTime: { user: 7n, system: 19 }, maxRSS: 53 }
+            : undefined;
+        },
+        report: (slot, value) => {
+          // A slow, failing sink must not inflate the suite duration.
+          nowMs += 500;
+          samples.push({ slot, value });
+          throw new Error("diagnostic unavailable");
+        },
+      },
+      () => nowMs
     );
+    expect(wallClockMs).toBe(17);
+    expect(samples).toEqual([
+      {
+        slot: 0,
+        value: {
+          startUnixMs: expect.any(Number),
+          wallMs: expect.any(Number),
+          userUs: 7,
+          systemUs: 19,
+          maxRssRaw: 53,
+        },
+      },
+    ]);
     expect(outcomes[0]?.timedOut).toBe(false);
     const reported = outcomes.map((o) => ({ ...o, report: reportOf(1, 1) }));
     expect(aggregateShardResults(reported).passed).toBe(true);
@@ -1060,8 +1178,9 @@ describe("ownTimeoutsOf", () => {
       import { devNull } from "node:os";
       import "./run-tests-components.ts";
       import "./run-tests-hooks.ts";
+      import { startGateBudget } from "./run-tests-gated.ts";
       import { formatSlowReport, printSlowReports } from "./run-tests-main-sharded.ts";
-      const loaded = () => Object.hasOwn(require.cache, require.resolve("typescript"));
+      const loaded = (name = "typescript") => Object.hasOwn(require.cache, require.resolve(name));
       const defaultLimitMs = 10_000;
       const printed = [];
       // Reading the null device gives an empty report without relying on a missing file.
@@ -1077,7 +1196,18 @@ describe("ownTimeoutsOf", () => {
       const report = formatSlowReport("shard", cases, defaultLimitMs, () =>
         'test("slow", () => {}, 5000)'
       );
-      process.stdout.write(JSON.stringify({ printed, afterEmpty, before, after: loaded(), report }));
+      const after = loaded();
+      const ci = startGateBudget({ CI: "true" });
+      const full = startGateBudget({ MINSKY_PREPUSH_FULL_SUITE: "1" });
+      const cold = {
+        skipsBudget: ci === undefined && full === undefined,
+        git: loaded("@minsky/domain/git/push-operations"),
+        errors: loaded("@minsky/domain/errors/index"),
+      };
+      const localBudget = startGateBudget({}, () => 0);
+      process.stdout.write(JSON.stringify({
+        printed, afterEmpty, before, after, report, cold, local: localBudget.remaining() > 0,
+      }));
     `;
     const result = Bun.spawnSync([process.execPath, "-e", probe], {
       cwd: import.meta.dir,
@@ -1094,6 +1224,8 @@ describe("ownTimeoutsOf", () => {
       afterEmpty: false,
       before: false,
       after: true,
+      cold: { skipsBudget: true, git: false, errors: false },
+      local: true,
       report: expect.stringContaining("!    3.00s of 5s (own)  case.test.ts > slow"),
     });
   });

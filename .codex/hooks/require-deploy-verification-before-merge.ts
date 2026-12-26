@@ -121,8 +121,33 @@ export function isUsabilityClaimOverrideSet(): boolean {
 const DEPLOY_VERIFICATION_MARKER =
   /^(?: {0,3}(#{1,6})\s+deploy verification\s*:?|deploy verification\s*:)\s*(.*)$/im;
 
-/** Title bypass tag for false-positive deploy-surface matches. */
+/** The same literal tag is a title bypass or a claim in the PR body. */
 const NO_DEPLOY_IMPACT_TAG = /\[no-deploy-impact\]/i;
+const HTML_COMMENT = /<!--[\s\S]*?-->/g;
+
+// The pinned bun-types 1.2.12 predates Bun 1.5's built-in Markdown renderer.
+type MarkdownRenderer = {
+  render(
+    source: string,
+    callbacks: Record<"code" | "codespan" | "link", (text: string) => string>
+  ): string;
+};
+
+/** Read the claim anywhere outside code, even when another section commits to a check. */
+function bodyClaimsNoDeployImpact(body: string): boolean {
+  if (!NO_DEPLOY_IMPACT_TAG.test(body)) return false;
+
+  // Let Markdown pair delimiters before removing comments. An example containing
+  // `<!--` must not hide the prose after its closing fence or inline span.
+  const { markdown } = Bun as typeof Bun & { markdown: MarkdownRenderer };
+  const prose = markdown.render(body, {
+    code: () => " ",
+    codespan: () => " ",
+    // Keep the brackets when Markdown reads the tag as a link label.
+    link: (label) => `[${label}]`,
+  });
+  return NO_DEPLOY_IMPACT_TAG.test(prose.replace(HTML_COMMENT, ""));
+}
 
 /**
  * Put-off language (mt#2353 Recurrence 3): "deferred to §10", "will verify
@@ -336,7 +361,7 @@ function putOffWords(content: string, outsideFences: string[]): string[] {
 
 export interface DeployVerificationSection {
   /** `missing`: no section with content. `put-off`: found, refused for wording. */
-  status: "committed" | "missing" | "put-off";
+  status: "committed" | "missing" | "put-off" | "claims-no-impact";
   /** The words that caused a `put-off` status, verbatim and without repeats. */
   putOffWords: string[];
 }
@@ -354,9 +379,11 @@ export function hasDeployVerification(prBody: string): boolean {
  * lines before the next heading).
  */
 export function assessDeployVerification(prBody: string): DeployVerificationSection {
+  if (bodyClaimsNoDeployImpact(prBody)) {
+    return { status: "claims-no-impact", putOffWords: [] };
+  }
   const refused = new Set<string>();
-  const stripped = prBody.replace(/<!--[\s\S]*?-->/g, "");
-  const lines = stripped.split("\n");
+  const lines = prBody.replace(HTML_COMMENT, "").split("\n");
   // Fence-aware (mt#3530). Same defect as `hasExecutionEvidence` had, found by
   // sweeping the family rather than reported: a `Deploy verification:` marker whose
   // only occurrence is inside a code fence is a QUOTED EXAMPLE, and it satisfied this
@@ -459,6 +486,22 @@ export function checkDeployVerification(
   const section = assessDeployVerification(prBody);
   if (section.status === "committed") {
     return { blocked: false, deploySurfaceFiles, bypassDetected: false, warnings };
+  }
+
+  if (section.status === "claims-no-impact") {
+    // The detector returns current filenames. A rename may match only its old path.
+    const matches = new Set(deploySurfaceFiles);
+    const paths = prFiles
+      .filter((file) => matches.has(file.filename))
+      .map(({ filename, previous_filename: from }) =>
+        from ? `  - ${from} → ${filename}` : `  - ${filename}`
+      )
+      .join("\n");
+    const reason =
+      `Merge blocked. The PR body claims [no-deploy-impact], but these files affect deployment.\n` +
+      `${paths}\n\nRemove the claim and include a \`Deploy verification:\` commitment. ` +
+      `Use backticks or a code fence when discussing the tag.`;
+    return { blocked: true, reason, deploySurfaceFiles, bypassDetected: false, warnings };
   }
 
   // No commitment, no bypass → block. Say which of the two cases it is: an
@@ -713,7 +756,7 @@ export function checkUsabilityClaim(
 const HOOK_LIMIT_MS = 60_000;
 
 /** Whether some file list would make either check refuse a PR with this title and body. */
-function couldBlockUnreadList(prTitle: string, prBody: string): boolean {
+export function couldBlockUnreadList(prTitle: string, prBody: string): boolean {
   const deploy =
     !hasNoDeployImpactTag(prTitle) && assessDeployVerification(prBody).status !== "committed";
   const usability =
@@ -726,8 +769,9 @@ function buildCouldNotLookDenyMessage(prNumber: number, reason: string): string 
     `Merge blocked: the deploy-verification gate could not look at which files PR #${prNumber} ` +
     `changes, so it does not know whether the PR touches deploy or build surface.\n\n` +
     `Reason (asked twice): ${reason}\n\n` +
-    `Merge again once GitHub answers. A PR body with a \`Deploy verification:\` section passes ` +
-    `without the list, unless it also claims usability with no rebuild and reinstall note. ` +
+    `Merge again once GitHub answers. Without the list, a \`Deploy verification:\` commitment ` +
+    `can pass unless the body asserts [no-deploy-impact] or claims usability without a ` +
+    `rebuild and reinstall note. ` +
     `Operator override: set \`${OVERRIDE_ENV_VAR}=1\` (audit-logged).`
   );
 }
