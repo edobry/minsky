@@ -297,7 +297,10 @@ export class SummaryPipeline {
     // Generate summary embedding.
     let summaryEmbedding: number[] | null = null;
     try {
-      summaryEmbedding = await this.embeddingService.generateEmbedding(summaryText);
+      summaryEmbedding = await this.embeddingService.generateEmbedding(
+        summaryText,
+        "transcript-summary"
+      );
       result.embeddingCallsMade++;
     } catch (err) {
       log.warn(`SummaryPipeline: embedding failed for ${agentSessionId}`, {

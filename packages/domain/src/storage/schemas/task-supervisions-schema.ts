@@ -122,10 +122,8 @@ export const taskSupervisionsTable = pgTable(
      * High-water mark over `system_events.created_at` for the `pr.merged` reads
      * that settle dispatches (mt#4571 SC3). Null before the first tick.
      *
-     * NOT a `task.status_changed` watermark: that event's only emitter is the
-     * `tasks_status_set` path, and a merge-driven DONE goes through
-     * `applyPostMergeStateSync` -> `taskService.setTaskStatus`, which emits
-     * nothing. mt#4574 owns closing that gap.
+     * A merge can succeed even when recording the task's status change fails.
+     * The supervisor therefore tracks the merge event directly.
      */
     eventsWatermark: timestamp("events_watermark", { withTimezone: true }),
 

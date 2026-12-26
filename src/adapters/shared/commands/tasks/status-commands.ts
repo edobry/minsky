@@ -8,15 +8,13 @@ import type { ByHandOutcome } from "@minsky/domain/tasks/closing-gate";
 import { select, isCancel, cancel } from "@clack/prompts";
 import { type CommandExecutionContext, type InferParams } from "../../command-registry";
 import { getTaskStatusFromParams, setTaskStatusFromParams } from "@minsky/domain/tasks";
-import { ValidationError, getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { ValidationError } from "@minsky/domain/errors/index";
 import { TASK_STATUS } from "@minsky/domain/tasks/taskConstants";
 import { BaseTaskCommand } from "./base-task-command";
 import { tasksStatusGetParams, tasksStatusSetParams } from "./task-parameters";
 import { isInteractive } from "../../../../utils/interactive";
-import type {
-  PersistenceProvider,
-  SqlCapablePersistenceProvider,
-} from "@minsky/domain/persistence/types";
+import type { PersistenceProvider } from "@minsky/domain/persistence/types";
+import { emitTaskStatusChangedEvent } from "@minsky/domain/events/emit-best-effort";
 import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
 import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
 
@@ -60,40 +58,6 @@ export function assertStatusWritePersisted(args: {
         `but addresses exactly one task. Refusing to report success — this indicates ` +
         `data corruption or a malformed write predicate.`
     );
-  }
-}
-import { log } from "@minsky/shared/logger";
-
-/**
- * Emit a `task.status_changed` system event (best-effort, informational — mt#2340).
- *
- * Write-scope for the event log is deliberately wider than the activity feed's
- * default read-scope: this trajectory event is hidden from the default
- * (actionable) feed but captured unconditionally so the Phase 2 noticer has
- * history. Wired at the shared-command layer so it fires for both CLI and MCP
- * `tasks status set`, across all task backends. Never throws — event emission
- * must not affect the status-set outcome.
- */
-async function emitTaskStatusChangedEvent(
-  provider: PersistenceProvider | undefined,
-  payload: { taskId: string; previousStatus: string | null; newStatus: string }
-): Promise<void> {
-  try {
-    const sqlProvider = provider as SqlCapablePersistenceProvider | undefined;
-    if (!sqlProvider?.getDatabaseConnection) return;
-    const db = await sqlProvider.getDatabaseConnection();
-    if (!db) return;
-    const { DrizzleEventEmitter } = await import("@minsky/domain/events/emitter");
-    await new DrizzleEventEmitter(db).emit({
-      eventType: "task.status_changed",
-      payload,
-      relatedTaskId: payload.taskId,
-    });
-  } catch (err: unknown) {
-    log.warn("task.status_changed: event emission failed (best-effort, swallowed)", {
-      taskId: payload.taskId,
-      error: getLoggableErrorSummary(err),
-    });
   }
 }
 
@@ -216,14 +180,6 @@ export class TasksStatusSetCommand extends BaseTaskCommand<typeof tasksStatusSet
       }
     );
 
-    // Best-effort informational event (mt#2340) — captured for the Phase 2
-    // noticer; hidden from the activity feed's default actionable view.
-    await emitTaskStatusChangedEvent(this.getPersistenceProvider?.(), {
-      taskId: validatedTaskId,
-      previousStatus: previousStatus ?? null,
-      newStatus: status,
-    });
-
     const message = `Task ${validatedTaskId} status changed from ${previousStatus} to ${status}`;
     const closing = (result as { closing?: ByHandOutcome }).closing;
     this.debug("Task status set successfully");
@@ -245,6 +201,14 @@ export class TasksStatusSetCommand extends BaseTaskCommand<typeof tasksStatusSet
       previousStatus: previousStatus ?? "unknown",
       newStatus: status,
       recordsAffected: result.recordsAffected,
+    });
+
+    // Best-effort informational event (mt#2340) — captured for the Phase 2
+    // noticer; hidden from the activity feed's default actionable view.
+    await emitTaskStatusChangedEvent(this.getPersistenceProvider?.(), {
+      taskId: validatedTaskId,
+      previousStatus: previousStatus ?? null,
+      newStatus: status,
     });
 
     return this.formatResult(

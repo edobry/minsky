@@ -268,6 +268,20 @@ export function conductorLoops(
         deliver
       ),
     },
+    {
+      name: "capacity-codex-resets",
+      envPrefix: "CAPACITY_CODEX_RESETS",
+      fixedSchedule: true,
+      needsDatabase: false,
+      // The upstream shared cache lasts one minute. The child skips reads before
+      // the saved due time and owns backoff independently of the private sampler.
+      defaultIntervalMs: MINUTE,
+      tick: createConductorTick(
+        () => spawnJob(command("check-codex-reset.ts"), { ...options, ipc: () => {} }),
+        // Bound the public GET (at most ten seconds) plus child startup and file I/O.
+        15_000
+      ),
+    },
   ];
   if ("pin" in config && refresh()) {
     // The child independently checks enrollment, binary and durable budget every tick.

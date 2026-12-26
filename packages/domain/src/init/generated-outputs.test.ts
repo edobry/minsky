@@ -52,6 +52,9 @@ const CLAUDE_SKILLS = "claude-skills";
 const RULES_DIR = ".claude/rules/";
 const CONFIG_FILE = ".minsky/config.yaml";
 const CODEX_HOOK_LIST = ".codex/hooks.json";
+const CODEX_SKILLS = "codex-skills";
+const AGENTS_TARGET = "agents.md";
+const AGENTS_FILE = "AGENTS.md";
 const ALWAYS_BODY = "MADE-UP-ALWAYS-BODY";
 const ALWAYS_RULE_SOURCE = `---\ndescription: Made-up always rule\nalwaysApply: true\n---\n\n# Made-up always rule\n\n${ALWAYS_BODY}\n`;
 const ALL_UNTRACKED = "--untracked-files=all";
@@ -136,11 +139,34 @@ describe("the targets init declares", () => {
     ).toEqual([CLAUDE_RULES, "claude-agents", "claude-hooks"]);
   });
 
-  test("Cursor gets its rules, Codex its skills, another client nothing", () => {
+  test("Codex declares its native instructions and skills only for installed sources", () => {
     const base = { ruleFormat: "minsky" as const, claudeMdGenerated: false, sources: SOURCES };
     expect(declaredTargetsForInit({ ...base, client: "cursor" })).toEqual(["cursor-rules-ts"]);
-    expect(declaredTargetsForInit({ ...base, client: "codex" })).toEqual(["codex-skills"]);
+    // Codex now gets instructions alongside the skills. Both are native to the client.
+    const codex = { ...base, client: "codex" };
+    expect(declaredTargetsForInit(codex)).toEqual([CODEX_SKILLS, AGENTS_TARGET]);
+    expect(declaredTargetsForInit({ ...codex, sources: { ...SOURCES, rules: false } })).toEqual([
+      CODEX_SKILLS,
+    ]);
+    expect(declaredTargetsForInit({ ...codex, ruleFormat: "cursor" })).toEqual([
+      CODEX_SKILLS,
+      "cursor-rules-ts",
+    ]);
+    expect(declaredTargetsForInit({ ...codex, ruleFormat: "generic" })).toEqual([CODEX_SKILLS]);
     expect(declaredTargetsForInit({ ...base, client: "windsurf" })).toEqual([]);
+  });
+
+  test("Codex keeps the project's declared order and exclusions when no output was requested", () => {
+    const prior = [AGENTS_TARGET, CODEX_SKILLS];
+    const choice = {
+      client: "codex",
+      ruleFormat: "minsky" as const,
+      sources: SOURCES,
+      claudeMdGenerated: false,
+    };
+
+    expect(declaredTargetsForInit(choice, prior)).toEqual(prior);
+    expect(declaredTargetsForInit(choice, [CODEX_SKILLS])).toEqual([CODEX_SKILLS]);
   });
 
   test("a list the project already has is kept, with the harness's targets added", () => {
@@ -259,6 +285,38 @@ describe("the compile setup runs", () => {
     expect(compiles).toBe(0);
   });
 
+  test("setup reports a protected AGENTS.md even when another source also failed", async () => {
+    const reason = "AGENTS.md is yours. Move it aside and retry.";
+    const result = await compileDeclaredTargets("/made-up", {
+      readDeclared: async () => [CODEX_SKILLS, AGENTS_TARGET],
+      compile: async () => ({
+        filesWritten: [],
+        skippedForeignOutputs: [{ path: `/made-up/${AGENTS_FILE}`, reason }],
+        skippedSources: [{ kind: "skill", name: "made-up-broken", reason: "invalid skill" }],
+      }),
+    });
+
+    expect(result.status).toBe("failed");
+    expect(result.failures).toContainEqual({ subject: AGENTS_FILE, reason });
+    const message = describeDeclaredCompile(result).join("\n");
+    expect(message).toContain(reason);
+    expect(message).toContain("invalid skill");
+  });
+
+  test("setup checks ownership again if the project replaces AGENTS.md during compile", async () => {
+    const reason = "AGENTS.md now belongs to the project.";
+    const result = await compileDeclaredTargets("/made-up", {
+      readDeclared: async () => [AGENTS_TARGET],
+      compile: async (_, check) =>
+        check
+          ? { filesWritten: [], skippedForeignOutputs: [{ path: AGENTS_FILE, reason }] }
+          : { filesWritten: [AGENTS_FILE] },
+    });
+
+    expect(result.status).toBe("failed");
+    expect(result.failures).toEqual([{ subject: AGENTS_FILE, reason }]);
+  });
+
   test("a compile that throws is a failure with its reason and the command to run", async () => {
     const outcome = await compileDeclaredTargets("/made-up", {
       readDeclared: declared,
@@ -319,7 +377,10 @@ describe("init and setup in a made-up project", () => {
   const read = (file: string) => readFileSync(join(project, file), "utf-8");
   const warnings: string[] = [];
 
-  const init = (overwrite = false): Promise<InitializeProjectResult> =>
+  const init = (
+    overwrite = false,
+    client: "claude-code" | "codex" = "claude-code"
+  ): Promise<InitializeProjectResult> =>
     initializeProject(
       {
         repoPath: project,
@@ -328,7 +389,7 @@ describe("init and setup in a made-up project", () => {
         // No client registration and no hook installation: nothing outside the project is read
         // or written.
         mcp: { enabled: false },
-        client: "claude-code",
+        client,
         overwrite,
       },
       createRealFs(),
@@ -344,6 +405,91 @@ describe("init and setup in a made-up project", () => {
   afterEach(() => {
     rmSync(project, { recursive: true, force: true });
   });
+
+  test(
+    "Codex init and repeat setup maintain AGENTS.md and skills without creating Cursor output",
+    async () => {
+      const first = await init(false, "codex");
+
+      expect(first.declaredTargets).toEqual([CODEX_SKILLS, AGENTS_TARGET]);
+      expect(first.compileFailures).toEqual([]);
+      expect(first.fileOwnership?.generatedFiles).toContain(AGENTS_FILE);
+      expect(git("check-ignore", "-q", "--", AGENTS_FILE).status).toBe(0);
+      const instructions = read(AGENTS_FILE);
+      expect(instructions.startsWith(MONOLITHIC_GENERATED_BANNER)).toBe(true);
+      expect(instructions).toContain("# Project Instructions");
+      const config = read(CONFIG_FILE);
+      const ignore = read(".gitignore");
+
+      const again = await init(true, "codex");
+      const setup = await generateDeclaredOutputs(project);
+
+      expect(again.declaredTargets).toEqual(first.declaredTargets);
+      expect(again.compileFailures).toEqual([]);
+      expect(setup.compile.status).toBe("compiled");
+      expect(setup.compile.targets).toEqual(first.declaredTargets);
+      expect(read(CONFIG_FILE)).toBe(config);
+      expect(read(AGENTS_FILE)).toBe(instructions);
+      expect(read(".gitignore")).toBe(ignore);
+      expect(existsSync(join(project, ".cursor"))).toBe(false);
+    },
+    TEST_LIMIT_MS
+  );
+
+  test("a guide replaced after a successful check invalidates setup's success report", async () => {
+    const guide = join(project, AGENTS_FILE);
+    const mine = "# Project-owned replacement\n";
+    const setup = await generateDeclaredOutputs(project, {
+      readDeclared: async () => [AGENTS_TARGET],
+      compile: async (_repo, check) => {
+        if (!check) {
+          writeFileSync(guide, MONOLITHIC_GENERATED_BANNER);
+          return { filesWritten: [guide] };
+        }
+        expect(read(AGENTS_FILE)).toBe(MONOLITHIC_GENERATED_BANNER);
+        writeFileSync(guide, mine);
+        return { filesWritten: [], stale: false };
+      },
+    });
+
+    expect(setup.fileOwnership?.handWritten).toContain(AGENTS_FILE);
+    expect(setup.compile.status).toBe("failed");
+    expect(setup.lines.join("\n")).toContain("move it aside");
+    expect(setup.lines.join("\n")).not.toContain("Generated 1 file");
+    expect(read(AGENTS_FILE)).toBe(mine);
+    expect(git("check-ignore", "-q", "--", AGENTS_FILE).status).toBe(1);
+  });
+
+  test("Codex init stops before changing a project with its own AGENTS.md", async () => {
+    const mine = "# Project notes\n\nWritten by hand.\n";
+    writeFileSync(join(project, AGENTS_FILE), mine);
+
+    await expect(init(false, "codex")).rejects.toThrow(/AGENTS\.md.*move it aside/i);
+
+    expect(read(AGENTS_FILE)).toBe(mine);
+    expect(existsSync(join(project, CONFIG_FILE))).toBe(false);
+    expect(existsSync(join(project, ".gitignore"))).toBe(false);
+  });
+
+  test(
+    "a replaced AGENTS.md stays visible to git and setup reports the recovery",
+    async () => {
+      const mine = "<!-- Generated by a different tool -->\n# Project notes\n";
+      await init(false, "codex");
+      writeFileSync(join(project, AGENTS_FILE), mine);
+
+      await expect(init(true, "codex")).rejects.toThrow(/AGENTS\.md.*move it aside/i);
+      const setup = await generateDeclaredOutputs(project);
+
+      expect(setup.compile.status).toBe("failed");
+      expect(setup.lines.join("\n")).toContain("move it aside");
+      expect(read(AGENTS_FILE)).toBe(mine);
+      expect(setup.fileOwnership?.handWritten).toContain(AGENTS_FILE);
+      expect(setup.fileOwnership?.generatedFiles).not.toContain(AGENTS_FILE);
+      expect(git("check-ignore", "-q", "--", AGENTS_FILE).status).toBe(1);
+    },
+    TEST_LIMIT_MS
+  );
 
   test(
     "AT1: every declared output is there and ignored; git sees the sources and .gitignore only",
@@ -632,24 +778,33 @@ describe("init and setup in a made-up project", () => {
     TEST_LIMIT_MS
   );
 
-  test("an instruction file that was generated and is now hand-written is no longer ignored", async () => {
-    mkdirSync(join(project, ".minsky"), { recursive: true });
-    writeFileSync(join(project, ".gitignore"), "dist\n");
-    writeFileSync(join(project, "AGENTS.md"), `${MONOLITHIC_GENERATED_BANNER}\n\n# Made-up\n`);
-    const first = await recordGeneratedOutputs(project, ["agents.md"], createRealFs());
-    expect(first.generatedFiles).toEqual(["AGENTS.md"]);
-    expect(git("check-ignore", "-q", "--", "AGENTS.md").status).toBe(0);
+  test.each([false, true])(
+    "a generated instruction file replaced by hand is visible to git (partial compile: %s)",
+    async (partial) => {
+      mkdirSync(join(project, ".minsky"), { recursive: true });
+      writeFileSync(join(project, ".gitignore"), "dist\n");
+      writeFileSync(join(project, AGENTS_FILE), `${MONOLITHIC_GENERATED_BANNER}\n\n# Made-up\n`);
+      const first = await recordGeneratedOutputs(project, [AGENTS_TARGET], createRealFs());
+      expect(first.generatedFiles).toEqual([AGENTS_FILE]);
+      expect(git("check-ignore", "-q", "--", AGENTS_FILE).status).toBe(0);
 
-    writeFileSync(join(project, "AGENTS.md"), "# My own notes\n\nWritten by hand.\n");
-    const second = await recordGeneratedOutputs(project, ["agents.md"], createRealFs());
+      writeFileSync(join(project, AGENTS_FILE), "# My own notes\n\nWritten by hand.\n");
+      // Even a compile earlier in this run must not hide the user's replacement.
+      const second = await recordGeneratedOutputs(
+        project,
+        [AGENTS_TARGET],
+        createRealFs(),
+        partial ? { written: [AGENTS_FILE], incomplete: true } : {}
+      );
 
-    expect(second.generatedFiles).toEqual([]);
-    expect(second.handWritten).toEqual(["AGENTS.md"]);
-    expect(second.ignoreBlock).toBe("removed");
-    expect(read(".gitignore")).toBe("dist\n");
-    expect(git("check-ignore", "-q", "--", "AGENTS.md").status).toBe(1);
-    expect(describeFileOwnership(second).join("\n")).toContain("not changed, not ignored");
-  });
+      expect(second.generatedFiles).toEqual([]);
+      expect(second.handWritten).toEqual([AGENTS_FILE]);
+      expect(second.ignoreBlock).toBe("removed");
+      expect(read(".gitignore")).toBe("dist\n");
+      expect(git("check-ignore", "-q", "--", AGENTS_FILE).status).toBe(1);
+      expect(describeFileOwnership(second).join("\n")).toContain("not changed, not ignored");
+    }
+  );
 
   test(
     "a damaged block in the project's .gitignore: the file is not changed and the line is named",
