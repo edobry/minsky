@@ -1,3 +1,4 @@
+import { parseRouteTiming, type RouteTiming } from "@minsky/shared/work-outlook";
 import { z } from "zod";
 // Client for the private Conductor reading endpoints. The server projects
 // the reading to the fields parseAssessment accepts. Only a confirmed stop
@@ -19,7 +20,7 @@ const refreshSchema = z.object({
 });
 export type Refresh = z.infer<typeof refreshSchema>;
 
-export type ReadingResult = { refresh?: Refresh } & (
+export type ReadingResult = { refresh?: Refresh; outlook?: RouteTiming } & (
   | { status: "ok"; text: string; checksStopped?: true; notice?: BoostNotice }
   | { status: "unavailable"; reason: ReadingReason }
 );
@@ -130,11 +131,14 @@ async function fetchReading(
     const extra = refresh ? { refresh } : {};
     if (res.ok && status === "ok" && reading !== undefined) {
       const text = JSON.stringify(reading);
-      if (provider !== "claude") return { status: "ok", text };
+      const parsed = parseRouteTiming((body as Record<string, unknown>).outlook);
+      const timing = parsed?.route === provider ? { outlook: parsed } : {};
+      if (provider !== "claude") return { status: "ok", text, ...timing };
       const boost = parseNotice(notice);
       return {
         status: "ok",
         text,
+        ...timing,
         ...extra,
         ...(automaticChecks === "stopped" && { checksStopped: true }),
         ...(boost && { notice: boost }),

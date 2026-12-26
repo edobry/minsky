@@ -14,7 +14,13 @@ import {
   DEFAULT_AGENTS_MD_SECTIONS,
 } from "./agents-md";
 import type { Rule } from "../../rules/types";
+import { assembleShortText } from "../short-text";
 import type { MinskyCompileFsDeps } from "../types";
+import { createScopedRuleLoader, findScopedRules } from "../../session/scoped-rules";
+import {
+  createMemoryShownStore,
+  createScopedRuleDelivery,
+} from "../../session/scoped-rule-delivery";
 // Imported, not re-typed: a hand-written banner literal here could drift from
 // the one the target emits and the ownership predicate reads, and the test
 // would keep passing while the invariant broke (mt#1798, mt#4986).
@@ -222,6 +228,124 @@ describe("agentsMdTarget (end-to-end via fake fs + .mdc sources)", () => {
     const target = makeAgentsMdTarget();
     const files = await target.listOutputFiles({}, WORKSPACE, makeFakeFs({}));
     expect(files).toEqual([`${WORKSPACE}/AGENTS.md`]);
+  });
+
+  it("lists the selected file rules without loading their bodies into a Codex project", async () => {
+    const fakeFs = makeFakeFs({
+      [`${WORKSPACE}/.minsky/config.yaml`]: "compile:\n  targets: [agents.md, codex-skills]\n",
+      [ruleMdcPath("general")]: SOME_RULE_MDC,
+      [ruleMdcPath("constants-management")]:
+        "---\ndescription: When editing\nglobs: ['**/*.ts']\nalwaysApply: false\n---\nFile only\n",
+      [ruleMdcPath("manual")]: "---\ndescription: Manual\nalwaysApply: false\n---\nManual only\n",
+    });
+    const target = makeAgentsMdTarget();
+    const first = await target.compile({ dryRun: true }, WORKSPACE, fakeFs);
+    if (!first.content) throw new Error("Expected a Codex guide from the dry run");
+    expect(first.content).toContain(SOME_RULE_BODY);
+    expect(first.content).toContain("## File-specific rules");
+    expect(first.content).toContain("- `.minsky/rules/constants-management.mdc`");
+    expect(first.content).not.toContain("File only");
+    expect(first.content).not.toContain("manual.mdc");
+    expect(first.definitionsIncluded).toEqual(["general"]);
+    await target.compile({}, WORKSPACE, fakeFs);
+    expect(await fakeFs.readFile(`${WORKSPACE}/AGENTS.md`, "utf-8")).toBe(first.content);
+  });
+
+  it("delivers TypeScript rule pointers from the guide without opening or running project code", async () => {
+    const modulePath = ".minsky/rules/backend/rule.ts";
+    const project = `${WORKSPACE}/.minsky/config.yaml`;
+    const files: FileMap = {
+      [project]: "compile:\n  targets: [agents.md]\n",
+      [`${WORKSPACE}/${modulePath}`]: "Must not be opened by file tools.",
+    };
+    const globs = ["src/**/*.ts", "!**/*.test.ts"];
+    const target = makeAgentsMdTarget(async () => ({
+      default: { name: "backend", description: "Backend files", globs, content: GLOB_RULE_CONTENT },
+    }));
+    const result = await target.compile({ dryRun: true }, WORKSPACE, makeFakeFs(files));
+    expect(result.content).toContain(modulePath);
+    expect(result.content).not.toContain(GLOB_RULE_CONTENT);
+    if (!result.content) throw new Error("Missing guide");
+    files[`${WORKSPACE}/AGENTS.md`] = result.content;
+    const reads: string[] = [];
+    const loader = createScopedRuleLoader({
+      existsSync: (path) => path in files || path === `${WORKSPACE}/.minsky/rules`,
+      readdirSync: () => ["backend"],
+      readTextFileSync(path) {
+        reads.push(path);
+        return files[path] ?? "";
+      },
+    });
+    const file = "src/app.ts";
+    expect(findScopedRules(WORKSPACE, [file], loader)?.rules).toEqual([modulePath]);
+    const delivery = createScopedRuleDelivery({
+      loader,
+      store: createMemoryShownStore(),
+      now: () => 100,
+      disabled: () => false,
+    });
+    const read = (path: string) =>
+      delivery.deliver({ sessionDir: WORKSPACE, caller: undefined, files: [path], mode: "full" });
+    expect(read("src/app.test.ts")).toBeNull();
+    expect(read("docs/README.md")).toBeNull();
+    const pointer = read(file)?.rules[0];
+    expect(pointer).toMatchObject({ path: modulePath, name: "backend", appliesTo: globs });
+    expect(pointer?.content).toBeUndefined();
+    expect(pointer?.omitted).toContain("Read");
+    expect(reads).not.toContain(`${WORKSPACE}/${modulePath}`);
+    files[project] += "  shortText: codex\n";
+    files[`${WORKSPACE}/.minsky/rules/always-loaded/short.md`] = ["BASE", "CLAUDE", "CODEX"]
+      .map((part) => `<!-- ${part} START -->\n${part}.\n<!-- ${part} END -->\n`)
+      .join("");
+    expect(findScopedRules(WORKSPACE, [file], loader)?.rules).toEqual([modulePath]);
+    const short = await target.compile({ dryRun: true }, WORKSPACE, makeFakeFs(files));
+    expect(short.content).toContain("CODEX.");
+    expect(short.content).not.toContain(GLOB_RULE_CONTENT);
+    if (!short.content) throw new Error("Missing short guide");
+    files[`${WORKSPACE}/AGENTS.md`] = short.content;
+    expect(findScopedRules(WORKSPACE, [file], loader)?.rules).toEqual([modulePath]);
+    expect(findScopedRules(WORKSPACE, ["src/app.test.ts"], loader)?.rules ?? []).toEqual([]);
+    expect(reads).not.toContain(`${WORKSPACE}/${modulePath}`);
+    // A short guide that fits alone may no longer fit with a module index.
+    const source = `${WORKSPACE}/.minsky/rules/always-loaded/short.md`;
+    const template = files[source];
+    const selected = files[project];
+    if (!template || !selected) throw new Error("Missing test project inputs");
+    const nearLimit = template.replace("BASE.", "a".repeat(32_640));
+    // The boolean mode has always emitted the exact short text without an index.
+    files[project] = selected.replace("shortText: codex", "shortText: true");
+    for (const input of [template, nearLimit]) {
+      files[source] = input;
+      const both = await target.compile({ dryRun: true }, WORKSPACE, makeFakeFs(files));
+      expect(both.content).toBe(assembleShortText(input, "codex"));
+    }
+    files[project] = selected;
+    files[source] = nearLimit;
+    await expect(target.compile({}, WORKSPACE, makeFakeFs(files))).rejects.toThrow(
+      "file-specific rule index"
+    );
+    expect(files[`${WORKSPACE}/AGENTS.md`]).toBe(short.content);
+    files[project] += "rules:\n  disabled: [backend]\n";
+    expect(findScopedRules(WORKSPACE, [file], loader)?.rules ?? []).toEqual([]);
+    files[project] = selected.replace("  shortText: codex\n", "");
+    files[`${WORKSPACE}/AGENTS.md`] = result.content;
+    files[project] += "rules:\n  disabled: [backend]\n";
+    expect(findScopedRules(WORKSPACE, [file], loader)?.rules ?? []).toEqual([]);
+  });
+
+  it("indexes accented names and rejects names that break the generated Markdown link", async () => {
+    const compile = (name: string) =>
+      makeAgentsMdTarget().compile(
+        { dryRun: true },
+        WORKSPACE,
+        makeFakeFs({
+          [`${WORKSPACE}/.minsky/config.yaml`]: "compile:\n  targets: [agents.md]\n",
+          [ruleMdcPath(name)]:
+            "---\ndescription: Accents\nglobs: ['**/*.ts']\nalwaysApply: false\n---\nBody\n",
+        })
+      );
+    expect((await compile("café style")).content).toContain(".minsky/rules/café style.mdc");
+    await expect(compile("bad`name")).rejects.toThrow("cannot be indexed");
   });
 
   it("respects a custom outputPath override", async () => {
