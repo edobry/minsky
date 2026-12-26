@@ -181,6 +181,22 @@ describe("the effect -> intervention mapping (SC2)", () => {
 });
 
 describe("point derivation", () => {
+  test("only the pre-tool guard can deny a create, the result observer acts afterward", () => {
+    const input = {
+      ...importedInput(),
+      settingsEvents: new Map([
+        ["parallel-work-guard", "PreToolUse"],
+        ["duplicate-check-result", "PostToolUse"],
+      ]),
+    };
+    const guard = resolveCoordinates("parallel-work-guard", input);
+    const observer = resolveCoordinates("duplicate-check-result", input);
+    expect(guard.point).toBe("PreToolUse");
+    expect(observer.point).toBe("PostToolUse");
+    expect(guard.interventions).toEqual([{ type: "deny" }]);
+    expect(observer.interventions).toEqual([{ type: "inject", audience: "agent" }]);
+  });
+
   const base: CoordinateResolutionInput = {
     registryEvents: new Map([["from-registry", "Stop"]]),
     settingsEvents: new Map([

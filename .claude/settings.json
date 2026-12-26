@@ -779,6 +779,17 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "^mcp__.+__tasks_create$",
+        "hooks": [
+          {
+            "_comment": "Use the matching one-use skip record to annotate the same create, with the same 5s ceiling as the ask attribution hook. No second probe or permission decision.",
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/duplicate-check-result.ts",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [

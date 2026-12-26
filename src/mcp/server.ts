@@ -1700,7 +1700,7 @@ export class MinskyMCPServer {
             const injectedArgs = (request.params.arguments ?? {}) as Record<string, unknown>;
             // mt#5989: on the claude.ai connector, throws unless a Code chat's hook vouches.
             const clientName = server.getClientVersion()?.name;
-            const caller = { clientName, tool: tool.name, args: injectedArgs, agentId };
+            const caller = { clientName, tool: tool.name, args: injectedArgs, agentId, extras };
             agentId = injectCaller(caller);
             request.params.arguments = injectedArgs;
           }
