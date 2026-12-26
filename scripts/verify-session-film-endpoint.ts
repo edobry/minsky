@@ -155,12 +155,14 @@ async function fetchRows(
   return rows;
 }
 
-function readSession(row: unknown, index: number): SessionRow {
+function readSession(row: unknown, index: number, automatic: boolean): SessionRow {
   if (!isRecord(row)) fail(`/sessions[${index}] must be an object.`);
-  const { agentSessionId, ingestedAt } = row;
+  const { agentSessionId } = row;
   if (typeof agentSessionId !== "string" || !agentSessionId.trim()) {
     fail(`/sessions[${index}].agentSessionId must be a non-empty string.`);
   }
+  // An explicit request uses only the key, even if a recording has malformed metadata.
+  const ingestedAt = automatic ? row.ingestedAt : null;
   if (ingestedAt != null && typeof ingestedAt !== "string") {
     fail(`/sessions[${index}].ingestedAt must be a string or null.`);
   }
@@ -194,7 +196,8 @@ async function main(): Promise<void> {
   const base = baseUrl ?? `http://127.0.0.1:${port}`;
 
   console.error("Probing /api/cockpit/session-film/sessions ...");
-  const sessions = (await fetchRows(base, "sessions")).map(readSession);
+  const rows = await fetchRows(base, "sessions");
+  const sessions = rows.map((row, index) => readSession(row, index, explicitId === undefined));
   let candidates: SessionRow[];
   if (explicitId) {
     const requested = sessions.find((s) => s.agentSessionId === explicitId);

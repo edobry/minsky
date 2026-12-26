@@ -611,6 +611,22 @@ describe("Film verifier selection", () => {
     expect(result.reports("FAIL: none of the 2", "listed 2")).toBe(true);
   });
 
+  test.each(["unrelated", "requested"])(
+    "ignores the %s recording's sort key when checking an explicit ID",
+    async (invalid) => {
+      const sessions = [
+        invalid === "requested" ? { ...first, ingestedAt: 1 } : first,
+        invalid === "unrelated" ? { ...second, ingestedAt: 1 } : second,
+      ];
+
+      const result = await probe({ list: { sessions }, args: [requested] });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.keys).toEqual([requested]);
+      expect(result.reports("PASS: 1 ordered SemanticEvent")).toBe(true);
+    }
+  );
+
   test("does not advance past an explicitly requested empty recording", async () => {
     const result = await probe({
       list: { sessions: [first, second] },
