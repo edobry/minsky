@@ -519,10 +519,18 @@ a balance. When neither Claude nor Codex reports limits, the calculator is hidde
 
 ## Keeping Claude and Codex limits current
 
-The Conductor page asks the cockpit for both readings, and for the plan read
-its plan view shows (see "The plan view" below), when it opens, again
-every 30 seconds while the tab is visible, and when the tab becomes visible
-again. The initial visible Claude request and a return to the page
+Open Conductor and leave the tab visible. Cockpit checks for saved Claude
+and Codex readings every five seconds. It checks the plan and Antigravity
+every 30 seconds while available. Hidden tabs pause periodic checks. If an
+Antigravity read fails, return to the tab to try that source again.
+
+**Checking for updates** stays visible while any request is in progress.
+**Last check** shows when Cockpit last checked for saved Claude or Codex
+readings, even if the values stayed the same. Each provider's observation
+time stays with its own limits. If your device loses its connection, the
+page waits for it to return and checks again automatically.
+
+The initial visible Claude request and a return to the page
 send `X-Minsky-Conductor-Refresh: visit`. The host decides whether a new
 observation is due and allowed. Interval reads stay passive. The earliest
 possible check is not a scheduled update.
@@ -584,15 +592,19 @@ possible check is not a scheduled update.
   can retain its dated last reading. Loss of access clears it.
   Run `bun --no-env-file scripts/check-conductor-codex.ts` locally to check
   the binding and display parser without printing balances or identifiers.
-- **Version evidence.** The route needs the installed Claude Code version on
-  every read. It runs `claude --version` once and reuses the result while the
-  executable's resolved path and file stamp are unchanged. If either cannot be
-  read, the version is treated as unknown instead of reusing a remembered one.
+- **Version evidence.** Simultaneous owner reads share one `claude --version`
+  check for the same executable. Each read checks the signed-in account independently.
+  Cockpit reuses a successful result while the resolved path and file stamp match.
+  If the two-second deadline expires, the executable changes during a check, or
+  its identity cannot be read, Cockpit cannot confirm current Claude limits.
+  Keep any earlier reading dated and out of current recommendations. A later
+  read can retry. A private diagnostic distinguishes a version failure from a
+  failure to collect usage. Neither means the account ran out of quota.
 
 ### The plan view
 
 The plan view shows what was decided, the pace, and when the allowance runs out. It comes from a third read, `POST /api/conductor/pace`,
-asked as often as the two readings above. Open **Forecast assumptions and history** for the underlying
+requested every 30 seconds while visible. Open **Forecast assumptions and history** for the underlying
 decision, budget, usage rate, reset assumptions and earlier plans.
 
 - **Failures.** Unlike the Claude reading, a plan read that fails is not kept.

@@ -120,6 +120,46 @@ bun scripts/check-merge-combination.ts --base <commit of main> --head <commit of
 - The lock is in the database that Minsky uses. Servers and command lines on different databases do
   not see each other.
 
+## When the caller lost the reply
+
+Check the pull request on the forge first. Compare its repository, number, head commit and
+base branch with the ones you asked to merge. If it merged, verify the merge commit and task
+state. If the head or destination changed, start the review and checks for the new target.
+
+For a merge with a known head and base, the machine running Minsky also records the stages of
+each attempt. Replace the repository and pull request number below with yours. Look for every
+attempt, including overlapping calls. Run this on the same machine, under the same user
+and with the same state directory settings as the process that ran the merge. For MCP,
+check the daemon's settings. A different shell can point to another log. An explicit
+`MINSKY_STATE_DIR` takes precedence over `XDG_STATE_HOME/minsky` and the default.
+
+```bash
+state="${MINSKY_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/minsky}"
+jq -c --arg repo edobry/minsky --argjson pr 123 \
+  'select((.repository | ascii_downcase) == ($repo | ascii_downcase) and .pullRequest == $pr) |
+   {at,attemptId,headSha,base,baseSha,phase}' "$state/merge-phases.jsonl"
+```
+
+Match the time and target, then follow a single `attemptId`. The base commit can change between
+checks. A phase records the most recent step observed at that time. It cannot tell you whether
+the process is still running.
+
+| Phase                                 | What happened                                                                  |
+| ------------------------------------- | ------------------------------------------------------------------------------ |
+| `queued`                              | The caller asked for a turn.                                                   |
+| `checking`                            | The turn began checking this combination of commits.                           |
+| `cancelled-before-merge` or `refused` | This attempt ended before calling the merge operation.                         |
+| `merge-started`                       | Minsky entered the merge operation. The forge might have received the request. |
+| `unknown`                             | The operation threw an error. The forge might still have merged the PR.        |
+| `merged`                              | The operation returned success. Task cleanup may still be in progress.         |
+
+Only retry a cancelled or refused attempt after addressing the refusal, ruling out other
+outstanding attempts, and confirming the same PR is still open with the same head and base
+and all gates passing. Use the normal `minsky session pr merge` command. For an uncertain
+result, reconcile with the original caller and the forge before any further write. An open
+PR alone cannot rule out an in-flight merge. Records can be missing after a crash, a failed
+write or a call on another machine. A gap never authorizes a retry.
+
 ## The record
 
 Each merge that asked for a turn leaves one line in `merge-turns.jsonl` in Minsky's state folder

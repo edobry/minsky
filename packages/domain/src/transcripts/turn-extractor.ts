@@ -19,7 +19,7 @@
 
 import { principalAuthoredText } from "./principal-authored-text";
 import { queuedPrincipalText } from "./queued-message";
-import { CODEX_HARNESS, type RawTurnLine } from "./transcript-source";
+import { CODEX_HARNESS, isSuppliedHarness, type RawTurnLine } from "./transcript-source";
 import {
   DISPATCH_BRIEF_ORIGIN,
   OPERATOR_ORIGIN,
@@ -125,9 +125,7 @@ function extractUserText(blocks: ContentBlock[]): string | null {
  * Mirrors `.minsky/hooks/transcript.ts`'s `SYNTHETIC_INTERRUPT_MARKERS`
  * (mt#2824, a harness-hook-side discovery of the same two literal variants) —
  * duplicated rather than imported because that file lives outside
- * `packages/domain` in a separate hook-script bundling context, matching the
- * existing precedent of `RETAINED_TYPES` being deliberately non-shared
- * (see `single-file-transcript-source.ts`).
+ * `packages/domain` in a separate hook-script bundling context.
  */
 const SYNTHETIC_INTERRUPT_MARKERS: ReadonlySet<string> = new Set([
   "[Request interrupted by user for tool use]",
@@ -542,9 +540,10 @@ function walkTurns(
       // unexcluded, it can pair with a following assistant line and inflate
       // turnCount with a synthetic non-turn.
       const codex = line["harness"] === CODEX_HARNESS;
-      if (!codex && isSyntheticInterruptLine(blocks)) continue;
+      const supplied = isSuppliedHarness(line["harness"]);
+      if (!supplied && isSyntheticInterruptLine(blocks)) continue;
 
-      // Each projected Codex prompt is a separate message, including adjacent
+      // Each supplied prompt is a separate message, including adjacent
       // sends from different authors. Keep that boundary on later rebuilds.
       // Stored Codex outputs use user envelopes for compatibility. They
       // belong to the ongoing exchange and never open a prompt of their own.
@@ -556,7 +555,7 @@ function walkTurns(
         if (hasPendingUser || hasPendingAssistant) observeLine?.(line, turnIndex);
         continue;
       }
-      if (codex && hasPendingUser) flushTurn();
+      if (supplied && hasPendingUser) flushTurn();
       if (hasPendingAssistant) {
         // A pending turn ends here — either a complete (user, assistant) pair, or
         // an assistant-only run that mt#3883 stopped flushing eagerly. Both close

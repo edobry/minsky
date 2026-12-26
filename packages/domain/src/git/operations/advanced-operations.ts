@@ -60,7 +60,18 @@ export class MergeOperation extends BaseGitOperation<MergeParams, EnhancedMergeR
     params: MergeParams,
     gitService: GitServiceInterface
   ): Promise<EnhancedMergeResult> {
-    const repoPath = params.repo || gitService.getSessionWorkdir(params.session || "");
+    // Only the workspace provider can confirm a selector and its stored path.
+    // GitService.getSessionWorkdir constructs a path even for unknown selectors.
+    let repoPath = params.repo;
+    if (repoPath === undefined) {
+      const workspace = params.session?.trim();
+      if (workspace) repoPath = await this.deps.sessionProvider?.getSessionWorkdir(workspace);
+    }
+    if (!repoPath?.trim()) {
+      throw new ValidationError(
+        "Name the repository to merge in: pass --repo or --session with a workspace provider."
+      );
+    }
     const targetBranch = params.targetBranch || "HEAD";
 
     const result = await gitService.mergeWithConflictPrevention(

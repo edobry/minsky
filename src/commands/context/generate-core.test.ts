@@ -9,6 +9,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import { DefaultTokenizationService } from "@minsky/domain/ai/tokenization/index";
 import { registerDefaultComponents } from "@minsky/domain/context/components/index";
 import { FALLBACK_CHARS_PER_TOKEN, generateContext, type TokenCounter } from "./generate-core";
 import type { GenerateRequest, GenerateResult } from "./generate-types";
@@ -56,6 +57,20 @@ function countingStub(tokensPerCall?: number): TokenCounter & { calls: string[] 
 }
 
 describe("generateContext token counting (mt#3458)", () => {
+  test("uses the default tokenizer for both the component and the assembled context", async () => {
+    const input = request(["environment"]);
+    const tokenizer = new DefaultTokenizationService();
+
+    const result = await generateContext(input);
+
+    const component = firstComponent(result);
+    expect(result.metadata.tokenCountFallbacks).toEqual([]);
+    expect(component.token_count).toBe(await tokenizer.countTokens(component.content, MODEL));
+    expect(result.metadata.assembledTokens).toBe(
+      await tokenizer.countTokens(result.content, MODEL)
+    );
+  });
+
   test("counts each component with the tokenizer rather than a character estimate", async () => {
     const counter = countingStub();
 

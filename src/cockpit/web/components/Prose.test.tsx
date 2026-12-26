@@ -9,11 +9,15 @@
  */
 import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, afterEach } from "bun:test";
-import { render, cleanup, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, cleanup, fireEvent } from "@testing-library/react";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { buildEntityLink } from "../../../adapters/shared/entity-link-build";
+import { entityToMinskyUri } from "../lib/entity-codec";
+import { decodePeekPanes } from "../lib/peek-codec";
 import { Prose } from "./Prose";
 import { buildEntityIndex } from "../lib/entity-linkifier";
+import { rememberPeekOpener } from "../lib/peek";
 
 afterEach(cleanup);
 
@@ -146,6 +150,94 @@ describe("Prose — minsky:// markdown deeplinks (mt#2797)", () => {
     const a = container.querySelector('a[href="/tasks/mt%232370"]');
     expect(a).not.toBeNull();
     expect(a?.getAttribute("target")).toBeNull();
+  });
+});
+
+describe("Prose — HTTPS entity bridge", () => {
+  const origin = "https://minsky-mcp-production.up.railway.app";
+  const bridge = `${origin}/r/task/mt%232865`;
+
+  function LocationProbe() {
+    const { pathname, search } = useLocation();
+    return <output>{pathname + search}</output>;
+  }
+
+  afterEach(() => rememberPeekOpener(null));
+
+  // mt#4607: an authored bridge used to open a separate tab even inside Cockpit.
+  test("a task bridge opens the peek on the current page and retains a full-page href", () => {
+    const { container, getByRole } = renderProse(
+      <>
+        <Prose>{`[mt#2865](${bridge})`}</Prose>
+        <LocationProbe />
+      </>
+    );
+
+    const link = getByRole("link");
+    expect(link.getAttribute("href")).toBe("/tasks/mt%232865");
+    expect(link.getAttribute("target")).toBeNull();
+    expect(link.textContent).toBe("mt#2865");
+    fireEvent.click(link, { button: 0 });
+    expect(container.querySelector("output")?.textContent).toBe("/?peek=task%3Amt%25232865");
+  });
+
+  // An escaped delimiter belongs to the opaque key. Only a raw URL delimiter
+  // can introduce a query, a fragment, or another path component.
+  test.each([
+    "drive#review",
+    "drive?review",
+    "drive%review",
+    "drive review",
+    "drive/review",
+    "drive\\review",
+  ])("peeks the same conversation as a native link for %s", (id) => {
+    const href = buildEntityLink("conversation", id, { bridgeUrl: origin });
+    if (!href) throw new Error("Expected a conversation bridge link");
+    const native = entityToMinskyUri("conversation", id);
+    const { container, getByRole } = renderProse(
+      <>
+        <Prose>{`[bridge](${href}) [native](${native})`}</Prose>
+        <LocationProbe />
+      </>
+    );
+
+    const link = getByRole("link", { name: "bridge" });
+    const nativeLink = getByRole("link", { name: "native" });
+    expect(link.getAttribute("href")).toBe(nativeLink.getAttribute("href"));
+    fireEvent.click(link, { button: 0 });
+
+    const location = container.querySelector("output")?.textContent ?? "";
+    const [path, query] = location.split("?");
+    expect(path).toBe("/");
+    const peek = new URLSearchParams(query).get("peek");
+    expect(decodePeekPanes(peek)).toEqual([{ type: "conversation", id, held: false }]);
+  });
+
+  test("keeps the authored label and the repository of a qualified changeset", () => {
+    const path = "/changeset/atlas%2Fmaps%2342";
+    const { getByRole } = renderProse(<Prose>{`[the map revision](${origin}/r${path})`}</Prose>);
+
+    const link = getByRole("link");
+    expect(link.textContent).toBe("the map revision");
+    expect(link.getAttribute("href")).toBe(path);
+    expect(link.getAttribute("target")).toBeNull();
+  });
+
+  test.each([
+    "https://example.com/r/task/nope-wrong-host",
+    "https://example.com/r/task/mt%232865",
+    `${origin}/docs`,
+    `${bridge}?tab=details`,
+    `${bridge}#summary`,
+    `${bridge}%2E`,
+    `${origin}/r/changeset/invalid`,
+  ])("preserves %s as an external destination", (href) => {
+    const { getByRole } = renderProse(<Prose>{`[docs](${href})`}</Prose>);
+
+    const link = getByRole("link");
+    expect(link.getAttribute("href")).toBe(href);
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noreferrer noopener");
   });
 });
 

@@ -109,7 +109,7 @@ so it catches the concurrent-decomposition case regardless of that time gap.
    ~2s of CLI startup): `minsky tasks children <parent>` for the IDs, then ONE
    bulk `minsky tasks list --json` call to resolve every **active** child
    (TODO/PLANNING/READY/IN-PROGRESS/IN-REVIEW/BLOCKED). Only **terminal-state**
-   children (DONE/CLOSED/COMPLETED — excluded from the default list) fall back to
+   children (DONE/CLOSED — excluded from the default list) fall back to
    a per-child `minsky tasks get <id> --json`. So the common case is 2 calls
    regardless of child count. The fetch is still latency-bounded so it can't blow
    the 30s PreToolUse host cap: a `TASKS_CHILDREN_FETCH_CAP = 25` hard cap, a
@@ -123,7 +123,7 @@ so it catches the concurrent-decomposition case regardless of that time gap.
    time would lose signal. The **decision** then buckets the enumerated children
    by status: ACTIVE siblings (TODO / PLANNING / READY / IN-PROGRESS /
    IN-REVIEW / BLOCKED) are BLOCK candidates (step 3); TERMINAL siblings
-   (DONE / CLOSED / COMPLETED) are WARN candidates only (step 4).
+   (DONE / CLOSED) are WARN candidates only (step 4).
 2. Tokenize the new title and each child title into lowercase 4+-char non-stopword tokens
    (domain nouns are deliberately NOT stopworded — they are the duplicate signal). Tokens
    that appear in the **parent's own title** are discounted from the count: an
@@ -132,15 +132,64 @@ so it catches the concurrent-decomposition case regardless of that time gap.
    `minsky tasks get <parent> --json`, via `fetchTaskTitle`) only when an undiscounted
    candidate match exists — the common permit path pays no extra CLI call; a failed fetch
    means no discount (conservative).
-3. If the new title shares ≥ `DUPLICATE_TOKEN_THRESHOLD` (2) **counted** (non-discounted)
-   tokens with an **ACTIVE** sibling, BLOCK with a structured message naming the offending
-   child's id, status, the counted tokens, and any discounted parent-vocabulary tokens.
-4. If the only such match is a **TERMINAL** sibling (DONE/CLOSED/COMPLETED —
-   `TERMINAL_TASK_STATUSES`), emit a **non-blocking WARN** instead: a terminal
-   sibling cannot be a concurrent agent mid-decomposition, which is the failure mode this
-   matcher blocks on. The traded-away coverage — re-filing already-shipped work — is owned
-   at planning time by `/plan-task` gate (g)(3), which explicitly enumerates terminal
-   siblings; the WARN line points there.
+3. With at least two counted words in common, an active sibling normally blocks filing.
+   When exactly two words overlap and account for at most a third of **each** title's
+   distinct non-parent words, show an advisory naming the sibling and shared words.
+   This requires a known parent title. A blocking match always wins over an advisory,
+   including ties. The grant audit still reports the undiscounted match.
+
+   The two incidents shared two words out of six and seven, and two out of six and
+   nine. One third covers both while leaving shorter titles and matches of three or
+   more words alone. The matcher uses the same rule for create and new-task dispatch.
+   On eight separately labeled examples, false blocks fell from four of four distinct
+   pairs to two of four. One of four duplicates escaped both versions. A short title
+   differing by one verb can still block, and a paraphrase that changes plurals can
+   still slip through. These examples measure the boundary, not a population rate.
+
+4. When no active sibling blocks, include a warning for a matching **TERMINAL**
+   sibling (DONE/CLOSED) even if there is also a sparse active match.
+   Show the terminal warning first so the caller sees work that may already have shipped.
+   The warning points to the terminal sibling check in `/plan-task`.
+
+**Calibration.** The following labels were assigned independently before tuning.
+Each row compares a proposed title with an active TODO sibling under the named parent.
+The baseline is the guard at `8b78ed889`. A warning allows filing.
+
+| Parent                          | Sibling                                                                      | Proposal                                                         | Label     | Baseline | Revised |
+| ------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------- | --------- | -------- | ------- |
+| Improve account recovery        | Send reset emails                                                            | Translate reset emails                                           | Distinct  | Block    | Block   |
+| Improve account recovery        | Send reset emails                                                            | Send reset emails                                                | Duplicate | Block    | Block   |
+| Support recurring billing       | Preview invoice adjustments                                                  | Apply invoice adjustments                                        | Distinct  | Block    | Block   |
+| Support recurring billing       | Preview invoice adjustments                                                  | Show invoice adjustment previews                                 | Duplicate | Permit   | Permit  |
+| Make database recovery reliable | Measure how long point-in-time recovery takes on a production-sized snapshot | Document the permissions needed to start point-in-time recovery  | Distinct  | Block    | Warn    |
+| Make database recovery reliable | Measure how long point-in-time recovery takes on a production-sized snapshot | Time point-in-time recovery using a production-sized snapshot    | Duplicate | Block    | Block   |
+| Improve search relevance        | Record which search results people open after changing a filter              | Explain why search results disappear when people combine filters | Distinct  | Block    | Warn    |
+| Improve search relevance        | Record which search results people open after changing a filter              | After a filter change, record which search results people open   | Duplicate | Block    | Block   |
+
+The permissions and timing tasks share only “point” and “time” after discounting
+the parent (two of eight and six words). The search explanation and click recording
+tasks share only two of six words on each side. These are the two changed decisions.
+The two short distinct pairs still block. The invoice paraphrase still shares only
+“invoice” because “adjustment” and “adjustments” differ. This rule can also let a
+true duplicate through with a warning if two long titles share only two words.
+
+The existing incident fixtures in `parallel-work-guard-dedup.test.ts` gave the same
+decisions before and after. The labels below describe the work regardless of status.
+
+| Existing fixture                              | Label     | Baseline | Revised |
+| --------------------------------------------- | --------- | -------- | ------- |
+| Cockpit rail, DONE                            | Duplicate | Warn     | Warn    |
+| Cockpit tabbed workspace, IN-PROGRESS         | Duplicate | Block    | Block   |
+| Transcript ADR, DONE, archive client proposal | Distinct  | Permit   | Permit  |
+| Transcript ADR, DONE, ingest rewrite          | Distinct  | Permit   | Permit  |
+| Transcript ADR, DONE, backfill                | Distinct  | Warn     | Warn    |
+| Active archive client and shorter restatement | Duplicate | Block    | Block   |
+| Conversation lookup and terminology ADR       | Distinct  | Permit   | Permit  |
+
+The two new incident replays are separate from both tables. Git capture versus
+measurement shared “trace” and “changes”. CLI and MCP lookup versus Notion editing
+shared “notion” and “page”. Both went from block to warn at the proportions above.
+An exact active copy blocks in either order alongside either weak sibling.
 
 **Matcher-tuning rationale.** Two false positives motivate the
 status-aware matching and the parent-vocabulary discount: (a) a re-plan that filed three
@@ -227,7 +276,7 @@ with zero cross-detection.
    the GUARD DEGRADED stderr line and the guard-health event; the deadline
    (`STANDALONE_DUP_PROBE_TIMEOUT_MS`, 8s) is a Promise race, and a hanging-DB connect fails in
    ~2s via the postgres connect timeout (applied programmatically, operator env wins).
-3. Exclude TERMINAL-status (DONE/CLOSED/COMPLETED) hits, keep only results at or above
+3. Exclude TERMINAL-status (DONE/CLOSED) hits, keep only results at or above
    `STANDALONE_DUP_MIN_SIMILARITY = 0.78875` (a cosine SIMILARITY — higher is closer), sort
    closest-first, cap at `STANDALONE_DUP_CANDIDATE_CAP = 5`.
 

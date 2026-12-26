@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { resolve } from "node:path";
-import { checkLoginRights, parseRights, tableUses } from "./login-rights";
+import { checkLoginRights, parseRights, scanProgramRights, tableUses } from "./login-rights";
 
 const tables = new Set(["tasks", "asks", "oauth_clients"]);
 const constants = new Map([
@@ -10,10 +10,14 @@ const constants = new Map([
 const uses = (source: string) => [...tableUses(source, tables, constants)].sort();
 
 describe("database rights of each program (mt#6014)", () => {
+  // Charge the scan to the first case that uses it, so the shard timings include that work.
+  let scan: ReturnType<typeof scanProgramRights> | undefined;
+  const programs = () => (scan ??= scanProgramRights(resolve(import.meta.dir, "../..")));
+
   // The guard itself. When it fails, add the right to deploy/minikube/logins.sql. Only if the
   // program can reach the code but never runs it, add it to NOT_RUN in login-rights.ts.
   test("logins.sql allows everything that each program's code does", () => {
-    const report = checkLoginRights(resolve(import.meta.dir, "../.."));
+    const report = checkLoginRights(programs());
     expect(report.missing).toEqual([]);
     expect(report.stale).toEqual([]);
     // A search that finds nothing would pass as well.
@@ -23,10 +27,23 @@ describe("database rights of each program (mt#6014)", () => {
   });
 
   test("a right that logins.sql does not give is reported with the file that needs it", () => {
-    const report = checkLoginRights(resolve(import.meta.dir, "../.."), "");
+    const report = checkLoginRights(programs(), "");
     expect(report.missing).toContain(
       "minsky_ops work_package_members S (packages/domain/src/tasks/work-package-lifecycle-sweep.ts)"
     );
+  });
+
+  test("changing the grants leaves the programs and earlier reports intact", () => {
+    const source = programs();
+    const empty = checkLoginRights(source, "");
+    const actual = checkLoginRights(source);
+    const again = checkLoginRights(source, "");
+
+    expect(empty.missing.length).toBeGreaterThan(0);
+    expect(actual.missing).toEqual([]);
+    expect(actual.stale).toEqual([]);
+    expect(actual.found).toEqual(empty.found);
+    expect(again).toEqual(empty);
   });
 
   test("reads the file in order, so a later REVOKE wins", () => {
