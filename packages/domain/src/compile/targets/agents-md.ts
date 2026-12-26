@@ -15,12 +15,7 @@ import { classifyRuleType, RuleType } from "../../rules/rule-classifier";
 import type { Rule } from "../../rules/types";
 import type { MinskyCompileTarget, MinskyTargetOptions, MinskyCompileFsDeps } from "../types";
 import { evaluateSizeBudget } from "../size-budget";
-import {
-  loadShortText,
-  readShortTextSetting,
-  SHORT_TEXT_MAX_BYTES,
-  type ReadShortTextSetting,
-} from "../short-text";
+import { loadShortText, readShortTextMode, SHORT_TEXT_MAX_BYTES } from "../short-text";
 import { DEFAULT_AGENTS_MD_SIZE_BUDGET } from "../agents-md-size-budget";
 import type { MinskyMonolithicCompileResult } from "../size-budget-report";
 import {
@@ -170,7 +165,7 @@ export function buildContent(
 function buildProjectInstructions(
   rules: Rule[],
   targets: string[] | undefined,
-  shortText?: string
+  shortGuide?: { text: string; codexOnly: boolean }
 ) {
   const ownIndex = targets?.includes("agents.md") && !targets.includes("claude-rules");
   const remaining = rules.filter((rule) => rule.alwaysApply !== true);
@@ -179,8 +174,10 @@ function buildProjectInstructions(
   );
   // Markdown carries its own globs. Only the compiler can safely recover the
   // patterns of a TypeScript rule, so keep the index when a project needs one.
-  if (shortText !== undefined) {
-    const content = ownIndex && hasModule ? withIndex(shortText, remaining, true) : shortText;
+  if (shortGuide) {
+    const { text: shortText, codexOnly } = shortGuide;
+    const content =
+      codexOnly && ownIndex && hasModule ? withIndex(shortText, remaining, true) : shortText;
     if (content !== shortText && Buffer.byteLength(content) > SHORT_TEXT_MAX_BYTES) {
       throw new Error(
         "The short Codex guide and file-specific rule index exceed 32,768 bytes. " +
@@ -224,7 +221,7 @@ function withIndex(content: string, remaining: Rule[], hasModule: boolean): stri
 function makeAgentsMdTarget(
   dynamicImport?: DynamicImportFn,
   onSkip?: SkipLogFn,
-  readShortText: ReadShortTextSetting = readShortTextSetting
+  readMode: typeof readShortTextMode = readShortTextMode
 ): MinskyCompileTarget {
   return {
     id: "agents.md",
@@ -256,8 +253,9 @@ function makeAgentsMdTarget(
       const rules = await loadAdaptedRules(workspacePath, fs, recordSkip, dynamicImport);
 
       // With the short text on, no rule body is in the output.
-      const shortText = (await readShortText(workspacePath, fs, "codex"))
-        ? await loadShortText(workspacePath, "codex", fs)
+      const mode = await readMode(workspacePath, fs);
+      const shortText = mode
+        ? { text: await loadShortText(workspacePath, "codex", fs), codexOnly: mode === "codex" }
         : undefined;
       const { content, rulesIncluded, rulesSkipped } = buildProjectInstructions(
         rules,

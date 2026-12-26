@@ -14,6 +14,7 @@ import {
   DEFAULT_AGENTS_MD_SECTIONS,
 } from "./agents-md";
 import type { Rule } from "../../rules/types";
+import { assembleShortText } from "../short-text";
 import type { MinskyCompileFsDeps } from "../types";
 import { createScopedRuleLoader, findScopedRules } from "../../session/scoped-rules";
 import {
@@ -310,7 +311,16 @@ describe("agentsMdTarget (end-to-end via fake fs + .mdc sources)", () => {
     const template = files[source];
     const selected = files[project];
     if (!template || !selected) throw new Error("Missing test project inputs");
-    files[source] = template.replace("BASE.", "a".repeat(32_640));
+    const nearLimit = template.replace("BASE.", "a".repeat(32_640));
+    // The boolean mode has always emitted the exact short text without an index.
+    files[project] = selected.replace("shortText: codex", "shortText: true");
+    for (const input of [template, nearLimit]) {
+      files[source] = input;
+      const both = await target.compile({ dryRun: true }, WORKSPACE, makeFakeFs(files));
+      expect(both.content).toBe(assembleShortText(input, "codex"));
+    }
+    files[project] = selected;
+    files[source] = nearLimit;
     await expect(target.compile({}, WORKSPACE, makeFakeFs(files))).rejects.toThrow(
       "file-specific rule index"
     );

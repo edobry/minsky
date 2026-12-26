@@ -22,16 +22,25 @@ const PLATFORM_PART = { claude: "CLAUDE", codex: "CODEX" } as const;
 
 export type ShortTextPlatform = keyof typeof PLATFORM_PART;
 
-/** Whether this platform gets the short guide. Unqualified reads retain Claude's behavior. */
-export function shortTextSetting(parsed: unknown, platform: ShortTextPlatform = "claude"): boolean {
+type ShortTextMode = boolean | "codex";
+
+function shortTextMode(parsed: unknown): ShortTextMode {
   const value = (parsed as { compile?: { shortText?: unknown } } | null)?.compile?.shortText;
   if (value === undefined) return false;
-  if (typeof value === "boolean") return value;
-  if (value === "codex") return platform === "codex";
+  if (typeof value === "boolean" || value === "codex") return value;
   throw new Error(
     "compile.shortText in .minsky/config.yaml must be true or false for both guides, " +
       'or "codex" for AGENTS.md only.'
   );
+}
+
+function selected(mode: ShortTextMode, platform: ShortTextPlatform = "claude"): boolean {
+  return mode === true || mode === platform;
+}
+
+/** Whether this platform gets the short guide. Unqualified reads retain Claude's behavior. */
+export function shortTextSetting(parsed: unknown, platform?: ShortTextPlatform): boolean {
+  return selected(shortTextMode(parsed), platform);
 }
 
 export type ReadShortTextSetting = (
@@ -47,11 +56,10 @@ export type ReadShortTextSetting = (
  * new way to fail here. A bare compile and the commit step refuse such a config on their own
  * (`readDeclaredCompileTargets`).
  */
-export const readShortTextSetting: ReadShortTextSetting = async (
-  workspacePath,
-  fsDeps,
-  platform
-) => {
+export async function readShortTextMode(
+  workspacePath: string,
+  fsDeps: Pick<MinskyCompileFsDeps, "readFile">
+): Promise<ShortTextMode> {
   let parsed: unknown;
   try {
     parsed = await readProjectConfig(workspacePath, fsDeps);
@@ -59,8 +67,11 @@ export const readShortTextSetting: ReadShortTextSetting = async (
     // intentional-swallow: see above; off is today's output.
     return false;
   }
-  return shortTextSetting(parsed, platform);
-};
+  return shortTextMode(parsed);
+}
+
+export const readShortTextSetting: ReadShortTextSetting = async (workspacePath, fsDeps, platform) =>
+  selected(await readShortTextMode(workspacePath, fsDeps), platform);
 
 /** The lines of each part, without the marker lines. Throws on any fault in the markers. */
 function parseShortText(source: string): Record<(typeof PARTS)[number], string> {
