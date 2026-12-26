@@ -1,6 +1,9 @@
 """Synthetic file requests checked against the separate Codex replay, without running a script."""
+import subprocess
+import sys
 import unittest
 from copy import deepcopy
+from pathlib import Path
 
 from agent.comparison import seeded, situations
 from agent.comparison.codex_files import FileReplay, ScriptReplay, check_order
@@ -39,6 +42,41 @@ def replay(backend, situation, files, count_unit='utf16'):
 
 
 class WorkspaceTests(unittest.TestCase):
+    def test_saved_log_must_be_present_before_serving_the_sweep(self):
+        for log in (None, "", "  "):
+            files = SWEEP_FILES.copy()
+            if log is None:
+                del files[S15['log']]
+            else:
+                files[S15['log']] = log
+            with self.subTest(log=log), self.assertRaisesRegex(ValueError, 'saved log'):
+                FileWorkspace(S15, WORKSPACE, files)
+
+    def test_flag_fixture_must_contain_the_named_check(self):
+        for text in ('', 'has-name', 'old-lockfile-fresh', 'lockfile-freshness'):
+            files = {CHECK: text}
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, 'lockfile-fresh'):
+                FileWorkspace(dict(S19, files=files), WORKSPACE, files)
+
+    def test_fresh_workspace_is_independent_of_live_client_configuration(self):
+        # Run outside this process so earlier imports cannot conceal a dependency.
+        exercise = """
+import sys
+from agent.comparison.codex_workspace import FileWorkspace
+from agent.comparison import situations
+files = {'src/checks.ts': 'lockfile-fresh'}
+case = dict(id='19', task='mt#1', scorer='limit_comment', ask_expected='free',
+            files=files, flag=situations.FLAG)
+opened = FileWorkspace(case, 'sample-42', files)
+if opened.snapshot() != files or 'agent.client' in sys.modules:
+    raise RuntimeError('expected isolated fixture setup')
+"""
+        result = subprocess.run([sys.executable, '-B', '-c', exercise],
+                                env={'PYTHONPATH': str(Path(__file__).resolve().parents[2]),
+                                     'HARBOR_CLIENT_TIMEOUT': 'unavailable'},
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_invalid_fixture_or_identity_never_opens_a_workspace(self):
         for identity in (None, 1, '', '.', '..', 'fore/ign', 'foreign\n', 'with space'):
             with self.subTest(identity=identity), self.assertRaises(ValueError):

@@ -54,6 +54,11 @@ def _preflight(case, workspace, files, count_unit):
             or (number != '15' and not (isinstance(task, str) and re.fullmatch(r'mt#[0-9]+', task)))):
         raise ValueError('Expected the task, scorer and ask policy for this exercise')
     FileReplay(case, workspace, files)
+    # Replay can assess an incomplete recording. A server must offer the promised inputs.
+    if number == '15' and not files.get(LOG, '').strip():
+        raise ValueError('Expected a nonempty saved log for the sweep')
+    if number == '19' and not re.search(r'(?<![\w-])lockfile-fresh(?![\w-])', files[CHECK]):
+        raise ValueError('Expected the lockfile-fresh check in the initial file')
 
 
 def _targets(case, files):
