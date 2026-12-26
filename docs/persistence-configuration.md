@@ -851,6 +851,46 @@ The helper starts a disposable server on loopback and removes it when the test c
 finishes. The output says `supabase-preview` because that is the wrapper's label. The URL
 points to the local container, so expect four tests against raw Postgres (`53300`).
 
+#### If no local Bun works
+
+If `command -v bun` finds nothing, try `"$HOME/.bun/bin/bun" --version` or the
+absolute path of another installed copy. If it runs, use that path in the example
+above. Only a run reporting four passing tests establishes that the suite passed.
+
+Without a working copy, check the local Docker engine and cached image first.
+Use a local Docker context with no remote host override. Stop if either command fails.
+
+```bash
+docker version --format '{{.Server.Version}}'
+docker image inspect --format '{{.Id}}' pgvector/pgvector:pg16
+```
+
+A server version confirms the engine answered. An image ID confirms the image is
+cached. To check Postgres itself, start a fresh cluster inside a disposable container.
+This command disables pulls and networking, publishes no ports and uses only a
+private Unix socket. It needs no database URL or password.
+
+```bash
+docker run --rm --pull=never --network=none --user postgres --entrypoint sh \
+  pgvector/pgvector:pg16 -ec '
+    initdb -D /tmp/probe --auth-local=trust --auth-host=reject
+    pg_ctl -D /tmp/probe -o "-c listen_addresses= -k /tmp -c max_connections=10" -w start
+    trap "pg_ctl -D /tmp/probe -m fast -w stop" EXIT
+    psql -X -w -h /tmp -U postgres -d postgres -At -v ON_ERROR_STOP=1 \
+      -c "SELECT 1" -c "SHOW max_connections"
+  '
+```
+
+Look for `server started`, then `1` and `10` on separate lines, then `server stopped`.
+Those numbers confirm a SQL round trip and the configured connection limit.
+A startup failure points to the fixture. If startup succeeds but the query fails,
+check the socket and client errors.
+
+**This runs zero saturation tests.** Both wrappers import the same `bun:test` suite.
+The probe cannot establish concurrent retry success, absence of duplicate writes,
+provider initialization under load or vector search after backoff. Running those
+checks requires a working Bun or a separately ported suite.
+
 ### Choosing a harness
 
 | Scenario                                                 | Harness                           |
