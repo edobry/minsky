@@ -185,7 +185,7 @@ describe("behind plan", () => {
   const view = viewOf("behind");
   test("the verdict states where the pace leads, with the plan's number", () => {
     expect(view.verdict).toBe(
-      "Behind plan. At this pace about 66% of the week is used when it renews; the plan is 85%."
+      "Behind plan. Claude’s projected weekly use is 60–72% against a budget of 85%."
     );
     expect(view.sub).toBe(
       "13 to 25 of the planned 85% would go unused when the week renews Tuesday at 2:00 AM. 34% of the week is used; the plan expects 41% by now."

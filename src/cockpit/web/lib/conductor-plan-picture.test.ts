@@ -62,7 +62,7 @@ describe("the picture of the week", () => {
     expect(picture.band?.fast.at(-1)).toEqual([at(7, 2), 72]);
     expect(picture.band?.slow.at(-1)).toEqual([at(7, 2), 60]);
     expect(picture.labels).toEqual([
-      { at: at(7, 2), percent: 66, lines: ["about 66% used", "when it renews"] },
+      { at: at(7, 2), percent: 66, lines: ["60–72% used", "vs 85% budget"] },
     ]);
   });
 
@@ -149,7 +149,7 @@ describe("text and picture agree", () => {
     const label = picture.labels.find((item) => item.at === view.point?.at);
     expect(label).toBeDefined();
     if (view.point.kind === "renews-with") {
-      const share = `about ${view.point.percent}%`;
+      const share = "60–72%";
       expect(view.verdict).toContain(share);
       expect(label?.lines[0]).toContain(share);
       return;

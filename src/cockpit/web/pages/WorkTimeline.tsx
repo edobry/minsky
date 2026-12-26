@@ -66,13 +66,7 @@ function Balance({ row, now, pending }: { row?: PlanRow; now: number; pending?: 
   if (!row || issue || row.left === null) {
     return (
       <td className={cn(muted, "self-center")}>
-        {pending && !row
-          ? "Checking…"
-          : issue === "Renewal passed"
-            ? issue
-            : !row
-              ? "Not reported"
-              : "Unknown"}
+        {issue ?? (pending && !row ? "Checking…" : !row ? "Not reported" : "Unknown")}
       </td>
     );
   }

@@ -494,25 +494,30 @@ also exercise account changes, contradictory windows and malformed units.
 
 ## Reading allowances in Cockpit
 
-The work outlook compares Claude, Codex and two Antigravity model groups in a
-fixed order. Conductor advises on compatible work. It does not move jobs.
-**Time at current usage** compares the four options on a single timeline.
-A solid bar ends at the first projected exhaustion or renewal. A diamond
-marks a renewal within the chart. A blank track means there is no supported
-duration. Renewal alone says when to reassess, not when work stops.
-The headline gives the time supported on the recommended option at its
-observed rate. Other options may cover compatible work. Their hours overlap
-and switching changes the rate, so the page does not add their durations.
+The headline names an allowance that can support work and, when recent usage
+supports an estimate, how long it could last. Other options may take compatible
+work. Their hours overlap and switching changes the rate, so the page does not
+add time or percentages across services. Conductor advises on capacity without
+moving jobs.
+
+The comparison keeps Claude, Codex, Antigravity Gemini and Antigravity Other
+models in a fixed order. Each row pairs the weekly and five-hour percentages
+left with their local renewal times. A time bar in that row shows how long
+the current pace could last. The bars share a scale starting now. A circle
+marks projected exhaustion and a diamond marks renewal, when the estimate
+needs reassessment. Without a supported duration the row keeps the known
+balances and omits the time bar. On a phone the time bar sits under the balances.
 
 Claude and Codex can supply an optional `outlook` beside the existing
 reading. The page checks the provider, observations and renewals against
 the shared limits before using it. Antigravity can report renewals without
 an observed rate. A balance alone cannot establish a duration.
 
-Below the timeline, each bar shows the share left in one limit and its renewal time, when known.
-The count includes allowances above 5% in their reported windows with a
-current weekly reading. A missing five-hour reading provides no assurance
-about that window. Low balances appear in amber and empty ones in red.
+The count includes only options with confirmed room. They need a current
+weekly reading and more than 5% left in each reported window. A missing Codex
+five-hour reading gives no assurance about that window. A budget pause or a
+confirmed stop can exclude a provider even when its counters are positive.
+Low balances appear in amber and empty ones in red. Older readings are dated.
 Open **Limits, renewals and last readings** for the observation times.
 
 Claude’s shared limits apply across models. The Fable figure accounts for
@@ -524,16 +529,24 @@ Antigravity loads automatically while Conductor is visible. The host can
 contact Google through its signed-in `agy` command. Gemini and Other models have separate limits.
 Other models includes Claude on Antigravity. If a request fails, the page says
 **Limits unavailable** and stops scheduled checks until you return.
-A missing window is unknown. A passed renewal needs a newer reading.
+Antigravity needs both renewal times for an allowance to count. A full balance
+can still appear when its renewal time is unknown. A passed renewal needs a
+newer reading.
 
 When a global **Codex reset** is announced, the notice distinguishes the public
 deadline from a refill observed on this account.
-Only the latter confirms a new balance. Room for extra work is a share of the
+Only the latter confirms a new balance. With a supported estimate and an
+active, attributed deadline, the Codex row compares the two and links to the
+announcement. A disputed deadline cannot support that comparison.
+Room for extra work is a share of the
 Codex week after reserving ordinary use. It expires at the displayed cutoff.
 **In use** shows the last confirmed pace and **Recommended** shows the target.
 Open the notice for the announcement time, recent use and total target rate. One weekly point is 1% of the weekly allowance.
 
-**Claude usage forecast** starts open. **Estimate a workload** uses automatic
+**Claude usage forecast** starts open. When projected usage falls below
+the budget, the summary shows how much could remain at renewal based on the
+gap to that budget. The graph shows the corresponding share used.
+**Estimate a workload** uses automatic
 readings only. You can vary run counts and expected costs without changing
 a balance. When neither Claude nor Codex reports limits, the calculator is hidden.
 

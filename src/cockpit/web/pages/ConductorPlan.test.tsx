@@ -84,7 +84,7 @@ describe("the plan view, one reading per state", () => {
   test("behind plan", () => {
     const plan = show("behind");
     expect(verdict()).toBe(
-      "Behind plan. At this pace about 66% of the week is used when it renews; the plan is 85%."
+      "Behind plan. Claude’s projected weekly use is 60–72% against a budget of 85%."
     );
     // Updating test expectation: the day's share and what was used now each carry their unit.
     expect(row(plan, "Pace").textContent).toContain(

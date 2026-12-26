@@ -92,7 +92,7 @@ function verdictText(read: PaceRead, point: VerdictPoint | null, clock: Clock): 
       return withEnd("Ahead of plan.");
     case "behind":
       return point?.kind === "renews-with"
-        ? `Behind plan. At this pace about ${point.percent}% of the week is used when it renews; the plan is ${pct(point.planPercent)}.`
+        ? `Behind plan. Claude’s projected weekly use is ${point.usedRange} against a budget of ${pct(point.planPercent)}.`
         : withEnd("Behind plan.");
     case "stopped-for-today":
       return verdict.line === "today-limit"

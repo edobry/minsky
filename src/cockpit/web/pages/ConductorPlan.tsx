@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { LoadingState } from "../components/LoadingState";
 import type { PlanReading } from "../lib/conductor-plan";
-import { verdictPoint } from "../lib/conductor-plan-facts";
+import { pct } from "../lib/conductor-plan-format";
 import { pictureOf } from "../lib/conductor-plan-picture";
 import { planView, type Line } from "../lib/conductor-plan-words";
 import { cn } from "../lib/utils";
@@ -65,7 +65,7 @@ export function ConductorPlan({
   );
   if (!view) return loading ? <LoadingState message="Reading the plan…" /> : null;
   const read = reading?.state === "read" ? reading.read : null;
-  const point = read ? verdictPoint(read) : null;
+  const point = view.point;
   const named =
     read?.plan.state === "active" &&
     (!read.plan.validUntil.known || read.plan.validUntil.value > nowMs)
@@ -86,8 +86,8 @@ export function ConductorPlan({
         : "Conductor recommends a pause to keep the remaining Claude allowance in reserve."
       : read?.verdict.value === "paused-by-five-hour-window"
         ? "Claude’s five-hour allowance is spent. " + view.verdict
-        : point?.kind === "renews-with" && point.percent >= 0 && point.percent <= 100
-          ? `At this pace, Claude should have about ${100 - point.percent}% left at weekly renewal.`
+        : point?.kind === "renews-with"
+          ? `Claude could have ${point.leftRange} left at renewal, based on the gap to its ${pct(point.planPercent)} budget.`
           : view.verdict
               .replace(/^On plan\./, "Claude usage is on budget.")
               .replace(/^Ahead of plan\./, "Claude usage is above budget.")

@@ -62,18 +62,27 @@ export function resetImpact(view: ResetView, lane: WorkLane, now: number) {
     (lane.state === "available" || lane.state === "low") &&
     (lane.kind === "runs-out" || lane.kind === "on-pace");
   if (!compare) return null;
-  if (lane.until >= deadline) {
-    return (
-      <span className="block font-medium">
-        Should last through the announced reset at this pace.
-      </span>
-    );
-  }
-  if (lane.kind !== "runs-out") return null;
+  const covered = lane.until >= deadline;
+  if (!covered && lane.kind !== "runs-out") return null;
   return (
-    <strong className="block text-warn-amber">
-      Runs out {duration(deadline - lane.until)} before the announced reset.
-    </strong>
+    <span className="flex flex-wrap items-baseline gap-x-2">
+      {covered ? (
+        <span className="font-medium">Should last through the announced reset.</span>
+      ) : (
+        <strong className="text-warn-amber">
+          Runs out {duration(deadline - lane.until)} before the announced reset.
+        </strong>
+      )}
+      <a
+        className="inline-flex flex-wrap items-baseline gap-x-1 underline underline-offset-2"
+        href={view.sourceUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        <time dateTime={new Date(deadline).toISOString()}>Due by {local.format(deadline)}</time>
+        <span>· @thsottiaux</span>
+      </a>
+    </span>
   );
 }
 

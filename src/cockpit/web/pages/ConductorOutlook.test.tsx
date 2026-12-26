@@ -396,6 +396,14 @@ test("puts the combined comparison and headline ahead of an attributed reset not
   expect(codex.textContent).toContain("Not reported");
   expect(paceOf(1).textContent).toContain("8h");
   expect(codex.textContent).toContain("Should last through the announced reset");
+  expect(
+    within(codex)
+      .getByRole("link", { name: /@thsottiaux/ })
+      .getAttribute("href")
+  ).toBe(resetExample(now).sourceUrl);
+  expect(codex.querySelector("a time")?.getAttribute("datetime")).toBe(
+    new Date(resetExample(now).deadline).toISOString()
+  );
   expect(reset.textContent).not.toContain("Should last through");
 });
 
@@ -476,11 +484,15 @@ test("a scheduled reset shortfall belongs next to the run-out estimate only whil
   const { rerender } = render(show(announcement));
   const gap = "1h before the announced reset";
   expect(displayed()[1]?.textContent).toContain(gap);
+  expect(displayed()[1]?.querySelector("a time")?.getAttribute("datetime")).toBe(
+    new Date(announcement.deadline).toISOString()
+  );
   // The deadline comparison is beside the time bar, which already explains the pace.
   expect(displayed()[1]?.textContent?.match(/at this pace/gi)).toHaveLength(1);
   expect(screen.getByRole("region", { name: "Codex reset" }).textContent).not.toContain(gap);
   rerender(show({ ...announcement, status: "uncertain" }));
   expect(displayed()[1]?.textContent).not.toContain(gap);
+  expect(displayed()[1]?.querySelector("a")).toBeNull();
   expect(displayed()[1]?.textContent).toContain("Week runs out");
   rerender(show({ ...announcement, announcedAt: now + 1 }));
   expect(displayed()[1]?.textContent).not.toContain(gap);
@@ -529,3 +541,14 @@ test("a single missing provider keeps its place beside known limits", () => {
   expect(chart().getAllByText("Checking…")).toHaveLength(1);
   expect(chart().getByText("Room on 3 of 4 allowances")).toBeDefined();
 });
+
+test.each(["Unverified time", "Unavailable", "Specify model", "Incomplete"])(
+  "the affected window keeps its reason, %s, without exposing a balance",
+  (issue) => {
+    render(<ConductorOutlook now={now} pools={[{ name: "Codex", rows: [{ ...row, issue }] }]} />);
+    const cells = within(displayed()[0]!).getAllByRole("cell");
+    expect(cells[0]?.textContent).toBe(issue);
+    expect(cells[1]?.textContent).toBe("Not reported");
+    expect(displayed()[0]?.textContent).not.toContain("80%");
+  }
+);

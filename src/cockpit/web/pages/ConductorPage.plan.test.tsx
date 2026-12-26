@@ -10,8 +10,7 @@ import { createTestQueryClient } from "../test-utils/query-client";
 afterEach(cleanup);
 
 // The sentences checked here hold no clock time, so they read the same in every time zone.
-const BEHIND =
-  "Behind plan. At this pace about 66% of the week is used when it renews; the plan is 85%.";
+const BEHIND = "Behind plan. Claude’s projected weekly use is 60–72% against a budget of 85%.";
 
 function show(loadPlan: () => Promise<PlanReading>, now = fixtures.behind.now) {
   return render(
@@ -72,9 +71,13 @@ test("allowances precede the expandable plan and the calculators follow under on
   expect(await screen.findByText(/Claude’s shared weekly allowance/)).toBeDefined();
   const verdict = await screen.findByRole("heading", { level: 2, name: BEHIND });
   expect(screen.getByText(/Forecast assumptions and history/).closest("details")?.open).toBe(false);
-  // Keep the headline in the same remaining units as the comparison. The usage graph keeps the original 66% projection.
-  expect(screen.getByText(/about 34% left at weekly renewal/i)).toBeDefined();
-  expect(screen.getByText(/about 66% used/i)).toBeDefined();
+  // The budget-relative range is 60–72% used, so 28–40% could remain. Its midpoint is not a measured balance.
+  expect(
+    screen.getByText(/28–40% left at renewal, based on the gap to its 85% budget/)
+  ).toBeDefined();
+  expect(screen.queryByText(/about 34% left/)).toBeNull();
+  expect(screen.getByText("60–72% used")).toBeDefined();
+  expect(screen.getByText("vs 85% budget")).toBeDefined();
   expect(screen.getByText(/Claude’s shared weekly allowance · percent used/)).toBeDefined();
   expect(verdict.textContent).toBe(BEHIND);
   expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
@@ -189,4 +192,26 @@ test("an active roster without a usage target cannot confirm a Claude budget", a
   expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
     "Claude has quota, budget unconfirmed"
   );
+});
+
+test("a single supported budget gap is shown once without inventing a range", async () => {
+  const { read } = fixtures.behind;
+  show(async () => ({
+    state: "read",
+    read: { ...read, behindPlan: { known: true, value: { leastPoints: 15, mostPoints: 15 } } },
+  }));
+  expect(
+    await screen.findByText(/30% left at renewal, based on the gap to its 85% budget/)
+  ).toBeDefined();
+  expect(screen.getByText("70% used")).toBeDefined();
+});
+test("an impossible budget gap cannot imply a negative or inflated renewal balance", async () => {
+  const { read } = fixtures.behind;
+  show(async () => ({
+    state: "read",
+    read: { ...read, behindPlan: { known: true, value: { leastPoints: 87, mostPoints: 90 } } },
+  }));
+  await screen.findByText(/Claude’s shared weekly allowance/);
+  expect(screen.queryByText(/left at renewal/)).toBeNull();
+  expect(screen.queryByText(/vs 85% budget/)).toBeNull();
 });
