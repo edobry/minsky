@@ -1,0 +1,366 @@
+import { z } from "zod";
+import { sizingComparison, sizingReference } from "./task-sizing";
+import { compareForecasts, referenceRange, type Comparison } from "./task-sizing-accuracy";
+import {
+  observedUsage,
+  type FeedbackTask,
+  type Launch,
+  type Opening,
+  type WorkerReading,
+  type WorkspaceLink,
+} from "./task-sizing-feedback";
+import { quantile } from "./task-sizing-model";
+import { taskTimeline } from "./task-sizing-timeline";
+
+export interface HistoryWindow {
+  since?: string;
+  until?: string;
+}
+
+export interface HistoryRow {
+  taskId: string;
+  project: string;
+  status: string;
+  created: number;
+  recorded: number | null;
+  forecast: unknown;
+  comparison: unknown;
+  incomplete: boolean;
+  workspaces: WorkspaceLink[];
+  launches: Launch[];
+  events: { at: number; status?: string; createdPr?: number; mergedPr?: number }[];
+  receipts: {
+    number: number;
+    delivery: string;
+    action: string;
+    at: number;
+    changed: number;
+    mergedAt: number | null;
+    head: string;
+    files: number | null;
+  }[];
+  reviews: (Opening["reviews"][number] & { number: number })[];
+}
+
+interface Evidence extends HistoryWindow {
+  rows: HistoryRow[];
+  measuredAt: number;
+  workers: WorkerReading[];
+  issues: string[];
+  truncated: boolean;
+}
+
+export function measurementTarget(row: HistoryRow): FeedbackTask {
+  return {
+    taskId: row.taskId,
+    status: row.status,
+    ready: row.recorded ?? row.created,
+    forecast: row.forecast,
+    launches: row.launches,
+    workspaces: row.workspaces,
+    pulls: [],
+  };
+}
+const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+const version = z.string().regex(/^minsky-\d{4}-\d\d-\d\d-v\d+$/);
+const positive = z.number().positive();
+const range = z.object({
+  estimate: positive,
+  low: positive,
+  high: positive,
+  aboveTrainingUpperThird: z.boolean().optional(),
+  outsideTrainingRange: z.boolean().optional(),
+});
+const projection = z
+  .object({
+    version,
+    state: z.literal("estimated"),
+    breadth: range.extend({ unit: z.literal("opening-pr-files") }),
+    workload: range.extend({ unit: z.literal(sizingReference.unit) }),
+  })
+  .refine((r) => r.breadth.low <= r.breadth.high && r.workload.low <= r.workload.high);
+const limits = z
+  .object({ smallMax: positive, mediumMax: positive })
+  .refine((l) => l.smallMax <= l.mediumMax);
+const reference = z.object({
+  method: z.literal(sizingComparison.method),
+  version,
+  before: z.iso.date(),
+  unit: z.literal(sizingReference.unit),
+  medians: z.object({ breadth: positive, workload: positive }),
+  breadthLimits: limits,
+  workloadLimits: limits,
+  byWorker: z.record(
+    z.string(),
+    z
+      .object({
+        count: z.int().positive(),
+        p10: positive,
+        p50: positive,
+        p90: positive,
+      })
+      .refine((w) => w.p10 <= w.p50 && w.p50 <= w.p90)
+  ),
+});
+const descriptor = z.object({ version, state: z.string() });
+type Snapshot = z.output<typeof projection>;
+
+function provider(rows: WorkerReading[], source: WorkerReading["source"]) {
+  const readings = rows.filter((r) => r.source === source);
+  const complete = readings.filter((r) => r.state === "complete" && r.tokens !== null);
+  return {
+    observed: readings.length,
+    measured: complete.length,
+    tokens: complete.length ? complete.reduce((n, r) => n + (r.tokens ?? 0), 0) : null,
+    weighted:
+      complete.length && complete.every((r) => r.weighted !== null)
+        ? complete.reduce((n, r) => n + (r.weighted ?? 0), 0)
+        : null,
+    readings: readings.map(({ source: kind, model, started, ended, state, tokens, weighted }) => ({
+      attribution: kind === "codex" ? "workspace-inference" : "invocation",
+      model,
+      started,
+      ended: ended ?? null,
+      state,
+      tokens,
+      weighted,
+    })),
+  };
+}
+
+/** Refuse a whole-thread total when the last turn is missing or after merge.
+ * Keep the attempt so the first readable retry never becomes the first launch. */
+function inWindow(workers: WorkerReading[], through: number): WorkerReading[] {
+  return workers
+    .filter((w) => w.started <= through)
+    .map((w) => {
+      if (w.ended != null && w.ended <= through && w.ended >= w.started) return w;
+      return {
+        ...w,
+        state: w.state === "complete" ? "incomplete" : w.state,
+        ended: null,
+        tokens: null,
+        cached: null,
+        weighted: null,
+      };
+    });
+}
+
+function pairing(row: HistoryRow, snap: Snapshot) {
+  const parsed = reference.safeParse(row.comparison);
+  if (
+    parsed.success &&
+    parsed.data.version === snap.version &&
+    row.recorded !== null &&
+    parsed.data.before <= day(row.recorded)
+  )
+    return parsed.data;
+  // The previous revision recorded its fixed calibration ID but no challenger.
+  // Never use a newer fit to relabel it or credit a prospective comparison.
+  if (row.comparison == null && snap.version === sizingReference.version) {
+    return { ...sizingComparison, byWorker: {} } as z.output<typeof reference>;
+  }
+  return null;
+}
+
+function observe(row: HistoryRow, workers: WorkerReading[], measuredAt: number) {
+  const timeline = taskTimeline(row, measuredAt);
+  const through = timeline.mergedAt ?? measuredAt;
+  const readings = inWindow(workers, through);
+  const opening = timeline.pulls[0];
+  const workEvidence =
+    [
+      ...(timeline.firstWork !== null ? [{ source: "status", at: timeline.firstWork }] : []),
+      ...timeline.attempts.map((a) => ({ source: "implementer", at: a.started })),
+      ...readings.map((w) => ({ source: w.source, at: w.started })),
+      ...timeline.pulls.flatMap((p) =>
+        p.openedAt === null ? [] : [{ source: "pull-request", at: p.openedAt }]
+      ),
+      ...timeline.pulls.flatMap((p) => p.reviews.map((r) => ({ source: "review", at: r.at }))),
+    ].sort((a, b) => a.at - b.at)[0] ?? null;
+  const usage = observedUsage(
+    readings,
+    opening?.openedAt != null ? { at: opening.openedAt } : undefined,
+    measurementTarget(row)
+  );
+  const first = usage.first;
+  const firstWorker = first
+    ? { model: first.model, attribution: usage.attribution, source: first.source }
+    : null;
+  const descriptorResult = descriptor.safeParse(row.forecast);
+  const label = descriptorResult.success ? descriptorResult.data : null;
+  const parsed = projection.safeParse(row.forecast);
+  const snap = parsed.success ? parsed.data : null;
+  const ref = snap ? pairing(row, snap) : null;
+  const recorded = row.recorded;
+  const started = [
+    timeline.firstWork,
+    timeline.firstInReview,
+    timeline.mergedAt,
+    opening?.openedAt,
+    ...timeline.attempts.map((l) => l.started),
+    ...readings.map((w) => w.started),
+    ...timeline.transitions.filter((e) => e.status === "DONE").map((e) => e.at),
+    ...timeline.pulls.flatMap((p) => p.reviews.map((r) => r.at)),
+  ].some((t) => t != null && recorded !== null && t < recorded);
+  const excluded = row.incomplete
+    ? "incomplete"
+    : recorded === null
+      ? "missing"
+      : label?.state === "abstained"
+        ? "abstained"
+        : started || recorded > through
+          ? "afterStart"
+          : !ref || recorded < row.created
+            ? "incompatible"
+            : null;
+  const model = first?.model;
+  const prior =
+    ref && model && first.source === "claude" && Object.hasOwn(ref.byWorker, model)
+      ? ref.byWorker[model]
+      : undefined;
+  const candidate = prior ? { ...referenceRange(prior), support: prior.count } : null;
+  const breadth: Comparison | null =
+    !excluded && snap && ref && opening?.files != null
+      ? {
+          actual: opening.files,
+          forecast: snap.breadth,
+          median: { estimate: ref.medians.breadth },
+          limits: ref.breadthLimits,
+        }
+      : null;
+  const workload: Comparison | null =
+    !excluded && snap && ref && first?.source === "claude" && first.weighted != null
+      ? {
+          actual: first.weighted,
+          forecast: snap.workload,
+          median: { estimate: ref.medians.workload },
+          limits: ref.workloadLimits,
+          model: first.model ?? undefined,
+          worker: candidate ?? undefined,
+        }
+      : null;
+  return {
+    breadth,
+    workload,
+    details: {
+      ...timeline,
+      workEvidence,
+      recorded,
+      version: label?.version ?? null,
+      excluded,
+      forecast: snap,
+      candidate: excluded ? null : candidate,
+      firstWorker,
+      unmeasuredReason: usage.reason,
+      providers: { claude: provider(readings, "claude"), codex: provider(readings, "codex") },
+    },
+  };
+}
+
+type Observed = ReturnType<typeof observe>;
+
+function totals(group: Observed[], source: WorkerReading["source"]) {
+  const tasks = group.filter((r) => r.details.providers[source].measured > 0);
+  const count = (f: (r: Observed["details"]) => boolean) =>
+    tasks.filter((r) => f(r.details)).length;
+  return {
+    measuredTasks: tasks.length,
+    measuredWorkers: tasks.reduce((n, r) => n + r.details.providers[source].measured, 0),
+    observedTokens: tasks.length
+      ? tasks.reduce((n, r) => n + (r.details.providers[source].tokens ?? 0), 0)
+      : null,
+    tasksWithMerge: count((r) => r.mergedAt !== null),
+    reviewedAtOpen: count((r) => !!r.pulls[0]?.openingReview),
+    approvedAtOpen: count((r) => r.pulls[0]?.openingReview === "approve"),
+    reworked: count((r) => r.pulls.some((p) => p.revisedAfterRequest)),
+    mixed: count((r) => !!r.providers.claude.measured && !!r.providers.codex.measured),
+  };
+}
+
+function coverage(group: Observed[]) {
+  const cases = group.map((r) => r.details);
+  const times = cases.flatMap((r) => (r.elapsedMs === null ? [] : [r.elapsedMs]));
+  const count = (f: (r: Observed["details"]) => boolean) => cases.filter(f).length;
+  return {
+    tasks: cases.length,
+    planned: count((r) => r.firstPlanning !== null),
+    ready: count((r) => r.firstReady !== null),
+    medianElapsedMs: times.length ? quantile(times, 0.5) : null,
+    started: count((r) => r.workEvidence !== null),
+    explicitStarts: count((r) => r.firstWork !== null),
+    workspaces: count((r) => r.workspaces > 0),
+    withoutForecast: count((r) => r.recorded === null),
+    eligible: count((r) => !r.excluded),
+    abstained: count((r) => r.excluded === "abstained"),
+    late: count((r) => r.excluded === "afterStart"),
+    incompatible: count((r) => r.excluded === "incompatible"),
+    incomplete: count((r) => r.excluded === "incomplete"),
+    withoutPr: count((r) => !r.pulls.length),
+    replacements: count((r) => r.pulls.length > 1),
+    reviewed: count((r) => r.pulls.some((p) => p.reviews.length > 0)),
+    approvedAtOpen: count((r) => r.pulls[0]?.openingReview === "approve"),
+    requestedAtOpen: count((r) => r.pulls[0]?.openingReview === "request_changes"),
+    reworked: count((r) => r.pulls.some((p) => p.revisedAfterRequest)),
+    merged: count((r) => !!r.mergedAt),
+    closed: count((r) => r.status === "CLOSED" && !r.mergedAt),
+    doneWithoutMerge: count((r) => r.status === "DONE" && !r.mergedAt),
+    codex: count((r) => r.providers.codex.measured > 0),
+    claude: count((r) => r.providers.claude.measured > 0),
+    withoutUsage: count((r) => !r.providers.codex.measured && !r.providers.claude.measured),
+  };
+}
+
+function scores(group: Observed[]) {
+  return {
+    ...coverage(group),
+    breadth: compareForecasts(group.flatMap((r) => (r.breadth ? [r.breadth] : []))),
+    workload: compareForecasts(group.flatMap((r) => (r.workload ? [r.workload] : []))),
+  };
+}
+
+export function buildSizingHistory(evidence: Evidence) {
+  const { since, until, rows, measuredAt, issues } = evidence;
+  const workers = Map.groupBy(evidence.workers, (w) => w.taskId);
+  const all = rows.map((row) => observe(row, workers.get(row.taskId) ?? [], measuredAt));
+  const covered = coverage(all);
+  const byCreationDay = Array.from(
+    Map.groupBy(all, (r) => day(r.details.created)),
+    ([d, group]) => ({
+      day: d,
+      ...coverage(group),
+    })
+  ).sort((a, b) => a.day.localeCompare(b.day));
+  const forecasts = all.filter((r) => r.details.recorded !== null);
+  const versions = Map.groupBy(forecasts, (r) => r.details.version ?? "unknown");
+  const byForecast = Array.from(versions, ([id, group]) =>
+    Array.from(
+      Map.groupBy(group, (r) => day(r.details.recorded ?? 0)),
+      ([d, cohort]) => ({
+        day: d,
+        version: id,
+        ...scores(cohort),
+      })
+    )
+  )
+    .flat()
+    .sort((a, b) => a.day.localeCompare(b.day) || a.version.localeCompare(b.version));
+  return {
+    summary: {
+      state: "available" as const,
+      kind: "history" as const,
+      window: { since: since ?? null, until: until ?? null, measuredAt },
+      coverage: covered,
+      truncated: evidence.truncated || covered.incomplete > 0,
+      providers: { claude: totals(all, "claude"), codex: totals(all, "codex") },
+      issues: covered.incomplete ? [...issues, "evidence-truncated"] : issues,
+      routing: { ready: false, reason: "observational-assignments" },
+    },
+    byCreationDay,
+    byForecast,
+    byVersion: Array.from(versions, ([id, group]) => ({ version: id, ...scores(group) })),
+    cases: all.map((r) => r.details),
+  };
+}
+
+export type HistoryReport = ReturnType<typeof buildSizingHistory>;

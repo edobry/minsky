@@ -65,6 +65,7 @@ interface CodexWorker {
   id: string;
   owner: string;
   started: number;
+  ended: number | null;
   ids: Set<string>;
   tasks: Set<string>;
   tokens: number;
@@ -101,6 +102,7 @@ export function parseCodexWorker(lines: Iterable<string>): CodexWorker | null {
       if (!identity) return null;
       worker = {
         ...identity,
+        ended: null,
         ids: new Set(),
         tasks: new Set(),
         tokens: 0,
@@ -125,6 +127,8 @@ export function parseCodexWorker(lines: Iterable<string>): CodexWorker | null {
         finished = false;
       }
       if (data.type === "task_complete" && active) {
+        const at = Date.parse(String(item.timestamp));
+        worker.ended = Number.isFinite(at) && at >= worker.started ? at : null;
         finished = true;
         active = false;
       }
@@ -188,6 +192,7 @@ export function linkCodexWorkers(
         taskId: m.taskId,
         source: "codex",
         started: worker.started,
+        ended: worker.complete ? worker.ended : null,
         model: worker.model,
         state: ambiguous ? "ambiguous" : measured ? "complete" : "incomplete",
         tokens: measured ? worker.tokens : null,
@@ -211,6 +216,7 @@ export function readClaudeWorker(
     taskId,
     source: "claude",
     started,
+    ended,
     state: "missing",
     model: null,
     tokens: null,
