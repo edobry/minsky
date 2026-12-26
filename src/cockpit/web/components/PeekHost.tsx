@@ -42,7 +42,7 @@
  */
 import { PanelRightClose, Pin, SquareArrowOutUpRight } from "lucide-react";
 import { Link } from "react-router-dom";
-import { useCallback, useEffect, useRef, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { usePeek, restorePeekOpenerFocus } from "../lib/peek";
 import {
   PEEK_PANE_ATTR,
@@ -132,12 +132,32 @@ function PaneTitle({ type, id }: { type: RoutableEntityType; id: string }) {
   // A raw uuid is never the best available title: prefer the label, and fall
   // back to a truncated prefix rather than 36 characters of hex.
   const fallback = isUuid ? shortenId(id) : id;
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const [scrollable, setScrollable] = useState(false);
+
+  // Keep the first Tab stop on Hold for ordinary titles. Only overflowing
+  // headings need a keyboard stop, including while the divider is dragged.
+  useEffect(() => {
+    const title = titleRef.current;
+    if (!title) return;
+    const measure = () => setScrollable(title.scrollHeight > title.clientHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(title);
+    return () => observer.disconnect();
+  }, [fallback, info?.label]);
+
   return (
-    <SheetTitle title={id}>
+    <SheetTitle
+      ref={titleRef}
+      title={id}
+      tabIndex={scrollable ? 0 : undefined}
+      className="flex max-h-[min(6lh,25dvh)] min-w-0 flex-wrap items-baseline gap-x-2 overflow-y-auto text-clip whitespace-normal [overflow-wrap:anywhere] focus-visible:ring-2 focus-visible:ring-ring"
+    >
       {info?.label ? (
         <>
           <span className="text-muted-foreground">{fallback}</span>
-          <span className="ml-2 font-sans font-normal">{info.label}</span>
+          <span className="font-sans font-normal">{info.label}</span>
         </>
       ) : (
         fallback
@@ -314,9 +334,9 @@ export function PeekHost() {
                 if (shouldDismissPeek(outsideEventTarget(event))) closeAllPeeks();
               }}
             >
-              <SheetHeader>
+              <SheetHeader className="flex-wrap gap-y-1">
                 <PaneTitle type={pane.type} id={pane.id} />
-                <div className="ml-auto flex items-center gap-0.5">
+                <div className="ml-auto flex shrink-0 items-center gap-0.5">
                   <button
                     type="button"
                     aria-label={pane.held ? "Pane held" : "Hold this pane"}

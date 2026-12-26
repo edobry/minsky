@@ -809,22 +809,104 @@ containers via Ryuk on next start if a previous run was killed mid-flight.
 
 ### Bun + Testcontainers compatibility note
 
-Testcontainers is primarily validated on Node.js. Under Bun, **all built-in wait strategies hang
-indefinitely**: both the default `Wait.forListeningPorts()` and the implicit log-based strategy
-(`/.*Started.*/`) use Docker socket polling or stream reading that never fires a completion
-callback under Bun's runtime.
+The built-in port and log wait strategies have hung under Bun. The wrapper supplies a
+no-op `WaitStrategy` and checks readiness itself after `start()` returns. It runs `SELECT 1`
+with a 500 ms pause between attempts and a 60-second deadline.
 
-**Resolution:** The test uses a no-op `WaitStrategy` that resolves
-immediately, bypassing all testcontainers readiness machinery. After `start()` returns, the test
-performs its own SQL-level readiness probe using postgres-js: it attempts `SELECT 1` in a
-500 ms retry loop with a 60-second deadline. This is the canonical Postgres readiness check and
-gives stronger guarantees than TCP port-listening anyway (SQL-level proof the server accepts
-queries, not just that it's listening).
+If a Bun upgrade breaks the harness or Testcontainers stalls during startup, run the
+same four tests with a known-good local Bun and the URL-based wrapper. This path binds
+Postgres to loopback. The Testcontainers wrapper leaves the host address to
+[Docker's bridge defaults](https://docs.docker.com/engine/network/drivers/bridge/#default-host-binding-address),
+which can publish the database on all interfaces.
 
-The `bun run test:integration:docker` script works correctly with this approach. If Testcontainers
-ever fixes its Bun compatibility, the no-op strategy and SQL probe can be replaced with
-`.withWaitStrategy(Wait.forListeningPorts())` again — but the SQL probe is arguably superior so
-there is no strong reason to revert.
+The suite imports `bun:test`, so it needs a working Bun. This example was verified with
+Bun 1.5.0 at `$HOME/.bun/bin/bun`. Substitute the absolute path of your working copy if
+it lives elsewhere. The inner command uses `process.execPath` to run that same copy even
+when `bun` on `PATH` is broken or missing. Run from the repository root with Docker
+running locally and `pgvector/pgvector:pg16` already cached.
+
+```bash
+"$HOME/.bun/bin/bun" -e '
+import * as pg from "./scripts/lib/throwaway-postgres.ts";
+const handle = pg.newHandle("saturation");
+const run = args => pg.docker(args[0] === "create" ? [...args, "-c", "max_connections=10"] : args);
+const { port } = await pg.startThrowawayPostgres(handle, "saturation", "postgres", run, {
+  image: "pgvector/pgvector:pg16",
+});
+try {
+  const file = "tests/integration/postgres-pool-saturation.supabase.integration.test.ts";
+  await Bun.$`${process.execPath} test --preload ./tests/setup.ts --timeout=180000 ${file}`.env({
+    ...Bun.env,
+    RUN_INTEGRATION_TESTS: "1",
+    SUPABASE_INTEGRATION_BRANCH_POOL_SIZE: "8",
+    SUPABASE_INTEGRATION_BRANCH_URL: `postgres://postgres@127.0.0.1:${port}/postgres`,
+  });
+} finally {
+  pg.removeThrowawayPostgres(handle);
+}
+'
+```
+
+The helper starts a disposable server on loopback and removes it when the test command
+finishes. The output says `supabase-preview` because that is the wrapper's label. The URL
+points to the local container, so expect four tests against raw Postgres (`53300`).
+
+#### If no local Bun works
+
+If `command -v bun` finds nothing, try `"$HOME/.bun/bin/bun" --version` or the
+absolute path of another installed copy. If it runs, use that path in the example
+above. Only a run reporting four passing tests establishes that the suite passed.
+
+Without a working copy, check the local Docker engine and cached image first.
+Use a local Docker context with no remote host override. Stop if either command fails.
+
+```bash
+docker version --format '{{.Server.Version}}'
+docker image inspect --format '{{.Id}}' pgvector/pgvector:pg16
+```
+
+A server version confirms the engine answered. An image ID confirms the image is
+cached. To check Postgres itself, start a fresh cluster inside a disposable container.
+This command disables pulls and networking, publishes no ports and uses only a
+private Unix socket. It needs no database URL or password.
+
+```bash
+(
+  set -eu
+  id=$(docker run -d --rm --pull=never --network=none \
+    -e POSTGRES_HOST_AUTH_METHOD=trust pgvector/pgvector:pg16 \
+    -c listen_addresses= -c max_connections=10)
+  trap 'docker stop "$id"' EXIT
+  docker exec "$id" sh -ec '
+    for i in $(seq 1 60); do
+      if [ "$(cat /proc/1/comm)" = postgres ] && pg_isready -q -U postgres; then
+        exec psql -X -w -U postgres -d postgres -At -v ON_ERROR_STOP=1 \
+          -c "SELECT 1" -c "SHOW max_connections"
+      fi
+      sleep 1
+    done
+    echo "Postgres did not become ready" >&2
+    exit 1
+  '
+)
+```
+
+The loop waits for the final server to replace the image's startup process, then
+checks socket readiness. Expect `1` and `10` on separate lines, followed by the
+container ID when Docker stops it.
+Those numbers confirm a SQL round trip and the configured connection limit.
+A startup failure points to the fixture. If startup succeeds but the query fails,
+check the socket and client errors.
+
+**This runs zero saturation tests.** Both wrappers import the same `bun:test` suite.
+The probe cannot establish concurrent retry success, absence of duplicate writes,
+provider initialization under load or vector search after backoff. Run the four
+tests with a working Bun once one is available.
+
+The previously suggested Node fallback has no supported entry point. Both wrappers
+depend on Bun's test runner, and the repository requires Bun for JavaScript and
+TypeScript commands, including documentation examples. A supported Node route would
+require both a change to that policy and a port of the suite.
 
 ### Choosing a harness
 
