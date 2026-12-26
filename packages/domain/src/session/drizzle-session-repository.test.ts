@@ -15,6 +15,10 @@ import {
   type CreateSessionProviderDeps,
 } from "./drizzle-session-repository";
 import type { PersistenceProvider } from "../persistence/types";
+import { FakeSessionProvider } from "./fake-session-provider";
+import { FakeGitService } from "../git/fake-git-service";
+import { attemptSessionAutoRepair } from "./session-auto-repair";
+import { SessionAutoRepairProvider } from "./session-auto-repair-provider";
 
 // Minimal stub for the PostgresJsDatabase handle. The factory only stores it
 // on the repository; no query methods are invoked in these tests.
@@ -69,6 +73,37 @@ describe("createSessionProvider", () => {
   });
 });
 
+describe("managed workspace repair", () => {
+  const id = "18ef2903-8e13-46bf-aee9-b9bdae990317";
+
+  test("a missing managed directory cannot be reconstructed from a legacy path", async () => {
+    const sessionDB = new FakeSessionProvider();
+    const gitService = new FakeGitService();
+    const readGit = mock(async () => "");
+    gitService.execInRepository = readGit;
+
+    await expect(
+      attemptSessionAutoRepair(id, {
+        sessionDB,
+        gitService,
+        getSessionsBaseDir: () => "/state/sessions",
+        isManaged: (_path, candidate) => candidate === id,
+      })
+    ).rejects.toThrow("managed");
+    expect(readGit).not.toHaveBeenCalled();
+    expect(await sessionDB.listSessions()).toEqual([]);
+  });
+
+  test("a refusal stays visible on repeated lookup through the provider", async () => {
+    const db = new FakeSessionProvider();
+    const provider = new SessionAutoRepairProvider(db, () => true);
+
+    await expect(provider.getSessionByTaskId("mt#123")).rejects.toThrow("managed");
+    await expect(provider.getSessionByTaskId("mt#123")).rejects.toThrow("managed");
+    expect(await db.listSessions()).toEqual([]);
+  });
+});
+
 describe("DrizzleSessionRepository", () => {
   test("implements the full SessionProviderInterface surface", () => {
     const repo = new DrizzleSessionRepository(stubDb);
@@ -84,6 +119,30 @@ describe("DrizzleSessionRepository", () => {
     ]) {
       expect(typeof (repo as unknown as Record<string, unknown>)[method]).toBe("function");
     }
+  });
+
+  test("resumes the stored physical checkout through its verified logical path", async () => {
+    const resume = mock(async () => "/state/sessions/id");
+    const repo = new DrizzleSessionRepository(stubDb, {
+      resume,
+      confirmRelease: async () => "ordinary",
+    });
+
+    const path = await repo.getRepoPath({ sessionId: "id", repoPath: "/mounted/repo" });
+
+    expect(resume).toHaveBeenCalledWith("id", "/mounted/repo");
+    expect(path).toBe("/state/sessions/id");
+  });
+
+  test("does not return an unverified fallback when a mount changed", async () => {
+    const repo = new DrizzleSessionRepository(stubDb, {
+      resume: async () => {
+        throw new Error("changed mount");
+      },
+      confirmRelease: async () => "ordinary",
+    });
+
+    await expect(repo.getRepoPath({ sessionId: "id" })).rejects.toThrow("changed mount");
   });
 
   test("getRepoPath returns the record's repoPath when present", async () => {
@@ -135,6 +194,21 @@ describe("DrizzleSessionRepository", () => {
       };
       return { db, deleteCalls };
     }
+
+    test("retains the row and attachments without a verified release", async () => {
+      const { db, deleteCalls } = makeFakeDb([{ sessionId: "s1" }]);
+      const confirmRelease = mock(async () => {
+        throw new Error("still mounted");
+      });
+      const repo = new DrizzleSessionRepository(db as never, {
+        resume: async () => undefined,
+        confirmRelease,
+      });
+
+      await expect(repo.deleteSession("s1")).rejects.toThrow("still mounted");
+      expect(confirmRelease).toHaveBeenCalledWith("s1");
+      expect(deleteCalls).toEqual([]);
+    });
 
     test("clears session attachment records after a successful deletion", async () => {
       const { db, deleteCalls } = makeFakeDb([{ sessionId: "s1" }]);

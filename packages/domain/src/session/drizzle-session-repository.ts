@@ -24,6 +24,7 @@
  * not carried over (mt#2329).
  */
 
+import { confirmCloveRelease, resumeCloveWorkspace } from "./clove/storage";
 import { injectable } from "tsyringe";
 import { eq, and, gte, lte, sql, notInArray, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -87,7 +88,13 @@ function pickPostgresOrderColumn(field: string) {
 
 @injectable()
 export class DrizzleSessionRepository implements SessionProviderInterface {
-  constructor(private readonly db: PostgresJsDatabase) {}
+  constructor(
+    private readonly db: PostgresJsDatabase,
+    private readonly backing = {
+      resume: resumeCloveWorkspace,
+      confirmRelease: confirmCloveRelease,
+    }
+  ) {}
 
   async getSession(sessionId: string): Promise<SessionRecord | null> {
     log.debug(`Getting session: ${sessionId}`);
@@ -445,6 +452,7 @@ export class DrizzleSessionRepository implements SessionProviderInterface {
     // can surface them. `false` is only "session not found" — a legitimate
     // idempotent-delete outcome.
     const deleted = await withPgPoolRetry(async () => {
+      await this.backing.confirmRelease(resolvedId);
       const rows = await this.db
         .delete(postgresSessions)
         .where(eq(postgresSessions.sessionId, resolvedId as WorkspaceId))
@@ -483,14 +491,12 @@ export class DrizzleSessionRepository implements SessionProviderInterface {
 
   async getRepoPath(record: SessionRecord | Record<string, unknown>): Promise<string> {
     const rec = record as SessionRecord;
-    if (rec?.repoPath) {
-      return rec.repoPath;
-    }
-    if (!rec?.sessionId) {
-      throw new Error("Session record is required");
-    }
-    // Simplified session-based path structure: <stateDir>/sessions/<sessionId>/
-    return join(getMinskyStateDir(), "sessions", rec.sessionId);
+    if (!rec?.sessionId && !rec?.repoPath) throw new Error("Session record is required");
+    const id = rec.sessionId ?? "";
+    const path = rec.repoPath || join(getMinskyStateDir(), "sessions", id);
+    // Validate custom paths as well. A mounted checkout can be recorded by its
+    // physical path, while a row read back from PostgreSQL has only the UUID.
+    return (await this.backing.resume(id, path)) ?? path;
   }
 
   async getSessionWorkdir(sessionId: string): Promise<string> {
