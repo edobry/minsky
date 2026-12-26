@@ -469,6 +469,14 @@ operator's own credentials + the operator's own machine.
   which probes a tool from every provisioned server rather than assuming a
   declared server is a reachable one.
 
+### Reopening a drive
+
+If a drive never connects and retries run out, its tab shows an error and stays
+open for this visit. Cockpit leaves it out of the tabs it restores on reload.
+Opening the drive URL directly still tries to connect, including when you reload
+that URL. Once the drive starts successfully, Cockpit clears the marker and
+saves the tab again.
+
 ### Reading the run list
 
 Driven sessions appear in the unified `/agents` run list alongside observe-only
@@ -873,6 +881,13 @@ server-side to the fixed `COCKPIT_OPERATOR_SOURCE_AGENT_ID` constant. This
 matches the ask-resolve route: `POST /api/asks/:id/resolve` reads only
 `payload` from the body, stores the answer as `operator`, and records which way
 the request came in as `answeredVia` (`cockpit-local` or `cockpit-remote`).
+
+After saving the answer, Cockpit acknowledges it without waiting for notifications.
+The winning request attempts an `ask.answered` activity event with the saved Ask ID,
+responder and channel. When the Ask identifies a filing conversation, Cockpit also
+attempts a [requester wake](background-polling.md). Either delivery can fail independently.
+The saved answer remains available. A notification failure is no reason to submit it again.
+The requester still needs its original receipt to claim a blocking answer.
 
 #### `DELETE /api/memories/:id`
 

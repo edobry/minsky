@@ -29,6 +29,40 @@ daemon, refuses the call before any read and returns no balance.
 To ask which plan a program such as the PR reviewer uses, see
 [Which plan each program uses](conductor-capacity.md#which-plan-each-program-uses).
 
+## Reading one allowance inside a local service
+
+A trusted local service can call `readAllowancePaces` from
+`packages/domain/src/capacity/allowance-pace-reader.ts`, even in a process serving HTTP.
+Pass the provider, an original proof from the signed-in account verifier, the matching native
+account ID and the requested allowances. Each allowance names its limit, scope and duration.
+Supply the assessment time in epoch milliseconds and `withRecentHistory` from `recent-history.ts`
+for the read-only local store. Missing or mismatched proof gives `account-not-named` before any
+read. Keep those inputs private. This adds no network route or database grant, and the command
+restrictions above still apply.
+
+Results follow the request order. Each gives the newest reading's age in milliseconds, the
+allowance length in minutes and its renewal time in epoch milliseconds. Missing times are null.
+The result contains no account label or balance.
+
+- `on-pace` means recent use would last through renewal.
+- `runs-out` gives `runsOutAt`, the projected instant of exhaustion at the recent pace. A
+  projection can already be in the past. A busy morning may overstate the rest of the week.
+- `used-up` means a reading showed exhaustion. It holds until the stated renewal, even after
+  six hours of silence. A change of plan ends the earlier plan's evidence.
+- `unknown` gives a reason, for example a missing reading, contradictory readings, a passed
+  renewal or an unreadable store.
+
+`classifyAllowancePace` in `allowance-pace.ts` takes readings already bound to one subscription.
+Pass all its allowances and the requested key so a plan change on another allowance counts.
+Use only evidence observed and received by the assessment time. The local reader includes older
+outstanding exhaustion and intervening readings, with a cap of 5,000 rows and a statement timeout.
+An incomplete read gives `unknown`.
+
+The projection fits at most six hours, starting over at a renewal or a fall of at least one
+point. It needs 30 minutes between readings and a newest reading at most 30 minutes old.
+Worker advice needs only 90 seconds between readings, so its answer can differ. Neither the
+projection nor the reader checks a provider, estimates the cost of the next job or launches work.
+
 ## What it answers
 
 The default answer is concise: a `decision`, a one or two sentence `summary`, `confidence`, reason

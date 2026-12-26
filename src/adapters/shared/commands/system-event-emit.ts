@@ -6,7 +6,7 @@
  * `DrizzleEventEmitter`. Never throws: event emission must never affect the
  * primary operation's outcome (mt#2092's non-fatal emit contract). When
  * persistence is absent or non-SQL (CLI without a DB, tests), it is a silent
- * no-op.
+ * no-op unless the caller supplies its own failure reporter.
  *
  * This DRYs the provider→db→emitter dance that `emitTaskStatusChangedEvent`
  * (status-commands.ts, mt#2340) does inline; new container-holding command
@@ -25,11 +25,23 @@ interface ContainerLike {
 
 export async function emitSystemEventBestEffort(
   container: ContainerLike | undefined,
-  event: SystemEventInput
+  event: SystemEventInput,
+  onFailure?: () => void
 ): Promise<void> {
+  let reported = false;
+  async function reportFailure(fallback?: () => void): Promise<void> {
+    if (reported) return;
+    reported = true;
+    try {
+      await (onFailure ?? fallback)?.();
+    } catch {
+      // intentional-swallow: a broken diagnostic must not escape or trigger a second report.
+    }
+  }
+
   try {
     const persistence = container?.has("persistence") ? container.get("persistence") : undefined;
-    if (!persistence || typeof persistence !== "object") return;
+    if (!persistence || typeof persistence !== "object") return reportFailure();
 
     // Duck-type the SQL capability rather than `instanceof PersistenceProvider`:
     // a strict instanceof is brittle across DI/test setups that bind a
@@ -40,20 +52,24 @@ export async function emitSystemEventBestEffort(
       getDatabaseConnection?: unknown;
     };
     if (!candidate.capabilities?.sql || typeof candidate.getDatabaseConnection !== "function") {
-      return;
+      return reportFailure();
     }
 
     // Cast to the SQL-capable subinterface so getDatabaseConnection() is typed
     // as PostgresJsDatabase (the container surfaces it as unknown).
     const sqlProvider = persistence as SqlCapablePersistenceProvider;
     const db = await sqlProvider.getDatabaseConnection();
-    if (!db) return;
+    if (!db) return reportFailure();
 
     const { DrizzleEventEmitter } = await import("@minsky/domain/events/emitter");
-    await new DrizzleEventEmitter(db).emit(event);
+    // The emitter handles insert failures itself. Keep query details out of custom reports.
+    const reporter = onFailure ? { warn: () => void reportFailure() } : undefined;
+    await new DrizzleEventEmitter(db, reporter).emit(event);
   } catch (err: unknown) {
-    log.warn(`${event.eventType}: system-event emission failed (best-effort, swallowed)`, {
-      error: getLoggableErrorSummary(err),
-    });
+    await reportFailure(() =>
+      log.warn(`${event.eventType}: system-event emission failed (best-effort, swallowed)`, {
+        error: getLoggableErrorSummary(err),
+      })
+    );
   }
 }

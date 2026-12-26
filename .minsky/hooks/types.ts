@@ -117,6 +117,8 @@ export interface HookOutput {
      * `./registry.ts`.
      */
     updatedInput?: Record<string, unknown>;
+    /** Claude Code PostToolUse only. Preserve the MCP content envelope. */
+    updatedToolOutput?: readonly unknown[];
     /**
      * MessageDisplay-only: the text shown in place of the streaming delta. Read
      * off the installed client's own embedded schema (2.1.226), which describes
