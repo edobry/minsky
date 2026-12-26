@@ -132,6 +132,43 @@ describe("init installs the shipped skills", () => {
     expect(result.notices.join("\n")).toContain(AGENTS_TARGET);
   });
 
+  for (const client of ["codex", "claude-code"] as const) {
+    test(`${client} re-init rejects invalid shortText before any side effects`, async () => {
+      const fs = createMockFs({ [CONFIG_PATH]: "compile:\n  shortText: both\n" });
+      const filesBefore = new Map(fs.files);
+      const directoriesBefore = new Set(fs.directories);
+      const effects: string[] = [];
+
+      const result = initializeProject({ ...CODEX_PROJECT, client, overwrite: true }, fs, {
+        applyRuleSelection: async () => {
+          effects.push("selection");
+        },
+        compileForHarness: async (target) => {
+          effects.push(target);
+          return { definitionsIncluded: [], definitionsSkipped: [] };
+        },
+        info: () => {},
+        warn: () => {},
+      });
+
+      await expect(result).rejects.toThrow(/compile\.shortText/);
+      expect(effects).toEqual([]);
+      expect(fs.files).toEqual(filesBefore);
+      expect(fs.directories).toEqual(directoriesBefore);
+    });
+  }
+
+  test("re-initializing Codex keeps an existing short guide selection", async () => {
+    const fs = createMockFs({
+      [CONFIG_PATH]: "compile:\n  targets: [agents.md]\n  shortText: codex\n",
+    });
+
+    const result = await runInit("codex", fs, true);
+
+    expect(result.targets).toEqual([AGENTS_TARGET]);
+    expect(fs.files.get(CONFIG_PATH)).toContain("shortText: codex");
+  });
+
   test("a rules-only Codex list excludes skills from the compile and declaration", async () => {
     const fs = createMockFs({ [CONFIG_PATH]: "compile:\n  targets: [agents.md]\n" });
 

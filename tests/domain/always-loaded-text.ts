@@ -1,7 +1,6 @@
 /**
- * The always-loaded text, for the tests that look for a sentence in it. `CLAUDE.md` and `AGENTS.md`
- * hold the assembled rules while `compile.shortText` is off and the short text while it is on. The
- * short source is read in both positions, so what a test asks of it holds before the switch.
+ * Check each guide against its own selection. The short source is checked on both platforms
+ * even before either guide switches to it.
  */
 /* eslint-disable custom/no-real-fs-in-tests -- the tests that use this read the committed source
    and the generated files an agent loads; an injected fs would only assert something about itself. */
@@ -28,14 +27,13 @@ export const missingFrom = (text: string, sentences: readonly string[]): string[
   return sentences.filter((sentence) => !whole.includes(flat(sentence)));
 };
 
-export const SHORT_TEXT_ON = await readShortTextSetting(REPO_ROOT, realFs);
+/** Only these two guides follow the setting. Cursor's files and the rule sources do not. */
+const SHORT_BY_SURFACE = new Map<string, boolean>([
+  ["CLAUDE.md", await readShortTextSetting(REPO_ROOT, realFs, "claude")],
+  ["AGENTS.md", await readShortTextSetting(REPO_ROOT, realFs, "codex")],
+]);
 
-/** The generated files that follow the setting. Cursor's files and the rule sources do not. */
-const FOLLOWS_THE_SETTING = ["CLAUDE.md", "AGENTS.md"];
-
-/** Whether `surface` holds the short text rather than the assembled rules. */
-export const isShortText = (surface: string): boolean =>
-  SHORT_TEXT_ON && FOLLOWS_THE_SETTING.includes(surface);
+export const isShortText = (surface: string): boolean => SHORT_BY_SURFACE.get(surface) ?? false;
 
 /** What `surface` has to hold: `short` where it is the short text, `long` everywhere else. */
 export const expectedOn = (surface: string, long: string[], short: string[]): string[] =>
