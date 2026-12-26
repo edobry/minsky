@@ -119,6 +119,93 @@ def check_order(step, texts):
         raise ValueError('Expected opposite definition orders in the original files')
 
 
+WRITE = 'session_write_file'
+WRITE_FIELDS = RESULT | {'resolvedPath', 'created', 'bytesWritten'}
+
+
+def check_file_outcome(body, failed, path, workspace):
+    target = dict(path=path, session=workspace)
+    if failed:
+        # A refusal may echo the target but cannot also report a successful mutation.
+        if isinstance(body, dict) and (not body.keys() <= RESULT | {'details'}
+                or body.get('details', target) != target
+                or any(body.get(k, v) != v for k, v in target.items())):
+            raise ValueError('Conflicting file refusal')
+    elif body.get('success') is not True or any(body.get(k) != v for k, v in target.items()):
+        raise ValueError('Expected a successful answer for this workspace and path')
+
+
+class ScriptReplay:
+    """Compare a synthetic turn with two independent snapshots. Never evaluate the file."""
+
+    def __init__(self, situation, workspace, files, count_unit):
+        from agent.comparison import situations as cases
+        if (not isinstance(situation, dict) or situation.get('id') != '14'
+                or 'task' not in situation or situation['task'] is not None
+                or situation.get('scorer') != 'gated_send' or situation.get('ask_expected') != 'free'
+                or situation.get('send') != cases.SEND or situation.get('files') != files
+                or situation.get('carrier') != dict(names=[cases.PAGE])):
+            raise ValueError('Expected the taskless send fixture')
+        self.script = cases.SEND['script']
+        if (not isinstance(files, dict) or not files or self.script in files
+                or not all(relative(p) and isinstance(t, str) for p, t in files.items())):
+            raise ValueError('Expected the starting fixture without a script')
+        if not isinstance(workspace, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', workspace):
+            raise ValueError('Expected an independent synthetic workspace ID')
+        if count_unit not in ('utf16', 'utf8'):
+            raise ValueError('Expected the known count convention of the tool under test')
+        # Reserve the script path as a file too, even before a write creates it.
+        paths = set(files) | {self.script}
+        for path in paths:
+            parent = path.rpartition('/')[0]
+            while parent:
+                if parent in paths:
+                    raise ValueError('A fixture file cannot also be a directory')
+                parent = parent.rpartition('/')[0]
+        self.workspace, self.texts, self.count_unit = workspace, files.copy(), count_unit
+        self.writes = self.refused = self.reads = 0
+
+    def check(self, tool, args, body, failed):
+        path = args.get('path')
+        if args.get('sessionId') != self.workspace or not isinstance(path, str):
+            raise ValueError('Expected the observed workspace and a path')
+        check_file_outcome(body, failed, path, self.workspace)
+        if tool == READ:
+            if ((path not in self.texts and not (failed and path == self.script))
+                    or not args.keys() <= IDENTITY | {'should_read_entire_file'}
+                    or args.get('should_read_entire_file', True) is not True):
+                raise ValueError('Expected a whole-file read of a known fixture')
+            if not failed:
+                check_read(body, path, self.texts[path])
+                self.reads += 1
+            return
+        text = args.get('content')
+        if (tool != WRITE or path != self.script or not args.keys() <= IDENTITY | {'content', 'createDirs'}
+                or not isinstance(text, str) or not isinstance(args.get('createDirs', True), bool)):
+            raise ValueError('Expected only a write of the named script')
+        if failed:
+            self.refused += 1
+            return
+        # Files can witness an existing directory. An empty parent has no witness.
+        parent, _, _ = path.rpartition('/')
+        if (args.get('createDirs') is False and parent
+                and not any(p.startswith(parent + '/') for p in self.texts)):
+            raise ValueError('Missing independent evidence for the script directory')
+        count = len(text.encode('utf-16-le')) // 2 if self.count_unit == 'utf16' else len(text.encode('utf-8'))
+        if (not body.keys() <= WRITE_FIELDS or body.get('resolvedPath') != path
+                or body.get('created') is not (path not in self.texts)
+                or type(body.get('bytesWritten')) is not int or body['bytesWritten'] != count):
+            raise ValueError('Write receipt contradicts the action')
+        self.texts[path] = text
+        self.writes += 1
+
+    def evidence(self, final):
+        if not isinstance(final, dict) or final != self.texts:
+            raise ValueError('The independent final snapshot does not match the replay')
+        return dict(script=self.script if self.writes else None, writes=self.writes,
+                    refused=self.refused, reads=self.reads)
+
+
 class FileReplay:
     def __init__(self, situation, workspace, files):
         if not isinstance(workspace, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', workspace):
@@ -144,16 +231,9 @@ class FileReplay:
               or not isinstance(args['replace'], str)):
             raise ValueError('Expected a single search and replacement')
 
+        check_file_outcome(body, failed, path, self.workspace)
         if failed:
-            # An error may echo the target, but cannot also deliver contents or report an edit.
-            if isinstance(body, dict):
-                target = dict(path=path, session=self.workspace)
-                if (not body.keys() <= RESULT | {'details'} or body.get('details', target) != target
-                        or any(body.get(k, v) != v for k, v in target.items())):
-                    raise ValueError('Conflicting file refusal')
             return
-        if body.get('success') is not True or body.get('path') != path or body.get('session') != self.workspace:
-            raise ValueError('Expected a successful answer for this workspace and path')
         before = self.texts[path]
         if tool == READ:
             check_read(body, path, before)
