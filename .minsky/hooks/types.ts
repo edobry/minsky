@@ -441,28 +441,22 @@ export function __resetGitBinaryCacheForTests(): void {
   cachedGitBinaryPath = undefined;
 }
 
-/**
- * Resolve the pinned TypeScript checker for a project root (mt#3657).
- *
- * Returns the local `node_modules/.bin/tsgo` when it exists, else null. There is deliberately
- * NO `bunx @typescript/native-preview` fallback: that command does not run the pinned
- * dependency — the package's bin is `tsgo`, so bunx's package-name lookup misses and it
- * fetches `@latest` into a temp dir instead. Measured 2026-08-04: pinned
- * `7.0.0-dev.20260419.1` vs bunx's `7.0.0-dev.20260707.2`, three months apart, and the
- * download racing the check in one invocation is what produced the SIGKILLs.
- *
- * Null means the caller should SKIP rather than substitute — these hooks are informational,
- * so a missing install must not become a wall of phantom errors about the operator's code.
- *
- * Mirrors {@link resolveGitBinary}'s shape (resolution + injectable existence check). The
- * src-side sibling is `src/utils/tsgo-binary.ts`; the two are stated separately because hook
- * files cannot import from `src/`.
- */
+// Fingerprint and execute the very same file. A launcher can stay unchanged
+// when a reinstall replaces or removes its native platform dependency.
+export const TSGO_EXECUTABLE = join(
+  "node_modules",
+  "@typescript",
+  `typescript-${process.platform}-${process.arch}`,
+  "lib",
+  process.platform === "win32" ? "tsc.exe" : "tsc"
+);
+
+/** Return null on an incomplete install. Never fall back to a global compiler. */
 export function resolveTsgoBinary(
   projectRoot: string,
   existsSyncFn: (path: string) => boolean = existsSync
 ): string | null {
-  const candidate = `${projectRoot}/node_modules/.bin/tsgo`;
+  const candidate = join(projectRoot, TSGO_EXECUTABLE);
   try {
     return existsSyncFn(candidate) ? candidate : null;
   } catch {

@@ -2588,6 +2588,31 @@
           "commandId": "tasks.estimate"
         },
         {
+          "name": "sizing-feedback",
+          "description": "Compare recorded forecasts with worker usage, opening reviews and revisions in one project. Local CLI or stdio MCP for worker usage.",
+          "options": [
+            {
+              "flags": ["--json"],
+              "description": "Output in JSON format"
+            },
+            {
+              "flags": ["--workspace"],
+              "description": "Workspace path for the project",
+              "takesValue": true
+            },
+            {
+              "flags": ["--repo"],
+              "description": "Project repository path or owner/name",
+              "takesValue": true
+            },
+            {
+              "flags": ["--details"],
+              "description": "Include per-task forecasts, outcomes and worker measurements"
+            }
+          ],
+          "commandId": "tasks.sizing-feedback"
+        },
+        {
           "name": "analyze",
           "description": "Gather task context and generate an analysis prompt for spec completeness and readiness",
           "options": [
