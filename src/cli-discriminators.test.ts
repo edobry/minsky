@@ -49,10 +49,13 @@ describe("loading shared CLI commands", () => {
         const root = await createCli(container);
         const names = root.commands.map(command => command.name());
         const shared = require.resolve("./src/adapters/shared/commands/index");
+        const tokenizer = require.resolve("@minsky/domain/ai/tokenization/index");
         console.log(JSON.stringify({
           loaded: Object.hasOwn(require.cache, shared),
+          tokenizerLoaded: Object.hasOwn(require.cache, tokenizer),
           tasks: names.includes("tasks"),
           compile: names.includes("compile"),
+          context: names.includes("context"),
         }));
       } finally {
         await container.close();
@@ -70,7 +73,13 @@ describe("loading shared CLI commands", () => {
   }
 
   test("constructs the direct compiler without loading or exposing shared commands", () => {
-    expect(registeredCommands("compile")).toEqual({ loaded: false, tasks: false, compile: true });
+    expect(registeredCommands("compile")).toEqual({
+      loaded: false,
+      tokenizerLoaded: false,
+      tasks: false,
+      compile: true,
+      context: false,
+    });
   }, 20000);
 
   test("constructs the shared command requested by an ordinary invocation", () => {
@@ -78,7 +87,14 @@ describe("loading shared CLI commands", () => {
   }, 20000);
 
   test("exposes shared and direct commands together for enumeration", () => {
-    expect(registeredCommands("--help")).toEqual({ loaded: true, tasks: true, compile: true });
+    // Listing context must not pay for token counting before a command runs.
+    expect(registeredCommands("--help")).toEqual({
+      loaded: true,
+      tokenizerLoaded: false,
+      tasks: true,
+      compile: true,
+      context: true,
+    });
   }, 20000);
 
   test("an explicit compile has its own handler", () => {
