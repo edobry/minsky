@@ -438,7 +438,10 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     let room = request.roomChars ?? Number.POSITIVE_INFINITY;
     const delivered: DeliveredRule[] = [];
     for (const rule of matching) {
-      const seen = live[rule.name]?.level;
+      // Codex can see a source during compilation and a same-name handwritten override
+      // afterward. Remember each path once, even when the rule names are identical.
+      const shownKey = request.view === "codex" ? rule.path : rule.name;
+      const seen = live[shownKey]?.level;
       if (seen === "full") continue;
       const base = {
         name: rule.name,
@@ -456,7 +459,7 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
           : { ...base, summary: firstSentence(rule.body), omitted: OMITTED_NOTE }
       );
       if (whole) room -= rule.body.length;
-      live[rule.name] = { at: now, level: final ? "full" : "pointer" };
+      live[shownKey] = { at: now, level: final ? "full" : "pointer" };
     }
     if (delivered.length === 0) return null;
 

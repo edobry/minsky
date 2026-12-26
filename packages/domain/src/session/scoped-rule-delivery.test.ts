@@ -180,6 +180,43 @@ describe("scoped rule delivery", () => {
     }
   );
 
+  test("a source shown during compilation does not hide a later handwritten override", async () => {
+    const source = `${DB_NAME}.mdc`;
+    const override = "Use this project's bulk query helper.";
+    const compile = Promise.withResolvers<CompileResult>();
+    let completed = false;
+    const { delivery } = setup({
+      loader: {
+        ...loaderOf({
+          [source]: `---\ndescription: Database\nalwaysApply: true\n---\n${DB_BODY}\n`,
+          [DB_RULE]: rule([DOMAIN_GLOB], override),
+        }),
+        rulesAreGenerated: () => true,
+        listRuleFiles: () => (completed ? [DB_RULE] : null),
+        listCodexSources: () => [{ id: DB_NAME, patterns: [DOMAIN_GLOB], markdown: true }],
+      },
+      generateRules: () => compile.promise,
+    });
+    const codex = { ...read(DOMAIN_FILE), view: "codex" as const };
+
+    expect(delivery.deliver(read(DOMAIN_FILE))?.rules).toEqual([]);
+    expect(delivery.deliver(codex)?.rules.map((r) => r.content)).toEqual([DB_BODY]);
+    expect(delivery.deliver(codex)).toBeNull();
+
+    completed = true;
+    compile.resolve({ ok: true, detail: "" });
+    await compile.promise;
+    expect(delivery.deliver(codex)?.rules).toEqual([
+      {
+        name: DB_NAME,
+        path: `.claude/rules/${DB_RULE}`,
+        appliesTo: [DOMAIN_GLOB],
+        content: override,
+      },
+    ]);
+    expect(delivery.deliver(codex)).toBeNull();
+  });
+
   test("a file no rule matches carries nothing", () => {
     const { delivery } = setup();
     expect(delivery.deliver(read("docs/notes.md"))).toBeNull();
