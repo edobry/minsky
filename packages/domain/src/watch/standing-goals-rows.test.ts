@@ -7,6 +7,7 @@ import { describe, expect, test } from "bun:test";
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { MAX_ROWS } from "./hourly-watch-readers";
 import { decideGoal } from "./standing-goals";
 import {
   assembleGoals,
@@ -489,6 +490,38 @@ describe("the queries read by the ids of the goals' tasks, whatever the history 
     expect(questions.text).toContain("kind <> 'quality.review'");
     expect(questions.text).toContain("title not like 'Commit authorization:%'");
     expect(questions.params).toContain(NOW);
+  });
+
+  test("the question read limits rows before sorting by time and then id", async () => {
+    const { db, seen } = fakeTree({
+      members: [{ goal: GOAL, tasks: [GOAL, STEP] }],
+      asks: [
+        { task: STEP, id: "ask#6", created: NOW },
+        { task: GOAL, id: "ask#7", created: NOW - MINUTE },
+        { task: STEP, id: "ask#5", created: NOW },
+      ],
+    });
+
+    const refreshed = await queryGoalQuestions(db, [GOAL], NOW);
+
+    expect(refreshed.get(GOAL)?.map((ask) => ask.id)).toEqual(["ask#7", "ask#5", "ask#6"]);
+    const questions = single(seen, ASKS);
+    expect(questions.text).toContain("limit $");
+    expect(questions.params).toContain(MAX_ROWS);
+    expect(questions.text).not.toMatch(/order by/i);
+  });
+
+  test("the question read rejects overflow instead of showing a partial list", async () => {
+    const { db } = fakeTree({
+      members: [{ goal: GOAL, tasks: [GOAL] }],
+      asks: Array.from({ length: MAX_ROWS }, (_, i) => ({
+        task: GOAL,
+        id: `ask#${i + 1}`,
+        created: NOW,
+      })),
+    });
+
+    await expect(queryGoalQuestions(db, [GOAL], NOW)).rejects.toThrow("incomplete");
   });
 
   function growth(descendants: number) {

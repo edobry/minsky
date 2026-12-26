@@ -672,13 +672,16 @@ async function openQuestions(tx: Queryable, scope: SQL, now: SQL): Promise<GoalR
       and coalesce(responded_at, closed_at, 'infinity') > ${now}
       and (state not in ('cancelled', 'expired') or closed_at > ${now})
       and kind <> 'quality.review' and title not like 'Commit authorization:%'
-    order by created_at, id limit ${MAX_ROWS}::int`
+    limit ${MAX_ROWS}::int`
   );
-  return asks.map((row) => ({
-    task: String(row.task),
-    id: String(row.id),
-    createdMs: nullableMs(row.created),
-  }));
+  // Let Postgres stop at the overflow limit. Only a complete list needs sorting.
+  return asks
+    .map((row) => ({
+      task: String(row.task),
+      id: String(row.id),
+      createdMs: nullableMs(row.created),
+    }))
+    .sort((a, b) => (a.createdMs ?? 0) - (b.createdMs ?? 0) || a.id.localeCompare(b.id));
 }
 
 /**
