@@ -14,6 +14,10 @@
  */
 
 import { describe, it, expect } from "bun:test";
+import { FakeEventProvider } from "@minsky/domain/events/fake-event-provider";
+import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
+import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
+import type { SessionCommandDependencies } from "./types";
 import {
   createApplyPostMergeStateSyncCommand,
   resolveSessionIdFromParams,
@@ -31,14 +35,50 @@ function makeSessionProvider(sessions: Array<{ sessionId: string; taskId?: strin
   };
 }
 
-function makeDepsGetter() {
+function makeDepsGetter(overrides: Partial<SessionCommandDependencies> = {}) {
   return async () =>
     ({
       sessionProvider: makeSessionProvider([{ sessionId: "s1", taskId: "mt#42" }]),
       taskService: {},
       gitService: {},
-    }) as any;
+      ...overrides,
+    }) as SessionCommandDependencies;
 }
+
+it("records a completion for a command-triggered sync", async () => {
+  const taskId = "mt#45";
+  const sessionId = "command-triggered-sync";
+  const provider = new FakeEventProvider();
+  const sessionProvider = new FakeSessionProvider({
+    initialSessions: [
+      {
+        taskId,
+        sessionId,
+        repoName: "owner/repo",
+        repoUrl: "https://github.com/owner/repo",
+        createdAt: "2026-05-06T10:00:00.000Z",
+      },
+    ],
+  });
+  const taskService = new FakeTaskService({
+    initialTasks: [{ id: taskId, title: "Merged", status: "IN-REVIEW" }],
+  });
+  const command = createApplyPostMergeStateSyncCommand(
+    makeDepsGetter({ sessionProvider, taskService }),
+    () => provider
+  );
+
+  const reply = await command.execute({ sessionId, cleanupSession: false }, {});
+
+  expect(reply).toMatchObject({ success: true, taskStatusUpdated: true });
+  expect(provider.rows).toEqual([
+    expect.objectContaining({
+      eventType: "task.status_changed",
+      relatedTaskId: taskId,
+      payload: { taskId, previousStatus: "IN-REVIEW", newStatus: "DONE" },
+    }),
+  ]);
+});
 
 // ---------------------------------------------------------------------------
 // Command metadata tests

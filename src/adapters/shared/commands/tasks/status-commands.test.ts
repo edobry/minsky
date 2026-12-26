@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { FakeEventProvider } from "@minsky/domain/events/fake-event-provider";
 import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
 import { TASK_STATUS } from "@minsky/domain/tasks";
 import { createSharedCommandRegistry } from "../../command-registry";
@@ -17,8 +18,14 @@ describe("Task status through the registry", () => {
     });
     const registry = createSharedCommandRegistry();
     registry.registerCommand(createTasksStatusGetCommand(undefined, () => tasks));
-    registry.registerCommand(createTasksStatusSetCommand(undefined, () => tasks));
-    return { registry, tasks };
+    const provider = new FakeEventProvider();
+    registry.registerCommand(
+      createTasksStatusSetCommand(
+        () => provider,
+        () => tasks
+      )
+    );
+    return { registry, tasks, provider };
   }
 
   test("tasks.status.get reads the selected task", async () => {
@@ -32,7 +39,7 @@ describe("Task status through the registry", () => {
   });
 
   test("tasks.status.set changes the selected task to the requested status", async () => {
-    const { registry, tasks } = fixture();
+    const { registry, tasks, provider } = fixture();
     const status = TASK_STATUS.IN_REVIEW;
 
     const result = await registry
@@ -44,6 +51,13 @@ describe("Task status through the registry", () => {
       previousStatus: TASK_STATUS.IN_PROGRESS,
       newStatus: status,
     });
+    expect(provider.rows).toEqual([
+      expect.objectContaining({
+        eventType: "task.status_changed",
+        relatedTaskId: taskId,
+        payload: { taskId, previousStatus: TASK_STATUS.IN_PROGRESS, newStatus: status },
+      }),
+    ]);
     expect(await tasks.getTaskStatus(taskId)).toBe(status);
     expect(await tasks.getTaskStatus(otherId)).toBe(TASK_STATUS.TODO);
   });

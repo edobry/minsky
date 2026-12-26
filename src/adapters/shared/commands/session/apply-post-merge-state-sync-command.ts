@@ -10,6 +10,7 @@
  * the sweeper backstop.
  */
 import { z } from "zod";
+import type { PersistenceProvider } from "@minsky/domain/persistence/types";
 import { CommandCategory, type CommandDefinition } from "../../command-registry";
 import { type LazySessionDeps, withErrorLogging } from "./types";
 import type { SessionCommandDependencies } from "./types";
@@ -153,7 +154,10 @@ export function buildPostMergeStateSyncReply(result: PostMergeStateSyncResult) {
   };
 }
 
-export function createApplyPostMergeStateSyncCommand(getDeps: LazySessionDeps): CommandDefinition {
+export function createApplyPostMergeStateSyncCommand(
+  getDeps: LazySessionDeps,
+  getPersistenceProvider?: () => PersistenceProvider | undefined
+): CommandDefinition {
   return {
     id: "session.apply_post_merge_state_sync",
     category: CommandCategory.SESSION,
@@ -184,6 +188,7 @@ export function createApplyPostMergeStateSyncCommand(getDeps: LazySessionDeps): 
         const result = await applyPostMergeStateSync(syncParams, {
           sessionDB: deps.sessionProvider,
           taskService: deps.taskService,
+          persistenceProvider: getPersistenceProvider?.(),
         });
 
         return buildPostMergeStateSyncReply(result);

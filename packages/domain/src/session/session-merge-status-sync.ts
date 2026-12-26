@@ -13,7 +13,11 @@ import { log } from "@minsky/shared/logger";
 import { type SessionProviderInterface } from "./types";
 import type { TaskServiceInterface } from "../tasks/taskService";
 import { noteOpenBoxesAtMerge, type TaskTextAccess } from "../tasks/closing-gate";
-import { TASK_STATUS } from "../tasks/taskConstants";
+import { isValidTaskStatus, TASK_STATUS } from "../tasks/taskConstants";
+import { extractBackend } from "../tasks/task-id";
+import { DEFAULT_KIND, isKnownKind } from "../tasks/workflows";
+import type { PersistenceProvider } from "../persistence/types";
+import { emitTaskStatusChangedEvent } from "../events/emit-best-effort";
 import { getErrorMessage, getLoggableErrorSummary } from "../errors";
 import { SessionStatus } from "./types";
 import { cleanupSessionImpl } from "./session-lifecycle-operations";
@@ -61,6 +65,7 @@ export interface PostMergeStateSyncParams {
 export interface PostMergeStateSyncDeps {
   sessionDB: SessionProviderInterface;
   taskService: TaskServiceInterface;
+  persistenceProvider?: PersistenceProvider;
 }
 
 /** Result of applyPostMergeStateSync. */
@@ -186,6 +191,52 @@ async function showOpenBoxes(
 }
 
 /**
+ * The webhook and merge command can both read IN-REVIEW. On Minsky tasks,
+ * only the writer whose snapshot still matches can claim the transition.
+ * GitHub Issues has no conditional status write and retains its API write path.
+ */
+async function completeMergedTask(
+  taskId: string,
+  { taskService, persistenceProvider }: PostMergeStateSyncDeps
+): Promise<boolean> {
+  const target = TASK_STATUS.DONE;
+  let previousStatus: string | undefined;
+  let recordsAffected: number;
+  if (extractBackend(taskId) === "mt" && taskService.setTaskStatusIfUnchanged) {
+    const task = await taskService.getTask(taskId);
+    if (!task) throw new Error(`Task ${taskId} was not found at merge`);
+    previousStatus = task.status;
+    if (previousStatus === target) return false;
+    const kind = task.kind ?? DEFAULT_KIND;
+    if (!isValidTaskStatus(previousStatus) || !isKnownKind(kind)) {
+      throw new Error(`Task ${taskId} has an invalid status or kind at merge`);
+    }
+    const expected = { status: previousStatus, kind, projectId: task.projectId ?? null };
+    ({ recordsAffected } = await taskService.setTaskStatusIfUnchanged(taskId, expected, target));
+    if (recordsAffected === 0 && (await taskService.getTask(taskId))?.status === target) {
+      // Another sync completed this task. It owns the event and the open-box note.
+      return false;
+    }
+  } else {
+    previousStatus = await taskService.getTaskStatus(taskId);
+    if (previousStatus === target) return false;
+    ({ recordsAffected } = await taskService.setTaskStatus(taskId, target));
+  }
+
+  if (recordsAffected !== 1) {
+    throw new Error(
+      `Setting task ${taskId} to ${target} affected ${recordsAffected} records, expected 1`
+    );
+  }
+  await emitTaskStatusChangedEvent(persistenceProvider, {
+    taskId,
+    previousStatus: previousStatus ?? null,
+    newStatus: target,
+  });
+  return true;
+}
+
+/**
  * Apply all five post-merge state changes to a Minsky session, idempotently.
  *
  * This function is the canonical implementation of the post-merge state-sync.
@@ -203,11 +254,9 @@ async function showOpenBoxes(
  *   (e) Session workspace cleanup (same cleanupSessionImpl used by session_pr_merge).
  *
  * TOCTOU analysis (§7b):
- *   - Read atomicity: task status read + action in separate calls. Accept — idempotent; both
- *     session_pr_merge and webhook fire for the same merge event; re-running produces same state.
- *   - Decision-action gap: between reading task status and writing DONE, status can change.
- *     Accept — idempotent; writing DONE when already DONE is a no-op; writing DONE over a
- *     different status (e.g., BLOCKED) is corrected by the next tool invocation and is observable.
+ *   - A conditional Minsky write checks status, kind and project together. Only a
+ *     competing DONE is a successful no-op. Other conflicts remain partial failures.
+ *   - GitHub Issues can detect a prior DONE but cannot exclude concurrent writes.
  *   - Stale-read: session record read is from DB at call time; no cache. Accept — fresh DB read.
  *
  * @param params - sync parameters
@@ -334,21 +383,15 @@ export async function applyPostMergeStateSync(
   // collapsed the workflows to a single success terminal, the target is DONE
   // for every kind — mt#1872's kind dispatch (umbrella → COMPLETED) is
   // retired along with the COMPLETED state itself.
-  if (taskId && taskService.setTaskStatus && taskService.getTaskStatus) {
+  // Partial service adapters can omit status methods at runtime.
+  if (
+    taskId &&
+    typeof taskService.setTaskStatus === "function" &&
+    typeof taskService.getTaskStatus === "function"
+  ) {
     try {
-      const currentStatus = await taskService.getTaskStatus(taskId);
-      const targetStatus = TASK_STATUS.DONE;
-      result.taskTerminalStatus = targetStatus;
-
-      if (currentStatus !== targetStatus) {
-        log.debug(`applyPostMergeStateSync: setting task ${taskId} → ${targetStatus}`, {
-          currentStatus,
-          targetStatus,
-          trigger,
-        });
-        await taskService.setTaskStatus(taskId, targetStatus);
-        result.taskStatusUpdated = true;
-      }
+      result.taskTerminalStatus = TASK_STATUS.DONE;
+      result.taskStatusUpdated = await completeMergedTask(taskId, deps);
 
       // The task is DONE now, whichever sync set it. Open boxes are shown to
       // every caller; the line in the task is written by the one that set DONE.

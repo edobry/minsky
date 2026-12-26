@@ -11,6 +11,7 @@ import type {
   PostMergeStateSyncParams,
   PostMergeStateSyncResult,
 } from "@minsky/domain/session/session-merge-operations";
+import { FakeEventProvider } from "@minsky/domain/events/fake-event-provider";
 import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
 import { runAtMergeStateSync, type ApplyPostMergeSyncFn } from "./at-merge-sync";
 import { REVIEWER_CALLTIME_ENV_VAR_NAMES } from "./config";
@@ -213,7 +214,16 @@ describe("runAtMergeStateSync — default domain path", () => {
       initialTasks: [{ id: TASK_ID, title: "at-merge default path", status: "IN-REVIEW" }],
     });
 
-    await runAtMergeStateSync({ sessionProvider, taskService }, INPUT);
+    const persistenceProvider = new FakeEventProvider();
+    await runAtMergeStateSync({ sessionProvider, taskService, persistenceProvider }, INPUT);
+
+    expect(persistenceProvider.rows).toEqual([
+      expect.objectContaining({
+        eventType: "task.status_changed",
+        relatedTaskId: TASK_ID,
+        payload: { taskId: TASK_ID, previousStatus: "IN-REVIEW", newStatus: "DONE" },
+      }),
+    ]);
 
     expect(await taskService.getTaskStatus(TASK_ID)).toBe("DONE");
     // Cleanup may delete the record after marking it MERGED; either way it
