@@ -3,16 +3,30 @@
  *
  *   GET /api/standing-goals — `{ list, now, staleAfterMs }`
  *
- * `list` is what the last hourly look in this process found
- * (`../standing-goals-sweeper.ts`), or null when it has not looked yet. `staleAfterMs` is how
- * old a look may be before the card says that nobody has looked since. The handler reads
- * memory only: no database, nothing to cache. GET-only, so it sits behind the same loopback
- * and Host checks as `/api/sweeps`. The payload carries task ids and titles, chat names and
- * times, and the reason of a failed read as the readers word it.
+ * Movement, messages and notes come from the last hourly check. Questions are read at
+ * request time so that answering one takes effect before the next check. A GET never
+ * invokes the watcher, whose work includes sending messages.
  */
 import type express from "express";
 import type { StandingGoalsList } from "@minsky/domain/watch/standing-goals-look";
-import { getStandingGoalsList, STANDING_GOALS_SWEEP_INTERVAL_MS } from "../standing-goals-sweeper";
+import type { OpenAsk } from "@minsky/domain/watch/standing-goals";
+import { queryGoalQuestions } from "@minsky/domain/watch/standing-goals-readers";
+import { withCurrentQuestions } from "@minsky/domain/watch/standing-goals-speak";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { log } from "@minsky/shared/logger";
+import { createCachedSqlDbGetter, describeServerPersistenceUnavailability } from "../db-providers";
+import {
+  getStandingGoalsSnapshot,
+  STANDING_GOALS_SWEEP_INTERVAL_MS,
+} from "../standing-goals-sweeper";
+
+const getDb = createCachedSqlDbGetter({ cacheNegative: false });
+
+async function readOpenQuestions(goalIds: string[], nowMs: number) {
+  const db = await getDb();
+  if (!db) throw new Error(await describeServerPersistenceUnavailability());
+  return queryGoalQuestions(db, goalIds, nowMs);
+}
 
 export interface StandingGoalsResponse {
   list: StandingGoalsList | null;
@@ -22,8 +36,7 @@ export interface StandingGoalsResponse {
 }
 
 export interface StandingGoalsRoutesOptions {
-  /** Tests pass their own list and clock. */
-  getList?: () => StandingGoalsList | null;
+  readQuestions?: (goalIds: string[], nowMs: number) => Promise<ReadonlyMap<string, OpenAsk[]>>;
   now?: () => number;
 }
 
@@ -31,12 +44,26 @@ export function mountStandingGoalsRoutes(
   app: express.Express,
   options: StandingGoalsRoutesOptions = {}
 ): void {
-  const getList = options.getList ?? getStandingGoalsList;
+  const readQuestions = options.readQuestions ?? readOpenQuestions;
   const now = options.now ?? (() => Date.now());
-  app.get("/api/standing-goals", (_req, res) => {
+  app.get("/api/standing-goals", async (_req, res) => {
+    const snapshot = getStandingGoalsSnapshot();
+    const nowMs = now();
+    let list = snapshot?.list ?? null;
+    if (snapshot && list?.state === "looked" && snapshot.questionGoals.length > 0) {
+      const { questionGoals } = snapshot;
+      const ids = questionGoals.map((goal) => goal.id);
+      const questions = await readQuestions(ids, nowMs).catch((error: unknown) => {
+        log.warn("cockpit: could not read main goal questions", {
+          error: getLoggableErrorSummary(error),
+        });
+        return null;
+      });
+      list = { ...list, lines: withCurrentQuestions(list.lines, questionGoals, questions) };
+    }
     const body: StandingGoalsResponse = {
-      list: getList(),
-      now: now(),
+      list,
+      now: nowMs,
       staleAfterMs: 1.5 * STANDING_GOALS_SWEEP_INTERVAL_MS,
     };
     res.json(body);

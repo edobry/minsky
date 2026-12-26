@@ -25,6 +25,7 @@ import {
   type GoalMessage,
   type ListLine,
   type MessagesSwitch,
+  type QuestionGoal,
   type SpeakConfig,
   type ToldRecord,
 } from "./standing-goals-speak";
@@ -180,6 +181,8 @@ export interface LookOptions {
 
 export interface LookOutcome {
   list: StandingGoalsList;
+  /** Includes moving goals with no line. Keep this out of the public list. */
+  questionGoals: QuestionGoal[];
   /** Messages written by this look. */
   sent: GoalMessage[];
   /** With `dryRun`: the messages it would have written. */
@@ -283,5 +286,13 @@ export async function lookAtStandingGoals(
         text: `This look could not be recorded (${saved.reason}), so the next one may report a pause that was none.`,
       });
   }
-  return { list, sent, wouldSend };
+  const questionGoals =
+    look.state === "looked" && told.ok
+      ? look.goals.flatMap(({ goal, verdict }) =>
+          verdict.state === "could-not-look"
+            ? []
+            : [{ id: goal.id, title: goal.title, chat: goal.chat }]
+        )
+      : [];
+  return { list, questionGoals, sent, wouldSend };
 }

@@ -10,9 +10,14 @@ chat's last answer to it, the goal is one line on the list on the Cockpit's firs
 what the chat did since, until it moves. An open question below a goal is on that list at once.
 Nobody's phone rings.
 
-The Main goals card shows the hourly snapshot for the whole Cockpit instance. Selecting a
-project leaves the same goals, counts and notes on the card. The card shows an instance-scope
-cue while a project is selected.
+The Main goals card shows the whole Cockpit instance. Selecting a project leaves the same
+goals, counts and notes on the card. A label explains this while a project is selected.
+
+The time on the card is when the hourly check last assessed progress. The card checks open
+questions for those goals when you open Home, when you return to the tab and every minute
+while the page is active. Answered questions leave the list and new ones appear on the next
+successful read. If the questions cannot be checked, the card says so and keeps the
+progress report. Reading the card sends no messages.
 
 ## Marking a main goal
 

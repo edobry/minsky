@@ -26,6 +26,7 @@ import {
   MAIN_GOAL_TAG_PREFIX,
   mainGoalChat,
   type GoalReading,
+  type OpenAsk,
   type StepAbove,
   type StepReading,
 } from "./standing-goals";
@@ -658,6 +659,76 @@ export async function queryMarkedTasks(db: PostgresJsDatabase): Promise<MarkedTa
   });
 }
 
+/** The same eligibility rules for the hourly look, historical replay and the Home card. */
+async function openQuestions(tx: Queryable, scope: SQL, now: SQL): Promise<GoalRows["asks"]> {
+  // Commits and reviews make asks of their own, which a machine answers.
+  const asks = await rowsOf(
+    tx,
+    sql`
+    select parent_task_id as task, coalesce(short_id, id::text) as id,
+      (extract(epoch from created_at) * 1000)::bigint as created from asks
+    where parent_task_id in (${scope}) and created_at <= ${now}
+      and coalesce(responded_at, closed_at, 'infinity') > ${now}
+      and (state not in ('cancelled', 'expired') or closed_at > ${now})
+      and kind <> 'quality.review' and title not like 'Commit authorization:%'
+    order by created_at, id limit ${MAX_ROWS}::int`
+  );
+  return asks.map((row) => ({
+    task: String(row.task),
+    id: String(row.id),
+    createdMs: nullableMs(row.created),
+  }));
+}
+
+/**
+ * Follow open branches again so new children count and closed branches drop out.
+ * UNION ends cycles. A nested goal can share a task with its parent goal.
+ */
+export async function queryGoalQuestions(
+  db: PostgresJsDatabase,
+  goalIds: readonly string[],
+  nowMs: number
+): Promise<Map<string, OpenAsk[]>> {
+  if (!goalIds.length) return new Map();
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`set transaction isolation level repeatable read, read only`);
+    await tx.execute(sql`set local statement_timeout = '30s'`);
+    const now = sql`to_timestamp(${nowMs}::double precision / 1000)`;
+    const open = sql`t.created_at <= ${now} and t.status::text not in (${listOf(TERMINAL_TASK_STATUS_VALUES)})`;
+    const members = await rowsOf(
+      tx,
+      sql`
+      with recursive branch(goal, task) as (
+        select t.id, t.id from tasks t where t.id in (${valuesOf(goalIds)}) and ${open}
+        union
+        select b.goal, t.id from branch b
+        join task_relationships r on r.to_task_id = b.task and r.type = 'parent'
+        join tasks t on t.id = r.from_task_id where ${open}
+      )
+      select goal, task from branch limit ${MAX_ROWS}::int`
+    );
+    const owners = new Map<string, string[]>();
+    for (const row of members) {
+      const task = String(row.task);
+      const ids = owners.get(task) ?? [];
+      ids.push(String(row.goal));
+      owners.set(task, ids);
+    }
+    const byGoal = new Map<string, OpenAsk[]>();
+    if (!owners.size) return byGoal;
+    // Supply task ids as values so the index on asks.parent_task_id is usable.
+    const asks = await openQuestions(tx, valuesOf([...owners.keys()]), now);
+    for (const ask of asks) {
+      for (const goal of owners.get(ask.task) ?? []) {
+        const questions = byGoal.get(goal) ?? [];
+        questions.push({ id: ask.id, taskId: ask.task, createdMs: ask.createdMs ?? null });
+        byGoal.set(goal, questions);
+      }
+    }
+    return byGoal;
+  });
+}
+
 /**
  * Eleven queries, whatever the number of goals, in a transaction that cannot write. The first
  * counts the tasks below each goal; a goal that does not fit is left out of the other ten.
@@ -809,14 +880,7 @@ async function queryRowsOf(
       from presence_claims c join tasks t on c.subject_id = replace(t.id, '#', '')
       where c.subject_kind = 'task' and ${inScope(sql`t.id`)} and c.last_refreshed_at <= ${now}
       group by 1 ${limit}`);
-    // Commits and reviews make asks of their own, which a machine answers.
-    const asks = await read(sql`
-      select parent_task_id as task, coalesce(short_id, id::text) as id,
-        ${ms(sql`created_at`)} as created from asks
-      where ${inScope(sql`parent_task_id`)} and created_at <= ${now}
-        and coalesce(responded_at, closed_at, 'infinity') > ${now}
-        and (state not in ('cancelled', 'expired') or closed_at > ${now})
-        and kind <> 'quality.review' and title not like 'Commit authorization:%' ${limit}`);
+    const asks = await openQuestions(tx, scope, now);
     const toolCalls = await read(sql`
       select coalesce(w.parent_agent_session_id, p.agent_session_id) as conversation,
         floor(extract(epoch from p."timestamp") * 1000 / ${STRETCH_MS}::int)::bigint as stretch
@@ -868,11 +932,7 @@ async function queryRowsOf(
           : [{ task: String(row.task), usedMs: msOf(row.used) }]
       ),
       claims: claims.map((row) => ({ task: String(row.task), atMs: msOf(row.at) })),
-      asks: asks.map((row) => ({
-        task: String(row.task),
-        id: String(row.id),
-        createdMs: nullableMs(row.created),
-      })),
+      asks,
       toolCalls: toolCalls.map((row) => ({
         conversationId: String(row.conversation),
         stretch: Number(row.stretch),

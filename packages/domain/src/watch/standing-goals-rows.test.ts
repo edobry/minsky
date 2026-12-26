@@ -11,6 +11,7 @@ import { decideGoal } from "./standing-goals";
 import {
   assembleGoals,
   goalsToRead,
+  queryGoalQuestions,
   queryGoalRows,
   queryMarkedTasks,
   type EventRow,
@@ -399,6 +400,7 @@ describe("the queries read by the ids of the goals' tasks, whatever the history 
   const WORKER_ROWS = `${WORKERS_QUERY} `;
   /** The table of the links between tasks. Only the walk and the statement for needs read it. */
   const LINKS_TABLE = "task_relationships";
+  const ASKS = "from asks";
   const DEEPER = "mt#12";
   const NEEDED = "mt#90";
   const OLDEST_WORKSPACE = NOW - 9 * DAY;
@@ -417,7 +419,13 @@ describe("the queries read by the ids of the goals' tasks, whatever the history 
 
   /** A goal with a step, a step below that one, and a task the lower step needs. */
   function fakeTree(
-    answers: { workspaces?: unknown[]; links?: unknown[]; workers?: unknown[] } = {}
+    answers: {
+      workspaces?: unknown[];
+      links?: unknown[];
+      workers?: unknown[];
+      members?: unknown[];
+      asks?: unknown[];
+    } = {}
   ) {
     const dialect = new PgDialect();
     const seen: Statement[] = [];
@@ -426,6 +434,8 @@ describe("the queries read by the ids of the goals' tasks, whatever the history 
         const built = dialect.sqlToQuery(query);
         const text = built.sql.replace(/\s+/g, " ");
         seen.push({ text, params: built.params });
+        if (text.includes(ASKS)) return answers.asks ?? [];
+        if (answers.members && text.includes("with recursive")) return answers.members;
         if (text.includes(LINKS_QUERY)) return answers.links ?? LINKS;
         if (text.includes(NEEDS_QUERY)) return [{ step: DEEPER, needs: NEEDED }];
         if (text.includes(WORKSPACES_QUERY)) return answers.workspaces ?? WORKSPACES;
@@ -454,6 +464,34 @@ describe("the queries read by the ids of the goals' tasks, whatever the history 
     ].sort();
   const walks = (seen: Statement[]): Statement[] =>
     seen.filter((entry) => entry.text.includes("with recursive"));
+
+  test("refresh reads open questions once by task and keeps the owner for nested goals", async () => {
+    const question = { id: "ask#1", task: DEEPER, created: NOW - MINUTE };
+    const { db, seen } = fakeTree({
+      members: [
+        { goal: GOAL, task: GOAL },
+        { goal: GOAL, task: STEP },
+        { goal: GOAL, task: DEEPER },
+        { goal: STEP, task: STEP },
+        { goal: STEP, task: DEEPER },
+      ],
+      asks: [question],
+    });
+
+    const refreshed = await queryGoalQuestions(db, [GOAL, STEP], NOW);
+
+    const expected = [{ id: question.id, taskId: DEEPER, createdMs: question.created }];
+    expect(refreshed.get(GOAL)).toEqual(expected);
+    expect(refreshed.get(STEP)).toEqual(expected);
+    expect(walks(seen)).toHaveLength(1);
+    const questions = single(seen, ASKS);
+    expect(taskIds(questions)).toEqual([GOAL, STEP, DEEPER]);
+    expect(questions.text).toContain("parent_task_id in ($");
+    expect(questions.text).toContain("coalesce(responded_at, closed_at");
+    expect(questions.text).toContain("kind <> 'quality.review'");
+    expect(questions.text).toContain("title not like 'Commit authorization:%'");
+    expect(questions.params).toContain(NOW);
+  });
 
   test("the events are read by the ids of the goals' tasks, in one statement", async () => {
     const { db, seen } = fakeTree();
