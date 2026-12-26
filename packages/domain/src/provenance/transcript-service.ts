@@ -176,12 +176,8 @@ export class AgentTranscriptService {
    * that harness (measured 2026-07-23), and the only caller is
    * `scripts/test-provenance-e2e.ts`.
    */
-  async ingestTranscript(
-    sessionId: AgentSessionId,
-    jsonlPath: string,
-    readText: (path: string) => Promise<string> = (path) => fs.readFile(path, "utf-8")
-  ): Promise<MessageStats> {
-    const raw = await readText(jsonlPath);
+  async ingestTranscript(sessionId: AgentSessionId, jsonlPath: string): Promise<MessageStats> {
+    const raw = String(await fs.readFile(jsonlPath, "utf-8"));
     const lines = raw
       .split("\n")
       .filter((line) => line.trim())

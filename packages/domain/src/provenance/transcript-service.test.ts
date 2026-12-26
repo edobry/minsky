@@ -19,6 +19,7 @@
  */
 
 import { describe, test, expect } from "bun:test";
+import { join } from "node:path";
 import { AgentTranscriptService } from "./transcript-service";
 import type { TranscriptMessage } from "./transcript-service";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -84,7 +85,8 @@ function statsFor(messages: TranscriptMessage[] | null) {
 }
 
 describe("Claude transcript retention", () => {
-  const path = "/synthetic/conversation.jsonl";
+  const fixtures = join(import.meta.dir, "__fixtures__");
+  const path = join(fixtures, "authorship-pair.jsonl");
   const sideMaterial = ["attachment", "system", "queue-operation", "last-prompt"];
   const ignored = ["permission-mode", "unknown", "constructor", ""];
 
@@ -93,11 +95,34 @@ describe("Claude transcript retention", () => {
     return { rows, service: new AgentTranscriptService(asPgDb(makeDb(rows))) };
   }
 
+  test("a single declaration owns transcript retention across both source roots", () => {
+    // Equal behavior alone would miss two independent copies of the same policy.
+    const result = Bun.spawnSync(
+      [
+        "grep",
+        "-rnE",
+        "--include=*.ts",
+        "--include=*.tsx",
+        "--include=*.js",
+        "--include=*.jsx",
+        "^[[:space:]]*(export[[:space:]]+)?(const|let|var)[[:space:]]+RETAINED_TYPES([^[:alnum:]_]|$)",
+        "packages/domain/src",
+        "src",
+      ],
+      { cwd: join(import.meta.dir, "../../../.."), timeout: 30_000 }
+    );
+
+    expect(result.exitCode).toBe(0);
+    const declarations = result.stdout.toString().trim().split("\n");
+    expect(declarations).toHaveLength(1);
+    expect(declarations[0]).toStartWith("packages/domain/src/transcripts/transcript-source.ts:");
+  });
+
   test("discovery, the file watcher and the ingest fake retain the same six types", () => {
     const retained = ["user", "assistant", ...sideMaterial];
     const types = [...retained, ...ignored];
     const sources = [
-      new ClaudeCodeTranscriptSource({ claudeProjectsDir: "/synthetic" }),
+      new ClaudeCodeTranscriptSource({ claudeProjectsDir: fixtures }),
       new SingleFileTranscriptSource(path),
       new FakeTranscriptSource(),
     ];
@@ -110,16 +135,8 @@ describe("Claude transcript retention", () => {
   test("authorship excludes side material without breaking the correction pair", async () => {
     const { rows, service } = makeWriter();
     const proposal = "I used a queue.";
-    const lines = [
-      { type: "assistant", message: { content: proposal } },
-      ...[...sideMaterial, ...ignored].map((type) => ({ type })),
-      { type: null },
-      {},
-      { type: "user", message: { content: CORRECTION_REPLY } },
-    ];
-    const raw = lines.map((line) => JSON.stringify(line)).join("\n");
 
-    const stats = await service.ingestTranscript(SESSION, path, async () => raw);
+    const stats = await service.ingestTranscript(SESSION, path);
 
     expect(stats).toEqual({
       humanMessages: 1,
@@ -135,13 +152,9 @@ describe("Claude transcript retention", () => {
 
   test("a retained compact summary counts as a message but never a human correction", async () => {
     const { rows, service } = makeWriter();
-    const lines = [
-      { type: "assistant" },
-      { type: "user", isCompactSummary: true, message: { content: CORRECTION_REPLY } },
-    ];
-    const raw = lines.map((line) => JSON.stringify(line)).join("\n");
+    const summary = join(fixtures, "authorship-summary.jsonl");
 
-    const stats = await service.ingestTranscript(SESSION, path, async () => raw);
+    const stats = await service.ingestTranscript(SESSION, summary);
 
     expect(stats).toEqual({
       humanMessages: 0,
@@ -156,7 +169,7 @@ describe("Claude transcript retention", () => {
     const { rows, service } = makeWriter();
 
     await expect(
-      service.ingestTranscript(SESSION, path, async () => '{"type":"user"}\n{')
+      service.ingestTranscript(SESSION, join(fixtures, "authorship-malformed.jsonl"))
     ).rejects.toThrow(SyntaxError);
     expect(rows.size).toBe(0);
   });
