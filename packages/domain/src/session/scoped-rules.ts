@@ -10,8 +10,8 @@
  * dispatch's file list; bodies are not copied.
  */
 
-import { existsSync, readdirSync } from "node:fs";
-import { isAbsolute, join, posix, relative, resolve } from "node:path";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { basename, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { MANUAL_COMPILE_COMMAND, isMinskySourceCheckout } from "../compile/run-checkout-compile";
 import { extractRuleDefinitionFromMdc, RULE_TS_SOURCE } from "../compile/rule-sources";
@@ -194,31 +194,33 @@ export function createScopedRuleLoader(
       ) {
         return compiled;
       }
+      let indexed: ScopedRuleFile[] | null;
       try {
         // Project selection can change before the next compile updates its index.
-        const indexed = selectedSourceFiles(fs, sessionDir, guide);
-        if (!indexed || (!compiled && indexed.length === 0)) return compiled;
-        // This project declares Codex rules only. Old generated Claude rules may
-        // describe a different selection, but hand-written ones are independent.
-        const manual = (compiled ?? []).filter((name) => {
-          try {
-            const path = join(dir, name);
-            // The compiler places its marker on the first line after front matter.
-            // A quotation further down in a hand-written rule does not confer ownership.
-            const body = parseFrontMatter(fs.readTextFileSync(path), path).content;
-            return body.split(/\r?\n/, 1)[0] !== MONOLITHIC_GENERATED_BANNER;
-          } catch {
-            // intentional-swallow: the normal reader reports unread files.
-            return true;
-          }
-        });
-        // Keep a handwritten override once, in both the prompt and the file answer.
-        const overrides = new Set(manual.map((name) => name.slice(0, -".md".length)));
-        return [...manual, ...indexed.filter((entry) => !overrides.has(sourceId(entry)))];
+        indexed = selectedSourceFiles(fs, sessionDir, guide);
       } catch {
-        // intentional-swallow: unreadable ownership evidence cannot opt a project in.
-        return compiled;
+        // intentional-swallow: unreadable configuration authorizes neither
+        // discovery nor reusing an earlier generated selection.
+        indexed = [];
       }
+      if (!indexed || (!compiled && indexed.length === 0)) return compiled;
+      // Old generated Claude rules may
+      // describe a different selection, but hand-written ones are independent.
+      const manual = (compiled ?? []).filter((name) => {
+        try {
+          const path = join(dir, name);
+          // The compiler places its marker on the first line after front matter.
+          // A quotation further down in a hand-written rule does not confer ownership.
+          const body = parseFrontMatter(fs.readTextFileSync(path), path).content;
+          return body.split(/\r?\n/, 1)[0] !== MONOLITHIC_GENERATED_BANNER;
+        } catch {
+          // intentional-swallow: the normal reader reports unread files.
+          return true;
+        }
+      });
+      // Keep a handwritten override once, in both the prompt and the file answer.
+      const overrides = new Set(manual.map((name) => name.slice(0, -".md".length)));
+      return [...manual, ...indexed.filter((entry) => !overrides.has(sourceId(entry)))];
     },
     readRuleFile(sessionDir, name) {
       return fs.readTextFileSync(join(sessionDir, scopedRulePath(name)));
@@ -229,14 +231,38 @@ export function createScopedRuleLoader(
   };
 }
 
-export const defaultScopedRuleLoader = createScopedRuleLoader(
-  {
-    existsSync,
-    readdirSync: (path) => readdirSync(path),
-    readTextFileSync,
-  },
-  (sessionDir) => isMinskySourceCheckout(sessionDir)
-);
+/** Check the resolved path on every read, including after a rule was listed. */
+function workspaceLoader(root: string): ScopedRuleLoader {
+  const checked = (path: string): string => {
+    const actual = realpathSync(path);
+    if (!toWorkspacePath(realpathSync(root), actual)) {
+      throw new Error("Scoped rule input is outside the workspace");
+    }
+    // Selection is keyed by source name. A link to a disabled sibling must
+    // not deliver it under a second id. A shared copy may keep its own name.
+    if (path.endsWith(MDC_EXTENSION) && basename(actual) !== basename(path)) {
+      throw new Error("Scoped rule link changes the source id");
+    }
+    return actual;
+  };
+  const files: ScopedRuleFs = {
+    // Only a missing entry permits fresh-clone discovery. A dangling link is
+    // present but unreadable, so let checked() report the failure.
+    existsSync: (path) => Boolean(lstatSync(path, { throwIfNoEntry: false }) && checked(path)),
+    readdirSync: (path) => readdirSync(checked(path)),
+    readTextFileSync: (path) => readTextFileSync(checked(path)),
+  };
+  return createScopedRuleLoader(files, (dir) =>
+    isMinskySourceCheckout(dir, { exists: files.existsSync, read: files.readTextFileSync })
+  );
+}
+
+export const defaultScopedRuleLoader: ScopedRuleLoader = {
+  rulesAreGenerated: (root) => workspaceLoader(root).rulesAreGenerated?.(root) ?? false,
+  listRuleFiles: (root) => workspaceLoader(root).listRuleFiles(root),
+  readRuleFile: (root, name) => workspaceLoader(root).readRuleFile(root, name),
+  fileExists: (root, path) => workspaceLoader(root).fileExists(root, path),
+};
 
 /**
  * The prompt section for a workspace whose rules folder is not there and would be generated: the
@@ -319,13 +345,24 @@ export function readScopedRule(
   };
 }
 
-function nestedGuides(sessionDir: string, files: string[], loader: ScopedRuleLoader): string[] {
+function nestedGuides(
+  sessionDir: string,
+  files: string[],
+  loader: ScopedRuleLoader,
+  unread: string[]
+): string[] {
   const found = new Set<string>();
   for (const file of files) {
     // Stops before ".", so the root CLAUDE.md (already loaded) is never listed.
     for (let dir = posix.dirname(file); dir !== "."; dir = posix.dirname(dir)) {
       const guide = `${dir}/${NESTED_GUIDE}`;
-      if (loader.fileExists(sessionDir, guide)) found.add(guide);
+      if (found.has(guide) || unread.includes(guide)) continue;
+      try {
+        if (loader.fileExists(sessionDir, guide)) found.add(guide);
+      } catch {
+        // intentional-swallow: report this guide but keep checking its ancestors.
+        unread.push(guide);
+      }
     }
   }
   return [...found].sort();
@@ -372,7 +409,8 @@ export function findScopedRules(
     }
   }
 
-  const claudeMdFiles = directory === RULES_DIR ? nestedGuides(sessionDir, files, loader) : [];
+  const claudeMdFiles =
+    directory === RULES_DIR ? nestedGuides(sessionDir, files, loader, unread) : [];
   return { directory, rules, claudeMdFiles, unread };
 }
 

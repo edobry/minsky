@@ -6,13 +6,15 @@
  * it is the checkout's own `src/cli.ts`, which a made-up checkout does not have.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { MONOLITHIC_GENERATED_BANNER } from "../rules/compile/banner-constants";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CompileResult } from "../compile/run-checkout-compile";
 import { createMemoryShownStore, createScopedRuleDelivery } from "./scoped-rule-delivery";
-import { defaultScopedRuleLoader, renderScopedRulesSection } from "./scoped-rules";
+import { defaultScopedRuleLoader, findScopedRules, renderScopedRulesSection } from "./scoped-rules";
 
+const CONFIG_FILE = ".minsky/config.yaml";
 const WIDGET_FILE = "src/widgets/panel.ts";
 const WIDGET_BODY = "# Widget layout\n\nA made-up rule: keep a panel under forty lines.";
 const GENERATED = `---\npaths: ['src/widgets/**']\n---\n${WIDGET_BODY}\n`;
@@ -31,7 +33,7 @@ function madeUpCheckout(): string {
   made.push(root);
   write(root, "src/cli.ts", "");
   write(root, "package.json", JSON.stringify({ name: "@edobry/minsky" }));
-  write(root, ".minsky/config.yaml", "compile:\n  targets:\n    - claude-rules\n");
+  write(root, CONFIG_FILE, "compile:\n  targets:\n    - claude-rules\n");
   write(root, ".minsky/rules/widget-layout.mdc", `---\nglobs: ['src/widgets/**']\n---\n`);
   return root;
 }
@@ -80,6 +82,127 @@ describe("scoped rules in a checkout on disk without the generated rules folder"
       "could not be listed: `.claude/rules/` is not in this workspace"
     );
   });
+
+  const sourceRule = ".minsky/rules/widget.mdc";
+  const manualRule = ".claude/rules/manual.md";
+
+  function consumer(): string {
+    const parent = mkdtempSync(join(tmpdir(), "scoped-consumer-"));
+    made.push(parent);
+    const root = join(parent, "project");
+    write(
+      root,
+      sourceRule,
+      `---\ndescription: Panel\nglobs: "src/widgets/**"\nalwaysApply: false\n---\n${WIDGET_BODY}\n`
+    );
+    return root;
+  }
+
+  test("only a genuinely absent guide permits fresh-clone discovery", () => {
+    const root = consumer();
+    write(root, CONFIG_FILE, "compile:\n  targets: [agents.md]\n");
+    expect(findScopedRules(root, [WIDGET_FILE])?.rules).toEqual([sourceRule]);
+    symlinkSync("missing-guide", join(root, "AGENTS.md"));
+    expect(findScopedRules(root, [WIDGET_FILE])?.rules ?? []).toEqual([]);
+  });
+
+  test.each(["broken", "malformed", "outside"])(
+    "an unreadable selection retains only handwritten rules (%s)",
+    (mode) => {
+      const root = consumer();
+      const generated = GENERATED.replace(WIDGET_BODY, `${MONOLITHIC_GENERATED_BANNER}\nStale`);
+      write(root, ".claude/rules/old.md", generated);
+      write(root, manualRule, GENERATED);
+      if (mode === "malformed") write(root, CONFIG_FILE, "compile: [");
+      else {
+        const target = join(root, "..", "selection");
+        if (mode === "outside")
+          write(root, "../selection", "compile:\n  targets: [claude-rules]\n");
+        symlinkSync(target, join(root, CONFIG_FILE));
+      }
+      expect(findScopedRules(root, [WIDGET_FILE])?.rules).toEqual([manualRule]);
+    }
+  );
+
+  test("a different rule name cannot make a disabled sibling eligible", () => {
+    const root = consumer();
+    write(root, CONFIG_FILE, "compile:\n  targets: [agents.md]\nrules:\n  disabled: [widget]\n");
+    const alias = ".minsky/rules/alias.mdc";
+    symlinkSync("widget.mdc", join(root, alias));
+    const found = findScopedRules(root, [WIDGET_FILE]);
+    expect(found?.rules).toEqual([]);
+    expect(found?.unread).toContain(alias);
+  });
+
+  test("an external nested guide is reported without losing the other matches", () => {
+    const root = consumer();
+    write(root, manualRule, GENERATED);
+    const outside = join(root, "..", "external-guide");
+    const nested = "src/widgets/CLAUDE.md";
+    write(root, "../external-guide", "External");
+    write(root, "src/CLAUDE.md", "Local");
+    mkdirSync(join(root, "src/widgets"));
+    symlinkSync(outside, join(root, nested));
+    const result = findScopedRules(root, [WIDGET_FILE]);
+    expect(result?.claudeMdFiles).toEqual(["src/CLAUDE.md"]);
+    expect(result?.rules).toEqual([manualRule]);
+    expect(result?.unread).toEqual([nested]);
+  });
+
+  for (const indexed of [true, false]) {
+    test.each(["file", "directory", "inside"])(
+      `Codex rule links stay in the workspace (${indexed ? "indexed" : "fresh"}, %s)`,
+      (link) => {
+        const parent = mkdtempSync(join(tmpdir(), "scoped-links-"));
+        made.push(parent);
+        const root = join(parent, "project");
+        const sourceDir = ".minsky/rules";
+        const filename = "widget.mdc";
+        const source = join(sourceDir, filename);
+        const target = link === "inside" ? join(root, "shared") : join(parent, "project-copy");
+        write(
+          target,
+          filename,
+          `---\ndescription: Panel\nglobs: "src/widgets/**"\nalwaysApply: false\n---\n${WIDGET_BODY}\n`
+        );
+        write(root, CONFIG_FILE, "compile:\n  targets: [agents.md, codex-skills]\n");
+        if (indexed) {
+          write(
+            root,
+            "AGENTS.md",
+            [
+              MONOLITHIC_GENERATED_BANNER,
+              "## File-specific rules",
+              `- \`${source}\``,
+              "<!-- End of Minsky file-specific rules -->",
+            ].join("\n")
+          );
+        }
+        if (link === "directory") {
+          symlinkSync(target, join(root, sourceDir), "dir");
+        } else {
+          mkdirSync(join(root, sourceDir));
+          symlinkSync(join(target, filename), join(root, source));
+        }
+        const delivery = createScopedRuleDelivery({
+          loader: defaultScopedRuleLoader,
+          store: createMemoryShownStore(),
+          now: () => 9000000,
+          disabled: () => false,
+        });
+        const result = delivery.deliver({
+          sessionDir: root,
+          files: [WIDGET_FILE],
+          caller: undefined,
+          mode: "full",
+        });
+        expect(result?.rules.map((rule) => rule.content) ?? []).toEqual(
+          link === "inside" ? [WIDGET_BODY] : []
+        );
+        if (link !== "inside") expect(JSON.stringify(result ?? {})).not.toContain(WIDGET_BODY);
+      }
+    );
+  }
 
   test("a folder that is no Minsky checkout gets nothing and starts nothing", () => {
     const root = mkdtempSync(join(tmpdir(), "minsky-scoped-rules-"));
