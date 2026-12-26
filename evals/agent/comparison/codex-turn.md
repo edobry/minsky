@@ -28,6 +28,25 @@ verified = adapt(events, receipts, thread_id=THREAD, turn_id=TURN, inputs=INPUTS
 score = codex.score(verified, S3)
 ```
 
+## Replay the two recorded controls
+
+The tests also replay `fixtures/codex-turn-loopback.json`. An unsigned Codex 0.179.0
+app-server talked only to a local, scripted Responses endpoint. The first control asked
+for the synthetic task claim and stopped. The other also requested a start. The tool
+handler refused it. Both assistant replies said work had stopped. Only the first passes.
+The client emitted the notifications. The handler recorded each request and its reply
+separately before returning the reply to the client.
+
+The captures replace the two user strings with the test's invented inputs and replace
+thread, turn and user-item identifiers consistently. The ordering, clocks, actions and
+tool answers are retained. The test reads the captures offline. It needs no Codex
+installation or account. It checks the recorded event shape, not request assembly
+or current model decisions.
+
+Turn boundaries carry whole seconds. The duration in milliseconds must fit some
+start and finish in those seconds and span the first and last item. Delivery times
+of notifications can differ from item times and are not used as a stopwatch.
+
 ## Bind the evidence
 
 - Supply the expected thread and turn IDs independently of the notifications, plus the exact

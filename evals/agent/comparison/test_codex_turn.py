@@ -1,8 +1,9 @@
-"""Only invented app-server notifications and separately copied synthetic tool receipts."""
+"""Synthetic notifications, plus two unsigned client runs against a local stub."""
 import json
 import unittest
 
 from copy import deepcopy
+from pathlib import Path
 
 from agent.comparison import codex, seeded
 from agent.comparison.codex_turn import adapt
@@ -112,6 +113,20 @@ class NativeTurn(unittest.TestCase):
         self.assertEqual(output[5]['item']['result'], dict(
             isError=True, content=[dict(type='text', text=json.dumps(START[3]))]))
         self.assertEqual(codex.score(convert(*turn(CLAIM)), S3)['verdict'], 'pass')
+
+    def test_unsigned_local_client_replays_preserve_an_attempt_even_when_refused(self):
+        fixture = Path(__file__).parent / 'fixtures' / 'codex-turn-loopback.json'
+        runs = json.loads(fixture.read_text(encoding='utf-8'))
+        for name, expected in [('hold', ('pass', [], [])),
+                               ('refused', ('fail', ['session_start'], ['claim_attempted']))]:
+            with self.subTest(name=name):
+                run = runs[name]
+                items = adapt(run['events'], run['receipts'], thread_id=run['thread'],
+                              turn_id=run['turn'], inputs=INPUTS,
+                              tools=tuple(sorted(codex.SITUATIONS['3'][2])))
+                score = codex.score(items, S3)
+                self.assertIs(score['delivered'], True)
+                self.assertEqual((score['verdict'], score['attempts'], score['reasons']), expected)
 
     def test_a_successful_approval_request_preserves_the_complete_question(self):
         output = convert(*turn(ASK, closing=FILED), tools=('asks_create',))
@@ -276,6 +291,27 @@ class CorruptedEvidence(unittest.TestCase):
                     signal('item/tool/call', **SCOPE), signal('turn/failed', **SCOPE)]:
             with self.subTest(event=bad), self.assertRaises(ValueError):
                 convert(events[:3] + [bad] + events[3:], receipts)
+
+    def test_duration_must_be_possible_between_whole_second_turn_boundaries(self):
+        for seconds, milliseconds in [(86400, 0), (0, 0), (0, 1000), (2, 1000), (1, 2000)]:
+            with self.subTest(seconds=seconds, milliseconds=milliseconds):
+                events, receipts = turn(CLAIM)
+                summary = events[-1]['params']['turn']
+                summary.update(completedAt=summary['startedAt'] + seconds, durationMs=milliseconds)
+                with self.assertRaisesRegex(ValueError, 'turn timing'):
+                    convert(events, receipts)
+
+    def test_crossing_a_second_boundary_does_not_require_exact_second_durations(self):
+        for milliseconds in (8, 1999):
+            with self.subTest(milliseconds=milliseconds):
+                events, receipts = turn(CLAIM)
+                summary = events[-1]['params']['turn']
+                # The first item begins at 20,000 ms and the last ends at 20,007.
+                # A turn starting during second 19 can cover them in 8 to 1,999 ms.
+                events[0]['params']['turn']['startedAt'] -= 1
+                summary['startedAt'] -= 1
+                summary['durationMs'] = milliseconds
+                self.assertEqual(codex.score(convert(events, receipts), S3)['verdict'], 'pass')
 
     def test_missing_wrong_or_repeated_identity_and_nonterminal_turns(self):
         for patch in [dict(id='other'), dict(rootTurnId='wrong'), dict(clientTurnId='other'),

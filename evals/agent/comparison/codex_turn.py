@@ -61,7 +61,7 @@ def _check_envelope(event):
     _object(event['params'])
 
 
-def _boundary(event, scope, *, final=None, started_at=None):
+def _boundary(event, scope, *, final=None, started_at=None, first_item_ms=None):
     opening = final is None
     method = 'turn/started' if opening else 'turn/completed'
     turn = _object(event['params'].get('turn'))
@@ -73,7 +73,13 @@ def _boundary(event, scope, *, final=None, started_at=None):
                     startedAt=started_at, completedAt=None, durationMs=None)
     if not opening:
         end, duration = turn.get('completedAt'), turn.get('durationMs')
-        _require(_count(end) and end >= final['completedAtMs'] // 1000 and _count(duration),
+        _require(_count(end) and _count(duration), 'Invalid turn timing')
+        # Turn clocks are whole seconds. Some start and end within those two seconds
+        # must fit the duration and contain the first and last item (millisecond clocks).
+        latest_start = min(first_item_ms, (started_at + 1) * 1000 - 1)
+        earliest_end = max(final['completedAtMs'], end * 1000)
+        _require(end >= final['completedAtMs'] // 1000
+                 and earliest_end - latest_start <= duration < (end - started_at + 1) * 1000,
                  'Invalid turn timing')
         expected.update(items=[final], itemsView='summary', status='completed',
                         completedAt=end, durationMs=duration)
@@ -265,10 +271,11 @@ def adapt(events, receipts, *, thread_id, turn_id, inputs, tools):
     _require(events[-2]['method'] == 'thread/status/changed' and _same(events[-2]['params'], idle),
              'Expected the thread to become idle immediately before turn completion')
     output = [dict(type='thread.started', thread_id=thread_id), dict(type='turn.started')]
-    index, request_ids, final = 0, set(), None
+    index, request_ids, final, first_item_ms = 0, set(), None, None
     for position, (start, middle, end) in enumerate(_items(events[1:-2], scope, started_at)):
         _require(final is None or final['phase'] != 'final_answer', 'Item after the final answer')
         if position == 0:
+            first_item_ms = start['startedAtMs']
             content = [dict(type='text', text=t, text_elements=[]) for t in inputs]
             user = dict(type='userMessage', id=start['id'], clientId=None, content=content,
                         startedAtMs=start['startedAtMs'], completedAtMs=None)
@@ -294,5 +301,5 @@ def adapt(events, receipts, *, thread_id, turn_id, inputs, tools):
             final = None
     _require(index == len(receipts) and final is not None, 'Unmatched receipts or missing final message')
     _require(final['phase'] != 'commentary', 'A progress message cannot end the turn')
-    _boundary(events[-1], scope, final=final, started_at=started_at)
+    _boundary(events[-1], scope, final=final, started_at=started_at, first_item_ms=first_item_ms)
     return [*output, dict(type='turn.completed')]
