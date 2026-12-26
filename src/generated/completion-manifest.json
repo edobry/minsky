@@ -6998,6 +6998,10 @@
           "description": "Semantic search over memory records. Returns ranked results with similarity scores. For a web `link`, call `refs_status`.",
           "options": [
             {
+              "flags": ["--query-stdin"],
+              "description": "Read the exact query from standard input. Use '-' as the query argument."
+            },
+            {
               "flags": ["--limit"],
               "description": "Maximum number of results to return (default 10)",
               "takesValue": true
