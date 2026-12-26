@@ -228,8 +228,9 @@ export function createScopedRuleLoader(
           const body = parseFrontMatter(fs.readTextFileSync(path), path).content;
           return body.split(/\r?\n/, 1)[0] !== MONOLITHIC_GENERATED_BANNER;
         } catch {
-          // intentional-swallow: the normal reader reports unread files.
-          return true;
+          // An unreadable entry cannot establish ownership over a working same-name source.
+          unread.push(scopedRulePath(name));
+          return false;
         }
       });
       // Keep a handwritten override once, in both the prompt and the file answer.

@@ -10,7 +10,11 @@ import {
   renderScopedRulesSection,
   type ScopedRuleLoader,
 } from "./scoped-rules";
-import { SCOPED_RULE_CHAR_LIMIT } from "./scoped-rule-delivery";
+import {
+  createMemoryShownStore,
+  createScopedRuleDelivery,
+  SCOPED_RULE_CHAR_LIMIT,
+} from "./scoped-rule-delivery";
 
 // The `paths` lists are the 17 rules as measured at b2ecbdc08, held here so later
 // rule edits do not change what these tests assert.
@@ -459,6 +463,48 @@ describe("createScopedRuleLoader — the filesystem loader", () => {
     // Without a declared target or readable index, the Claude folder remains authoritative.
     expect(loaderOver(files, dirs, guide).listRuleFiles(ROOT)).toEqual(["local.md", manualFile]);
   });
+
+  test.each(["unreadable override", "malformed override", "malformed sibling"])(
+    "a valid Codex rule survives bad input and both consumers name the failure (%s)",
+    (mode) => {
+      const claude = `${ROOT}/.claude/rules`;
+      const broken =
+        mode === "malformed sibling" ? `${sourceDir}/broken.mdc` : ".claude/rules/local.md";
+      const path = `${ROOT}/${broken}`;
+      const loader = loaderOver(
+        {
+          [project]: codex,
+          [localRule]: matching,
+          [path]: "---\npaths: [broken\n---\nBad.",
+        },
+        [claude],
+        mode === "unreadable override" ? path : undefined
+      );
+      const found = findScopedRules(ROOT, [TEST_FILE], loader);
+      expect(found?.rules).toEqual([`${sourceDir}/local.mdc`]);
+      expect(found?.unread).toEqual([broken]);
+
+      const delivery = createScopedRuleDelivery({
+        loader,
+        store: createMemoryShownStore(),
+        now: () => 9000000,
+        disabled: () => false,
+      });
+      // A second conversation reuses the parsed rules without suppressing the match.
+      for (const digit of ["1", "2"]) {
+        const id = digit.repeat(8);
+        const caller = `com.anthropic.claude-code:conv:${id}-1111-4111-8111-111111111111`;
+        const result = delivery.deliver({
+          sessionDir: ROOT,
+          files: [TEST_FILE],
+          caller,
+          mode: "full",
+        });
+        expect(result?.rules.map((rule) => rule.content)).toEqual(["Test it."]);
+        expect(result?.note).toContain(broken);
+      }
+    }
+  );
 
   test("a handwritten override can quote the generated marker in its body", () => {
     const claude = `${ROOT}/.claude/rules`;

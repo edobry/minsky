@@ -371,8 +371,8 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
         const name = typeof file === "string" ? file.replace(/\.mdc?$/, "") : file.id;
         rules.push({ name, path, ...rule });
       } catch (error) {
-        // intentional-swallow: one unreadable rule must not cost the others, or the read;
-        // a refused one is named all the same
+        // The cache must retain failed reads as well as failed directory probes.
+        unread.push(scopedRulePath(file));
         if (error instanceof FrontMatterRefusedError) {
           (deps.reportRefused ?? ((message) => log.error(message)))(error.message);
         }
