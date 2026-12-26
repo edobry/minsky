@@ -21,6 +21,15 @@
  * Reference: mt#1519 §5, mt#1661 spec.
  */
 
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import {
+  goalOwner,
+  readRegister,
+  registerPath,
+  sameOwner,
+} from "@minsky/domain/watch/supervisor-register";
+import { toConversationAgentId } from "@minsky/domain/agent-identity/live-conversation";
 import type { WakeSignalPayload } from "@minsky/domain/ask/wake-on-respond";
 import type { DeliverableFilter } from "@minsky/domain/ask/wake-pending-repository";
 import { POOL_ADMISSION_DEADLINE_MS } from "@minsky/domain/persistence/raw-sql-pooler-guard";
@@ -246,6 +255,9 @@ function logEnrichmentTimeout(toolName: string, key: "agent" | "session", budget
 }
 
 export interface WakeEnrichmentOptions {
+  /** Loaded once per batch containing a registered Claude supervisor notice. */
+  supervisorRegister?: () => string;
+  nowMs?: number;
   charBudget?: number;
   /**
    * Per-drain deadline in ms; defaults to {@link ENRICHMENT_DEADLINE_MS} (mt#4526).
@@ -321,7 +333,7 @@ export async function enrichWakeResponse(
   const callerAgentId = options.callerAgentId;
   if (callerAgentId) {
     try {
-      ledger ??= createBudgetLedger(charBudget, toolName);
+      ledger ??= createBudgetLedger(charBudget, toolName, options);
       const pendingAgentDrain = wakeService.drainByAgent(callerAgentId, toolName, ledger);
       const agentPayloads = await raceEnrichmentDeadline(pendingAgentDrain, deadlineMs);
       if (agentPayloads === DEADLINE_EXCEEDED) {
@@ -358,7 +370,7 @@ export async function enrichWakeResponse(
 
     if (parentSessionId) {
       try {
-        ledger ??= createBudgetLedger(charBudget, toolName);
+        ledger ??= createBudgetLedger(charBudget, toolName, options);
         const pendingSessionDrain = wakeService.drainBySession(parentSessionId, toolName, ledger);
         const sessionPayloads = await raceEnrichmentDeadline(pendingSessionDrain, deadlineMs);
         if (sessionPayloads === DEADLINE_EXCEEDED) {
@@ -434,13 +446,19 @@ export async function enrichWakeResponse(
  * Returns references from `claimed` — never clones. The repository identifies released
  * rows by matching these against what it claimed, so a clone would release everything.
  */
-export function createBudgetLedger(charBudget: number, toolName: string): DeliverableFilter {
+export function createBudgetLedger(
+  charBudget: number,
+  toolName: string,
+  options: WakeEnrichmentOptions = {}
+): DeliverableFilter {
   let remaining = charBudget - toolName.length - MAX_ENVELOPE_OVERHEAD_CHARS;
 
   return (claimed: WakeSignalPayload[]): WakeSignalPayload[] => {
     if (remaining <= 0) return [];
     const fits: WakeSignalPayload[] = [];
+    const eligible = supervisorFilter(claimed, options);
     for (const p of claimed) {
+      if (!eligible(p)) continue;
       const lineLength = JSON.stringify(p).length;
       // Budget exceeded mid-payload; stop appending so we don't truncate JSON
       // (operators rely on each line being valid JSON for downstream parsing).
@@ -449,6 +467,42 @@ export function createBudgetLedger(charBudget: number, toolName: string): Delive
       remaining -= lineLength + 1;
     }
     return fits;
+  };
+}
+
+// The native Codex hook claims its own row. A server process cannot identify that chat.
+// Recheck the Claude holder at the point of delivery, including transfers since the look.
+// An unreadable handover may withhold a goal notice but never an answer to an ask.
+function supervisorFilter(claimed: WakeSignalPayload[], options: WakeEnrichmentOptions) {
+  let owners: ReturnType<typeof readRegister> = {};
+  if (claimed.some((row) => row.notice?.owner?.app === "claude")) {
+    try {
+      const read =
+        options.supervisorRegister ??
+        (() => readFileSync(registerPath(homedir(), process.env.OWNERS_FILE), "utf8"));
+      owners = readRegister(read());
+    } catch (error) {
+      log.warn("Could not verify supervisor for goal delivery", {
+        reason: getLoggableErrorSummary(error),
+      });
+    }
+  }
+  const nowMs = options.nowMs ?? Date.now();
+  return (row: WakeSignalPayload) => {
+    const owner = row.notice?.owner;
+    if (!owner || row.kind !== "goal.standstill") return true;
+    if (
+      owner.app !== "claude" ||
+      row.agentId !== toConversationAgentId(owner.holder) ||
+      row.agentId !== options.callerAgentId
+    )
+      return false;
+    try {
+      return sameOwner(goalOwner(owners, row.notice?.chat ?? "", nowMs), owner);
+    } catch {
+      // intentional-swallow: an unconfirmed holder must leave this one notice pending.
+      return false;
+    }
   };
 }
 

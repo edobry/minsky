@@ -467,6 +467,21 @@ describe("the queries read by the ids of the goals' tasks, whatever the history 
   const walks = (seen: Statement[]): Statement[] =>
     seen.filter((entry) => entry.text.includes("with recursive"));
 
+  test("only the hourly read retains a closed question as evidence of a wait", async () => {
+    const at = NOW - MINUTE;
+    const full = fakeTree({ asks: [{ task: STEP, id: null, created: at }] });
+    const home = fakeTree({ members: [{ goal: GOAL, tasks: [GOAL, STEP] }] });
+
+    const hourly = await queryGoalRows(full.db, [GOAL], [], NOW);
+    const refreshed = await queryGoalQuestions(home.db, [GOAL], NOW);
+
+    expect(hourly.asks).toContainEqual({ task: STEP, id: "", closed: true, createdMs: at });
+    expect(single(full.seen, ASKS).text).toContain("max(created_at)");
+    expect(single(home.seen, ASKS).text).not.toContain("max(created_at)");
+    // GoalQuestions omits goals without open questions. Null would mean an incomplete read.
+    expect(refreshed.has(GOAL)).toBe(false);
+  });
+
   test("refresh reads open questions once by task and keeps the owner for nested goals", async () => {
     const question = { id: "ask#1", task: DEEPER, created: NOW - MINUTE };
     const { db, seen } = fakeTree({

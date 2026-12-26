@@ -9,6 +9,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { MAX_WAKE_BODY_CHARS } from "../ask/wake-pending-repository";
 import { parseStandstillKey, standstillKey, type GoalMessage } from "./standing-goals-speak";
 import {
+  advanceNotice,
   insertMessage,
   MESSAGES_SETTING,
   parseMemory,
@@ -59,9 +60,76 @@ describe("the row a chat receives", () => {
     });
   });
 
+  test("a registered Codex notice uses its own app and stores the exact step IDs", async () => {
+    const owner = {
+      area: "rules",
+      app: "codex" as const,
+      holder: CONVERSATION,
+      since: "2025-12-01T00:00:00Z",
+    };
+    const notice = { chat: "Rules supervisor", stepIds: ["mt#11"], owner };
+    const { db, seen } = fakeDatabase([{ id: "row-1" }]);
+    await insertMessage(db, { ...MESSAGE, chat: notice.chat, notice });
+    const address = `com.openai.codex:conv:${CONVERSATION}`;
+    expect(seen[0]?.params).toContain(address);
+    expect(seen[0]?.params).toContain(
+      JSON.stringify({
+        ...wakePayload(MESSAGE, address),
+        notice,
+      })
+    );
+  });
+
   test("a text that is too long is cut, so that the row is not dropped as a whole", () => {
     const long = wakePayload({ ...MESSAGE, text: "x".repeat(2 * MAX_WAKE_BODY_CHARS) }, AGENT);
     expect(long.reviewBody).toHaveLength(MAX_WAKE_BODY_CHARS);
+  });
+});
+
+describe("atomic standstill transitions", () => {
+  const notice = { chat: MESSAGE.chat, stepIds: ["mt#12"] };
+  const payload = { ...wakePayload(MESSAGE, AGENT), notice };
+  const told = Date.parse("2026-12-25T12:00:00Z");
+  const row = {
+    key: MESSAGE.key,
+    id: "11111111-1111-4111-8111-111111111123",
+    copies: 1,
+    told,
+    picked_up: told,
+    agent: AGENT,
+    payload,
+  };
+
+  test("a drained message is not a receipt and cannot be paused", async () => {
+    const { db, seen } = fakeDatabase([row]);
+    const record = (await queryTold(db)).get(MESSAGE.key);
+    if (!record) throw new Error("no notice");
+    expect(record.receivedMs).toBeUndefined();
+    expect(await advanceNotice(db, record, "pause")).toBe(false);
+    expect(seen).toHaveLength(1);
+  });
+
+  test("a receipt confirmed during the start records the exact time the claim will use", async () => {
+    const { db, seen } = fakeDatabase([row]);
+    const record = (await queryTold(db)).get(MESSAGE.key);
+    if (!record) throw new Error("no notice");
+    const at = told + 125;
+    expect(await advanceNotice(db, record, "receive", at)).toBe(true);
+    expect(seen[1]?.params).toContain(at);
+  });
+
+  test("claim once by receipt and row identity, with a lost race allowing the start", async () => {
+    const delivered = { ...row, payload: { ...payload, receivedMs: told } };
+    const record = (await queryTold(fakeDatabase([delivered]).db)).get(MESSAGE.key);
+    if (!record) throw new Error("no notice");
+    expect(record.receivedMs).toBe(told);
+    const winner = fakeDatabase([{ id: row.id }]);
+    expect(await advanceNotice(winner.db, record, "pause")).toBe(true);
+    expect(winner.seen[0]?.params).toContain(row.id);
+    expect(winner.seen[0]?.params).toContain(MESSAGE.key);
+    expect(winner.seen[0]?.text).toContain("update wake_pending");
+    expect(winner.seen[0]?.text).toContain("paused");
+    expect(await advanceNotice(fakeDatabase([]).db, record, "pause")).toBe(false);
   });
 });
 
@@ -115,6 +183,23 @@ describe("reading what was told", () => {
     await queryTold(db);
     expect(seen[0]?.text).toContain("(extract(epoch from min(emitted_at)) * 1000)::bigint as told");
     expect(seen[0]?.text).toContain("(extract(epoch from min(drained_at)) * 1000)::bigint");
+  });
+
+  test("one validated snapshot survives a read, conflicting deliveries cannot authorize a pause", async () => {
+    const notice = { chat: MESSAGE.chat, stepIds: ["mt#11"] };
+    const payload = { ...wakePayload(MESSAGE, AGENT), notice };
+    const row = { key: MESSAGE.key, told: TOLD, picked_up: TOLD, agent: AGENT, payload };
+    const { db } = fakeDatabase([{ ...row, copies: 1 }]);
+    expect((await queryTold(db)).get(MESSAGE.key)?.notice).toEqual(notice);
+    for (const bad of [
+      { ...row, copies: 2 },
+      { ...row, agent: "shared" },
+      { ...row, payload: { ...payload, askId: "other" } },
+    ]) {
+      const record = (await queryTold(fakeDatabase([bad]).db)).get(MESSAGE.key);
+      expect(record?.notice).toBeUndefined();
+      expect(record?.uncertain).toBe(true);
+    }
   });
 
   test("a time that cannot be read fails the read", async () => {

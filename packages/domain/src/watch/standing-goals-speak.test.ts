@@ -123,11 +123,35 @@ function day(read: (nowMs: number) => Reading<GoalReading[]>, messages: Messages
       nowMs = at(hour);
       return lookAtStandingGoals(deps);
     },
+    memory: () => memory,
     setMemory: (next: LookMemory | null) => {
       memory = next;
     },
   };
 }
+
+test("the live hook index names only the intended chat and expires on an unreadable look", async () => {
+  const watch = day((nowMs) =>
+    nowMs === at(11)
+      ? { ok: true, value: [goal({ steps: [step()] })] }
+      : { ok: false, reason: "read failed" }
+  );
+  await watch.lookAt(11);
+  const [sent] = watch.sent;
+  if (!sent) throw new Error("The look did not send its first notice");
+  expect(watch.memory()?.signals).toEqual([
+    {
+      conversationId: CONVERSATION,
+      chat: CHAT,
+      app: "claude",
+      goalId: "mt#10",
+      key: sent.message.key,
+    },
+  ]);
+  expect(watch.memory()?.validUntilMs).toBe(at(12.5));
+  await watch.lookAt(12);
+  expect(watch.memory()?.signals ?? []).toEqual([]);
+});
 
 describe("a day in the shape of 2026-12-22", () => {
   /** One goal without an open child that last moved at 08:00, and one with a worker. */
@@ -307,6 +331,73 @@ describe("what the chat is told", () => {
   });
 });
 
+describe("the original standstill", () => {
+  const named = ["mt#11", "mt#12", "mt#13"];
+  const steps = named.map((id) => step({ id }));
+  const side = "mt#14";
+  const told = {
+    key: standstillKey("mt#10", START, CONVERSATION),
+    toldMs: at(11),
+    pickedUpMs: at(11),
+    notice: { chat: CHAT, stepIds: named },
+  };
+
+  test("stores exactly the named steps in rank order", () => {
+    const extra = step({ id: side, createdMs: START });
+    const sent = plan([goal({ steps: [...steps, extra] })], at(11)).messages[0];
+    expect(sent?.notice).toEqual({ chat: CHAT, stepIds: [side, "mt#11", "mt#12"] });
+  });
+
+  test("a side PR cannot reset the time or change the steps, even after its review window", () => {
+    const extra = step({ id: side, createdMs: at(11.25), pullRequestOpenedMs: at(11.5) });
+    for (const now of [at(13), at(14), at(15)]) {
+      const result = plan([goal({ steps: [extra, ...steps] })], now, [told]);
+      expect(result.messages).toEqual([]);
+      expect(result.notes).toEqual([]);
+      expect(result.lines).toHaveLength(1);
+      expect(result.lines[0]).toMatchObject({
+        kind: "stands-still",
+        sinceMs: START,
+        toldMs: at(11),
+      });
+      expect(result.lines[0]?.steps.map((s) => s.id)).toEqual(named);
+    }
+  });
+
+  test("an unrelated worker does not count as an answer and a named worker does", () => {
+    const unrelated = step({ id: side, workerRunning: true });
+    expect(plan([goal({ steps: [...steps, unrelated] })], at(13), [told]).lines[0]?.kind).toBe(
+      "stands-still"
+    );
+    const moving = plan(
+      [goal({ steps: [step({ workerRunning: true }), ...steps.slice(1)] })],
+      at(13),
+      [told]
+    );
+    expect(moving.lines).toEqual([]);
+    expect(moving.notes[0]?.kind).toBe("moved-after-told");
+  });
+
+  test("a lost step is not completion evidence", () => {
+    const current = goal({ steps: steps.slice(1), lastStepClosedMs: at(12) });
+    expect(plan([current], at(13), [told]).lines[0]?.kind).toBe("stands-still");
+    const closed = { ...current, completed: [{ id: "mt#11", atMs: at(12) }] };
+    expect(plan([closed], at(13), [told]).lines).toEqual([]);
+  });
+
+  test("one line for this notice explains the priority to the principal even with a side worker", () => {
+    const priority = "Production incident";
+    const current = goal({
+      steps: [...steps, step({ id: side, workerRunning: true })],
+      spec: `Priority ${told.toldMs}: ${priority}`,
+    });
+    expect(plan([current], at(12), [told]).lines[0]?.text).toContain(priority);
+    expect(
+      plan([{ ...current, spec: "Priority 4: unrelated" }], at(13), [told]).lines[0]?.text
+    ).not.toContain("unrelated");
+  });
+});
+
 describe("the principal's list", () => {
   const told = (toldMs: number, pickedUpMs: number | null = toldMs): ToldRecord[] => [
     { key: standstillKey("mt#10", START, CONVERSATION), toldMs, pickedUpMs },
@@ -421,6 +512,12 @@ describe("the principal's list", () => {
     expect(messages).toEqual([]);
     expect(lines.map((line) => line.kind)).toEqual(["cannot-reach"]);
     expect(lines[0]?.text).toContain("cannot tell which one to reach");
+  });
+
+  test("a chat with a few calls is reported below the threshold without claiming zero calls", () => {
+    const { lines } = plan([goal({ busyStretches: 1 })], at(13));
+    expect(lines[0]?.text).toContain("too little recent activity");
+    expect(lines[0]?.text).not.toContain("makes no Minsky calls");
   });
 
   test("a goal whose chat is idle is listed as that, and the chat is not told", () => {

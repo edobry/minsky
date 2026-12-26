@@ -503,6 +503,60 @@ export const STANDALONE_GUARD_CANARIES: StandaloneGuardCanary[] = [
   // tree (mt#4648), where the test suite is not.
   // -------------------------------------------------------------------------
   {
+    guardName: "standing-goal",
+    effects: [
+      {
+        ...enforcementEffect(),
+        failurePolicy: { failurePolicy: "open", degradedPolicy: "open" },
+        rationale: "Uncertain delivery or an unreadable goal must always allow the start.",
+      },
+      advisoryEffect(),
+    ],
+    expects: "deny",
+    check: async () => {
+      // No real row, chat or claim. Use the same decision and one-use predicate as a tool start.
+      const { considerStart, standstillKey } = await import(
+        "../../packages/domain/src/watch/standing-goals-notice"
+      );
+      const id = "mt#100";
+      const chat = "canary";
+      const conversationId = "11111111-1111-4111-8111-111111111111";
+      const since = Date.parse("2026-12-23T21:18:00Z");
+      const toldMs = Date.parse("2026-12-24T05:19:00Z");
+      const denied = await considerStart(
+        {
+          caller: { app: "claude", conversationId },
+          taskId: "mt#101",
+          nowMs: toldMs + 1,
+          goal: {
+            id,
+            title: chat,
+            status: "TODO",
+            chat,
+            conversationId,
+            chatRunning: true,
+            createdMs: since,
+            lastWorkMs: null,
+            lastStepClosedMs: since,
+            workerRunning: false,
+            busyStretches: 3,
+            steps: [],
+            explained: new Map(),
+          },
+          record: {
+            key: standstillKey(id, since, conversationId),
+            notice: { chat, stepIds: [] },
+            toldMs,
+            pickedUpMs: toldMs,
+            receivedMs: toldMs,
+          },
+        },
+        async () => true
+      );
+      return denied !== null;
+    },
+  },
+  {
     guardName: "check-prompt-watermark",
     effects: [enforcementEffect()],
     expects: "deny",

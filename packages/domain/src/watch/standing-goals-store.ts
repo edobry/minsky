@@ -4,7 +4,8 @@
  * - **Told:** the message for a chat is a row in `wake_pending`, the table an answered ask
  *   already travels through: the MCP server appends every waiting row to the chat's next tool
  *   result. The row's key names the standstill and the chat, its `emitted_at` is when the chat
- *   was told and its `drained_at` when the chat received it. So the record and the message are
+ *   was told and its `drained_at` when delivery was attempted. Only a matching receipt confirms
+ *   delivery. The record and the message are
  *   one row, and it is kept for as long as the standstill lasts.
  * - **The switch:** `cockpit.standingGoals.messages`, read from the configuration files at
  *   every look.
@@ -18,6 +19,14 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { sql } from "drizzle-orm";
+import { z } from "zod";
+import { KNOWN_KINDS } from "../agent-identity/kinds";
+import { isValidAgentId } from "../agent-identity/format";
+import { stillBound } from "./standing-goals-owners";
+import { noticeRecipient } from "./standing-goals-notice";
+import type { GoalCallDeps } from "./standing-goals-call";
+import type { GoalSignal } from "./standing-goals-delivery";
+import type { GoalNotice } from "./standing-goals";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import { toConversationAgentId } from "../agent-identity/live-conversation";
@@ -29,7 +38,9 @@ import { withDatabase } from "./hourly-watch-readers";
 import { DEFAULT_GOALS_SOURCES, readGoals, type GoalsSources } from "./standing-goals-readers";
 import type { LookDeps, LookMemory } from "./standing-goals-look";
 import {
+  lastTold,
   STANDSTILL_KEY_PREFIX,
+  parseStandstillKey,
   type GoalMessage,
   type MessagesSwitch,
   type ToldRecord,
@@ -53,6 +64,61 @@ export function wakePayload(message: GoalMessage, agentId: string): WakeSignalPa
     reviewState: "standing-still",
     reviewAuthor: STANDSTILL_SENDER,
     prNumber: 0,
+    ...(message.notice ? { notice: message.notice } : {}),
+  };
+}
+
+function noticeAddress(id: string, notice?: GoalNotice): string | null {
+  const claude = toConversationAgentId(id);
+  if (!claude || (notice?.owner && notice.owner.holder !== id)) return null;
+  if (notice?.owner?.app !== "codex") return claude;
+  const address = `${KNOWN_KINDS.CODEX}:conv:${id.toLowerCase()}`;
+  return isValidAgentId(address) ? address : null;
+}
+
+const noticeSchema = z.object({
+  chat: z.string().min(1),
+  stepIds: z.array(z.string().min(1)),
+  owner: z
+    .object({
+      area: z.string().min(1),
+      app: z.enum(["claude", "codex"]),
+      holder: z.string().uuid(),
+      since: z.string().refine((stamp) => Number.isFinite(Date.parse(stamp))),
+    })
+    .optional(),
+});
+
+function storedNotice(row: Record<string, unknown>): Partial<ToldRecord> {
+  const payload = row.payload as WakeSignalPayload | undefined;
+  const unbound = { uncertain: true };
+  if (Number(row.copies) > 1) return unbound;
+  if (!payload?.notice) return {};
+  const parsed = noticeSchema.safeParse(payload.notice);
+  const key = parseStandstillKey(String(row.key));
+  if (!parsed.success || !key) return unbound;
+  const notice = parsed.data;
+  const conversationId = notice.owner?.holder ?? key.conversationId;
+  const address = noticeAddress(conversationId, notice);
+  if (
+    !address ||
+    address !== row.agent ||
+    payload.agentId !== address ||
+    payload.kind !== "goal.standstill" ||
+    payload.askId !== row.key ||
+    payload.parentTaskId !== key.goalId ||
+    payload.reviewAuthor !== STANDSTILL_SENDER ||
+    noticeRecipient({ conversationId, owner: notice.owner }) !== key.conversationId ||
+    new Set(notice.stepIds).size !== notice.stepIds.length
+  )
+    return unbound;
+  return {
+    notice,
+    agent: address,
+    body: payload.reviewBody,
+    ...(typeof row.id === "string" ? { rowId: row.id } : {}),
+    ...(typeof payload.receivedMs === "number" ? { receivedMs: payload.receivedMs } : {}),
+    ...(payload.paused === true ? { paused: true } : {}),
   };
 }
 
@@ -80,7 +146,8 @@ export async function queryTold(
     ...(await db.execute(sql`
       select ask_id as key,
         (extract(epoch from min(emitted_at)) * 1000)::bigint as told,
-        (extract(epoch from min(drained_at)) * 1000)::bigint as picked_up
+        (extract(epoch from min(drained_at)) * 1000)::bigint as picked_up,
+        count(*)::int as copies, min(id::text) as id, min(agent_id) as agent, (jsonb_agg(payload_json)->0) as payload
       from wake_pending where ask_id like ${`${STANDSTILL_KEY_PREFIX}%`}
       group by 1 limit 2000`)),
   ] as Array<Record<string, unknown>>;
@@ -92,6 +159,7 @@ export async function queryTold(
       key: String(row.key),
       toldMs,
       pickedUpMs: msOrNull(row.picked_up),
+      ...storedNotice(row),
     });
   }
   return told;
@@ -111,7 +179,7 @@ export async function insertMessage(
   db: Pick<PostgresJsDatabase, "execute">,
   message: GoalMessage
 ): Promise<boolean> {
-  const agentId = toConversationAgentId(message.conversationId);
+  const agentId = noticeAddress(message.conversationId, message.notice);
   if (agentId === null)
     throw new Error(`"${message.conversationId}" is no conversation id, so nobody would get it`);
   const payload = JSON.stringify(wakePayload(message, agentId));
@@ -127,6 +195,41 @@ export async function insertMessage(
 // ---------------------------------------------------------------------------
 // The switch
 // ---------------------------------------------------------------------------
+
+/** Claim by row and exact payload, never by title. PostgreSQL rechecks the predicate after
+ * a racing UPDATE. A duplicate key, replaced mark or changed receipt loses the claim. */
+export async function advanceNotice(
+  db: Pick<PostgresJsDatabase, "execute">,
+  record: ToldRecord,
+  action: "offer" | "receive" | "pause",
+  nowMs: number = Date.now()
+): Promise<boolean> {
+  const { rowId, notice, key, agent, receivedMs } = record;
+  const parts = parseStandstillKey(key);
+  if (!parts || !rowId || !notice || !agent || record.uncertain || record.paused) return false;
+  if (action === "pause" ? receivedMs === undefined : receivedMs !== undefined) return false;
+  const change =
+    action === "offer"
+      ? sql`drained_at = now(), drained_for_tool = 'goal-hook'`
+      : action === "receive"
+        ? sql`payload_json = payload_json || jsonb_build_object('receivedMs', ${nowMs}::bigint)`
+        : sql`payload_json = payload_json || '{"paused":true}'::jsonb`;
+  const guard =
+    action === "offer"
+      ? sql`drained_at is null`
+      : action === "receive"
+        ? sql`drained_at is not null and payload_json->'receivedMs' is null`
+        : sql`payload_json->>'receivedMs' = ${String(receivedMs)} and payload_json->'paused' is null`;
+  const changed = await db.execute(sql`
+    update wake_pending set ${change}
+    where id = ${rowId}::uuid and ask_id = ${key} and agent_id = ${agent}
+      and payload_json->'notice' = ${JSON.stringify(notice)}::jsonb and ${guard}
+      and (select count(*) from wake_pending where ask_id = ${key}) = 1
+      and exists (select 1 from tasks where id = ${parts.goalId}
+        and tags::jsonb @> ${JSON.stringify([`main-goal:${notice.chat}`])}::jsonb)
+    returning id`);
+  return [...changed].length === 1;
+}
 
 /** The configuration key that ends all messages to chats. */
 export const MESSAGES_SETTING = "cockpit.standingGoals.messages";
@@ -209,9 +312,55 @@ export function realLookDeps(sources: GoalsSources = DEFAULT_GOALS_SOURCES): Loo
     now: () => Date.now(),
     read: (nowMs) => readGoals({ nowMs }, sources),
     told: () => withDatabase("what the chats were told", queryTold),
-    tell: (message) => withDatabase("the message to the chat", (db) => insertMessage(db, message)),
+    tell: async (message, nowMs) => {
+      if (!(await stillBound({ ...message, owner: message.notice?.owner }, sources, nowMs))) {
+        throw new Error("The chat holding the goal changed or could not be confirmed.");
+      }
+      return withDatabase("the message to the chat", (db) => insertMessage(db, message));
+    },
     messages: () => readMessagesSwitch(),
     loadMemory: () => loadMemory(),
     saveMemory: (memory) => saveMemory(memory),
+  };
+}
+
+/** Re-read the mark, owner, answers, switch and latest notice on the actual tool path. */
+export function realGoalCallDeps(
+  signal: GoalSignal,
+  nowMs: number,
+  receipt: GoalCallDeps["receipt"],
+  sources: GoalsSources = DEFAULT_GOALS_SOURCES
+): GoalCallDeps {
+  return {
+    read: async () => {
+      if ((await readMessagesSwitch()).state !== "on") return null;
+      const marks = (await sources.marks()).filter(
+        (mark) => mark.chat === signal.chat || mark.taskId === signal.goalId
+      );
+      const [mark] = marks;
+      if (marks.length !== 1 || !mark || mark.taskId !== signal.goalId || mark.chat !== signal.chat)
+        return null;
+      const reading = await readGoals(
+        { nowMs },
+        {
+          ...sources,
+          marks: async () => marks,
+          // The send threshold was met at the hourly look. A later quiet hour is not an answer.
+          activity: async () => "",
+        }
+      );
+      if (!reading.ok) throw new Error(reading.reason);
+      const goal = reading.value[0];
+      if (!goal || goal.unreadable || goal.ambiguousChat) return null;
+      const recipient = noticeRecipient(goal);
+      if (!recipient) return null;
+      const told = await withDatabase("the current standstill", queryTold);
+      const record = lastTold(told, goal.id, recipient);
+      return record?.key === signal.key ? { goal, record } : null;
+    },
+    current: (goal) => stillBound(goal, sources, nowMs),
+    receipt,
+    advance: (record, action, atMs) =>
+      withDatabase("the standstill response", (db) => advanceNotice(db, record, action, atMs)),
   };
 }
