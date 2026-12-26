@@ -183,6 +183,47 @@ describe("saved answer notifications", () => {
     });
   }
 
+  describe("when both notifications stall", () => {
+    let release: () => void;
+
+    afterEach(() => release?.());
+
+    test("acknowledges the saved answer before either sink finishes and reports late failures", async () => {
+      const { ask, repo, sinks, post } = await fixture();
+      const pending = Promise.withResolvers<void>();
+      release = pending.resolve;
+      const started = Promise.withResolvers<void>();
+      const reported = Promise.withResolvers<void>();
+      const failures: string[] = [];
+      const destinations: string[] = [];
+      const stall = async (destination: string) => {
+        destinations.push(destination);
+        if (destinations.length === 2) started.resolve();
+        await pending.promise;
+        throw new Error("delivery failed");
+      };
+      sinks.emitEvent = () => stall("activity");
+      sinks.buildWakeSink = async () => ({ emit: () => stall("requester") });
+      sinks.warn = ({ destination }) => {
+        failures.push(destination);
+        if (failures.length === 2) reported.resolve();
+      };
+
+      const answer = post();
+      await started.promise;
+      const response = await answer;
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ ok: true, id: ask.id, state: "closed" });
+      expect((await repo.getById(ask.id))?.response?.payload).toEqual(payload);
+      expect(failures).toEqual([]);
+
+      release();
+      await reported.promise;
+      expect(failures.sort()).toEqual(["activity", "requester"]);
+      expect(destinations.sort()).toEqual(["activity", "requester"]);
+    });
+  });
+
   test("only the winning response publishes activity and wakes the requester", async () => {
     const { events, wakes, post } = await fixture();
     const responses = await Promise.all([post(), post()]);

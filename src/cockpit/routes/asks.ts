@@ -646,7 +646,9 @@ export function mountAskRoutes(app: express.Express, opts: AskRoutesOptions): vo
         attentionCost: { transport: "inbox", resolvedIn: "inbox" },
       });
 
-      if (opts.answerSinks) await notifyAnsweredAskBestEffort(ask, opts.answerSinks);
+      // The saved answer determines the HTTP result. Delivery can outlive
+      // this request and reports each failure through its own sink.
+      if (opts.answerSinks) void notifyAnsweredAskBestEffort(ask, opts.answerSinks);
       res.json({ ok: true, id: ask.id, state: ask.state });
     } catch (err) {
       if (await respondIfDatabaseUnavailable(res, err, "asks")) return;

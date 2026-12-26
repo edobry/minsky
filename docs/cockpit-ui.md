@@ -874,6 +874,13 @@ matches the ask-resolve route: `POST /api/asks/:id/resolve` reads only
 `payload` from the body, stores the answer as `operator`, and records which way
 the request came in as `answeredVia` (`cockpit-local` or `cockpit-remote`).
 
+After saving the answer, Cockpit acknowledges it without waiting for notifications.
+The winning request attempts an `ask.answered` activity event with the saved Ask ID,
+responder and channel. When the Ask identifies a filing conversation, Cockpit also
+attempts a [requester wake](background-polling.md). Either delivery can fail independently.
+The saved answer remains available. A notification failure is no reason to submit it again.
+The requester still needs its original receipt to claim a blocking answer.
+
 #### `DELETE /api/memories/:id`
 
 Mutation. Hard delete — the row is removed and the memory's embedding row is

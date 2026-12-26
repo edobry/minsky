@@ -28,9 +28,20 @@ export async function emitSystemEventBestEffort(
   event: SystemEventInput,
   onFailure?: () => void
 ): Promise<void> {
+  let reported = false;
+  async function reportFailure(fallback?: () => void): Promise<void> {
+    if (reported) return;
+    reported = true;
+    try {
+      await (onFailure ?? fallback)?.();
+    } catch {
+      // intentional-swallow: a broken diagnostic must not escape or trigger a second report.
+    }
+  }
+
   try {
     const persistence = container?.has("persistence") ? container.get("persistence") : undefined;
-    if (!persistence || typeof persistence !== "object") return onFailure?.();
+    if (!persistence || typeof persistence !== "object") return reportFailure();
 
     // Duck-type the SQL capability rather than `instanceof PersistenceProvider`:
     // a strict instanceof is brittle across DI/test setups that bind a
@@ -41,23 +52,24 @@ export async function emitSystemEventBestEffort(
       getDatabaseConnection?: unknown;
     };
     if (!candidate.capabilities?.sql || typeof candidate.getDatabaseConnection !== "function") {
-      return onFailure?.();
+      return reportFailure();
     }
 
     // Cast to the SQL-capable subinterface so getDatabaseConnection() is typed
     // as PostgresJsDatabase (the container surfaces it as unknown).
     const sqlProvider = persistence as SqlCapablePersistenceProvider;
     const db = await sqlProvider.getDatabaseConnection();
-    if (!db) return onFailure?.();
+    if (!db) return reportFailure();
 
     const { DrizzleEventEmitter } = await import("@minsky/domain/events/emitter");
     // The emitter handles insert failures itself. Keep query details out of custom reports.
-    const reporter = onFailure ? { warn: () => onFailure() } : undefined;
+    const reporter = onFailure ? { warn: () => void reportFailure() } : undefined;
     await new DrizzleEventEmitter(db, reporter).emit(event);
   } catch (err: unknown) {
-    if (onFailure) return onFailure();
-    log.warn(`${event.eventType}: system-event emission failed (best-effort, swallowed)`, {
-      error: getLoggableErrorSummary(err),
-    });
+    await reportFailure(() =>
+      log.warn(`${event.eventType}: system-event emission failed (best-effort, swallowed)`, {
+        error: getLoggableErrorSummary(err),
+      })
+    );
   }
 }
