@@ -1,9 +1,10 @@
 import { LAST_READING_MAX_AGE_MS } from "@minsky/shared/constants";
+import type { AllowanceKey } from "./types";
 import { parsePlanType } from "./plan-evidence";
 import { SAME_RENEWAL_MS, WEEK_MINUTES } from "./reset-use";
 
 /** One authorized Codex reading. The caller supplies the verified binding, never a display name. */
-export interface ResetFrame {
+export interface ResetFrame extends Pick<AllowanceKey, "limitId" | "scope"> {
   readonly observedAt: number;
   readonly receivedAt: number;
   readonly accountRef: string;
@@ -46,9 +47,13 @@ const conflict = (reason: string): Unresolved => ({ status: "conflict", reason }
 const candidate = (reason: string): Unresolved => ({ status: "candidate", reason });
 const instant = (value: number) => Number.isSafeInteger(value) && value >= 0;
 
-function complete(row: ResetFrame): Reading | null {
+function framePlan(value: string | null) {
   // The live Codex reader can identify promax before the history store recognizes that tier.
-  const plan = row.plan === "promax" ? row.plan : parsePlanType(row.plan, "openai");
+  return value === "promax" ? value : parsePlanType(value, "openai");
+}
+
+function complete(row: ResetFrame): Reading | null {
+  const plan = framePlan(row.plan);
   const { observedAt, usedPercent, resetAt, availableResetCredits } = row;
   if (
     plan === null ||
@@ -115,6 +120,46 @@ function discontinuity(before: Reading, after: Reading): Unresolved | null {
   return null;
 }
 
+/** After confirmation, an unavailable field is not a retraction. Still inspect
+ * every reported value, including in partial readings and same-time corrections. */
+function checkLater(
+  rows: readonly ResetFrame[],
+  first: Reading,
+  previous: Reading
+): Reading | Unresolved {
+  let seen: number | undefined;
+  for (const row of rows) {
+    if (!instant(row.observedAt) || !instant(row.receivedAt) || row.observedAt > row.receivedAt) {
+      return conflict("Invalid time on a later observation.");
+    }
+    const { resetAt, usedPercent, availableResetCredits } = row;
+    if (
+      resetAt !== null &&
+      (!instant(resetAt) || Math.abs(resetAt - first.resetAt) > SAME_RENEWAL_MS)
+    ) {
+      return conflict("A later reading contradicts the new weekly expiry.");
+    }
+    if (usedPercent !== null) {
+      if (
+        !Number.isFinite(usedPercent) ||
+        usedPercent < previous.usedPercent ||
+        usedPercent > 100 ||
+        (seen !== undefined && seen !== usedPercent)
+      ) {
+        return conflict("A later reading contradicts usage in the new week.");
+      }
+      seen = usedPercent;
+    }
+    const changed = discontinuity(first, {
+      ...first,
+      plan: row.plan === null ? first.plan : (framePlan(row.plan) ?? ""),
+      availableResetCredits: availableResetCredits ?? first.availableResetCredits,
+    });
+    if (changed) return changed;
+  }
+  return { ...previous, usedPercent: seen ?? previous.usedPercent };
+}
+
 function confirm(old: Reading, first: Reading, second: Reading, deadline: number): ResetInterval {
   if (old.usedPercent <= NEAR_ZERO_PERCENT || first.usedPercent > NEAR_ZERO_PERCENT) {
     return candidate("The changed weekly expiry lacks a clear fall to near zero.");
@@ -157,6 +202,8 @@ export function matchResetInterval(
     .filter(
       (row) =>
         row.accountRef === accountRef &&
+        row.limitId === "codex" &&
+        row.scope === "none" &&
         row.durationMinutes === WEEK_MINUTES &&
         !(row.receivedAt > now || row.observedAt < announcedAt)
     )
@@ -165,7 +212,15 @@ export function matchResetInterval(
 
   let old: Reading | undefined;
   let first: Reading | undefined;
+  let result: Extract<ResetInterval, { status: "observed" }> | undefined;
+  let previous: Reading | undefined;
   for (const group of instants.values()) {
+    if (result && first && previous) {
+      const checked = checkLater(group, first, previous);
+      if ("status" in checked) return checked;
+      previous = checked;
+      continue;
+    }
     const current = atInstant(group);
     if ("status" in current) return current;
     if (!old) {
@@ -174,7 +229,13 @@ export function matchResetInterval(
     }
     const changed = discontinuity(first ?? old, current);
     if (changed) return changed;
-    if (first) return confirm(old, first, current, deadline);
+    if (first) {
+      const observation = confirm(old, first, current, deadline);
+      if (observation.status !== "observed") return observation;
+      result = observation;
+      previous = current;
+      continue;
+    }
     if (current.observedAt >= old.resetAt - SAME_RENEWAL_MS) {
       return { status: "natural", reason: "The prior week was due to renew." };
     }
@@ -192,6 +253,7 @@ export function matchResetInterval(
     }
     old = current;
   }
+  if (result) return result;
   if (first) return candidate("Awaiting a second observation of the new week.");
   if (!old || now - old.observedAt > LAST_READING_MAX_AGE_MS || now >= old.resetAt) {
     return unknown("No fresh weekly baseline.");

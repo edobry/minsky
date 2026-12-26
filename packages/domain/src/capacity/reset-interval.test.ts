@@ -15,6 +15,8 @@ const CUTOFF = CONFIRMED + 1_000;
 // inventory and follow-up are synthetic. No public confirmation enters the calculation.
 const old: ResetFrame = {
   accountRef: ACCOUNT,
+  limitId: "codex",
+  scope: "none",
   plan: "promax",
   durationMinutes: WEEK_MINUTES,
   observedAt: AFTER,
@@ -182,6 +184,39 @@ describe("matchResetInterval", () => {
     expect(read([old, first, different]).status).toBe("conflict");
     expect(read([old, first, { ...second, resetAt: old.resetAt }]).status).toBe("conflict");
     expect(read([old, first, { ...second, usedPercent: old.usedPercent }]).status).toBe("conflict");
+  });
+
+  test("requires the same verified shared Codex series for all three readings", () => {
+    for (const other of [
+      { limitId: "review" },
+      { scope: "model-only" },
+      { limitId: "" },
+      { scope: "" },
+    ]) {
+      const high = { ...old, ...other };
+      const low = { ...first, ...other };
+      const next = { ...second, ...other };
+      expect(read([high, first, second]).status).toBe("unknown");
+      expect(read([old, low, next]).status).toBe("unknown");
+      expect(read([old, first, next]).status).toBe("candidate");
+      expect(read([high, low, next]).status).toBe("unknown");
+      expect(read([old, high, first, second, next])).toEqual(observed);
+    }
+  });
+
+  test("checks new evidence through the receipt cutoff after the confirming reading", () => {
+    const later = { ...second, observedAt: CUTOFF, receivedAt: CUTOFF };
+    const reverted = { ...later, resetAt: old.resetAt, usedPercent: old.usedPercent };
+    expect(read([old, first, second, reverted]).status).toBe("conflict");
+    expect(read([reverted, second, first, old], CONFIRMED)).toEqual(observed);
+    expect(read([old, first, second, { ...later, plan: "plus" }]).status).toBe("conflict");
+    expect(read([old, first, second, { ...later, availableResetCredits: 2 }]).status).toBe(
+      "credit"
+    );
+    expect(read([old, first, second, { ...later, usedPercent: 0 }]).status).toBe("conflict");
+    expect(read([old, first, second, { ...reverted, usedPercent: null }]).status).toBe("conflict");
+    expect(read([old, first, second, { ...later, usedPercent: 74 }])).toEqual(observed);
+    expect(read([old, first, second, later, { ...later, usedPercent: 2 }]).status).toBe("conflict");
   });
 
   test("later outages do not erase a completed interval, but a correction to the pair can", () => {
