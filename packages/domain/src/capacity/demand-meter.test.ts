@@ -15,6 +15,7 @@ const sample = (observedAt: number, usedPercent: number) => ({ observedAt, usedP
 const DUPLICATE_TIMESTAMP = "duplicate-timestamp";
 const COUNTER_REGRESSION = "counter-regression";
 const CONFLICTING_DUPLICATE = "conflicting-duplicate";
+const TRACKED_OVERLAP = "tracked-overlap";
 const MODEL_SCOPE = "model:fable";
 
 describe("screenDemandMeter", () => {
@@ -158,6 +159,44 @@ describe("screenDemandMeter", () => {
     }
   });
 
+  test("a later closing and its flags cannot displace an earlier result for the same opening", () => {
+    const current = row(0);
+    const delayed = {
+      ...current,
+      complete: false,
+      promotion: true,
+      outcome: {
+        ...current.outcome,
+        after: { ...current.outcome.after, observedAt: SYNTHETIC_NOW + 1, usedPercent: 90 },
+      },
+    };
+
+    for (const rows of [
+      [current, delayed],
+      [delayed, current],
+    ]) {
+      const next = row(1);
+      expect(screen(...rows, next)).toEqual({ ...screen(current, next), rejected: { future: 1 } });
+    }
+  });
+
+  test("an independent opening can still make attribution unsafe before it closes", () => {
+    const current = row(1);
+    const pending = row(0);
+    const later = {
+      ...pending,
+      outcome: {
+        ...pending.outcome,
+        after: { ...pending.outcome.after, observedAt: SYNTHETIC_NOW + 1 },
+      },
+    };
+
+    const result = screen(later, current);
+
+    expect(result.eligible).toEqual([]);
+    expect(result.rejected).toEqual({ future: 1, [TRACKED_OVERLAP]: 1 });
+  });
+
   test("a future bracket cannot invalidate a current unit with the same label", () => {
     const current = row(0);
     const offsetMs = SYNTHETIC_NOW - current.outcome.before.observedAt + 1;
@@ -188,7 +227,7 @@ describe("screenDemandMeter", () => {
     for (const peer of [{ ...other, outcome, promotion: true }, { outcome }]) {
       const result = screen(clean, peer);
       expect(result.eligible).toEqual([]);
-      expect(result.rejected).toEqual({ "tracked-overlap": 2 });
+      expect(result.rejected).toEqual({ [TRACKED_OVERLAP]: 2 });
     }
   });
 
@@ -204,7 +243,7 @@ describe("screenDemandMeter", () => {
     const first = row(0);
     const next = row(1, { offsetMs: -48 * 60_000 - 1 });
 
-    expect(screen(first, next).rejected).toEqual({ "tracked-overlap": 2 });
+    expect(screen(first, next).rejected).toEqual({ [TRACKED_OVERLAP]: 2 });
   });
 
   test("detects a fall across models on one allowance in either input order", () => {

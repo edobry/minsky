@@ -70,6 +70,14 @@ const recordedDecision = z.strictObject({
   options: z.array(option),
   pin: z.strictObject({ account, model }).optional(),
   priority: z.enum(["background", "normal", "high"]).optional(),
+  workers: z.int().positive().optional(),
+  resetBacked: z.array(z.strictObject({ account, model })).optional(),
+  lastReading: z
+    .strictObject({
+      maxAgeMs: z.number().nonnegative(),
+      unknownPacePerHour: z.number().nonnegative(),
+    })
+    .optional(),
   difficulty: z.enum(["hard", "routine"]).optional(),
   bound: z.enum(["low", "median", "high"]).optional(),
   demand: demand.optional(),
@@ -88,7 +96,7 @@ export const replayFile = z.strictObject({
 });
 export type RecordedDecision = z.output<typeof recordedDecision>;
 
-function windowOf(w: z.output<typeof recordedWindow>): EligibleWindow {
+function windowOf(w: z.output<typeof recordedWindow>, at: number): EligibleWindow {
   return {
     allowance: { limitId: w.limitId, scope: w.scope, durationMinutes: w.durationMinutes },
     applicability: "applies",
@@ -98,7 +106,7 @@ function windowOf(w: z.output<typeof recordedWindow>): EligibleWindow {
     receivedAt: w.observedAt,
     expiresAt: w.expiresAt,
     resetAt: w.resetAt,
-    freshness: "fresh",
+    freshness: w.expiresAt <= at ? "stale" : "fresh",
     exhaustion: w.exhausted || w.usedPercent === 100 ? "exhausted" : "not-exhausted",
     availability: "answered",
     reported: true,
@@ -131,7 +139,8 @@ export function originalRequest(d: RecordedDecision): RecommendationRequest | nu
     const keys = new Set<string>();
     for (const w of o.windows) {
       const k = `${w.scope}/${w.durationMinutes}`;
-      if (keys.has(k) || w.observedAt > at || w.expiresAt <= at || w.resetAt <= at) return null;
+      if (keys.has(k) || w.observedAt > at || w.expiresAt < w.observedAt || w.resetAt <= at)
+        return null;
       keys.add(k);
     }
   }
@@ -155,11 +164,14 @@ export function originalRequest(d: RecordedDecision): RecommendationRequest | nu
       billing: "subscription",
       preferred: o.preferred,
       gaps: [],
-      windows: o.windows.map(windowOf),
+      windows: o.windows.map((w) => windowOf(w, at)),
     })),
   };
   return {
     eligibility,
+    workers: d.workers,
+    resetBacked: d.resetBacked,
+    lastReading: d.lastReading,
     demand: d.demand,
     demandByAccount,
     durationMinutes,

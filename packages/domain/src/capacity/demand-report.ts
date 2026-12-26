@@ -118,7 +118,10 @@ export function demandReport(raw: unknown) {
     group.push(r);
     byUnit.set(unitOf(r), group);
   }
-  const first = test[0]?.before.observedAt ?? Infinity;
+  // The decision population exists independently of meter coverage. Where we can
+  // split the evidence, keep the test-period ranking separate from that population.
+  const cohort = { replayed: 0, measured: 0, waits: 0, unknown: 0 };
+  const first = test[0]?.before.observedAt;
   const inputs: DemandForecastInput[] = [];
   const choices = {
     provided: decisions.length,
@@ -175,7 +178,11 @@ export function demandReport(raw: unknown) {
     const measured = unit !== null ? (byUnit.get(unit) ?? []).filter((r) => matched(d, r)) : [];
     for (const r of measured) inputs.push(forecast(d, r, now));
     const wasTest = measured.some((r) => targets.has(r));
-    if (!wasTest && d.at < first) continue;
+    cohort.replayed++;
+    if (o.kind === "wait") cohort.waits++;
+    else if (measured.length > 0) cohort.measured++;
+    else cohort.unknown++;
+    if (!wasTest && first !== undefined && d.at < first) continue;
     choices.replayed++;
     choices.estimated += replay.estimated;
     choices.explicit += replay.explicit;
@@ -209,6 +216,7 @@ export function demandReport(raw: unknown) {
   return {
     kind: "reported" as const,
     meter: { supplied: rows.length, eligible: eligible.length, ...meter },
+    cohort,
     choices,
     observed,
     forecasts: compareDemandForecasts(eligible, inputs, rows, snapshots),

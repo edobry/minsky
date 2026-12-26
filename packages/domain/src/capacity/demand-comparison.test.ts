@@ -138,6 +138,20 @@ describe("compareDemandForecasts", () => {
       independentIntervals: 2,
       modelMae: 1,
       comparatorMae: 6,
+      model: {
+        undershoots: 1,
+        undershootRate: 0.5,
+        predictedFits: 2,
+        falseFits: 1,
+        falseFitRate: 0.5,
+      },
+      comparator: {
+        undershoots: 0,
+        undershootRate: 0,
+        predictedFits: 1,
+        falseFits: 0,
+        falseFitRate: 0,
+      },
     });
     expect(result.methods.recentPace).toMatchObject({ answered: 2, mae: 3 });
     expect(result.paired.recentPace).toMatchObject({
@@ -146,6 +160,27 @@ describe("compareDemandForecasts", () => {
       comparatorMae: 1,
     });
     expect(result.winner).toBeNull();
+  });
+
+  test("counts a fit at the limit and keeps an empty fit denominator unknown", () => {
+    // Only the last test job has a pace prediction. At that row the model
+    // predicts a fit exactly at the limit, while the pace estimate exceeds it.
+    const rows = corpus();
+    rows[9] = outcome(9, { beforeUsed: 97, points: 3 });
+    const inputs = rows.map((row, i) =>
+      i === 9 ? { ...decision(row), durationMinutes: 60, recentPointsPerHour: 4 } : decision(row)
+    );
+
+    const result = compareDemandForecasts(rows, inputs);
+
+    expect(result.methods.model).toMatchObject({ predictedFits: 3, falseFitRate: 1 / 3 });
+    expect(result.paired.recentPace).toMatchObject({
+      pairedSamples: 1,
+      model: { predictedFits: 1, falseFits: 1, falseFitRate: 1, undershoots: 0 },
+      comparator: { predictedFits: 0, falseFits: 0, falseFitRate: null, undershootRate: 0 },
+    });
+    expect(result.paired.tokenWeighted.model.undershootRate).toBeNull();
+    expect(result.paired.tokenWeighted.comparator.falseFitRate).toBeNull();
   });
 
   test("reports no comparison or invented zero error when no original decision is usable", () => {

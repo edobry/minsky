@@ -195,50 +195,62 @@ function record(
 const ratio = (sum: number, count: number) => (count > 0 ? sum / count : null);
 const intervals = (rows: readonly MeasuredOutcome[]) => new Set(rows.map(unitOf)).size;
 
-function summarize(scores: Scores, test: number) {
-  const values = [...scores.values()];
-  const answered = scores.size;
-  const rangeSamples = values.filter((v) => v.inRange !== null).length;
-  const rangeHits = values.filter((v) => v.inRange).length;
+function fitRates(values: readonly Score[]) {
   const predictedFits = values.filter((v) => v.fits).length;
   const falseFits = values.filter((v) => v.falseFit).length;
   const undershoots = values.filter((v) => v.undershoot).length;
   return {
-    answered,
-    abstained: test - answered,
-    independentIntervals: intervals([...scores.keys()]),
-    coverage: ratio(answered, test),
-    mae: ratio(
-      values.reduce((sum, v) => sum + v.error, 0),
-      answered
-    ),
-    rangeSamples,
-    rangeHits,
-    rangeHitRate: ratio(rangeHits, rangeSamples),
     undershoots,
-    undershootRate: ratio(undershoots, answered),
+    undershootRate: ratio(undershoots, values.length),
     predictedFits,
     falseFits,
     falseFitRate: ratio(falseFits, predictedFits),
   };
 }
 
+function meanError(values: readonly Score[]) {
+  return ratio(
+    values.reduce((sum, v) => sum + v.error, 0),
+    values.length
+  );
+}
+
+function summarize(scores: Scores, test: number) {
+  const values = [...scores.values()];
+  const answered = scores.size;
+  const rangeSamples = values.filter((v) => v.inRange !== null).length;
+  const rangeHits = values.filter((v) => v.inRange).length;
+  return {
+    answered,
+    abstained: test - answered,
+    independentIntervals: intervals([...scores.keys()]),
+    coverage: ratio(answered, test),
+    mae: meanError(values),
+    rangeSamples,
+    rangeHits,
+    rangeHitRate: ratio(rangeHits, rangeSamples),
+    ...fitRates(values),
+  };
+}
+
 function paired(model: Scores, comparator: Scores) {
   const matched: MeasuredOutcome[] = [];
-  let modelError = 0;
-  let comparatorError = 0;
+  const first: Score[] = [];
+  const second: Score[] = [];
   for (const [row, score] of model) {
     const other = comparator.get(row);
     if (!other) continue;
     matched.push(row);
-    modelError += score.error;
-    comparatorError += other.error;
+    first.push(score);
+    second.push(other);
   }
   return {
     pairedSamples: matched.length,
     independentIntervals: intervals(matched),
-    modelMae: ratio(modelError, matched.length),
-    comparatorMae: ratio(comparatorError, matched.length),
+    modelMae: meanError(first),
+    comparatorMae: meanError(second),
+    model: fitRates(first),
+    comparator: fitRates(second),
   };
 }
 

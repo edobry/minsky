@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { originalRequest, replayFile } from "./demand-records";
 import { demandReport } from "./demand-report";
+import { buildRecommendation } from "./recommendation";
 import { exampleDemandReplay } from "./demand-report-fixtures";
 
 const HOUR = 3_600_000;
@@ -38,6 +40,48 @@ function waitReading(
 }
 
 describe("offline demand report", () => {
+  test("replays an aged reading with the original worker count and reset preference", () => {
+    const example = exampleDemandReplay();
+    const original = example.decisions[FIRST_HELD_OUT];
+    const option = original?.options[1];
+    const window = option?.windows[0];
+    if (!original || !option || !window) throw new Error("missing replay input");
+    const { account, model } = option;
+    const key = `${window.scope}/${window.durationMinutes}`;
+    const decision = {
+      ...original,
+      workers: 2,
+      at: original.at + 8 * MINUTE,
+      lastReading: { maxAgeMs: HOUR, unknownPacePerHour: 1 },
+      resetBacked: [{ account, model }],
+      demand: { [key]: { kind: "range", low: 4, high: 4, basis: "manual" } },
+      observed: { kind: "wait" },
+    };
+    const file = { now: example.now, rows: [], decisions: [decision] };
+
+    const report = demandReport(file);
+
+    if (report.kind !== "reported") throw new Error("aged aggregate rejected");
+    expect(report.choices).toMatchObject({ replayed: 1, explicit: 2, invalid: 0 });
+    expect(report.observed.waits).toBe(1);
+    const row = replayFile.parse(file).decisions[0];
+    const request = row && originalRequest(row);
+    if (!request) throw new Error("missing replay request");
+    const ranked = buildRecommendation(request);
+    const one = buildRecommendation({ ...request, workers: 1 });
+    if (ranked.kind !== "recommendation" || one.kind !== "recommendation")
+      throw new Error("missing ranking");
+    // At 18 points per hour, eight minutes add 2.4 points to the 90% reading.
+    expect(ranked.workload.workers).toBe(2);
+    expect(ranked.options[0]?.windows[0]).toMatchObject({
+      plannedUsedPercent: 92.4,
+      projectedPercent: { low: 100.4, high: 100.4 },
+      verdict: "exceeds",
+      lastReading: { used: true, ageMs: 8 * MINUTE, paceKnown: true },
+    });
+    expect(one.options[0]).toMatchObject({ account, model, resetBacked: true });
+  });
+
   test("a drop from full during a wait cuts off earlier estimates at the wait", () => {
     const data = exampleDemandReplay();
     // The last run finished at 100% at 09:11. The 10:00 wait has no worker bracket.
@@ -118,9 +162,48 @@ describe("offline demand report", () => {
     });
     if (report.kind !== "reported") throw new Error("example rejected");
     expect(report.meter.eligible).toBe(0);
+    expect(report.choices).toMatchObject({ provided: 10, replayed: 10, unattributed: 10 });
+    expect(report.observed.unknown).toBe(10);
     expect(report.observed.ran).toBe(0);
     expect(report.forecasts.kind).toBe("insufficient-data");
     expect(report.forecasts.winner).toBeNull();
+  });
+
+  test("counts all waits and unknown outcomes even when no meter opens", () => {
+    const data = exampleDemandReplay();
+    const first = data.decisions[0];
+    const second = data.decisions[1];
+    if (!first || !second) throw new Error("missing example");
+    const decisions = [
+      { ...first, observed: { kind: "wait" } },
+      { ...second, observed: { kind: "unknown" } },
+      ...data.decisions.slice(2, 4),
+    ];
+
+    const report = demandReport({ ...data, rows: [], decisions });
+
+    if (report.kind !== "reported") throw new Error("missing report");
+    expect(report.cohort).toEqual({ replayed: 4, measured: 0, waits: 1, unknown: 3 });
+    expect(report.choices).toMatchObject({ provided: 4, replayed: 4, unattributed: 2 });
+    expect(report.observed).toMatchObject({ ran: 0, waits: 1, unknown: 3, acceptanceKnown: 0 });
+    expect(report.forecasts.test).toBe(0);
+    expect(report.forecasts.winner).toBeNull();
+  });
+
+  test("a wait between measured jobs stays in the cohort even before the test period", () => {
+    const data = exampleDemandReplay();
+    const decisions = data.decisions
+      .slice(0, 4)
+      .map((d, i) => (i === 1 || i === 2 ? { ...d, observed: { kind: "wait" } } : d));
+    const rows = data.rows.filter((_, i) => i === 0 || i === 3);
+
+    const report = demandReport({ ...data, rows, decisions });
+
+    if (report.kind !== "reported") throw new Error("missing report");
+    expect(report.cohort).toEqual({ replayed: 4, measured: 2, waits: 2, unknown: 0 });
+    expect(report.choices.replayed).toBe(1);
+    expect(report.observed).toMatchObject({ ran: 1, waits: 0, unknown: 0 });
+    expect(report.forecasts.test).toBe(1);
   });
 
   test("a future copy of a decision cannot disqualify the original observation", () => {

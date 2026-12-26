@@ -50,6 +50,8 @@ function indexBrackets(rows: readonly unknown[], now: number, reject: Reject) {
   const work = new Map<string, string>();
   const conflictingIds = new Set<string>();
   const conflictingUnits = new Set<string>();
+  const closed = new Set<string>();
+  const pending = new Map<string, { meter: string; at: number }>();
 
   for (const row of rows) {
     // Keep a valid inner bracket as evidence of other work even if its flags are unusable.
@@ -64,6 +66,16 @@ function indexBrackets(rows: readonly unknown[], now: number, reject: Reject) {
       reject("future");
       continue;
     }
+    // A second copy with a later result only repeats the opening we already saw.
+    // Leave independent openings on the meter without indexing their future metadata.
+    const meter = meterOf(outcome);
+    const key = JSON.stringify([meter, outcome.workUnit, outcome.outcomeId, outcome.before]);
+    if (outcome.after.observedAt > now || outcome.endedAt > now) {
+      pending.set(key, { meter, at: outcome.before.observedAt });
+      reject("future");
+      continue;
+    }
+    closed.add(key);
     const extra = evidence.safeParse(row).data;
     const { outcomeId, startedAt, endedAt, model, kind, size } = outcome;
     const unit = unitOf(outcome);
@@ -71,7 +83,6 @@ function indexBrackets(rows: readonly unknown[], now: number, reject: Reject) {
     if (work.has(unit) && work.get(unit) !== identity) conflictingUnits.add(unit);
     work.set(unit, identity);
 
-    const meter = meterOf(outcome);
     const prior = records.get(outcomeId);
     if (!prior) records.set(outcomeId, { outcome, evidence: extra });
     else if (meterOf(prior.outcome) !== meter) conflictingIds.add(outcomeId);
@@ -92,12 +103,22 @@ function indexBrackets(rows: readonly unknown[], now: number, reject: Reject) {
     if (group) group.push(outcome);
     else meters.set(meter, [outcome]);
   }
-  return { meters, records, conflictingIds, conflictingUnits };
+  const openSince = new Map<string, number>();
+  for (const [key, { meter, at }] of pending) {
+    if (!closed.has(key)) openSince.set(meter, Math.min(at, openSince.get(meter) ?? Infinity));
+  }
+  return { meters, records, conflictingIds, conflictingUnits, openSince };
 }
 
 /** The run times alone do not catch overlap in the margins of two reading brackets. */
-function boundaryConflict(o: MeasuredOutcome, meter: readonly MeasuredOutcome[]) {
+function boundaryConflict(
+  o: MeasuredOutcome,
+  meter: readonly MeasuredOutcome[],
+  openSince: number
+) {
   const { before, after } = o;
+  if (openSince === after.observedAt) return "duplicate-timestamp";
+  if (openSince < after.observedAt) return "tracked-overlap";
   let previous: MeasuredOutcome["after"] | undefined;
   for (const other of meter) {
     if (other.workUnit === o.workUnit) continue;
@@ -146,11 +167,16 @@ export function screenDemandMeter(rows: readonly unknown[], now: number): Demand
   const reject: Reject = (reason, count = 1) => {
     rejected[reason] = (rejected[reason] ?? 0) + count;
   };
-  const { meters, records, conflictingIds, conflictingUnits } = indexBrackets(rows, now, reject);
+  const { meters, records, conflictingIds, conflictingUnits, openSince } = indexBrackets(
+    rows,
+    now,
+    reject
+  );
   const accepted = new Set<string>();
   const units = new Set<string>();
   let completeSteps = 0;
-  for (const meter of meters.values()) {
+  for (const [key, meter] of meters) {
+    const pendingAt = openSince.get(key) ?? Infinity;
     const screened = screenOutcomes(meter, { now });
     for (const [reason, count] of Object.entries(screened.rejected)) reject(reason, count);
     for (const outcome of screened.eligible) {
@@ -165,7 +191,7 @@ export function screenDemandMeter(rows: readonly unknown[], now: number): Demand
         reject("malformed");
         continue;
       }
-      const result = boundaryConflict(outcome, meter) ?? countSteps(outcome, data);
+      const result = boundaryConflict(outcome, meter, pendingAt) ?? countSteps(outcome, data);
       if (typeof result === "string") {
         reject(result);
         continue;

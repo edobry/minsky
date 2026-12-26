@@ -413,7 +413,11 @@ Unix milliseconds. The fixture above is a complete example.
   `outcomeId`. Reuse the same `workUnit` for that job across its allowances.
 - Each entry in `decisions` supplies `id`, `at`, `workload` (kind and size),
   the original eligible `options` in order, and `observed`. Include the original
-  priority, difficulty, pin, estimates, bounds and room policy where used.
+  priority, difficulty, pin, estimates, bounds, `workers`, `resetBacked` choices
+  and room policy where used. Preserve the original expiry of each reading. If
+  the decision used an older balance, supply `lastReading` with `maxAgeMs` and
+  `unknownPacePerHour` along with any known `recentPace`. Replay uses the age
+  and the rate available at the decision to project the balance.
   Each option gives the account label, provider, subscription label, plan period
   (`planEpoch`), model, preference and measured windows at that instant. Supply
   only the pinned option for a pinned choice.
@@ -441,11 +445,17 @@ measurement may hide consumption. The report counts these as censored. It counts
 each observed upward change once even when the change spans several points.
 Overlapping allowances keep separate errors and share a work count.
 
+`cohort` counts every valid decision, including waits before the first measured
+job. Measured runs, waits and unknowns add up to the number replayed. Missing
+or censored readings count as unknown outcomes.
+
 `choices` compares the original ranking with one that fills missing estimates
 from similar jobs on each model. It preserves explicit estimates and pins.
-`observed` counts the documented outcomes. `forecasts` scores measured choices
-only. Compare `paired` errors on the same jobs and check coverage and independent
-interval counts. `mae` is the mean absolute error in points of one allowance.
+`observed` counts the documented outcomes for that comparison. Both cover the
+held-out period when a split exists and the whole cohort when no readings
+qualify. `forecasts` scores only attributable held-out measurements. Each
+`paired` comparison uses the same jobs on both sides for errors, undershoots
+and false fits. Check the coverage and independent interval counts. `mae` is the mean absolute error in points of one allowance.
 The baseline uses the median for the same model across workload kinds and sizes.
 An undershoot means actual use exceeded the upper estimate. A false fit means
 the estimate fit in the remaining points but the reading reached 100%. Its rate
