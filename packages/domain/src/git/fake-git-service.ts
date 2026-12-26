@@ -191,6 +191,11 @@ export class FakeGitService implements GitServiceInterface {
 
     // Default command-pattern responses (preserved from createMockGitService)
     if (command.includes("rev-list --left-right --count")) return "0\t0";
+    // Full upstream lookup succeeds with no configured upstream. A refname lookup
+    // lists the exact requested ref unless the test supplied another listing.
+    if (command.includes("for-each-ref --format='%(upstream)'")) return "";
+    const listing = command.match(/^git for-each-ref --format='%\(refname\)' '(refs\/.+)'$/);
+    if (listing) return listing[1] ?? "";
     // Upstream resolution: @{u} throws by default (no upstream configured), causing
     // the caller to fall back to the conventional origin/<branch> ref name.
     if (command.includes("@{u}")) {
@@ -212,9 +217,21 @@ export class FakeGitService implements GitServiceInterface {
       return this.branchExists ? "remote-ref-exists" : "";
     }
     if (command.includes("status --porcelain")) return "";
-    // A branch with one commit of its own, whose content the base branch lacks: what a session
-    // update reads before it pushes (mt#6396). `ls-remote` for it answers from the catch-all below,
-    // non-empty, so the remote has the branch unless a test says otherwise.
+    // A workspace update sees a single endpoint, a normal fetch mapping and a branch
+    // whose verified tracking tip agrees with the exact remote advertisement.
+    if (command.startsWith("git remote get-url --")) return "fixture-remote";
+    if (command.startsWith("git config --null --name-only --get-regexp ")) {
+      return "remote.origin.url\0";
+    }
+    if (command === "git config --get-all remote.origin.fetch") {
+      return "+refs/heads/*:refs/remotes/origin/*";
+    }
+    const tip = "1".repeat(40);
+    if (command.startsWith("git ls-remote --heads ")) {
+      return `${tip}\trefs/heads/${this.defaultBranch}`;
+    }
+    if (command.startsWith("git rev-parse --verify --end-of-options 'refs/remotes/")) return tip;
+    // A branch with one commit of its own, whose content the base branch lacks.
     if (command.includes("rev-list --count")) return "1";
     if (command.includes("^{tree}")) return "branch-tree\nbase-tree";
     // No unmerged paths — the normal state of a tree (mt#4307). Without this the

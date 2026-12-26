@@ -198,7 +198,13 @@ export const sessionUpdateParamsSchema = z
     sessionId: sessionIdSchema.optional().describe("Session ID to update"),
     task: taskIdSchema.optional().describe("Task ID associated with the session"),
     branch: z.string().optional().describe("Branch to merge from (defaults to main)"),
-    remote: z.string().optional().describe("Remote name to pull from (defaults to origin)"),
+    remote: z
+      .string()
+      .optional()
+      .describe(
+        "Push destination (defaults to origin). Requires one matching fetch and push URL " +
+          "and no custom push mapping. Merge from origin or, with force, the local branch."
+      ),
     noStash: flagSchema("Skip stashing local changes"),
     noPush: flagSchema("Skip pushing changes to remote after update"),
     force: flagSchema("Force update even if the session workspace is dirty"),

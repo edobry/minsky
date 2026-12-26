@@ -14,7 +14,9 @@ import type { SessionProviderInterface, SessionRecord, Session } from "../sessio
 import { resolveSessionContextWithFeedback } from "./session-context-resolver";
 import { assertDeletionAllowedForPush } from "./mass-deletion-gate";
 import {
+  assertUpdateRemotes,
   describeUnpushed,
+  integrationBase,
   mayPublish,
   readBranchState,
   type SessionRemoteState,
@@ -50,6 +52,8 @@ import {
   getInstallCommand,
 } from "../utils/package-manager";
 import { safeShellQuote } from "@minsky/shared/exec";
+
+const READ_HEAD = "git rev-parse HEAD";
 
 export interface UpdateSessionDependencies {
   gitService: GitServiceInterface;
@@ -181,7 +185,7 @@ export async function refreshDependenciesIfLockfileChanged(
 
   let postUpdateSha: string;
   try {
-    postUpdateSha = (await gitService.execInRepository(workdir, "git rev-parse HEAD")).trim();
+    postUpdateSha = (await gitService.execInRepository(workdir, READ_HEAD)).trim();
   } catch (error) {
     log.debug("Failed to resolve post-update HEAD for dependency-refresh check", {
       error: getLoggableErrorSummary(error),
@@ -399,6 +403,16 @@ export async function updateSessionImpl(
     // Get current branch
     const currentBranch = await deps.gitService.getCurrentBranch(workdir);
     log.debug("Current branch", { currentBranch });
+    const branchToMerge = branch || (await deps.gitService.fetchDefaultBranch(workdir));
+    const unpushedQuery: UnpushedQuery = {
+      workdir,
+      remote: remote || "origin",
+      branch: currentBranch,
+      baseBranch: branchToMerge,
+      force,
+    };
+    // Reject unsupported configurations before stashing, fetching or merging.
+    await assertUpdateRemotes(unpushedQuery, deps.gitService);
 
     // mt#2821: capture the pre-update HEAD so refreshDependenciesIfLockfileChanged
     // can later diff the pulled range for bun.lock/package.json changes and
@@ -406,7 +420,7 @@ export async function updateSessionImpl(
     // disables the stale-node_modules check for this run.
     let preUpdateSha: string | undefined;
     try {
-      preUpdateSha = (await deps.gitService.execInRepository(workdir, "git rev-parse HEAD")).trim();
+      preUpdateSha = (await deps.gitService.execInRepository(workdir, READ_HEAD)).trim();
     } catch (shaError) {
       log.debug("Failed to capture pre-update HEAD for dependency-refresh check", {
         error: getLoggableErrorSummary(shaError),
@@ -466,7 +480,7 @@ export async function updateSessionImpl(
     /** Whether HEAD is no longer where the update found it. True when git cannot say. */
     const headMoved = async (): Promise<boolean> => {
       try {
-        const head = await deps.gitService.execInRepository(workdir, "git rev-parse HEAD");
+        const head = await deps.gitService.execInRepository(workdir, READ_HEAD);
         return head.trim() !== preUpdateSha;
       } catch {
         // intentional-swallow: a compile too many does no harm, a missing one leaves files stale.
@@ -540,20 +554,21 @@ export async function updateSessionImpl(
 
     let remoteState: SessionRemoteState | undefined;
 
-    const pushSessionBranch = async (): Promise<void> => {
+    const pushSessionBranch = async (tip: string): Promise<void> => {
       // This push sends every waiting commit, also one that `session_commit` refused to push.
       await assertDeletionAllowedForPush(deps.gitService, workdir, {
         operation: "session_update",
+        destinationTip: tip,
         sessionId,
         taskId: sessionRecord.taskId,
       });
-      log.debug("Pushing changes to remote", { workdir, remote: remote || "origin" });
+      log.debug("Pushing changes to remote", { workdir, remote: unpushedQuery.remote });
       // mt#3205 (Gap 1): `deps.gitService.push()` is bounded and remote-ref-confirming at its
       // source (`GitService.push()` delegates to `pushWithConfirmation`), so this call inherits
       // the bound without bypassing the injected `gitService`. Reached from `session_update`
       // and, via STEP 6 of `session_pr_create` (`noPush: false`), on every PR creation.
       const pushOutcome = await deps.gitService.push(
-        { repoPath: workdir, remote: remote || "origin" },
+        { repoPath: workdir, remote: unpushedQuery.remote },
         {
           ...(pushTimeoutMs !== undefined ? { pushTimeoutMs } : {}),
           ...(deps.callSignal ? { callSignal: deps.callSignal } : {}),
@@ -571,77 +586,54 @@ export async function updateSessionImpl(
 
     try {
       // Fetch latest changes
-      log.debug("Fetching latest changes", { workdir, remote: remote || "origin" });
+      log.debug("Fetching latest changes", { workdir, remote: unpushedQuery.remote });
       if (!deps.gitService.fetchLatest) {
         throw new MinskyError("Cannot update without fetching the latest changes.");
       }
-      await deps.gitService.fetchLatest(workdir, remote || "origin");
+      await deps.gitService.fetchLatest(workdir, unpushedQuery.remote);
       log.debug("Latest changes fetched");
 
-      // Pre-push safety check: detect if origin/<currentBranch> has advanced beyond local.
-      // If it has, a push would silently orphan the remote commits.
-      // We refuse with a clear message rather than allow silent data loss.
-      // Skip when force=true (caller accepts the risk) or noPush=true (no push will happen anyway).
+      // Protect both the configured upstream and the branch push() writes. Only force
+      // bypasses this guard for a real push.
       if (!force && !noPush) {
-        // Resolve the actual upstream ref. If the branch has an upstream configured (via
-        // `git branch --set-upstream-to`), use it directly. Fall back to
-        // `${remote || "origin"}/${currentBranch}` only when no upstream is set.
-        let remoteRef: string;
-        try {
-          const upstreamOutput = await deps.gitService.execInRepository(
-            workdir,
-            "git rev-parse --abbrev-ref --symbolic-full-name @{u}"
-          );
-          remoteRef = upstreamOutput.trim();
-          log.debug("Resolved upstream ref from branch tracking config", { remoteRef });
-        } catch (_upstreamError) {
-          // No upstream configured — fall back to the conventional ref name
-          remoteRef = `${remote || "origin"}/${currentBranch}`;
-          log.debug("No upstream configured, using conventional remote ref", { remoteRef });
-        }
-
-        // Use an explicit existence check instead of relying on rev-list error messages.
-        // `git show-ref --verify` exits non-zero when the ref does not exist.
-        // This avoids fragility around git-version-specific error message wording.
-        let remoteRefExists = false;
-        try {
-          // Convert tracking ref (e.g. "origin/branch") to the full refspec for show-ref
-          const refspecForShowRef = remoteRef.includes("/")
-            ? `refs/remotes/${remoteRef}`
-            : `refs/remotes/origin/${remoteRef}`;
+        const upstream = (
           await deps.gitService.execInRepository(
             workdir,
-            `git show-ref --verify --quiet ${safeShellQuote(refspecForShowRef)}`
+            `git for-each-ref --format='%(upstream)' ${safeShellQuote(`refs/heads/${currentBranch}`)}`
+          )
+        ).trim();
+        const destination = `refs/remotes/${unpushedQuery.remote}/${currentBranch}`;
+        for (const trackingRef of new Set([upstream, destination])) {
+          if (!trackingRef) continue;
+          // A successful prefix listing can also return only descendants. Lookup errors
+          // must propagate because they say nothing about whether the branch exists.
+          const listing = await deps.gitService.execInRepository(
+            workdir,
+            `git for-each-ref --format='%(refname)' ${safeShellQuote(trackingRef)}`
           );
-          remoteRefExists = true;
-        } catch (_existenceError) {
-          // Non-zero exit means the ref does not exist — this is the new-branch / first-push path.
-          remoteRefExists = false;
-          log.debug("Remote ref does not exist yet (new branch / first push), skipping check", {
-            remoteRef,
-          });
-        }
+          if (!listing.trim().split("\n").includes(trackingRef)) continue;
 
-        if (remoteRefExists) {
-          // The remote ref exists — check whether it has advanced beyond local.
-          // Any rev-list error here is genuinely unexpected, so we rethrow.
           const divergenceOutput = await deps.gitService.execInRepository(
             workdir,
-            `git rev-list --left-right --count ${safeShellQuote(`${currentBranch}...${remoteRef}`)}`
+            `git rev-list --left-right --count ${safeShellQuote(`HEAD...${trackingRef}`)}`
           );
-          const parts = divergenceOutput.trim().split(/\s+/);
-          const remoteAheadPart = parts.length >= 2 ? parts[1] : undefined;
-          const remoteAheadCount =
-            remoteAheadPart !== undefined ? parseInt(remoteAheadPart, 10) : 0;
-          if (!isNaN(remoteAheadCount) && remoteAheadCount > 0) {
+          const counts = /^\d+\s+(\d+)$/.exec(divergenceOutput.trim());
+          if (!counts) {
+            throw new MinskyError(
+              `Could not compare HEAD with ${trackingRef}. Nothing was pushed.`
+            );
+          }
+          const remoteAheadCount = Number(counts[1]);
+          if (remoteAheadCount > 0) {
+            const remoteRef = trackingRef.replace(/^refs\/remotes\//, "");
             // Remote has commits the local does not — pushing would orphan them.
-            const localSha = await deps.gitService.execInRepository(workdir, "git rev-parse HEAD");
+            const localSha = await deps.gitService.execInRepository(workdir, READ_HEAD);
             const remoteSha = await deps.gitService.execInRepository(
               workdir,
-              `git rev-parse ${safeShellQuote(remoteRef)}`
+              `git rev-parse ${safeShellQuote(trackingRef)}`
             );
             throw new MinskyError(
-              `Remote branch ${remoteRef} has advanced ${remoteAheadCount} commit(s) beyond ` +
+              `Branch ${remoteRef} has advanced ${remoteAheadCount} commit(s) beyond ` +
                 `local ${currentBranch}. ` +
                 `Local HEAD: ${localSha.trim()}, remote HEAD: ${remoteSha.trim()}. ` +
                 `Pushing now would orphan those ${remoteAheadCount} commit(s). ` +
@@ -651,17 +643,7 @@ export async function updateSessionImpl(
         }
       }
 
-      // Determine target branch for merge - use actual default branch from repo instead of hardcoding "main"
-      const branchToMerge = branch || (await deps.gitService.fetchDefaultBranch(workdir));
-
-      const unpushedQuery: UnpushedQuery = {
-        workdir,
-        remote: remote || "origin",
-        branch: currentBranch,
-        baseBranch: branchToMerge,
-      };
-
-      const baseRef = `${unpushedQuery.remote}/${unpushedQuery.baseBranch}`;
+      const baseRef = integrationBase(unpushedQuery).name;
       const askedNotToPush = noPush ? "noPush is set" : null;
 
       /**
@@ -670,8 +652,9 @@ export async function updateSessionImpl(
        */
       const publishOrReport = async (heldBecause: string | null): Promise<void> => {
         const state = await readBranchState(unpushedQuery, deps.gitService);
-        const publish = heldBecause === null && mayPublish(state);
-        if (publish) await pushSessionBranch();
+        const { destinationTip } = state;
+        const publish = heldBecause === null && destinationTip !== null && mayPublish(state);
+        if (publish) await pushSessionBranch(destinationTip);
         remoteState = describeUnpushed(unpushedQuery, state, publish, heldBecause);
         if (remoteState) log.cli(remoteState.message);
       };

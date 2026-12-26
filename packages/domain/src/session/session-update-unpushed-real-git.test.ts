@@ -61,7 +61,7 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function update(extra: Record<string, unknown> = {}) {
+function update(extra: Record<string, unknown> = {}, service = gitService) {
   const sessionDB = new FakeSessionProvider({
     initialSessions: [
       {
@@ -77,7 +77,7 @@ function update(extra: Record<string, unknown> = {}) {
   sessionDB.getSessionWorkdir = async () => repo;
   return updateSessionImpl(
     { sessionId: SESSION_ID, remote: "origin", noStash: true, ...extra } as never,
-    { sessionDB, gitService, getCurrentSession: async () => undefined }
+    { sessionDB, gitService: service, getCurrentSession: async () => undefined }
   );
 }
 
@@ -93,6 +93,159 @@ function mergeBranchIntoMain(): void {
   git(repo, "fetch", "origin");
   git(repo, "merge", "--no-edit", "origin/main");
 }
+
+describe("a separate publication remote", () => {
+  const remote = "mirror";
+  const mirrorRef = `refs/remotes/${remote}/${BRANCH}`;
+  // Refuse any push from the update, including if a guard is accidentally removed.
+  class RefusePush extends GitService {
+    override async push(): Promise<never> {
+      throw new Error("Unexpected publication attempt");
+    }
+  }
+  const checkedUpdate = (params: Record<string, unknown> = {}) =>
+    update({ remote, ...params }, new RefusePush());
+
+  function addMirror(source: string): string {
+    const mirror = join(root, "mirror.git");
+    git(root, "clone", "--bare", source, mirror);
+    git(repo, "remote", "add", remote, mirror);
+    return mirror;
+  }
+
+  function advanceOrigin(): void {
+    const other = join(root, "other");
+    commitFile(other, "next.txt", "next", "advance origin");
+    git(origin, "fetch", other, "main:main");
+  }
+
+  for (const force of [false, true]) {
+    const source = force ? "local main" : "origin/main";
+    it(`previews and integrates ${source} with a different mirror base`, async () => {
+      const mirror = addMirror(origin);
+      const mirrorBefore = git(mirror, "rev-parse", BRANCH);
+      // Only the selected publication remote can redirect this push.
+      git(repo, "config", "remote.origin.push", `refs/heads/${BRANCH}:refs/heads/other`);
+      git(repo, "checkout", "main");
+      commitFile(repo, "local.txt", "local", "advance local main");
+      git(repo, "checkout", BRANCH);
+      advanceOrigin();
+      const before = localHead();
+      const expected = git(force ? repo : origin, "rev-parse", "main");
+      expect(git(mirror, "rev-parse", "main")).not.toBe(expected);
+
+      const preview = await checkedUpdate({ force, dryRun: true });
+      expect(localHead()).toBe(before);
+      const result = await checkedUpdate({ force, noPush: true });
+
+      expect(preview.remoteState?.pushed).toBe(false);
+      expect(result.remoteState?.pushed).toBe(false);
+      expect(git(repo, "rev-parse", "HEAD^2")).toBe(expected);
+      expect(git(mirror, "rev-parse", BRANCH)).toBe(mirrorBefore);
+    });
+  }
+
+  it("reports a stale mirror tip even when its tracking ref equals HEAD", async () => {
+    const mirror = addMirror(origin);
+    git(repo, "config", "remote.mirror.fetch", "+refs/heads/main:refs/remotes/mirror/main");
+    git(repo, "update-ref", mirrorRef, localHead());
+    expect(git(mirror, "rev-parse", BRANCH)).not.toBe(localHead());
+
+    const result = await checkedUpdate();
+
+    expect(result.remoteState).toMatchObject({ pushed: false });
+    expect(result.remoteState?.message).toContain("could not be read");
+    expect(result.remoteState?.aheadCount).toBeUndefined();
+  });
+
+  for (const multiple of [false, true]) {
+    const configuration = multiple ? "multiple push URLs" : "a separate push URL";
+    it(`refuses ${configuration} before merging`, async () => {
+      const mirror = addMirror(origin);
+      const key = "remote.mirror.pushurl";
+      if (multiple) git(repo, "config", "--add", key, mirror);
+      git(repo, "config", "--add", key, origin);
+      const before = localHead();
+      advanceOrigin();
+
+      await expect(checkedUpdate()).rejects.toThrow("one matching fetch and push URL");
+
+      expect(localHead()).toBe(before);
+    });
+  }
+
+  it("refuses a configured push that redirects the checked branch before merging", async () => {
+    const mirror = addMirror(origin);
+    const before = localHead();
+    const mapping = `refs/heads/${BRANCH}:refs/heads/other`;
+    git(repo, "config", "remote.mirror.push", mapping);
+    advanceOrigin();
+    // Reproduce the unqualified source-only refspec used by pushImpl without publishing.
+    const plan = git(repo, "push", "--dry-run", "--porcelain", remote, BRANCH);
+    expect(plan.split("\n").some((line) => line.split("\t")[1] === mapping)).toBe(true);
+
+    for (const force of [false, true]) {
+      await expect(checkedUpdate({ force })).rejects.toThrow("custom push mapping");
+    }
+
+    expect(localHead()).toBe(before);
+    expect(git(repo, "for-each-ref", "--format=%(refname)", mirrorRef)).toBe("");
+    expect(git(mirror, "branch", "--list", "other")).toBe("");
+  });
+
+  it("refuses an origin fetch that leaves the integration base stale", async () => {
+    addMirror(origin);
+    advanceOrigin();
+    const topicOnly = `+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}`;
+    git(repo, "config", "remote.origin.fetch", topicOnly);
+    const before = localHead();
+    expect(git(origin, "rev-parse", "main")).not.toBe(git(repo, "rev-parse", "origin/main"));
+
+    for (const dryRun of [true, false]) {
+      await expect(checkedUpdate({ dryRun, noPush: true })).rejects.toThrow("origin/main");
+      expect(localHead()).toBe(before);
+    }
+  });
+
+  function addFiles(workdir: string): void {
+    const blob = git(workdir, "rev-parse", "HEAD:tracked.txt");
+    const files = Array.from({ length: 101 }, (_, i) => `file-${i}.txt`);
+    const entries = files.flatMap((name) => ["--cacheinfo", "100644", blob, name]);
+    git(workdir, "update-index", "--add", ...entries);
+    git(workdir, "commit", "-m", "add files");
+  }
+
+  const deletionRefusal = "deletes 101 tracked file(s)";
+
+  it("protects files from origin/main that a merge dropped before publishing to a mirror", async () => {
+    const mirror = addMirror(origin);
+    const before = git(mirror, "rev-parse", BRANCH);
+    const other = join(root, "other");
+    addFiles(other);
+    git(origin, "fetch", other, "main:main");
+    git(repo, "fetch", "origin");
+    git(repo, "merge", "--no-edit", "-s", "ours", "origin/main");
+
+    await expect(checkedUpdate()).rejects.toThrow(deletionRefusal);
+
+    expect(git(mirror, "rev-parse", BRANCH)).toBe(before);
+  });
+
+  it("checks all 101 mirror deletions even when origin already contains HEAD", async () => {
+    addFiles(repo);
+    const before = localHead();
+    const mirror = addMirror(repo);
+    git(repo, "add", "-u");
+    git(repo, "commit", "-m", "delete files on topic");
+    git(origin, "fetch", repo, `${BRANCH}:${BRANCH}`);
+    git(repo, "fetch", "origin");
+    expect(remoteHead()).toBe(localHead());
+
+    await expect(checkedUpdate()).rejects.toThrow(deletionRefusal);
+
+    expect(git(mirror, "rev-parse", BRANCH)).toBe(before);
+  });
+});
 
 describe("an update never pushes what main already holds, or creates a remote branch", () => {
   for (const skipIfAlreadyMerged of [false, true]) {

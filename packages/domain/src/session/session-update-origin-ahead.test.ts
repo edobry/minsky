@@ -6,19 +6,13 @@
  * PR #799 because the push ran against a local branch that was behind the
  * remote — silently rewriting origin without merging those commits.
  *
- * Fix: after fetchLatest, use `git show-ref --verify --quiet` to confirm the
- * remote ref exists before running `git rev-list --left-right --count`. If
- * the ref does not exist (new branch / first push), skip the check entirely.
- * If it does exist and is ahead, throw a MinskyError naming the commit counts
- * and SHAs, and do NOT call push().
- *
- * The upstream ref is resolved via `git rev-parse --abbrev-ref --symbolic-full-name @{u}`
- * to handle branches that track a different remote or ref name, falling back to
- * `${remote || "origin"}/${currentBranch}` when no upstream is configured.
+ * Check both the full configured upstream and the push destination. Only a
+ * successful listing without the requested ref means the ref is absent.
  */
 
 import { describe, it, expect } from "bun:test";
 import { updateSessionImpl } from "./session-update-operations";
+import { ConflictSeverity, ConflictType } from "../git/conflict-detection-types";
 import { FakeGitService } from "../git/fake-git-service";
 import { FakeSessionProvider } from "./fake-session-provider";
 import { MinskyError } from "../errors/index";
@@ -28,8 +22,16 @@ import type { SessionRecord } from "./types";
 // Shared constants
 // ---------------------------------------------------------------------------
 
+const TOPIC = "task/mt-1304";
+const ORIGIN_BASE = "origin/main";
+const LS_REMOTE_CMD = "ls-remote";
+const VERIFY_REF_CMD = "rev-parse --verify";
+const HEAD_CMD = "rev-parse HEAD";
+const UNREADABLE = "could not be read";
+const UNKNOWN_REVISION = "unknown revision";
 const REV_LIST_CMD = "rev-list --left-right --count";
-const SHOW_REF_CMD = "show-ref --verify --quiet";
+const LIST_REF_CMD = "for-each-ref --format='%(refname)'";
+const UPSTREAM_CMD = "for-each-ref --format='%(upstream)'";
 const RECOVERY_HINT = "Fetch and integrate the remote commits";
 
 /** Deterministic fake SHAs returned by rev-parse for local and remote HEAD. */
@@ -50,7 +52,7 @@ function makeSessionRecord(): SessionRecord {
     repoUrl: "https://github.com/edobry/minsky.git",
     createdAt: new Date().toISOString(),
     taskId: "mt#1304",
-    branch: "task/mt-1304",
+    branch: TOPIC,
   };
 }
 
@@ -77,24 +79,23 @@ function makeBaseParams(overrides: Record<string, unknown> = {}) {
  * Configure a FakeGitService to report that origin/<branch> is N commits
  * ahead of the local branch (simulating a parallel agent having pushed).
  *
- * The new implementation first calls show-ref to check existence, then
+ * The new implementation first calls the ref lookup to check existence, then
  * rev-list to compare commits. Both must be configured.
  */
-function makeGitService(remoteAheadCount: number, currentBranch = "task/mt-1304"): FakeGitService {
+function makeGitService(remoteAheadCount: number, currentBranch = TOPIC): FakeGitService {
   const svc = new FakeGitService({
     defaultBranch: currentBranch,
     sessionWorkdir: WORKDIR,
   });
 
-  // show-ref succeeds (ref exists) — the default FakeGitService handles this
-  // for refs/remotes/ patterns, so no explicit override is needed.
+  // FakeGitService lists the exact destination ref by default.
 
   // Override rev-list to return localAhead=0, remoteAhead=remoteAheadCount
   svc.setCommandResponse(REV_LIST_CMD, `0\t${remoteAheadCount}`);
 
   // Return deterministic SHAs for rev-parse
-  svc.setCommandResponse("rev-parse HEAD", LOCAL_SHA);
-  svc.setCommandResponse("rev-parse 'origin/", REMOTE_SHA);
+  svc.setCommandResponse(HEAD_CMD, LOCAL_SHA);
+  svc.setCommandResponse("rev-parse 'refs/remotes/origin/", REMOTE_SHA);
 
   return svc;
 }
@@ -103,10 +104,7 @@ function makeGitService(remoteAheadCount: number, currentBranch = "task/mt-1304"
  * Configure a FakeGitService to report that local is N commits ahead of origin
  * (remote is not ahead — the common case where a push is safe).
  */
-function makeGitServiceLocalAhead(
-  localAheadCount: number,
-  currentBranch = "task/mt-1304"
-): FakeGitService {
+function makeGitServiceLocalAhead(localAheadCount: number, currentBranch = TOPIC): FakeGitService {
   const svc = new FakeGitService({
     defaultBranch: currentBranch,
     sessionWorkdir: WORKDIR,
@@ -115,29 +113,26 @@ function makeGitServiceLocalAhead(
   // Override rev-list to return localAhead=N, remoteAhead=0
   svc.setCommandResponse(REV_LIST_CMD, `${localAheadCount}\t0`);
 
-  svc.setCommandResponse("rev-parse HEAD", LOCAL_SHA);
-  svc.setCommandResponse("rev-parse 'origin/", REMOTE_SHA);
+  svc.setCommandResponse(HEAD_CMD, LOCAL_SHA);
+  svc.setCommandResponse("rev-parse 'refs/remotes/origin/", REMOTE_SHA);
 
   return svc;
 }
 
 /**
  * Configure a FakeGitService that simulates the remote ref not existing yet
- * (new branch, no previous push). show-ref fails, so rev-list is never called.
+ * (new branch, no previous push). the listing is empty, so rev-list is never called.
  */
-function makeGitServiceNoRemoteRef(currentBranch = "task/mt-1304"): FakeGitService {
+function makeGitServiceNoRemoteRef(currentBranch = TOPIC): FakeGitService {
   const svc = new FakeGitService({
     defaultBranch: currentBranch,
     sessionWorkdir: WORKDIR,
   });
 
-  // show-ref fails — remote tracking ref does not exist
-  svc.setCommandError(
-    SHOW_REF_CMD,
-    new Error("fatal: 'refs/remotes/origin/task/mt-1304' - not a valid ref")
-  );
+  // An empty listing is the normal missing-ref response. A failed listing is unsafe.
+  svc.setCommandResponse(LIST_REF_CMD, "");
 
-  // rev-list should NOT be called when show-ref fails, but configure it to
+  // rev-list should NOT be called for a missing ref, but configure it to
   // throw an unexpected error so we can detect if the code ever invokes it.
   svc.setCommandError(REV_LIST_CMD, new Error("fatal: bad revision 'origin/task/mt-1304'"));
 
@@ -247,9 +242,9 @@ describe("updateSessionImpl — pre-push origin-ahead safety check (mt#1304)", (
       expect(msg).not.toContain(RECOVERY_HINT);
     }
 
-    // Confirm that show-ref was NOT executed when force=true
-    const showRefCmds = gitService.recordedCommands.filter((c) => c.command.includes(SHOW_REF_CMD));
-    expect(showRefCmds).toHaveLength(0);
+    // Confirm that the ref lookup was NOT executed when force=true
+    const listRefCmds = gitService.recordedCommands.filter((c) => c.command.includes(LIST_REF_CMD));
+    expect(listRefCmds).toHaveLength(0);
 
     // Also confirm that rev-list --left-right --count was NOT executed when force=true
     const revListCmds = gitService.recordedCommands.filter((c) => c.command.includes(REV_LIST_CMD));
@@ -307,10 +302,10 @@ describe("updateSessionImpl — pre-push origin-ahead safety check (mt#1304)", (
       sessionWorkdir: WORKDIR,
     });
 
-    // show-ref fails (ref does not exist); rev-list errors with "bad revision" to
-    // confirm that the code never reaches it when show-ref reports non-existence.
+    // the listing is empty (ref does not exist); rev-list errors with "bad revision" to
+    // confirm that the code never reaches it when the ref lookup reports non-existence.
     const gitService = makeGitServiceNoRemoteRef();
-    gitService.setCommandResponse("ls-remote", "");
+    gitService.setCommandResponse(LS_REMOTE_CMD, "");
 
     // Must complete without throwing any safety-check error
     const result = await updateSessionImpl(makeBaseParams(), {
@@ -325,7 +320,7 @@ describe("updateSessionImpl — pre-push origin-ahead safety check (mt#1304)", (
     expect(gitService.pushedCalls).toHaveLength(0);
     expect(result.remoteState?.message).toContain("does not exist");
 
-    // rev-list must NOT have been called since show-ref indicated the ref was absent
+    // rev-list must NOT have been called since the ref lookup indicated the ref was absent
     const revListCmds = gitService.recordedCommands.filter((c) => c.command.includes(REV_LIST_CMD));
     expect(revListCmds).toHaveLength(0);
   });
@@ -337,9 +332,9 @@ describe("updateSessionImpl — pre-push origin-ahead safety check (mt#1304)", (
       sessionWorkdir: WORKDIR,
     });
 
-    // show-ref succeeds (ref exists), then rev-list fails with an unrelated error
+    // the ref lookup succeeds (ref exists), then rev-list fails with an unrelated error
     const gitService = new FakeGitService({
-      defaultBranch: "task/mt-1304",
+      defaultBranch: TOPIC,
       sessionWorkdir: WORKDIR,
     });
     gitService.setCommandError(
@@ -404,20 +399,14 @@ describe("updateSessionImpl — pre-push origin-ahead safety check (mt#1304)", (
 
     // Simulate a branch tracking a non-standard upstream (e.g. "upstream/feature-branch")
     const gitService = new FakeGitService({
-      defaultBranch: "task/mt-1304",
+      defaultBranch: TOPIC,
       sessionWorkdir: WORKDIR,
     });
-    // @{u} resolves to a custom upstream
-    gitService.setCommandResponse("@{u}", "upstream/feature-branch");
-    // show-ref for the custom upstream ref succeeds
-    gitService.setCommandResponse(
-      "show-ref --verify --quiet refs/remotes/upstream/feature-branch",
-      "abc123 refs/remotes/upstream/feature-branch"
-    );
+    gitService.setCommandResponse(UPSTREAM_CMD, "refs/remotes/upstream/feature-branch");
     // rev-list returns remote ahead = 5
     gitService.setCommandResponse(REV_LIST_CMD, "0\t5");
-    gitService.setCommandResponse("rev-parse HEAD", LOCAL_SHA);
-    gitService.setCommandResponse("rev-parse 'upstream/", REMOTE_SHA);
+    gitService.setCommandResponse(HEAD_CMD, LOCAL_SHA);
+    gitService.setCommandResponse("rev-parse 'refs/remotes/upstream/", REMOTE_SHA);
 
     let caughtError: unknown;
     try {
@@ -437,5 +426,269 @@ describe("updateSessionImpl — pre-push origin-ahead safety check (mt#1304)", (
     expect(msg).toContain("upstream/feature-branch");
     expect(msg).toContain("5 commit");
     expect(msg).toContain(RECOVERY_HINT);
+  });
+});
+
+describe("workspace update with a separate push destination", () => {
+  const remote = "mirror";
+  const originRange = `refs/remotes/${ORIGIN_BASE}..HEAD`;
+  const mirrorRange = "refs/remotes/mirror/main..HEAD";
+  const destinationRange = /rev-list --count '[0-9a-f]{40}\.\.HEAD'/;
+
+  function fixture(upstream = "refs/remotes/origin/other") {
+    const gitService = new FakeGitService({ defaultBranch: TOPIC, sessionWorkdir: WORKDIR });
+    gitService.setCommandResponse(UPSTREAM_CMD, upstream);
+    gitService.setCommandResponse(destinationRange, "2");
+    const sessionDB = new FakeSessionProvider({
+      initialSessions: [makeSessionRecord()],
+      sessionWorkdir: WORKDIR,
+    });
+    const previews: string[] = [];
+    const update = (options: Record<string, unknown> = {}) =>
+      updateSessionImpl(makeBaseParams({ remote, branch: "main", ...options }), {
+        gitService,
+        sessionDB,
+        getCurrentSession: async () => undefined,
+        fetchUpdateBase: async (_dir, base) => `origin/${base}`,
+        predictConflicts: async (_dir, source) => {
+          previews.push(source);
+          return {
+            hasConflicts: false,
+            conflictType: ConflictType.NONE,
+            severity: ConflictSeverity.NONE,
+            affectedFiles: [],
+            resolutionStrategies: [],
+            userGuidance: "",
+            recoveryCommands: [],
+          };
+        },
+      });
+    return { gitService, update, previews };
+  }
+
+  for (const force of [false, true]) {
+    it(`checks the preview source for publication with force=${force}`, async () => {
+      const { gitService, update, previews } = fixture();
+      const source = force ? "main" : ORIGIN_BASE;
+      gitService.setCommandResponse(force ? "refs/heads/main..HEAD" : originRange, "0");
+
+      const result = await update({ dryRun: true, force });
+
+      expect(previews).toEqual([source]);
+      expect(result.remoteState?.message).toContain(`needed: ${source} already has`);
+      expect(gitService.pushedCalls).toHaveLength(0);
+    });
+  }
+
+  it("retains the local upstream namespace for a branch with slashes", async () => {
+    const upstream = "refs/heads/team/main";
+    const { gitService, update } = fixture(upstream);
+    gitService.setCommandResponse(`...${upstream}`, "0\t2");
+
+    await expect(update()).rejects.toThrow("team/main has advanced 2");
+    expect(gitService.pushedCalls).toHaveLength(0);
+  });
+
+  for (const command of [UPSTREAM_CMD, LIST_REF_CMD]) {
+    it(`stops when the lookup fails for ${command}`, async () => {
+      const { gitService, update } = fixture("");
+      gitService.setCommandError(command, "cannot read references");
+
+      await expect(update()).rejects.toThrow("cannot read references");
+      expect(gitService.pushedCalls).toHaveLength(0);
+    });
+  }
+
+  it("ignores a descendant ref returned for a missing destination", async () => {
+    const { gitService, update } = fixture("");
+    gitService.setCommandResponse(LIST_REF_CMD, `refs/remotes/${remote}/${TOPIC}/other`);
+    gitService.setCommandError(REV_LIST_CMD, "missing exact ref");
+    gitService.setCommandResponse(LS_REMOTE_CMD, "");
+
+    const result = await update();
+
+    expect(result.remoteState?.message).toContain("does not exist");
+    expect(gitService.pushedCalls).toHaveLength(0);
+  });
+
+  it("does not treat an ls-remote suffix match as the exact destination", async () => {
+    const { gitService, update } = fixture();
+    gitService.setCommandResponse(
+      LS_REMOTE_CMD,
+      `${REMOTE_SHA}\trefs/heads/team/refs/heads/${TOPIC}`
+    );
+
+    const result = await update();
+
+    expect(gitService.pushedCalls).toHaveLength(0);
+    expect(result.remoteState?.message).toContain(`${remote}/${TOPIC} does not exist`);
+  });
+
+  it("holds publication when the advertised tip differs from the tracking ref", async () => {
+    const { gitService, update } = fixture();
+    gitService.setCommandResponse(LS_REMOTE_CMD, `${LOCAL_SHA}\trefs/heads/${TOPIC}`);
+    gitService.setCommandResponse(VERIFY_REF_CMD, REMOTE_SHA);
+
+    const result = await update();
+
+    expect(gitService.pushedCalls).toHaveLength(0);
+    expect(result.remoteState?.message).toContain(UNREADABLE);
+    expect(result.remoteState?.aheadCount).toBeUndefined();
+  });
+
+  it("holds publication on a malformed exact advertisement", async () => {
+    const { gitService, update } = fixture();
+    gitService.setCommandResponse(LS_REMOTE_CMD, `unknown\trefs/heads/${TOPIC}`);
+
+    const result = await update();
+
+    expect(gitService.pushedCalls).toHaveLength(0);
+    expect(result.remoteState?.message).toContain(UNREADABLE);
+  });
+
+  it("counts the verified destination even when a suffix match appears first", async () => {
+    const { gitService, update } = fixture();
+    const exact = `refs/heads/${TOPIC}`;
+    gitService.setCommandResponse(
+      LS_REMOTE_CMD,
+      `${LOCAL_SHA}\trefs/heads/team/${exact}\n${REMOTE_SHA}\t${exact}`
+    );
+    gitService.setCommandResponse(VERIFY_REF_CMD, REMOTE_SHA);
+
+    const result = await update();
+
+    expect(result.remoteState).toMatchObject({ pushed: true, aheadCount: 2 });
+    expect(gitService.pushedCalls).toEqual([{ repoPath: WORKDIR, remote }]);
+  });
+
+  it("does not substitute the integration count for an unreadable destination count", async () => {
+    const { gitService, update } = fixture();
+    gitService.setCommandError(destinationRange, UNKNOWN_REVISION);
+
+    const result = await update();
+
+    expect(gitService.pushedCalls).toHaveLength(0);
+    expect(result.remoteState?.message).toContain(UNREADABLE);
+    expect(result.remoteState?.aheadCount).toBeUndefined();
+  });
+
+  it("rejects an excluded integration branch even with a wildcard mapping", async () => {
+    const { gitService, update } = fixture();
+    gitService.setCommandResponse(
+      "config --get-all remote.origin.fetch",
+      "+refs/heads/*:refs/remotes/origin/*\n^refs/heads/main"
+    );
+
+    await expect(update()).rejects.toThrow(ORIGIN_BASE);
+    expect(gitService.pushedCalls).toHaveLength(0);
+  });
+
+  it("stops when the divergence counts cannot be read", async () => {
+    const { gitService, update } = fixture("");
+    gitService.setCommandResponse(REV_LIST_CMD, "1\tunknown");
+
+    await expect(update()).rejects.toThrow("Could not compare");
+    expect(gitService.pushedCalls).toHaveLength(0);
+  });
+
+  it("rejects an advanced destination even when the configured upstream is safe", async () => {
+    const { gitService, update } = fixture();
+    gitService.setCommandResponse(`...refs/remotes/${remote}/${TOPIC}`, "0\t3");
+
+    await expect(update()).rejects.toThrow(`${remote}/${TOPIC} has advanced 3`);
+    expect(gitService.pushedCalls).toHaveLength(0);
+  });
+
+  it("publishes work absent from origin even if mirror/main contains it", async () => {
+    const { gitService, update } = fixture();
+    gitService.setCommandResponse(originRange, "1");
+    gitService.setCommandResponse(mirrorRange, "0");
+
+    const result = await update();
+
+    expect(result.remoteState).toMatchObject({ pushed: true, aheadCount: 2 });
+    expect(gitService.pushedCalls).toEqual([{ repoPath: WORKDIR, remote }]);
+  });
+
+  it("holds a push when the destination exists but its tracking ref is missing", async () => {
+    // mt#6491: a narrow fetch can omit the topic. Its distance from origin/main
+    // does not tell us what is missing on the mirror.
+    const { gitService, update } = fixture("");
+    gitService.setCommandResponse(LS_REMOTE_CMD, `${REMOTE_SHA}\trefs/heads/${TOPIC}`);
+    gitService.setCommandResponse("for-each-ref", "");
+    gitService.setCommandError(VERIFY_REF_CMD, UNKNOWN_REVISION);
+
+    const result = await update();
+
+    expect(gitService.pushedCalls).toHaveLength(0);
+    expect(result.remoteState?.message).toContain(`ahead of ${remote}/${TOPIC} ${UNREADABLE}`);
+    expect(result.remoteState?.aheadCount).toBeUndefined();
+  });
+
+  it("avoids publishing an already merged branch even when the mirror base is stale", async () => {
+    const { gitService, update } = fixture();
+    gitService.setCommandResponse(originRange, "0");
+    gitService.setCommandResponse(mirrorRange, "1");
+    gitService.setSmartSessionUpdateResult({
+      workdir: WORKDIR,
+      updated: false,
+      skipped: true,
+      divergenceAnalysis: {
+        sessionBranch: TOPIC,
+        baseBranch: ORIGIN_BASE,
+        aheadCommits: 0,
+        behindCommits: 0,
+        lastCommonCommit: LOCAL_SHA,
+        sessionChangesInBase: true,
+        divergenceType: "none",
+        recommendedAction: "skip_update",
+      },
+    });
+
+    const result = await update({ skipIfAlreadyMerged: true });
+
+    expect(result.remoteState?.message).toContain("origin/main already has");
+    expect(gitService.pushedCalls).toHaveLength(0);
+  });
+
+  it("reports origin as the base under noPush despite a stale mirror", async () => {
+    const { gitService, update } = fixture();
+    gitService.setCommandResponse(originRange, "0");
+    gitService.setCommandResponse(mirrorRange, "1");
+
+    const result = await update({ noPush: true });
+
+    expect(result.remoteState?.message).toContain("origin/main already has");
+    expect(gitService.pushedCalls).toHaveLength(0);
+  });
+
+  it("holds publication when the origin comparison fails", async () => {
+    const { gitService, update } = fixture();
+    gitService.setCommandError(originRange, UNKNOWN_REVISION);
+
+    const result = await update();
+
+    expect(result.remoteState?.message).toContain("Whether origin/main");
+    expect(gitService.pushedCalls).toHaveLength(0);
+  });
+
+  it("uses local main for a forced merge even when both remotes lack the work", async () => {
+    const { gitService, update } = fixture();
+    gitService.setCommandResponse("refs/heads/main..HEAD", "0");
+
+    const result = await update({ force: true });
+
+    expect(result.remoteState?.message).toContain("main already has");
+    expect(gitService.pushedCalls).toHaveLength(0);
+  });
+
+  it("identifies the integration base when a skipped merge lacks divergence data", async () => {
+    const { gitService, update } = fixture();
+    gitService.setSmartSessionUpdateResult({ workdir: WORKDIR, updated: false, skipped: true });
+
+    const result = await update({ skipIfAlreadyMerged: true });
+
+    expect(result.remoteState?.message).toContain("compared with origin/main");
+    expect(gitService.pushedCalls).toHaveLength(0);
   });
 });

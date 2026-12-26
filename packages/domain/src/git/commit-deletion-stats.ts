@@ -17,7 +17,8 @@
  *
  * HEAD is compared with up to two commits.
  *
- * The pushed base, first match wins (`findPushedBase`):
+ * A workspace update uses the exact destination commit it verified against the published
+ * branch. For other callers, the pushed base is the first match in `findPushedBase`:
  *   1. `origin/<branch>`, at its last commit in common with HEAD.
  *   2. A first push: the commit the branch was cut from, which is the newest first-parent ancestor
  *      that any branch of `origin` holds.
@@ -279,10 +280,13 @@ async function findDeletingCommits(
 /** Compute what a push of HEAD would delete. See the module comment for what is compared. */
 export async function computePushDeletionStats(
   gitService: GitRunner,
-  workdir: string
+  workdir: string,
+  destinationTip?: string
 ): Promise<PushDeletionStats> {
-  const base = await findPushedBase(gitService, workdir);
-  if (!base) return { deletionCount: 0, sampleDeletedPaths: [], deletingCommits: [] };
+  // Updates have verified an exact remote commit. Other callers may be making a first push.
+  // The integration history is still origin's, even when publishing to a different remote.
+  const base = destinationTip ?? (await findPushedBase(gitService, workdir));
+  if (base === null) return { deletionCount: 0, sampleDeletedPaths: [], deletingCommits: [] };
 
   const main = await findMainInHead(gitService, workdir);
   const since = main && (await mergeBase(gitService, workdir, base, main));
