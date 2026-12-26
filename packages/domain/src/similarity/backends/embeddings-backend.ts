@@ -44,7 +44,9 @@ export class EmbeddingsSimilarityBackend implements SimilarityBackend {
     const embedStart = Date.now();
     // mt#2754: reuse a precomputed query vector when the caller provides one
     // (embedded once, concurrently with other work) instead of re-embedding.
-    const vector = query.queryVector ?? (await this.embeddingService.generateEmbedding(text));
+    const vector =
+      query.queryVector ??
+      (await this.embeddingService.generateEmbedding(text, "similarity-search"));
     const embedMs = Date.now() - embedStart;
 
     const searchStart = Date.now();

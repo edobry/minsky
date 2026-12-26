@@ -313,7 +313,7 @@ function ReviewerSummary({ payload: { health, db } }: { payload: ReviewerBotStat
         </dd>
       </div>
       <div>
-        <dt>Provider / model</dt>
+        <dt>Configured provider / model</dt>
         <dd className="[overflow-wrap:anywhere]">
           {health.provider ?? "—"} / {health.model ?? "—"}
         </dd>

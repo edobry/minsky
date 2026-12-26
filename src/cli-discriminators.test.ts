@@ -19,6 +19,7 @@ import { spawnSync } from "child_process";
 import { Command } from "commander";
 import { leaked } from "@minsky/domain/capacity/sign-in-fixtures";
 import completionManifest from "./generated/completion-manifest.json";
+import { isolatedMinsky } from "./utils/test-utils/isolated-environment";
 import {
   isCapacityPaceInvocation,
   isCapacityPlansInvocation,
@@ -28,6 +29,7 @@ import {
   isBehaviorsInvocation,
   isCompileInvocation,
   needsSharedCommands,
+  registrationCommand,
   isHostedMcpServer,
   isMcpStartStdio,
   resolveMcpTransport,
@@ -71,9 +73,10 @@ describe("loading shared CLI commands", () => {
 
   // The root command and registry are singletons. Use a clean process for each construction
   // so a previous command cannot make the compiler appear to register shared commands.
-  function registeredCommands(argument: string, expectedPaths: string[]) {
+  function registeredCommands(argument: string | string[], expectedPaths: string[]) {
+    const args = typeof argument === "string" ? [argument] : argument;
     const probe = `
-      process.argv = [process.execPath, "minsky", ${JSON.stringify(argument)}];
+      process.argv = [process.execPath, "minsky", ...${JSON.stringify(args)}];
       const { createCli } = await import("./src/cli");
       const { createCliContainer } = await import("./src/composition/cli");
       const container = await createCliContainer();
@@ -124,6 +127,69 @@ describe("loading shared CLI commands", () => {
     });
   }, 20000);
 
+  const nonInteractive = "--non-interactive";
+  test("a leading noninteractive flag keeps the direct compiler and its startup shortcuts", () => {
+    expect(registeredCommands([nonInteractive, "compile"], ["compile"])).toEqual({
+      loaded: false,
+      tokenizerLoaded: false,
+      tasks: false,
+      compile: true,
+      context: false,
+    });
+  }, 20000);
+
+  const leading = isolatedMinsky();
+  const trailing = isolatedMinsky();
+  test("both flag positions compile identical instructions in noninteractive mode", () => {
+    function compile(workspace: ReturnType<typeof isolatedMinsky>, args: string[]) {
+      // The subprocess needs real input in its own empty home. Capture only
+      // the structured observation after the command, independent of its progress text.
+      const observationPrefix = "OBSERVATION=";
+      const probe = `
+        process.argv = [process.execPath, "minsky", ...${JSON.stringify(args)}, "--target", "claude.md"];
+        await Bun.write(".minsky/rules/greeting.mdc",
+          "---\\ndescription: Fixture\\nalwaysApply: true\\n---\\nFixture greeting.\\n");
+        const { createCli } = await import(${JSON.stringify(`${import.meta.dir}/cli.ts`)});
+        const { createCliContainer } = await import(${JSON.stringify(`${import.meta.dir}/composition/cli.ts`)});
+        const container = await createCliContainer();
+        try {
+          const root = await createCli(container);
+          let mode;
+          root.hook("preAction", () => { mode = process.env.MINSKY_NON_INTERACTIVE; });
+          // This is Bun -e. Pass the user arguments explicitly to exclude the synthetic script name.
+          await root.parseAsync(process.argv.slice(2), { from: "user" });
+          console.log("\\n${observationPrefix}" + JSON.stringify({
+            mode,
+            bytes: Buffer.from(await Bun.file("CLAUDE.md").bytes()).toString("base64"),
+          }));
+        } finally {
+          await container.close();
+        }
+      `;
+      const result = spawnSync(process.execPath, ["--no-env-file", "--no-install", "-e", probe], {
+        ...workspace.place({ MINSKY_SKIP_CLI_AUTORUN: "1" }),
+        encoding: "utf8",
+        timeout: 15000,
+        killSignal: "SIGKILL",
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(0);
+      const observation = result.stdout
+        .split("\n")
+        .find((line) => line.startsWith(observationPrefix));
+      const data = JSON.parse(observation?.slice(observationPrefix.length) ?? "") as {
+        mode: string;
+        bytes: string;
+      };
+      expect(data.mode).toBe("1");
+      return Buffer.from(data.bytes, "base64");
+    }
+    const before = compile(leading, [nonInteractive, "compile"]);
+    const after = compile(trailing, ["compile", nonInteractive]);
+    expect(before.toString()).toContain("Fixture greeting.");
+    expect(before.equals(after)).toBe(true);
+  }, 40000);
+
   test("constructs the shared command requested by an ordinary invocation", () => {
     expect(registeredCommands("tasks", sharedPaths)).toMatchObject({ loaded: true, tasks: true });
   }, 20000);
@@ -138,6 +204,26 @@ describe("loading shared CLI commands", () => {
       context: true,
     });
   }, 20000);
+
+  test("only leading copies of the known boolean precede the top-level command", () => {
+    const args = Object.freeze([nonInteractive, nonInteractive, "compile", "--help"]);
+    expect(registrationCommand(args)).toBe("compile");
+    expect(registrationCommand(["compile", nonInteractive])).toBe("compile");
+    expect(registrationCommand([nonInteractive])).toBeUndefined();
+    expect(registrationCommand([])).toBeUndefined();
+    for (const first of [
+      "tasks",
+      "rules",
+      "--",
+      "--help",
+      "-h",
+      "--version",
+      "--unknown",
+      "--config",
+    ]) {
+      expect(registrationCommand([nonInteractive, first, "compile"])).toBe(first);
+    }
+  });
 
   test("an explicit compile has its own handler", () => {
     expect(needsSharedCommands("compile")).toBe(false);

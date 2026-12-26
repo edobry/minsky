@@ -148,6 +148,7 @@ describe("DirectCognitionProvider.perform", () => {
     // Schema passes through to the underlying request unchanged.
     if (!captured) throw new Error("request was not captured");
     expect(captured.schema).toBe(task.schema);
+    expect(captured.operation).toBe("cognition");
   });
 
   it("omits the evidence block when evidence is empty", async () => {
