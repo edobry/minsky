@@ -327,8 +327,8 @@ function reviewLimit(
       ordinaryHigh: ordinary.high,
       attainableLow: (cost - 1) / hours,
       attainableHigh: (cost + 1) / hours,
-      // Cover the entire offered duration in this window, including rounding uncertainty.
-      jobUpperPoints: Math.ceil(((cost + 1) * review.maximumMs) / (after - before)),
+      // The comparison covers the full offer. Allow one point for counter rounding.
+      jobUpperPoints: cost + 1,
     },
   };
 }
@@ -359,7 +359,7 @@ function eligibleReview(value: unknown, context: ReceiptContext) {
     now >= expiresAt ||
     comparison.before >= comparison.after ||
     comparison.after > checkedAt ||
-    comparison.after - comparison.before > maximumMs ||
+    comparison.after - comparison.before !== maximumMs ||
     comparison.operating.model !== review.operating.model ||
     comparison.operating.effort !== review.operating.effort
   )

@@ -123,7 +123,7 @@ describe("enrolled private reset assessment", () => {
       slots: 1,
       operating: mode,
       comparison: { before, after, isolated: true, operating: mode },
-      maximumMs: 2 * minute,
+      maximumMs: minute,
       windows: [
         {
           durationMinutes: row.durationMinutes,
@@ -155,32 +155,51 @@ describe("enrolled private reset assessment", () => {
         passive: async () => samples,
         review: async () => evidence,
       });
-    // A two-minute offer must protect twice the upper cost measured over one minute.
-    expect(await assess(review)).toBe(0);
+    // Only a full comparison supports a maximum duration. A burst after the
+    // observed minute is unmeasured even if only one millisecond is missing.
+    for (const maximumMs of [minute + 1, 2 * minute]) {
+      expect(await assess({ ...review, maximumMs })).toBe(0);
+      expect(writes.at(-1)?.decision.outlook).toMatchObject({
+        recommended: "normal",
+        usablePoints: null,
+      });
+    }
+    const measured = (maximumMs: number, points: number) => {
+      const start = after - maximumMs;
+      return {
+        offer: { ...review, maximumMs, comparison: { ...review.comparison, before: start } },
+        samples: [row, seen(now - hour, 33), seen(after, 33), seen(start, 33 - points)],
+      };
+    };
+    const twoMinutes = measured(2 * minute, 7);
+    const justOver = measured(minute + 1, 4);
+    expect(await assess(twoMinutes.offer, twoMinutes.samples)).toBe(0);
     expect(writes.at(-1)?.decision.outlook.usablePoints).toBe(8);
-    expect(await assess({ ...review, maximumMs: minute + 1 })).toBe(0);
+    expect(await assess(justOver.offer, justOver.samples)).toBe(0);
     expect(writes.at(-1)?.decision.outlook.usablePoints).toBe(5);
     const limited = { ...review, windows: [{ ...review.windows[0], reservePoints: 57 }] };
-    expect(await assess(limited)).toBe(0);
+    expect(
+      await assess({ ...twoMinutes.offer, windows: limited.windows }, twoMinutes.samples)
+    ).toBe(0);
     expect(writes.at(-1)?.decision.outlook.usablePoints).toBeNull();
-    expect(await assess({ ...limited, maximumMs: minute })).toBe(0);
+    expect(await assess(limited)).toBe(0);
     expect(writes.at(-1)?.decision.outlook.usablePoints).toBe(4);
     // The weekly allowance still has room. The binding five-hour window
     // covers the one-minute review but not the two-minute offer.
-    const shortHistory = history.map((r) => ({
-      ...r,
-      durationMinutes: 300,
-      usedPercent: r.usedPercent + 48,
-    }));
     const short = { ...review.windows[0], durationMinutes: 300, usedPercent: 82 };
-    for (const [maximumMs, expected] of [
-      [minute, 4],
-      [2 * minute, null],
+    for (const [{ offer, samples }, expected] of [
+      [measured(minute, 3), 4],
+      [twoMinutes, null],
     ] as const) {
+      const shortHistory = samples.map((r) => ({
+        ...r,
+        durationMinutes: 300,
+        usedPercent: r.usedPercent + 48,
+      }));
       const decision = await assessAnnouncedReset({
         ...io,
         previous: async () => prior,
-        passive: async () => [...history, ...shortHistory],
+        passive: async () => [...samples, ...shortHistory],
         direct: async (key) => {
           const live = await io.direct(key);
           return live
@@ -190,7 +209,7 @@ describe("enrolled private reset assessment", () => {
               }
             : null;
         },
-        review: async () => ({ ...review, maximumMs, windows: [...review.windows, short] }),
+        review: async () => ({ ...offer, windows: [...offer.windows, short] }),
       });
       expect(decision?.outlook.usablePoints).toBe(expected);
     }
