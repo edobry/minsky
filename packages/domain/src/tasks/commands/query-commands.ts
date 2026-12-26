@@ -320,7 +320,8 @@ const SPEC_HEADING = "## ";
 const MAX_LISTED_HEADINGS = 10;
 const MAX_HEADING_CHARS = 100;
 
-function specSectionName(section: string): string {
+function parseSpecSection(section: string | undefined) {
+  if (section === undefined) return undefined;
   const heading = section.trim();
   if (/^#{3,}(?:\s|$)/.test(heading)) {
     throw new ValidationError(
@@ -331,7 +332,18 @@ function specSectionName(section: string): string {
   if (!name) {
     throw new ValidationError('Provide a section name such as "Summary" or "## Summary".');
   }
-  return name;
+  const prefix = `${SPEC_HEADING}${name.toLowerCase()}`;
+  // A copied heading can have more than one space after the marker. Keep its
+  // literal prefix as well, without widening what a bare name matches.
+  const copied = heading.startsWith(SPEC_HEADING) ? heading.toLowerCase() : undefined;
+  return {
+    name,
+    matches(line: string) {
+      if (!line.startsWith(SPEC_HEADING)) return false;
+      const lower = line.toLowerCase();
+      return lower.startsWith(prefix) || (copied !== undefined && lower.startsWith(copied));
+    },
+  };
 }
 
 function describeSpecHeadings(lines: string[]): string {
@@ -366,6 +378,7 @@ export async function getTaskSpecContentFromParams(
   try {
     // Validate params with Zod schema
     const validParams = taskSpecContentParamsSchema.parse(params);
+    const section = parseSpecSection(validParams.section);
 
     // Normalize task ID
     const taskIdString = Array.isArray(validParams.taskId)
@@ -397,18 +410,16 @@ export async function getTaskSpecContentFromParams(
     // as it did: the envelope echoed `section` back while quietly returning
     // everything.
     let sectionContent = result.content;
-    if (validParams.section !== undefined) {
-      const section = specSectionName(validParams.section);
-      const prefix = `${SPEC_HEADING}${section.toLowerCase()}`;
+    if (section) {
       const lines = (result.content ?? "").toString().split("\n");
-      const sectionStart = lines.findIndex((line) => line.toLowerCase().startsWith(prefix));
+      const sectionStart = lines.findIndex(section.matches);
 
       if (sectionStart === -1) {
-        const requested = truncateForLog(section, MAX_HEADING_CHARS);
+        const requested = truncateForLog(section.name, MAX_HEADING_CHARS);
         throw new ResourceNotFoundError(
           `Section "${requested}" not found in spec for task ${taskId}. ${describeSpecHeadings(lines)}`,
           "task-spec-section",
-          `${taskId}#${requested}`
+          `${taskId}#${section.name}`
         );
       }
 

@@ -89,6 +89,50 @@ describe("spec section arguments", () => {
     }
   );
 
+  test("retains the exact spacing in a copied heading without changing bare prefix matches", async () => {
+    const copied = "##   Summary";
+    const spec = `${copied}\nFirst\n## Summary revised\nSecond`;
+
+    expect((await readSection(copied, spec)).content).toBe(`${copied}\nFirst`);
+    expect((await readSection("Summary", spec)).content).toBe("## Summary revised\nSecond");
+  });
+
+  test("copies a heading with extra spaces even when the ordinary prefix is absent", async () => {
+    const copied = "##   Summary";
+    const spec = `${copied}\nDetails\n## Scope\nOther details`;
+
+    const result = await readSection(copied, spec);
+
+    expect(result.content).toBe(`${copied}\nDetails`);
+  });
+
+  test.each(["### Detail", "  ", "##  "])(
+    "rejects %j before trying a failing backend",
+    async (section) => {
+      const read = mock(async () => {
+        throw new Error("Backend unavailable");
+      });
+      const taskService = makeStubTaskService(read);
+
+      const request = getTaskSpecContentFromParams(
+        { taskId: STUB_TASK.id, section },
+        { taskService }
+      );
+
+      await expect(request).rejects.toBeInstanceOf(ValidationError);
+      expect(read).not.toHaveBeenCalled();
+    }
+  );
+
+  test("keeps the full normalized name in structured missing-section IDs", async () => {
+    const common = "x".repeat(120);
+    for (const name of [`${common}A`, `${common}B`]) {
+      await expect(readSection(`  ## ${name}  `)).rejects.toMatchObject({
+        resourceId: `${STUB_TASK.id}#${name}`,
+      });
+    }
+  });
+
   test("keeps the first case-insensitive prefix match and its subheadings", async () => {
     const first = "## Implementation findings\nDetails\n### Caveats\nExample";
     const spec = `## Earlier implementation\nContext\n${first}\n## Implementation\nOther details`;
