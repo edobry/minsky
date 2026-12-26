@@ -18,6 +18,20 @@ const plan = {
 };
 
 describe("offline node budget", () => {
+  test("reports proven disagreement even without enough readings for headroom", () => {
+    for (const missing of ["maxBytes", "dockerBytes", "allocatableKiB"]) {
+      expect(report({ ...plan, maxBytes: limit - 1, [missing]: null })).toMatchObject({
+        mismatch: true,
+        ceilingBytes: null,
+        remainingBytes: null,
+        verdict: "unknown",
+      });
+    }
+    expect(report({ ...plan, allocatableKiB: null }).mismatch).toBeNull();
+    expect(report({ ...plan, allocatableKiB: limit / 1024 }).mismatch).toBe(false);
+    expect(report({ dockerBytes: limit }).mismatch).toBeNull();
+  });
+
   test("bounds a proposal by all three ceilings and never calls exact fit spare capacity", () => {
     expect(report(plan)).toMatchObject({
       ceilingBytes: limit,

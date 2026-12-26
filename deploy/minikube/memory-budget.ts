@@ -124,7 +124,11 @@ export function report(raw: unknown) {
     maxBytes,
     ceilingBytes,
     mismatch:
-      ceilingBytes === null ? null : advertisedBytes !== maxBytes || dockerBytes !== maxBytes,
+      new Set([advertisedBytes, dockerBytes, maxBytes].filter((v) => v !== null)).size > 1
+        ? true
+        : ceilingBytes === null
+          ? null
+          : false,
     systemBytes,
     increaseBytes,
     ...totals,

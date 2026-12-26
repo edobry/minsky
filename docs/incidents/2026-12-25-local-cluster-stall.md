@@ -155,6 +155,52 @@ the budget. Omit unavailable fields. Do not paste raw logs or environment data.
   counters. A null delta leaves the interval unknown. A new boot's zero cannot
   explain the previous one. The check cannot recover a missing sample.
 
+#### Worked example with invented readings
+
+Skip this step if it would delay repair. The ordinary capture supplies neither
+controller counters nor boot identity. From an existing trusted sample, match
+the full Docker node ID to the outer node process's cgroup v2 membership in
+the Linux VM. Use that controller, above the pod subgroups. Copy only the
+following fields to unused files in the private incident directory.
+
+1. Use `memory.current`, `memory.stat` row `inactive_file`, `memory.pressure`
+   row `some` field `total`, and `memory.events` rows `max`, `oom`, `oom_kill`.
+   Record the observation time and a termination code only for an observed exit.
+2. Remove hyphens and lowercase the VM's kernel boot UUID from
+   `/proc/sys/kernel/random/boot_id`. For example,
+   `AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE` becomes
+   `aaaaaaaabbbbccccddddeeeeeeeeeeee`. Use a controller token only if the
+   source tracked that exact cgroup continuously from creation with a unique
+   lifetime ID. Omit it on any gap or possible recreation, as below.
+3. Save the first allowlisted object before recovery, then the second only
+   after a later observation. Use distinct names beside the ordinary capture.
+   The example shows a changed boot. Never fill missing values from this example.
+
+```sh
+umask 077
+set -C
+cat > memory-before.json <<'JSON'
+{"atMs":1798228080000,"node":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","boot":"aaaaaaaabbbbccccddddeeeeeeeeeeee","current":8424538112,"inactiveFile":6017003520,"pressureUs":17,"max":20597,"oom":0,"oomKill":0}
+JSON
+```
+
+```sh
+umask 077
+set -C
+cat > memory-after.json <<'JSON'
+{"atMs":1798233480000,"node":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","boot":"bbbbbbbbbbbbccccddddeeeeeeeeeeee","current":1048576,"inactiveFile":0,"pressureUs":0,"max":0,"oom":0,"oomKill":0}
+JSON
+```
+
+From the checkout, set `DIR` to that private directory. For evidence alone,
+expect exit 1 and a null delta here. Keep the private inputs for comparison,
+since feeding hashed report values back in would fingerprint them again.
+
+```sh
+jq -n --slurpfile a "$DIR/memory-before.json" --slurpfile b "$DIR/memory-after.json" \
+  '{before:$a[0],after:$b[0]}' | bun --no-env-file deploy/minikube/memory-budget.ts
+```
+
 ## Response procedure
 
 1. Identify the response owner, coordinate a write hold and preserve the original database
