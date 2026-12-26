@@ -70,6 +70,12 @@ const memorySearchParams = {
     description: "Semantic search query",
     required: true as const,
   },
+  queryStdin: {
+    schema: z.boolean(),
+    description: "Read the exact query from standard input. Use '-' as the query argument.",
+    required: false as const,
+    mcpHidden: true,
+  },
   limit: {
     schema: z.number().int().positive(),
     description: "Maximum number of results to return (default 10)",
@@ -596,6 +602,11 @@ const memorySupersededParams = {
 // ─── Injectable dependencies (for testing) ────────────────────────────────────
 
 export interface MemoryCommandsDeps {
+  readQueryStdin?: () => Promise<string>;
+  searchLog?: {
+    debug: (message: string, fields: { queryLength: number; limit?: number }) => void;
+    error: (message: string) => void;
+  };
   /** Override for creating a MemoryService (skips real DB/embedding setup) */
   createMemoryService?: (deps: {
     db: MemoryServiceDb;
@@ -607,6 +618,21 @@ export interface MemoryCommandsDeps {
 }
 
 // ─── Internal service factory ─────────────────────────────────────────────────
+
+// Read only after CLI parsing so neither the command registry nor process arguments see the text.
+async function readPipedQuery(placeholder: string, read?: () => Promise<string>): Promise<string> {
+  if (placeholder !== "-") throw new Error("--query-stdin requires '-' as the query argument.");
+  if (!read && process.stdin.isTTY) throw new Error("--query-stdin requires piped input.");
+  let query: string;
+  try {
+    query = await (read ? read() : Bun.stdin.text());
+  } catch {
+    // The original error may contain the input. Keep it out of the CLI's error handler.
+    throw new Error("Could not read the memory search query from stdin.");
+  }
+  if (query.length === 0) throw new Error("The memory search query on stdin is empty.");
+  return query;
+}
 
 async function resolveMemoryService(
   deps: MemoryCommandsDeps | undefined,
@@ -920,7 +946,15 @@ export function registerMemoryCommands(
     }`,
     parameters: memorySearchParams,
     execute: async (params, ctx?: CommandExecutionContext) => {
-      log.debug("Executing memory.search", { query: params.query, limit: params.limit });
+      const query =
+        ctx?.interface === "cli" && params.queryStdin
+          ? await readPipedQuery(params.query, deps?.readQueryStdin)
+          : params.query;
+      const searchLog = deps?.searchLog ?? log;
+      searchLog.debug("Executing memory.search", {
+        queryLength: query.length,
+        limit: params.limit,
+      });
 
       const service = await resolveMemoryService(deps, ctx ?? {});
 
@@ -932,7 +966,7 @@ export function registerMemoryCommands(
       );
 
       try {
-        const response = await service.search(params.query, {
+        const response = await service.search(query, {
           limit: params.limit ?? 10,
           filter: {
             type: params.type,
@@ -944,8 +978,9 @@ export function registerMemoryCommands(
         });
 
         return response;
-      } catch (error) {
-        log.error("[memory.search] Search failed", { error: getLoggableErrorSummary(error) });
+      } catch {
+        // An upstream error can quote the query. Preserve the signal without its payload.
+        searchLog.error("[memory.search] Search failed");
         return { results: [], backend: "none" as const, degraded: true };
       }
     },

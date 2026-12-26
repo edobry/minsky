@@ -133,6 +133,79 @@ describe("Memory Commands", () => {
       expect(cmd?.parameters["limit"]?.required).toBe(false);
     });
 
+    const marker = "  private-query-marker\n--with-spaces  ";
+    const pipeParams = { query: "-", queryStdin: true, limit: 3, allProjects: true };
+
+    function searchFixture(readQueryStdin = async () => marker, fail = false) {
+      const registry = createSharedCommandRegistry();
+      const calls: { query: string; limit?: number }[] = [];
+      const events: unknown[] = [];
+      const service = makeFakeMemoryService();
+      service.search = async (query, options) => {
+        calls.push({ query, limit: options?.limit });
+        if (fail) throw new Error(marker);
+        return { results: [], backend: "embeddings", degraded: false };
+      };
+      registerMemoryCommands(registry, {
+        memoryService: service,
+        readQueryStdin,
+        searchLog: {
+          debug: (...args) => events.push(args),
+          error: (...args) => events.push(args),
+        },
+      });
+      const command = registry.getCommand(SEARCH_CMD);
+      if (!command) throw new Error("Missing memory.search command");
+      return { command, calls, events };
+    }
+
+    test("reads the exact piped query only in CLI mode and forwards the requested limit", async () => {
+      const { command, calls, events } = searchFixture();
+      expect(command.parameters["queryStdin"]?.mcpHidden).toBe(true);
+
+      await command.execute(pipeParams, { interface: "cli" });
+
+      expect(calls).toEqual([{ query: marker, limit: 3 }]);
+      expect(events).toContainEqual([expect.any(String), { queryLength: marker.length, limit: 3 }]);
+      expect(JSON.stringify(events)).not.toContain("private-query-marker");
+    });
+
+    test("keeps literal CLI and MCP queries distinct from the pipe placeholder", async () => {
+      const { command, calls } = searchFixture();
+      const literal = { ...pipeParams, queryStdin: false };
+      await command.execute(literal, { interface: "cli" });
+      await command.execute(pipeParams, { interface: "mcp" });
+      expect(calls).toEqual([
+        { query: "-", limit: 3 },
+        { query: "-", limit: 3 },
+      ]);
+    });
+
+    test("fails before search on conflicting, empty or unreadable private input", async () => {
+      const { command, calls } = searchFixture(async () => "");
+      const cli = { interface: "cli" } as const;
+      await expect(command.execute({ ...pipeParams, query: marker }, cli)).rejects.toThrow(
+        "requires '-'"
+      );
+      await expect(command.execute(pipeParams, cli)).rejects.toThrow("empty");
+      const failure = searchFixture(async () => {
+        throw new Error(marker);
+      });
+      await expect(failure.command.execute(pipeParams, cli)).rejects.toThrow(
+        /^Could not read the memory search query from stdin\.$/
+      );
+      expect(calls).toEqual([]);
+      expect(failure.calls).toEqual([]);
+    });
+
+    test("reports a degraded search without logging an echoed provider error", async () => {
+      const { command, events } = searchFixture(undefined, true);
+      const result = await command.execute(pipeParams, { interface: "cli" });
+      expect(result).toEqual({ results: [], degraded: true, backend: "none" });
+      expect(events).toHaveLength(2);
+      expect(JSON.stringify(events)).not.toContain("private-query-marker");
+    });
+
     test("returns search results from service", async () => {
       const hit = makeRecord({ id: "mem-42", name: "Relevant Memory" });
       const searchResults: MemorySearchResult[] = [{ record: hit, score: 0.9 }];
