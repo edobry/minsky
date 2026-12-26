@@ -29,11 +29,11 @@ import type { Task, TaskBackend, TaskStatusSnapshot } from "./types";
 describe("conditional status changes", () => {
   const id = "mt#19";
   const projectId = "67edf17c-eb39-4fd1-8a4e-1b9f0dbdacb8";
-  const expected: TaskStatusSnapshot = {
+  const expected = {
     status: TaskStatus.READY,
     kind: "implementation",
     projectId: null,
-  };
+  } satisfies TaskStatusSnapshot;
   const next = TaskStatus.IN_PROGRESS;
 
   function fixture(changes: Partial<Task> = {}) {
@@ -60,6 +60,21 @@ describe("conditional status changes", () => {
     expect(await advance()).toEqual({ recordsAffected: 1 });
     expect(await backend.getTaskStatus(id)).toBe(next);
     expect(await other.getTaskStatus(id)).toBe(expected.status);
+  });
+
+  test("a stored NULL status survives routing despite the ordinary TODO display value", async () => {
+    const { service, backend } = fixture({ status: TaskStatus.TODO });
+    const stored = { ...expected, status: null };
+    const read = async (taskId: string) => (taskId === id ? stored : null);
+    Object.assign(backend, { getTaskStatusSnapshot: read });
+
+    expect(await service.getTaskStatus(id)).toBe(TaskStatus.TODO);
+    expect(await service.getTaskStatusSnapshot(id)).toEqual(stored);
+    expect(await service.getTaskStatusSnapshot("mt#20")).toBeNull();
+    expect(await service.setTaskStatusIfUnchanged(id, stored, next)).toEqual({
+      recordsAffected: 0,
+    });
+    expect(await service.getTaskStatus(id)).toBe(TaskStatus.TODO);
   });
 
   test("only one of two callers that observed READY can advance the task", async () => {

@@ -293,7 +293,7 @@ export class TaskSimilarityService {
       // embeddings backend re-attempts inside getSearchService().search() and, on failure,
       // SimilaritySearchService degrades to the lexical backend exactly as before this
       // optimization — the precompute must not bypass the graceful fallback (mt#2754 review).
-      this.embeddingService.generateEmbedding(query).then(
+      this.embeddingService.generateEmbedding(query, "task-search").then(
         (v) => {
           embedMs = Date.now() - parallelStart;
           return v;
@@ -488,7 +488,7 @@ export class TaskSimilarityService {
     // and knowledge sync sent unbounded input — which is how the 2026-08-17
     // embeddings outage happened. `truncateEmbeddingInput`, applied inside the
     // OpenAI and Gemini services, now covers every consumer including this one.
-    const vector = await this.embeddingService.generateEmbedding(content);
+    const vector = await this.embeddingService.generateEmbedding(content, "task-index");
     const metadata: Record<string, unknown> = {
       taskId,
       model: this.config.model,

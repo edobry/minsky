@@ -1036,7 +1036,7 @@ export class MemoryService implements MemoryServiceSurface {
     let queryVector: number[];
 
     try {
-      queryVector = await this.deps.embeddingService.generateEmbedding(query);
+      queryVector = await this.deps.embeddingService.generateEmbedding(query, "memory-search");
     } catch (err) {
       log.warn("[memory.search] Embedding service unavailable; returning empty results", { err });
       return { results: [], backend: "none", degraded: true };
@@ -1283,7 +1283,7 @@ export class MemoryService implements MemoryServiceSurface {
 
     let vector: number[];
     try {
-      vector = await this.deps.embeddingService.generateEmbedding(record.content);
+      vector = await this.deps.embeddingService.generateEmbedding(record.content, "memory-similar");
     } catch {
       return [];
     }
@@ -1557,7 +1557,7 @@ export class MemoryService implements MemoryServiceSurface {
 
   private async tryStoreEmbedding(id: string, content: string): Promise<void> {
     try {
-      const vector = await this.deps.embeddingService.generateEmbedding(content);
+      const vector = await this.deps.embeddingService.generateEmbedding(content, "memory-index");
       await this.deps.vectorStorage.store(id, vector, { memoryId: id });
     } catch (err) {
       log.warn("[memory.create] Embedding failed; record stored without vector", { id, err });
