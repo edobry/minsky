@@ -146,6 +146,7 @@ async function closeReports(io: ResetInputs, outgoing?: ResetJournal) {
       return {
         account: saved.binding,
         observations: oldResetObservations(saved),
+        replacing: outgoing !== undefined,
         event: saved.post,
         deadline: saved.deadline,
         announcedAt: outlook.announcedAt,

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ResetObservation } from "./reset-cycle";
 import { WEEK_MINUTES } from "./reset-use";
 import { priceResetUsage, type ResetUsageRecord, type ResetUsageRun } from "./reset-cost";
@@ -289,10 +290,25 @@ export function updateResetReports(
       (old.reportedAt !== null &&
         (summary.reportedAt === null || summary.reportedAt < old.reportedAt))
     ) {
-      summary = advanceObservation(old, summary);
-      if (summary === old) return book;
+      const advanced = advanceObservation(old, summary);
+      if (advanced === old) {
+        // A rotated or older receipt cannot replace the work totals. A fresh
+        // local sample can still complete the endpoints of a future receipt.
+        if (!reuse || !input.observations?.length || old.state !== summary.state) return book;
+        summary = { ...old, asOf: summary.asOf };
+      } else {
+        summary = advanced;
+      }
     }
   }
+  // A fresh sample can validate a late receipt even if the aggregate stayed
+  // the same. Skip writes only when the clock alone changed.
+  if (
+    old &&
+    isDeepStrictEqual(observations, prior.observations) &&
+    isDeepStrictEqual({ ...summary, asOf: old.asOf }, old)
+  )
+    return book;
   const item = { event, summary, ...(observations?.length ? { observations } : {}) };
   return {
     account,

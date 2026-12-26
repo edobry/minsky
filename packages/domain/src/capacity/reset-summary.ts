@@ -14,6 +14,8 @@ export interface EpisodeTick {
   status: "scheduled" | "confirmed" | "cancelled" | "uncertain" | "expired";
   refill: number | null;
   ttl: number;
+  /** The next journal will replace the last account evidence for this notice. */
+  replacing?: boolean;
   observations?: readonly ResetObservation[];
 }
 
@@ -87,9 +89,8 @@ export function summarizeReset(
           : at >= deadline
             ? "expired"
             : "inconclusive";
-  if (!evidence && state === "inconclusive") return book;
-  const old = book?.entries.find((row) => row.event === event)?.summary;
-  const candidate = reconcileResetReport(
+  if (!evidence && state === "inconclusive" && !tick.replacing) return book;
+  return reconcileResetReport(
     book,
     {
       account,
@@ -104,10 +105,6 @@ export function summarizeReset(
     evidence,
     now
   );
-  // Repeat observations without changed evidence must not rewrite the file every minute.
-  const next = candidate?.entries.find((row) => row.event === event)?.summary;
-  if (old && next && isDeepStrictEqual({ ...next, asOf: old.asOf }, old)) return book;
-  return candidate;
 }
 
 /** The file bound applies to the complete encoding. Evict only whole, older summaries. */

@@ -48,6 +48,26 @@ describe("a service tick summarizes the supervisor's observed work", () => {
     );
   });
 
+  test("an unchanged summary retains new matched samples when the receipt arrives later", () => {
+    const sample = (observedAt: number, usedPercent: number) => ({
+      observedAt,
+      usedPercent,
+      durationMinutes: 10080,
+      resetAt: NOW + 60 * MINUTE,
+    });
+    const first = sample(announcedAt, 30);
+    const end = sample(deadline, 45);
+    for (const initial of [null, control]) {
+      const prior = summarizeReset(null, { ...tick, observations: [first] }, initial, NOW);
+      const later = { ...tick, at: NOW + MINUTE, observations: [first, end] };
+      const recorded = summarizeReset(prior, later, null, later.at);
+      const retained = parseReportBook(recorded).entries[0];
+      expect(retained?.observations).toEqual([first, end]);
+      expect(retained?.summary.activity).toBe(initial ? "control" : "unknown");
+      expect(summarizeReset(recorded, later, null, later.at)).toBe(recorded);
+    }
+  });
+
   test("keeps a matching control through restart, then records the late account observation once", () => {
     const old = summarizeReset(null, tick, control, NOW);
     const proof = { ...tick, status: "confirmed" as const, refill: NOW + 10_000, at: NOW + MINUTE };
