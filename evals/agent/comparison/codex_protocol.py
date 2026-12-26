@@ -151,7 +151,9 @@ def _check_metadata(metadata, thread_id, synthetic_compact):
                         sandbox_mode='read-only', sandbox='seatbelt', node_repl_disabled=False,
                         auto_review_enabled=False, node_repl_auto_review_required=True,
                         analytics_enabled=False)
-        for key in ('installation_id', 'agent_name', 'window_id', 'context_window_id'):
+        expected.update(installation_id=metadata['x-codex-installation-id'],
+                        window_id=metadata['x-codex-window-id'])
+        for key in ('agent_name', 'context_window_id'):
             _require(_text(turn.get(key)), f'Missing or invalid {key}')
             expected[key] = turn[key]
         for key in ('window_number', 'turn_started_at_unix_ms'):

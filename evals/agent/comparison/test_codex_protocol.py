@@ -241,6 +241,15 @@ class OutgoingEvidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(self.intent, self.body)
 
+    def test_nonempty_installation_and_window_must_match_across_metadata_layers(self):
+        outer = self.body['client_metadata']
+        inner = json.loads(outer[METADATA])
+        for key, header in [('installation_id', 'x-codex-installation-id'),
+                            ('window_id', 'x-codex-window-id')]:
+            for change in [{header: 'other'}, {METADATA: json.dumps(inner | {key: 'other'})}]:
+                with self.subTest(field=key, layer=next(iter(change))), self.assertRaises(ValueError):
+                    check(self.intent, self.body | dict(client_metadata=outer | change))
+
     def test_wrong_echoed_service_tier_is_an_error_even_if_outgoing_body_matches(self):
         with self.assertRaises(ValueError):
             self.intent.turn_start(started() | dict(serviceTier='priority'))
