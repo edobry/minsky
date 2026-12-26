@@ -8,7 +8,11 @@ const DUE = "2026-12-25T21:00:00.000Z";
 const START = Date.parse(POSTED) + 10_000;
 const POST = "2136547424890200433";
 
-function feed(at: number): ResetTransportResult {
+function feed(
+  at: number,
+  due = DUE,
+  text = "Codex reset before 1 PM Pacific."
+): ResetTransportResult {
   return {
     kind: "ok",
     payload: {
@@ -20,8 +24,8 @@ function feed(at: number): ResetTransportResult {
           status: "scheduled",
           reset_type: "regular",
           announced_at: POSTED,
-          scheduled_for: DUE,
-          text: "Codex reset before 1 PM Pacific.",
+          scheduled_for: due,
+          text,
           source: {
             type: "x_post",
             author: "thsottiaux",
@@ -253,6 +257,99 @@ describe("public reset check", () => {
       });
     }
   );
+
+  test("a mirror withdrawal during a primary outage still suspends the same post", async () => {
+    const { io, advance } = example();
+    const { state: first } = await runResetCheck(io);
+    advance(first.nextCheckAt);
+    const { state: lost } = await runResetCheck({
+      ...io,
+      fetch: async () => ({ kind: "error", reason: "network" }),
+      beacon: async (at) => ({
+        kind: "ok",
+        payload: { ...forecast(at), publicationState: "withdrawn" },
+      }),
+    });
+    expect(lost.notice).toMatchObject({ status: "uncertain", disputedAt: first.nextCheckAt });
+    expect(lost.failures).toBe(1);
+    advance(lost.nextCheckAt);
+    const { state } = await runResetCheck({
+      ...io,
+      beacon: async () => ({ kind: "ok", payload: forecast(START) }),
+    });
+    expect(state.notice?.status).toBe("uncertain");
+    expect(state.corroboratedUntil).toBeUndefined();
+  });
+
+  test("a revised deadline for the disputed post still needs agreement", async () => {
+    const { io, advance } = example();
+    const due = "2026-12-25T22:00:00.000Z";
+    const revision = async (at: number) => feed(at, due, "Codex reset before 2 PM Pacific.");
+    const { state: disputed } = await runResetCheck({
+      ...io,
+      beacon: async (at) => ({
+        kind: "ok",
+        payload: { ...forecast(at), publicationState: "withdrawn" },
+      }),
+    });
+    advance(disputed.nextCheckAt);
+    const { state: revised } = await runResetCheck({
+      ...io,
+      fetch: revision,
+      beacon: async () => ({ kind: "error", reason: "network" }),
+    });
+    expect(revised.notice).toMatchObject({
+      id: POST,
+      status: "uncertain",
+      deadline: Date.parse(due),
+      firstSeenAt: START,
+    });
+    expect(revised.health).not.toBe("ok");
+    advance(revised.nextCheckAt);
+    const { state: restored } = await runResetCheck({
+      ...io,
+      fetch: revision,
+      beacon: async (at) => ({
+        kind: "ok",
+        payload: { ...forecast(at), answer: { ...forecast(at).answer, deadline: due } },
+      }),
+    });
+    expect(restored).toMatchObject({
+      corroboration: "agreed",
+      health: "ok",
+      notice: { status: "scheduled", deadline: Date.parse(due) },
+    });
+  });
+
+  test("after a restart a matching but older or equally dated mirror cannot undo a withdrawal", async () => {
+    const { io, advance } = example();
+    const { state: scheduled } = await runResetCheck(io);
+    const withdrawal = scheduled.nextCheckAt;
+    advance(withdrawal);
+    const { state: disputed } = await runResetCheck({
+      ...io,
+      beacon: async (at) => ({
+        kind: "ok",
+        payload: { ...forecast(at), publicationState: "withdrawn" },
+      }),
+    });
+    let last = disputed;
+    for (const generation of [START, withdrawal]) {
+      advance(last.nextCheckAt);
+      const { state } = await runResetCheck({
+        ...io,
+        read: async () => structuredClone(last),
+        beacon: async () => ({ kind: "ok", payload: forecast(generation) }),
+      });
+      expect(state.notice?.status).toBe("uncertain");
+      expect(state.corroboratedUntil).toBeUndefined();
+      last = state;
+    }
+    advance(last.nextCheckAt);
+    const { state } = await runResetCheck(io);
+    expect(state.notice?.status).toBe("scheduled");
+    expect(state.corroboration).toBe("agreed");
+  });
 
   test("a failed secondary never removes primary evidence or leaves agreement behind", async () => {
     const { io, advance } = example();

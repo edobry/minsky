@@ -55,7 +55,16 @@ function crossCheck(
   const valid =
     (state.health === "ok" && post?.status === "scheduled") ||
     (state.reason === "needs-agreement" && post?.status === "uncertain" && post.suspendedFor);
-  if (!post || !valid || response.kind !== "ok" || state.cursor === null) {
+  // A fresh withdrawal still matters during an outage of the primary. An outage
+  // can never provide the primary evidence needed to restore a suspended post.
+  if (
+    !post ||
+    (!valid && post.status !== "scheduled" && !post.suspendedFor) ||
+    post.status === "cancelled" ||
+    post.status === "confirmed" ||
+    response.kind !== "ok" ||
+    state.cursor === null
+  ) {
     return unavailable;
   }
   const parsed = beaconReport.safeParse(response.payload);
@@ -87,15 +96,23 @@ function crossCheck(
         ...post,
         status: "uncertain",
         suspendedFor: "tracker-dispute",
+        disputedAt: Math.max(post.disputedAt ?? 0, calculatedAt),
         updatedAt: state.checkedAt,
       },
     };
   }
   const until = Math.min(post.deadline, state.cursor + RESET_NOTICE_FRESH_MS, validUntil);
-  if (previous?.cursor === state.cursor || until <= state.checkedAt) return unavailable;
+  if (
+    !valid ||
+    previous?.cursor === state.cursor ||
+    until <= state.checkedAt ||
+    (post.disputedAt !== undefined && calculatedAt <= post.disputedAt)
+  )
+    return unavailable;
   const notice = { ...post, status: "scheduled" as const };
   if (post.status !== "scheduled") notice.updatedAt = state.checkedAt;
   delete notice.suspendedFor;
+  delete notice.disputedAt;
   return { health: "ok", reason: null, notice, corroboration: "agreed", corroboratedUntil: until };
 }
 

@@ -22,6 +22,7 @@ const recoverableCause = z.enum(recoverable);
 
 const evidence = {
   suspendedFor: recoverableCause.optional(),
+  disputedAt: epoch.optional(),
   id,
   sourceUrl: z.string(),
   announcedAt: epoch,
@@ -331,7 +332,18 @@ function reconcileSchedule(state: ResetNoticeState, item: z.infer<typeof schedul
         supersededBy: current.supersededBy ?? row.id,
       });
     }
-    state.notice = { ...row, ...when, kind: "promise", status: "scheduled" };
+    const candidate = { ...row, ...when, kind: "promise" as const };
+    // A deadline edit changes the proposed time but cannot lift a suspension of this post.
+    if (sameId && current.status === "uncertain" && current.suspendedFor) {
+      state.notice = {
+        ...candidate,
+        status: "uncertain",
+        suspendedFor: current.suspendedFor,
+        ...(current.disputedAt !== undefined ? { disputedAt: current.disputedAt } : {}),
+      };
+      return uncertain(state, now < when.deadline ? "needs-agreement" : "elapsed");
+    }
+    state.notice = { ...candidate, status: "scheduled" };
   }
   if (when.deadline <= now) return uncertain(state, "elapsed");
   if (when.deadline - now <= RESET_NOTICE_FRESH_MS) state.nextCheckAt = now + MINUTE_MS;
