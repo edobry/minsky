@@ -948,7 +948,15 @@ export async function pushWithConfirmation(
       const current = await resolveVerificationTarget(workdir, deps, {
         verifyTimeoutMs: config.verifyTimeoutMs,
       });
-      if (current?.branch !== branch || current.expectedSha !== commit) {
+      // The checkout probes above can outlive a change to the configured remote.
+      // Never use the old answer to confirm or retry against another destination.
+      if (
+        current?.branch !== branch ||
+        current.expectedSha !== commit ||
+        !destination ||
+        (await resolvePushDestination(workdir, remote, deps, config.verifyTimeoutMs))?.id !==
+          destination.id
+      ) {
         claimed.claim.release();
         return uncertain();
       }

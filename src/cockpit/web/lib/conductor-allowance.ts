@@ -64,6 +64,8 @@ export function allowance(rows: PlanRow[], nowMs: number) {
   if (hasFable) {
     if (fableRows.some((row) => valid.includes(row) && row.left === 0 && !isAged(row, nowMs))) {
       note = "Fable is paused until renewal";
+    } else if (!("unknown" in weeklyAmount) && weekly.some((row) => isAged(row, nowMs))) {
+      note = `Last usable Fable ceiling · ${percent(weeklyAmount.usable)} of its week as of ${new Date(weekly[0]?.observedAt ?? nowMs).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
     } else if (
       "unknown" in weeklyAmount ||
       fableRows.some((row) => !valid.includes(row) || isAged(row, nowMs))

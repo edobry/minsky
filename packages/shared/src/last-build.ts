@@ -36,7 +36,18 @@ export const lastBuildLog = (repoRoot: string): string => join(repoRoot, "dist.n
 
 export function readLastBuild(repoRoot: string): LastBuild | null {
   try {
-    return JSON.parse(readFileSync(lastBuildPath(repoRoot), "utf8")) as LastBuild;
+    const build = JSON.parse(readFileSync(lastBuildPath(repoRoot), "utf8"));
+    if (
+      !Number.isSafeInteger(build?.pid) ||
+      build.pid <= 0 ||
+      typeof build.commit !== "string" ||
+      typeof build.startedAt !== "string" ||
+      !Number.isFinite(Date.parse(build.startedAt)) ||
+      (build.finishedAt !== undefined && typeof build.finishedAt !== "string") ||
+      (build.error !== undefined && typeof build.error !== "string")
+    )
+      return null;
+    return build;
   } catch {
     // intentional-swallow: no build has run after a merge in this checkout.
     return null;
@@ -63,4 +74,12 @@ export function lastBuildProblem(
   const of = `the build of ${build.commit.slice(0, 9)}, started ${build.startedAt},`;
   if (!build.finishedAt) return `${of} was stopped before it was done`;
   return build.error ? `${of} failed: ${build.error}` : null;
+}
+
+/** Public health must never interpolate record fields, even from older checkouts. */
+export function publicBuildProblem(repoRoot: string): string | null {
+  const build = readLastBuild(repoRoot);
+  if (!build || isBuilding(build)) return null;
+  if (!build.finishedAt) return "The last build was interrupted.";
+  return build.error ? "The last build failed." : null;
 }

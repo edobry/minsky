@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
 import type { Sql } from "postgres";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { DispatchStamp } from "@minsky/shared/dispatch-stamp";
@@ -20,9 +20,15 @@ export const previewClientOptions = Object.freeze({ debug: false, onnotice: () =
 // Never fall back after a database error, or log query parameters.
 export async function readSnapshot(
   tx: PostgresJsDatabase,
-  ids: ConversationId[],
+  selection: ConversationId[] | { after: ConversationId | null; limit: number },
   modeName: "preview" | "locked"
-) {
+): Promise<{
+  inputs: Map<ConversationId, RestoreInput>;
+  excluded: { unsupportedHarness: number; missingData: number; unsafe: number };
+  pending: number;
+  size: number;
+  last: ConversationId | undefined;
+}> {
   // A nested Drizzle transaction can be a savepoint, ignoring the requested modes.
   const [mode] = await tx.execute(sql`SELECT current_setting('transaction_read_only') AS ro,
     current_setting('transaction_isolation') AS isolation`);
@@ -61,11 +67,15 @@ export async function readSnapshot(
     .orderBy(sql`${hooks.startedAt} DESC`)
     .limit(1)
     .as("hook");
-  const rows = await tx
+  const query = tx
     .select({
       id,
       harness: chats.harness,
-      readable: chats.transcript,
+      // Drizzle can decode a JSON string containing serialized JSON a second time.
+      readable:
+        sql<unknown>`CASE WHEN jsonb_typeof(${chats.transcript}) = 'array' THEN ${chats.transcript} END`.mapWith(
+          chats.transcript
+        ),
       missing: sql<boolean>`${chats.transcript} IS NULL`,
       waiting: sql<boolean>`${chats.ingestedAt} < ${chats.lastIngestedJsonlTimestamp}`,
       spawn: { parent: spawn.parent, tool: spawn.tool },
@@ -73,8 +83,13 @@ export async function readSnapshot(
     })
     .from(chats)
     .leftJoinLateral(spawn, sql`true`)
-    .leftJoinLateral(hook, sql`true`)
-    .where(inArray(id, ids));
+    .leftJoinLateral(hook, sql`true`);
+  const rows = Array.isArray(selection)
+    ? await query.where(inArray(id, selection))
+    : await query
+        .where(selection.after === null ? undefined : gt(id, selection.after))
+        .orderBy(id)
+        .limit(selection.limit);
 
   const eligible = rows.filter(
     (row) => row.harness === CLAUDE && !row.waiting && Array.isArray(row.readable)
@@ -83,7 +98,9 @@ export async function readSnapshot(
     .select({
       id: lines.agentSessionId,
       lineOrdinal: lines.lineOrdinal,
-      line: lines.line,
+      line: sql<unknown>`CASE WHEN jsonb_typeof(${lines.line}) = 'object' THEN ${lines.line} END`.mapWith(
+        lines.line
+      ),
       lineType: lines.lineType,
     })
     .from(lines)
@@ -96,12 +113,17 @@ export async function readSnapshot(
     .orderBy(lines.agentSessionId, lines.lineOrdinal);
   const captured = await (modeName === "locked" ? captureQuery.for("share") : captureQuery);
   const grouped = Map.groupBy(captured, (row) => row.id);
-  const excluded = { unsupportedHarness: 0, missingData: ids.length - rows.length, unsafe: 0 };
+  let pending = 0;
+  const excluded = {
+    unsupportedHarness: 0,
+    missingData: Array.isArray(selection) ? selection.length - rows.length : 0,
+    unsafe: 0,
+  };
   const inputs = new Map<ConversationId, RestoreInput>();
   for (const row of rows) {
     const capture = grouped.get(row.id);
     if (row.harness !== CLAUDE) excluded.unsupportedHarness++;
-    else if (row.waiting) excluded.unsafe++;
+    else if (row.waiting) pending++;
     else if (row.missing) excluded.missingData++;
     else if (!Array.isArray(row.readable) || !row.readable.every(validLine)) excluded.unsafe++;
     else if (!capture) excluded.missingData++;
@@ -119,7 +141,7 @@ export async function readSnapshot(
         });
     }
   }
-  return { inputs, excluded };
+  return { inputs, excluded, pending, size: rows.length, last: rows.at(-1)?.id };
 }
 
 function launch(

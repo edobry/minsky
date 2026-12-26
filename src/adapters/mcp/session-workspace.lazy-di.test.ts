@@ -59,6 +59,106 @@ function makeFakeContainer(): {
   };
 }
 
+describe("session.list_directory", () => {
+  const sessionId = "test-workspace";
+  const root = "/fake/workspace";
+  const nested = "src";
+  const sourceFile = "index.ts";
+  const entry = (name: string, directory = false) => ({ name, isDirectory: () => directory });
+
+  function setup() {
+    const { mapper, handlers } = makeFakeCommandMapper();
+    const { container, setSessionProvider } = makeFakeContainer();
+    const reads: string[] = [];
+    const readDirectory = async (path: string) => {
+      reads.push(path);
+      if (path === root) return [entry("README.md"), entry(nested, true)];
+      if (path === `${root}/${nested}`) {
+        return [entry(sourceFile), entry(".hidden"), entry("lib", true), entry(".cache", true)];
+      }
+      throw new Error("Unexpected directory");
+    };
+    registerSessionWorkspaceTools(mapper as never, container as never, undefined, readDirectory);
+    setSessionProvider({
+      getSession: async (id: string) => (id === sessionId ? { sessionId } : undefined),
+      getRepoPath: async () => root,
+    });
+    const list = handlers.get("session.list_directory");
+    if (!list) throw new Error("Directory listing handler was not registered");
+    return { list, reads };
+  }
+
+  test("omitting path lists the same workspace root as an explicit dot", async () => {
+    const { list } = setup();
+    const expected = {
+      success: true,
+      session: sessionId,
+      path: ".",
+      resolvedPath: "",
+      files: ["README.md"],
+      directories: [nested],
+      totalEntries: 2,
+    };
+
+    expect(await list({ sessionId })).toMatchObject(expected);
+    expect(await list({ sessionId, path: "." })).toMatchObject(expected);
+  });
+
+  test("lists only the nested children and includes hidden entries on request", async () => {
+    const { list } = setup();
+    const args = { sessionId, path: nested };
+
+    expect(await list(args)).toMatchObject({
+      success: true,
+      path: nested,
+      resolvedPath: nested,
+      files: [sourceFile],
+      directories: ["lib"],
+      totalEntries: 2,
+    });
+    expect(await list({ ...args, showHidden: true })).toMatchObject({
+      success: true,
+      path: nested,
+      resolvedPath: nested,
+      files: [".hidden", sourceFile],
+      directories: [".cache", "lib"],
+      totalEntries: 4,
+    });
+  });
+
+  test("rejects an outside path before reading any entries", async () => {
+    const { list, reads } = setup();
+
+    const result = await list({ sessionId, path: "../outside" });
+
+    expect(result).toMatchObject({
+      success: false,
+      error: expect.stringContaining("resolves outside"),
+    });
+    expect(result).not.toHaveProperty("files");
+    expect(result).not.toHaveProperty("directories");
+    expect(reads).toEqual([]);
+  });
+
+  test("an explicit null is invalid and does not select the root", async () => {
+    const { list, reads } = setup();
+
+    expect(await list({ sessionId, path: null })).toMatchObject({ success: false });
+    expect(reads).toEqual([]);
+  });
+
+  test("an omitted path is reported as dot when the workspace is missing", async () => {
+    const { list, reads } = setup();
+    const missing = "missing-workspace";
+
+    expect(await list({ sessionId: missing })).toMatchObject({
+      success: false,
+      details: { session: missing, path: "." },
+    });
+    expect(reads).toEqual([]);
+  });
+});
+
 describe("registerSessionWorkspaceTools — lazy DI (mt#1799)", () => {
   test("session.read_file handler does NOT throw the eager-DI error after container init", async () => {
     const { mapper, handlers } = makeFakeCommandMapper();

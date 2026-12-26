@@ -10,11 +10,7 @@
  * O(all transcripts) — making `AgentTranscriptIngestService.ingestSession`
  * cheap enough to run on every append.
  *
- * The retention filter + JSONL parse are duplicated from
- * `claude-code-transcript-source.ts` intentionally: per that file's note,
- * `RETAINED_TYPES` is deliberately NOT a shared export (custom/no-domain-singleton),
- * and the legacy transcript-service keeps its own filter too. Consolidation of
- * the copies is tracked separately as mt#2042.
+ * Shares Claude Code retention and JSONL parsing with the discovery source.
  *
  * @see mt#2320 — cockpit-daemon transcript watcher (the consumer)
  * @see claude-code-transcript-source.ts — the discovery-based sibling
@@ -24,6 +20,7 @@
 import { promises as fs } from "fs";
 import { basename } from "path";
 
+import { isRetainedClaudeLine } from "./transcript-source";
 import type {
   AgentSessionId,
   DiscoveredSession,
@@ -40,25 +37,6 @@ const JSONL_EXT = ".jsonl";
 const CWD_CHUNK_BYTES = 64 * 1024;
 // Path-separator-agnostic so subagent transcripts classify correctly on Windows.
 const SUBAGENTS_SEGMENT_RE = /[\\/]subagents[\\/]/;
-/**
- * Mirrors `claude-code-transcript-source.ts`'s set — including
- * `queue-operation` (mt#3260); see that file for the verified shape and why
- * retaining it cannot pollute turn extraction. The two sets are deliberately
- * NOT hoisted into a shared export (`custom/no-domain-singleton`), so they must
- * be kept in sync by hand.
- */
-// mt#3836: kept in step with ClaudeCodeTranscriptSource's copy — `last-prompt`
-// is a SIDECAR type (`isSidecarLineType`), yielded for the divergence detector
-// and never stored. A source that withholds it silently starves that detector,
-// which is the defect this task fixes.
-const RETAINED_TYPES = new Set([
-  "user",
-  "assistant",
-  "attachment",
-  "system",
-  "queue-operation",
-  "last-prompt",
-]);
 
 export class SingleFileTranscriptSource implements TranscriptSource {
   readonly harness = HARNESS;
@@ -111,7 +89,7 @@ export class SingleFileTranscriptSource implements TranscriptSource {
   }
 
   isRetainedLine(line: RawTurnLine): boolean {
-    return typeof line.type === "string" && RETAINED_TYPES.has(line.type);
+    return isRetainedClaudeLine(line);
   }
 
   /** Reads the single configured file; the `agentSessionId` argument is ignored. */

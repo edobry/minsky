@@ -21,11 +21,14 @@ import { agentTranscriptTurnsTable } from "@minsky/domain/storage/schemas/agent-
 import { agentTranscriptsTable } from "@minsky/domain/storage/schemas/agent-transcripts-schema";
 import { AgentTranscriptIngestService } from "@minsky/domain/transcripts/agent-transcript-ingest-service";
 import { ingestCodexConversation } from "@minsky/domain/transcripts/codex-ingest";
+import { ingestAntigravityConversation } from "@minsky/domain/transcripts/antigravity-ingest";
+import { readAntigravitySteps } from "@minsky/domain/transcripts/antigravity-steps";
 import { TranscriptFtsService } from "@minsky/domain/transcripts/transcript-fts-service";
 import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
 import { FilePositionLostError, type FilePosition } from "@minsky/domain/transcripts/jsonl-lines";
 import { belongsInTranscript } from "@minsky/domain/transcripts/queued-message";
 import { appendWaitingLines } from "@minsky/domain/transcripts/stored-transcript";
+import { ConversationHarnessConflict } from "@minsky/domain/transcripts/transcript-source";
 import type {
   DiscoveredSession,
   RawTurnLine,
@@ -224,8 +227,340 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
     await client.end({ timeout: 5 });
   });
 
+  describe("supplied Antigravity full steps", () => {
+    const prompt = (content: string, source = "USER_EXPLICIT") => ({
+      created_at: at(1),
+      step_index: 1,
+      type: "USER_INPUT",
+      source,
+      content,
+    });
+    const human = { ...prompt("confirmed violet plum"), origin: { kind: "human" } };
+    const firstId = "first";
+    const secondId = "second";
+    const lookup = "lookupInventory";
+    const plan = {
+      type: "PLANNER_RESPONSE",
+      step_index: 2,
+      created_at: at(2),
+      content: "blue orchard",
+      tool_calls: [
+        { id: firstId, name: lookup, args: { word: "fruit" } },
+        { id: secondId, name: lookup, args: { word: "color" } },
+      ],
+    };
+    const generic = { type: "GENERIC", created_at: at(3), step_index: 3 };
+    const steps = [
+      prompt("unconfirmed silver"),
+      { ...human, content: "self designated" },
+      prompt("peer violet", "PEER"),
+      prompt("worker violet", "WORKER"),
+      prompt("hook violet", "HOOK"),
+      { type: "SYSTEM_MESSAGE", created_at: at(1), content: "system violet" },
+      human,
+      plan,
+      { ...generic, tool_call_id: secondId, content: "blue result", outcome: false },
+      { ...generic, content: "orphan result", status: "DONE" },
+      { ...generic, tool_call_id: firstId, content: "plum result" },
+    ];
+    const trusted = (id: ConversationId) =>
+      new Set(readAntigravitySteps(id, [human]).steps.map((step) => step.key));
+    const versions = (id: ConversationId) => client`
+      SELECT xmin::text AS version,'chat' AS kind,0 AS n,0 AS ordinal FROM agent_transcripts WHERE agent_session_id=${id}
+      UNION ALL SELECT xmin::text,'line',line_ordinal,0 FROM transcript_lines WHERE agent_session_id=${id}
+      UNION ALL SELECT xmin::text,'turn',turn_index,0 FROM agent_transcript_turns WHERE agent_session_id=${id}
+      UNION ALL SELECT xmin::text,'call',turn_index,ordinal FROM agent_tool_call_projection WHERE agent_session_id=${id}
+      ORDER BY kind,n,ordinal`;
+    test.each(["app", "CLI"])(
+      "preserves %s origins, times and repeated indices across append, replay and rebuild",
+      async (source) => {
+        const id = newChat();
+        const input = source === "app" ? steps : steps.map((step) => JSON.stringify(step));
+        const save = (records: unknown[]) =>
+          ingestAntigravityConversation(db, id, records, trusted(id));
+        const prefix = input.filter((_, i) => i < 4);
+        expect((await save(prefix)).appended).toBe(prefix.length);
+        expect((await save([...input, ...input])).appended).toBe(steps.length - prefix.length);
+        const before = await versions(id);
+        expect((await save(input)).appended).toBe(0);
+        const replay = await db.transaction(
+          (tx) => ingestAntigravityConversation(tx, id, input, trusted(id)),
+          { accessMode: "read only" }
+        );
+        expect(replay.appended).toBe(0);
+        expect(await versions(id)).toEqual(before);
+        const [session] =
+          await client`select harness, started_at, last_ingested_jsonl_timestamp from agent_transcripts where agent_session_id=${id}`;
+        expect(session?.harness).toBe("antigravity");
+        expect(new Date(session?.started_at).toISOString()).toBe(at(1));
+        expect(new Date(session?.last_ingested_jsonl_timestamp).toISOString()).toBe(at(3));
+        const captured =
+          await client`select line from transcript_lines where agent_session_id=${id} order by line_ordinal`;
+        expect(captured.map((r) => r.line)).toEqual(await transcriptOf(id));
+        const turns = await turnsOf(id);
+        expect(turns.map((t) => t.userOrigin)).toEqual([
+          "unknown",
+          "unknown",
+          "peer",
+          "worker",
+          "hook",
+          "human",
+        ]);
+        expect(turns.at(-1)?.endedAt?.toISOString()).toBe(at(2));
+        await writeStoredTurns(db, id);
+        expect(await turnsOf(id)).toEqual(turns);
+        const search = new TranscriptFtsService(db);
+        const find = (query: string) =>
+          search.searchText(query, { sessionId: id, mode: "exact", originKind: "human" });
+        expect(await find("confirmed violet plum")).toHaveLength(1);
+        expect(await find("self designated")).toHaveLength(0);
+        expect(await find("system violet")).toHaveLength(0);
+        expect(
+          await search.searchText("blue orchard", {
+            sessionId: id,
+            mode: "exact",
+            role: "assistant",
+          })
+        ).toHaveLength(1);
+      }
+    );
+
+    test("queries tool names independently of prose and matches only explicit results", async () => {
+      const id = newChat();
+      await ingestAntigravityConversation(db, id, steps);
+      const index =
+        await client`select ordinal, turn_index, timestamp from agent_tool_call_projection
+        where agent_session_id=${id} and tool_name=${lookup} order by ordinal`;
+      expect(
+        index.map((r) => [r.ordinal, r.turn_index, new Date(r.timestamp).toISOString()])
+      ).toEqual([
+        [0, 5, at(2)],
+        [1, 5, at(2)],
+      ]);
+      const calls = (await turnsOf(id)).at(-1)?.toolCalls;
+      expect(calls).toEqual(
+        plan.tool_calls.map(({ id: callId, name, args }) => ({
+          type: "tool_use",
+          id: callId,
+          name,
+          input: args,
+        }))
+      );
+      const lines = await transcriptOf(id);
+      expect(lines[8]?.antigravity).toMatchObject({
+        outcome: false,
+        result: { linked: true, callId: secondId, callIndex: 1 },
+      });
+      expect(lines[9]?.antigravity).toMatchObject({ result: { linked: false } });
+      expect(lines[9]?.message).toBeUndefined();
+      expect(lines[10]?.antigravity).toMatchObject({
+        result: { linked: true, callId: firstId, callIndex: 0 },
+      });
+      expect(lines[10]?.antigravity).not.toHaveProperty("outcome");
+    });
+
+    test("scrubs nested inputs and results before writing every representation", async () => {
+      const id = newChat();
+      const token = `ghp_${"d".repeat(36)}`;
+      const uuid = ["1".repeat(8), "2".repeat(4), "4aaa", "8bbb", "c".repeat(12)].join("-");
+      const headers = { "Project-Access-Token": uuid };
+      await ingestAntigravityConversation(db, id, [
+        prompt(token),
+        {
+          ...plan,
+          tool_calls: [
+            {
+              name: lookup,
+              args: { inner: [token, headers] },
+              outcome: { text: token, RAILWAY_TOKEN: [uuid] },
+            },
+          ],
+        },
+        { ...generic, content: { text: token, RAILWAY_API_TOKEN: uuid } },
+      ]);
+      const rows = await client`select line from transcript_lines where agent_session_id=${id}`;
+      const data = JSON.stringify([rows, await turnsOf(id), await transcriptOf(id)]);
+      expect(data.includes(uuid)).toBe(false);
+      expect(data.includes(token)).toBe(false);
+      expect(data.includes("REDACTED")).toBe(true);
+    });
+
+    test("rolls back the append when a concurrent writer claims the capture ordinal", async () => {
+      const id = newChat();
+      await ingestAntigravityConversation(db, id, [prompt("start")]);
+      const prior = await transcriptOf(id);
+      const turns = await turnsOf(id);
+      const child = typed("competing child", 5);
+      const writing = Promise.withResolvers<void>();
+      const observed = drizzle(client, {
+        logger: {
+          logQuery(query) {
+            if (/^insert into "transcript_lines"/i.test(query)) writing.resolve();
+          },
+        },
+      });
+      let saving: Promise<unknown> | undefined;
+      await db.transaction(async (tx) => {
+        await tx.insert(transcriptLinesTable).values({
+          agentSessionId: id,
+          lineOrdinal: 1,
+          lineType: "user",
+          line: child,
+        });
+        saving = ingestAntigravityConversation(observed, id, [prompt("start"), plan]);
+        await Promise.race([writing.promise, saving]);
+      });
+      if (!saving) throw new Error("No competing capture");
+      await expect(saving).rejects.toThrow("Concurrent transcript capture");
+      expect(await transcriptOf(id)).toEqual(prior);
+      expect(await turnsOf(id)).toEqual(turns);
+      expect(
+        await client`select ordinal from agent_tool_call_projection where agent_session_id=${id}`
+      ).toHaveLength(0);
+      const rows =
+        await client`select line from transcript_lines where agent_session_id=${id} order by line_ordinal`;
+      expect(rows.map((row) => row.line)).toEqual([...prior, child]);
+    });
+
+    test("rejects harness collisions in both directions and changed or shortened prefixes", async () => {
+      const id = newChat();
+      const other = newChat();
+      await ingest(other, [typed("prior", 1)]);
+      await expect(ingestAntigravityConversation(db, other, steps)).rejects.toThrow("harness");
+      await ingestAntigravityConversation(db, id, steps);
+      const before = await versions(id);
+      await expect(ingest(id, [typed("overwrite", 1)])).rejects.toThrow("harness");
+      await expect(ingestAntigravityConversation(db, id, [prompt("alternative")])).rejects.toThrow(
+        "prefix"
+      );
+      await expect(ingestAntigravityConversation(db, id, steps.slice(0, 3))).rejects.toThrow(
+        "prefix"
+      );
+      await expect(ingestAntigravityConversation(db, id, steps, trusted(id))).rejects.toThrow(
+        "prefix"
+      );
+      expect(await versions(id)).toEqual(before);
+      await client`delete from transcript_lines where agent_session_id=${id} and line_ordinal=0`;
+      await expect(ingestAntigravityConversation(db, id, [...steps, plan])).rejects.toThrow(
+        "capture prefix"
+      );
+    });
+
+    test.each([false, true])(
+      "rejects a file read racing the first supplied insert (empty=%s)",
+      async (empty) => {
+        const id = newChat();
+        let before: Awaited<ReturnType<typeof versions>> | undefined;
+        class RacingFiles extends ChatFiles {
+          override async *readSessionRaw() {
+            await ingestAntigravityConversation(db, id, steps);
+            before = await versions(id);
+            if (!empty) this.lines.set(id, [typed("concurrent file", 5)]);
+            return yield* super.readSessionRaw(id);
+          }
+        }
+        const source = new RacingFiles();
+        const { error } = await new AgentTranscriptIngestService(db, source).ingestSession(
+          source.discovered(id)
+        );
+        expect(error?.message).toContain("harness");
+        if (!before) throw new Error("Concurrent insert did not run");
+        expect(await versions(id)).toEqual(before);
+      }
+    );
+
+    test.each([false, true])(
+      "cannot overwrite a competing commit outside the advisory lock (existing=%s)",
+      async (existing) => {
+        const id = newChat();
+        if (existing) await ingestAntigravityConversation(db, id, [prompt("start")]);
+        const writing = Promise.withResolvers<void>();
+        const observed = drizzle(client, {
+          logger: {
+            logQuery(query) {
+              if (/^(insert into|update) "agent_transcripts"/i.test(query)) writing.resolve();
+            },
+          },
+        });
+        let saving: Promise<unknown> | undefined;
+        await db.transaction(async (tx) => {
+          // Hold the conflicting change uncommitted until the supplied writer has read
+          // the old state and attempts to write. The row or unique key blocks it.
+          if (existing)
+            await tx
+              .update(agentTranscriptsTable)
+              .set({ cwd: "competing" })
+              .where(eq(agentTranscriptsTable.agentSessionId, id));
+          else
+            await tx
+              .insert(agentTranscriptsTable)
+              .values({ agentSessionId: id, harness: "claude_code", transcript: [] });
+          saving = ingestAntigravityConversation(observed, id, [prompt("start"), plan]);
+          await Promise.race([writing.promise, saving]);
+        });
+        if (!saving) throw new Error("No competing write");
+        if (existing)
+          await expect(saving).rejects.toThrow("Concurrent Antigravity transcript change");
+        else await expect(saving).rejects.toThrow(ConversationHarnessConflict);
+        const [chat] =
+          await client`SELECT harness,cwd FROM agent_transcripts WHERE agent_session_id=${id}`;
+        expect(chat?.harness).toBe(existing ? "antigravity" : "claude_code");
+        if (existing) expect(chat?.cwd).toBe("competing");
+        expect(await transcriptOf(id)).toHaveLength(existing ? 1 : 0);
+      }
+    );
+    test("keeps supplied conversations separate from Codex in both directions", async () => {
+      const id = newChat();
+      const other = newChat();
+      const codex = (chat: ConversationId) =>
+        ingestCodexConversation(db, [
+          {
+            records: [
+              { type: "session_meta", payload: { id: chat, source: "vscode" } },
+              {
+                type: "response_item",
+                timestamp: at(1),
+                payload: {
+                  type: "message",
+                  role: "assistant",
+                  phase: "final_answer",
+                  content: "other",
+                },
+              },
+            ],
+          },
+        ]);
+      await codex(other);
+      await expect(ingestAntigravityConversation(db, other, steps)).rejects.toThrow("harness");
+      await ingestAntigravityConversation(db, id, steps);
+      await expect(codex(id)).rejects.toThrow("harness");
+    });
+    test("a refused tool projection rolls back captures, turns and the transcript together", async () => {
+      const id = newChat();
+      await db.transaction(async (tx) => {
+        await tx.execute(
+          sql`ALTER TABLE agent_tool_call_projection ADD CONSTRAINT refuse_supplied_test CHECK (false) NOT VALID`
+        );
+        try {
+          await expect(ingestAntigravityConversation(tx, id, steps)).rejects.toThrow("projection");
+          const rows = await tx.execute(
+            sql`select count(*)::int as n from agent_transcripts where agent_session_id=${id}`
+          );
+          expect(rows[0]?.["n"]).toBe(0);
+        } finally {
+          await tx.execute(
+            sql`ALTER TABLE agent_tool_call_projection DROP CONSTRAINT refuse_supplied_test`
+          );
+        }
+      });
+      expect(await versions(id)).toHaveLength(0);
+    });
+  });
+
   describe("supplied Codex rollout parts", () => {
     const header = (id: string) => ({ type: "session_meta", payload: { id, source: "vscode" } });
+    const FUNCTION_RESULT = "function_call_output";
+    const FUNCTION_CALL = "function_call";
     const item = (payload: unknown, time = 1) => ({
       type: "response_item",
       timestamp: at(time),
@@ -251,7 +586,7 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
         header(id),
         prompt(repeated),
         prompt(repeated),
-        item({ type: "function_call_output", name: "send_message_to_thread", output: peer }),
+        item({ type: FUNCTION_RESULT, name: "send_message_to_thread", output: peer }),
       ],
     });
     const continuation = (id: ConversationId) => ({
@@ -262,7 +597,7 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
         prompt("queued mt#60"),
         item(
           {
-            type: "function_call",
+            type: FUNCTION_CALL,
             name: "request_user_input_async",
             arguments: JSON.stringify({ questions: [{ title: "Which color?" }] }),
           },
@@ -343,6 +678,125 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       expect(await exact(peer, "peer")).toHaveLength(1);
     });
 
+    test("supplied Codex tools retain their own IDs, outcomes and scrubbed payloads on replay", async () => {
+      const id = newChat();
+      const a = "lookup-1";
+      const b = "edit-2";
+      const file = "cobaltsample";
+      const output = "ochresample";
+      const question = "find lilac";
+      const token = `ghp_${"a".repeat(36)}`;
+      const call = item({
+        type: FUNCTION_CALL,
+        id: "record-a",
+        name: "mcp__example__lookup",
+        call_id: a,
+        arguments: JSON.stringify({
+          file,
+          password: "syntheticunsafe",
+          body: JSON.stringify({ password: "nestedunsafe" }),
+          token,
+        }),
+      });
+      const edit = item({
+        type: "custom_tool_call",
+        id: "record-b",
+        name: "patch",
+        call_id: b,
+        input: "  raw patch\n",
+      });
+      const earlier = { records: [header(id), prompt(question), call, edit] };
+      const later = {
+        records: [
+          header(id),
+          item(
+            { type: "custom_tool_call_output", call_id: b, output: "edited", status: "success" },
+            2
+          ),
+          item(
+            {
+              type: FUNCTION_RESULT,
+              call_id: a,
+              output: `${output} ${token}`,
+              is_error: true,
+            },
+            2
+          ),
+          reply,
+          item({ type: FUNCTION_RESULT, name: "send_message_to_thread", output: peer }, 4),
+        ],
+      };
+      await ingestCodexConversation(db, [earlier]);
+      expect((await ingestCodexConversation(db, [earlier, later])).appended).toBe(4);
+      const saved = await versions(id);
+      expect((await ingestCodexConversation(db, [earlier, later])).appended).toBe(0);
+      expect(await versions(id)).toEqual(saved);
+      const lines = await transcriptOf(id);
+      const captured =
+        await client`SELECT line FROM transcript_lines WHERE agent_session_id=${id} ORDER BY line_ordinal`;
+      expect(captured.map((row) => row.line)).toEqual(lines);
+      expect(lines[3]?.message).toMatchObject({
+        content: [{ type: "tool_result", tool_use_id: b, is_error: false, content: "edited" }],
+      });
+      expect(lines[4]?.message).toMatchObject({
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: a,
+            is_error: true,
+            content: expect.stringContaining(output),
+          },
+        ],
+      });
+      const turns = await turnsOf(id);
+      expect(turns[0]?.toolCalls).toMatchObject([
+        { id: a, input: { file } },
+        { id: b, input: "  raw patch\n" },
+      ]);
+      expect(turns.filter((turn) => turn.userText !== null).map((turn) => turn.userOrigin)).toEqual(
+        ["human", "peer"]
+      );
+      expect(turns).toMatchObject([
+        { turnIndex: 0, userText: question, assistantText: "finished" },
+        { turnIndex: 1, userText: peer, assistantText: null },
+      ]);
+      const byName =
+        await client`SELECT p.turn_index,p.ordinal,p.tool_name,p.server,t.tool_calls->p.ordinal->>'id' AS original
+        FROM agent_tool_call_projection p JOIN agent_transcript_turns t
+        USING(agent_session_id,turn_index)
+        WHERE p.agent_session_id=${id} AND p.tool_name IN ('lookup','patch')
+        ORDER BY p.turn_index,p.ordinal`;
+      expect([...byName]).toEqual([
+        { turn_index: 0, ordinal: 0, tool_name: "lookup", server: "example", original: a },
+        { turn_index: 0, ordinal: 1, tool_name: "patch", server: null, original: b },
+      ]);
+      const byId = await client`SELECT line->'message'->'content'->0->>'outcome' AS outcome
+        FROM transcript_lines WHERE agent_session_id=${id}
+        AND line->'message'->'content'->0->>'tool_use_id'=${a}`;
+      expect([...byId]).toEqual([{ outcome: "error" }]);
+      for (const copy of [lines, turns]) {
+        expect(JSON.stringify(copy).includes("nestedunsafe")).toBe(false);
+        expect(JSON.stringify(copy).includes(token)).toBe(false);
+        expect(JSON.stringify(copy).includes("syntheticunsafe")).toBe(false);
+      }
+      const search = new TranscriptFtsService(db);
+      const exact = (query: string) => search.searchText(query, { mode: "exact", sessionId: id });
+      expect(await exact(question)).toHaveLength(1);
+      expect(await exact(peer)).toHaveLength(1);
+      expect(await exact(file)).toHaveLength(0);
+      expect(await exact(output)).toHaveLength(0);
+      const duplicate = {
+        records: [
+          header(id),
+          item({ type: FUNCTION_RESULT, call_id: a, output: "another", success: true }, 3),
+        ],
+      };
+      await expect(ingestCodexConversation(db, [earlier, later, duplicate])).rejects.toThrow(
+        "prefix"
+      );
+      expect(await versions(id)).toEqual(saved);
+    });
+
     test("omits hidden records and scrubs before writing any representation", async () => {
       const id = newChat();
       const token = `ghp_${"a".repeat(36)}`;
@@ -356,7 +810,7 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
             { type: "unsupported", payload: hidden, timestamp: at(1) },
             { ...prompt(hidden), timestamp: undefined },
             { ...prompt(hidden), timestamp: "unparseable" },
-            item({ type: "function_call", name: "shell", arguments: hidden }),
+            item({ type: FUNCTION_CALL, name: "shell", arguments: hidden }),
             item({ type: "message", role: "developer", content: hidden }),
             reply,
           ],

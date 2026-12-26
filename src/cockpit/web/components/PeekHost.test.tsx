@@ -48,7 +48,7 @@ function LocationProbe() {
 
 function renderShell(initialEntries: string[] = ["/tasks/mt%232370"]) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={initialEntries}>
         <TabsProvider>
@@ -70,6 +70,7 @@ function renderShell(initialEntries: string[] = ["/tasks/mt%232370"]) {
       </MemoryRouter>
     </QueryClientProvider>
   );
+  return client;
 }
 
 function taskRef() {
@@ -104,6 +105,72 @@ describe("AT1 — an ordinary click peeks without navigating or opening a tab", 
 
     // The persisted tab set is untouched. A route change would have added one.
     expect(localStorage.getItem("minsky.cockpit.tabs")).toBeNull();
+  });
+});
+
+describe("peek heading", () => {
+  const taskId = "mt#2865";
+  const location = ["/?peek=task%3Amt%25232865"];
+
+  const title = "Check the harbor legend";
+  const unbroken = "Harbor".repeat(100);
+
+  function serveTitle(label: string) {
+    global.fetch = mock(async (url: string) =>
+      Response.json(
+        url.startsWith("/api/tasks/meta?")
+          ? { tasks: [{ id: taskId, title: label, status: "READY" }] }
+          : { state: "degraded", reason: "not mocked" }
+      )
+    ) as unknown as typeof fetch;
+  }
+
+  // happy-dom has no layout. Pin the wrapping constraints here and measure
+  // the actual title, controls and body together in the browser fixture.
+  test("lets the name and short ID wrap above the controls in a narrow pane", async () => {
+    serveTitle(title);
+    renderShell(location);
+
+    const heading = await screen.findByRole("heading", { name: `${taskId} ${title}` });
+    expect(heading.classList.contains("truncate")).toBe(false);
+    expect(heading.classList.contains("whitespace-normal")).toBe(true);
+    expect(heading.parentElement?.classList.contains("flex-wrap")).toBe(true);
+  });
+
+  test("keeps an unbroken name in a bounded vertical scroller", async () => {
+    serveTitle(unbroken);
+    renderShell(location);
+
+    const heading = await screen.findByRole("heading", { name: `${taskId} ${unbroken}` });
+    expect(heading.classList.contains("[overflow-wrap:anywhere]")).toBe(true);
+    expect(heading.classList.contains("overflow-y-auto")).toBe(true);
+    expect(heading.className).toMatch(/\bmax-h-/);
+  });
+
+  test("adds a keyboard stop only while the resolved name overflows", async () => {
+    const client = renderShell(location);
+    const heading = await screen.findByRole("heading", { name: taskId });
+    // Only this pane's disposable heading gets synthetic layout dimensions.
+    const visibleHeight = 120;
+    Object.defineProperty(heading, "clientHeight", { value: visibleHeight });
+    Object.defineProperty(heading, "scrollHeight", { value: 600, configurable: true });
+
+    serveTitle(unbroken);
+    await act(() => client.refetchQueries());
+    await waitFor(() => expect(heading.tabIndex).toBe(0));
+
+    Object.defineProperty(heading, "scrollHeight", { value: visibleHeight });
+    serveTitle(title);
+    await act(() => client.refetchQueries());
+    await waitFor(() => expect(heading.tabIndex).toBe(-1));
+  });
+
+  test("retains the short ID when no name resolves", async () => {
+    renderShell(location);
+
+    const heading = await screen.findByRole("heading", { name: taskId });
+    expect(heading.textContent).toBe(taskId);
+    expect(heading.tabIndex).toBe(-1);
   });
 });
 

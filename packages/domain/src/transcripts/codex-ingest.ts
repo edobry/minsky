@@ -14,9 +14,17 @@ import { classifyWriteOutcome, writeStoredTurns } from "./turn-writer";
 /**
  * Supply the whole ordered history on every call. Ordinals index the public
  * messages of readCodexConversation, never the raw rollout. Its exclusions
- * (including reasoning, instructions, tool internals and undated records)
+ * (including reasoning, instructions, unsupported items and undated records)
  * neither occupy storage nor participate in prefix comparisons. In particular
  * this projection cannot resume a Codex process or detect changes to omissions.
+ *
+ * Find calls by tool name in agent_tool_call_projection. Join by conversation
+ * and turn index, then read tool_calls[ordinal].id on the turn. Only a unique
+ * ordered match with explicit outcome evidence has a tool_use_id on a result
+ * in transcript_lines. Other retained outputs carry their supplied call_id as
+ * evidence only. Exact prose search indexes neither arguments nor results.
+ * When a later duplicate invalidates a stored match, prefix comparison rejects
+ * the append just as it rejects drift from an older projection without tools.
  */
 export async function ingestCodexConversation(
   db: PostgresJsDatabase,

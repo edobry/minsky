@@ -18,7 +18,31 @@ function show(loadPlan: () => Promise<PlanReading>, now = fixtures.behind.now) {
     <QueryClientProvider client={createTestQueryClient()}>
       <ConductorPage
         loadAntigravity={null}
-        loadClaude={null}
+        loadClaude={async () => ({
+          status: "ok",
+          text: JSON.stringify({
+            kind: "assessment",
+            provider: "anthropic",
+            assessedAt: now,
+            collection: { status: "collected" },
+            observations: [
+              {
+                allowance: { limitId: "claude", scope: "all", durationMinutes: 10080 },
+                observedAt: now,
+                expiresAt: now + 90000,
+                resetAt: now + 3600000,
+                freshness: "fresh",
+                availability: "answered",
+                applicability: "applies",
+                reported: true,
+                headroomPercent: 50,
+                usedPercent: 50,
+                demandPercentPoints: 20,
+                gaps: [],
+              },
+            ],
+          }),
+        })}
         loadCodex={null}
         loadPlan={loadPlan}
         now={() => now}
@@ -37,30 +61,37 @@ test("allowances precede the expandable plan and the calculators follow under on
   show(reading("behind"));
   // Quota comes first. Open the forecast to exercise its original document order.
   const overview = screen.getByRole("region", { name: "Remaining allowance" });
-  const toggle = screen.getByText("Forecast and pace");
+  const toggle = screen.getByText("Claude usage forecast");
   expect(follows(overview, toggle)).toBe(true);
+  expect(toggle.closest("details")?.open).toBe(true);
+  fireEvent.click(toggle);
+  expect(toggle.closest("details")?.open).toBe(false);
   fireEvent.click(toggle);
   expect(toggle.closest("details")?.open).toBe(true);
-  const verdict = await screen.findByRole("heading", { level: 1 });
+  expect((await screen.findByText("Estimate a workload")).closest("details")?.open).toBe(false);
+  expect(await screen.findByText(/Claude’s shared weekly allowance/)).toBeDefined();
+  const verdict = await screen.findByRole("heading", { level: 2, name: BEHIND });
+  expect(screen.getByText(/Forecast assumptions and history/).closest("details")?.open).toBe(false);
+  expect(screen.getByText(/About 66% of Claude/)).toBeDefined();
   expect(verdict.textContent).toBe(BEHIND);
   expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
   const plan = screen.getByRole("region", { name: "The plan" });
-  const heading = screen.getByRole("heading", { level: 2, name: "Work out another plan" });
+  const heading = screen.getByText("Estimate a workload");
   const calculators = screen.getByRole("region", { name: "Subscription capacity" });
   expect(follows(plan, heading)).toBe(true);
   expect(follows(heading, calculators)).toBe(true);
 });
 
-test("the heading over the calculators is 'Work out a plan' when none is set", async () => {
+test("workload estimates remain optional without a plan", async () => {
   show(reading("noplan"), fixtures.noplan.now);
-  expect(await screen.findByRole("heading", { level: 1, name: "No plan set." })).toBeDefined();
-  expect(screen.getByRole("heading", { level: 2, name: "Work out a plan" })).toBeDefined();
+  expect(await screen.findByRole("heading", { level: 2, name: "No plan set." })).toBeDefined();
+  expect(screen.getByText("Estimate a workload")).toBeDefined();
   expect(screen.queryByRole("heading", { name: "Work out another plan" })).toBeNull();
 });
 
 test("the old top line and the sentence about predicting are gone", async () => {
   show(reading("behind"));
-  await screen.findByRole("heading", { level: 1 });
+  await screen.findByRole("heading", { level: 2, name: BEHIND });
   expect(screen.queryByRole("heading", { name: /^Conductor/ })).toBeNull();
   expect(screen.queryByText(/cannot predict exhaustion/)).toBeNull();
   expect(screen.queryByText(/warn\s+agents/)).toBeNull();
@@ -70,12 +101,15 @@ test("a failed request is can't tell with the reason, and the calculators still 
   show(async () => {
     throw new Error("the cockpit is down");
   });
-  expect(await screen.findByRole("heading", { level: 1, name: "Can't tell." })).toBeDefined();
+  expect(await screen.findByRole("heading", { level: 2, name: "Can't tell." })).toBeDefined();
   expect(
     screen.getByText(
       "The plan can't be read: the cockpit didn't answer. The page asks again by itself."
     )
   ).toBeDefined();
+  fireEvent.change(await screen.findByLabelText("All models weekly final review"), {
+    target: { value: "10" },
+  });
   fireEvent.click(screen.getByRole("button", { name: "2 research runs" }));
   expect(screen.getByRole("status").textContent).toContain("2 runs fit");
 });
@@ -85,20 +119,20 @@ test("a failed request is can't tell with the reason, and the calculators still 
 // the whole-view case now takes an answer that is not a pace read.
 test("an answer of a shape the page does not know is can't tell, and nothing throws", async () => {
   show(async () => checkPaceRead({ kind: "pace-v2", levels: [] }));
-  expect(await screen.findByRole("heading", { level: 1, name: "Can't tell." })).toBeDefined();
+  expect(await screen.findByRole("heading", { level: 2, name: "Can't tell." })).toBeDefined();
   expect(screen.getByText(/the answer has a shape this page doesn't know/)).toBeDefined();
   expect(screen.getByRole("region", { name: "Subscription capacity" })).toBeDefined();
 });
 
 test("a verdict the page does not know is can't tell, and the rows and calculators still show", async () => {
   show(async () => checkPaceRead(partFixtures["unseen-verdict"].read));
-  expect(await screen.findByRole("heading", { level: 1, name: "Can't tell." })).toBeDefined();
+  expect(await screen.findByRole("heading", { level: 2, name: "Can't tell." })).toBeDefined();
   expect(
     screen.getByText(/The verdict can't be read: this page does not know this part of the read\./)
   ).toBeDefined();
   expect(screen.getByText(/North, East\. Resting: South, West\./)).toBeDefined();
   expect(screen.getByText(/Even days: The same share of the week every day/)).toBeDefined();
-  expect(screen.getByRole("heading", { level: 2, name: "Work out another plan" })).toBeDefined();
+  expect(screen.getByText("Estimate a workload")).toBeDefined();
   expect(screen.getByRole("region", { name: "Subscription capacity" })).toBeDefined();
 });
 
@@ -109,5 +143,43 @@ test("a missing route is can't tell: this cockpit doesn't offer the plan read ye
       "The plan can't be read: this cockpit doesn't offer the plan read yet. The page asks again by itself."
     )
   ).toBeDefined();
-  expect(screen.getByRole("heading", { level: 2, name: "Work out another plan" })).toBeDefined();
+  expect(screen.getByText("Estimate a workload")).toBeDefined();
+});
+
+test("a daily Claude stop explains which work should pause", async () => {
+  const { read, now } = fixtures.behind;
+  show(
+    async () => ({
+      state: "read",
+      read: {
+        ...read,
+        verdict: {
+          value: "stopped-for-today",
+          line: "today-limit",
+          linePercent: 34,
+          usedPercent: 34,
+        },
+      },
+    }),
+    now
+  );
+  expect(
+    await screen.findByText("Today’s Claude budget is spent. Pause Claude work for today.")
+  ).toBeDefined();
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Pause Claude work");
+});
+
+test("an active roster without a usage target cannot confirm a Claude budget", async () => {
+  const { read, now } = fixtures.behind;
+  show(
+    async () => ({
+      state: "read",
+      read: { ...read, verdict: { value: "no-pace-target", usedPercent: 34 } },
+    }),
+    now
+  );
+  await screen.findByText(/Claude budget/);
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
+    "Claude has quota, budget unconfirmed"
+  );
 });

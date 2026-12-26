@@ -29,7 +29,7 @@ function row(plan: HTMLElement, label: string): HTMLElement {
   if (!(definition instanceof HTMLElement)) throw new Error(`no ${label} row`);
   return definition;
 }
-const verdict = () => screen.getByRole("heading", { level: 1 }).textContent;
+const verdict = () => screen.getAllByRole("heading", { level: 2 })[0]!.textContent;
 
 describe("the plan view, one reading per state", () => {
   test("on plan with a planned run-out tonight", () => {
@@ -131,18 +131,18 @@ describe("the plan view, one reading per state", () => {
 
 describe("the plan view in every state", () => {
   test.each(NAMES)(
-    "%s: the You line comes directly under the verdict, then the four rows",
+    "%s: an action appears before the assumptions and routine advice stays inside them",
     (name) => {
       const plan = show(name);
       const terms = within(plan)
         .getAllByRole("term")
         .map((item) => item.textContent);
       expect(terms).toEqual(["You", "Plan", "Pace", "Reset", "Working"]);
-      const heading = screen.getByRole("heading", { level: 1 });
-      const first = within(plan).getAllByRole("term")[0];
-      expect(
-        first && heading.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING
-      ).toBeTruthy();
+      const action = row(plan, "You");
+      const details = screen.getByText("Forecast assumptions and history").closest("details");
+      expect(details?.open).toBe(false);
+      expect(details?.contains(action)).toBe(action.dataset.need !== "true");
+      expect(details?.contains(row(plan, "Pace"))).toBe(true);
     }
   );
 
@@ -213,6 +213,6 @@ describe("unknown is shown as unknown", () => {
   test("while the first reading is on its way, the view says so", () => {
     render(<ConductorPlan reading={null} loading nowMs={0} timeZone="UTC" />);
     expect(screen.getByText("Reading the plan…")).toBeDefined();
-    expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+    expect(screen.queryByRole("heading", { level: 2, name: /.+/ })).toBeNull();
   });
 });

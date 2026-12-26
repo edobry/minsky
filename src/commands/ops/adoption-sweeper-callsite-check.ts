@@ -34,15 +34,11 @@
  * (`GET /repos/{owner}/{repo}/tarball/{ref}`, authenticated with the
  * installation token — the same credential path `createTokenProvider`
  * already provides to `pr-watch-scheduler.ts` / `deploy-smoke-sweep.ts`),
- * extract `src/**\/*.ts` entries into an in-memory snapshot, and run the
- * EXACT SAME pattern against that snapshot for every signal this tick —
- * translated to an equivalent JS `RegExp` via `bregToJsRegexSource`, which
- * escapes the seven characters (`+ ? | ( ) { }`) that are literal in git's
- * default BRE dialect but metacharacters in JS regex, so the two
- * mechanisms agree on every pattern `buildGrepPattern` can produce (see
- * that function's doc comment for the full dialect-parity argument). One
- * network fetch per run (24h cadence); every subsequent per-signal check
- * is a fast in-memory scan.
+ * and keep candidate TypeScript entries in memory. For function and class
+ * signals, both readers parse files containing the exact name and inspect
+ * identifiers. For the other signals and the canary, `bregToJsRegexSource`
+ * translates the raw git grep pattern to the equivalent JS `RegExp`. Every
+ * signal this tick shares the same download.
  *
  * ## Safety contract (mt#3328, preserved here)
  *
@@ -59,6 +55,7 @@
  */
 
 import { gunzipSync } from "node:zlib";
+import type * as TS from "typescript";
 import type { CallsiteCheckResult } from "./start-command";
 
 // ---------------------------------------------------------------------------
@@ -78,7 +75,7 @@ const TARBALL_FETCH_TIMEOUT_MS = 60_000;
 // In-memory source snapshot
 // ---------------------------------------------------------------------------
 
-/** An in-memory snapshot of `src/**\/*.ts` file contents, keyed by repo-relative path. */
+/** An in-memory snapshot of candidate TypeScript file contents, keyed by repo-relative path. */
 export interface RepoSourceSnapshot {
   files: Map<string, string>;
 }
@@ -103,7 +100,7 @@ export interface FetchRepoSourceSnapshotDeps {
 
 /**
  * Fetch the installation token, download the repo tarball at `ref`, and
- * extract `src/**\/*.ts` entries into an in-memory snapshot.
+ * extract production TypeScript entries into an in-memory snapshot.
  *
  * Never throws: every failure (token acquisition, network, non-2xx
  * response, decompression/parse error) resolves to
@@ -280,7 +277,7 @@ function walkTarEntries(
 
   while (offset + TAR_BLOCK_SIZE <= tarBuffer.length) {
     const header = tarBuffer.subarray(offset, offset + TAR_BLOCK_SIZE);
-    if (isAllZeroBlock(header)) break; // EOF marker (two zero blocks; one is sufficient to stop).
+    if (isAllZeroBlock(header)) return; // EOF marker (two zero blocks; one is sufficient to stop).
 
     const nameField = header.subarray(0, 100);
     const sizeField = header.subarray(124, 136);
@@ -328,10 +325,78 @@ function walkTarEntries(
 
     offset = dataStart + paddedSize;
   }
+  // A partial archive can contain the canary but omit later package consumers.
+  throw new Error("Incomplete source archive");
+}
+
+/** Non-symbol signals and the positive control historically search all .ts files in src/. */
+export function isRawAdoptionSource(path: string): boolean {
+  return /^src\/.+\.ts$/.test(path) && !/(?:^|\/)\.{1,2}\//.test(path);
+}
+
+/** Both sources scan production TypeScript in the app and workspace packages. */
+export function isAdoptionSource(path: string): boolean {
+  return (
+    /^(?:src|packages\/[^/]+\/src)\/.+\.tsx?$/.test(path) &&
+    !/(?:^|\/)(?:\.{1,2}|__tests__|tests?|__mocks__|node_modules)\//.test(path) &&
+    !/(?:^|\/)(?:__fixtures__|fixtures|test-utils|test-support)\//.test(path) &&
+    !/\.(?:test|spec|d)\.tsx?$/.test(path) &&
+    !/[./-]fixtures?\.tsx?$/.test(path)
+  );
+}
+
+export type SymbolKind = "function" | "class";
+
+/**
+ * Inspect syntax without resolving bindings across modules or distinguishing
+ * shadowed names. Only load the compiler for candidates, never on CLI startup.
+ */
+function referencesSymbol(path: string, content: string, name: string): boolean {
+  const ts = require("typescript") as typeof TS;
+  const file = ts.createSourceFile(path, content, ts.ScriptTarget.Latest);
+  // createSourceFile recovers from errors with a partial tree. As in
+  // scripts/execution-inventory.ts, reject that tree before inferring absence.
+  const { parseDiagnostics } = file as TS.SourceFile & {
+    parseDiagnostics: readonly TS.Diagnostic[];
+  };
+  if (parseDiagnostics.length) throw new Error("Incomplete syntax tree");
+
+  function visit(parent: TS.Node): true | undefined {
+    // A recursive call or a self-constructing factory belongs to the definition.
+    // Skip only that subtree so a separate caller in this file still counts.
+    if (
+      (ts.isFunctionDeclaration(parent) ||
+        ts.isFunctionExpression(parent) ||
+        ts.isClassDeclaration(parent) ||
+        ts.isClassExpression(parent)) &&
+      parent.name?.text === name
+    ) {
+      return undefined;
+    }
+    return ts.forEachChild<true>(parent, (node) => {
+      if (!ts.isIdentifier(node)) return visit(node);
+      if (node.text !== name) return undefined;
+      // A declaration's name is a binding. Its initializer, body and type
+      // may still reference the symbol. Imports and shorthand uses count.
+      if ("name" in parent && parent.name === node) {
+        return ts.isPropertyAccessExpression(parent) ||
+          ts.isShorthandPropertyAssignment(parent) ||
+          ts.isImportOrExportSpecifier(parent) ||
+          ts.isImportClause(parent) ||
+          ts.isNamespaceImport(parent) ||
+          ts.isImportEqualsDeclaration(parent)
+          ? true
+          : undefined;
+      }
+      return true;
+    });
+  }
+
+  return visit(file) === true;
 }
 
 /**
- * Decompress a `.tar.gz` buffer and extract every `src/**\/*.ts` entry into
+ * Decompress a `.tar.gz` buffer and extract every eligible source entry into
  * an in-memory snapshot, stripping the leading `<owner>-<repo>-<sha>/`
  * directory GitHub's tarball always wraps entries in.
  */
@@ -342,7 +407,7 @@ export function extractTypeScriptSources(gzipped: Uint8Array): RepoSourceSnapsho
   walkTarEntries(tarBuffer, (entryPath, data) => {
     const slashIdx = entryPath.indexOf("/");
     const relativePath = slashIdx === -1 ? entryPath : entryPath.slice(slashIdx + 1);
-    if (!relativePath.startsWith("src/") || !relativePath.endsWith(".ts")) return;
+    if (!isRawAdoptionSource(relativePath) && !isAdoptionSource(relativePath)) return;
     files.set(relativePath, textDecoder.decode(data));
   });
 
@@ -390,7 +455,8 @@ function bregToJsRegexSource(pattern: string): string {
  */
 export function checkCallsitesInSnapshot(
   snapshot: RepoSourceSnapshot,
-  pattern: string
+  pattern: string,
+  symbolKind?: SymbolKind
 ): CallsiteCheckResult {
   let regex: RegExp;
   try {
@@ -402,9 +468,31 @@ export function checkCallsitesInSnapshot(
     };
   }
 
+  const testRuntime = "bun:test";
   let matchedFiles = 0;
-  for (const content of snapshot.files.values()) {
-    if (regex.test(content)) matchedFiles++;
+  for (const [path, content] of snapshot.files) {
+    if (!symbolKind) {
+      if (isRawAdoptionSource(path) && regex.test(content)) matchedFiles++;
+      continue;
+    }
+    if (!isAdoptionSource(path) || !content.includes(pattern)) continue;
+
+    // Some test helpers have ordinary module names. Require a real import to
+    // exclude one, since production modules can mention bun:test in examples.
+    if (content.includes(testRuntime)) {
+      try {
+        const loader = path.endsWith(".tsx") ? "tsx" : "ts";
+        const imports = new Bun.Transpiler({ loader }).scanImports(content);
+        if (imports.some((entry) => entry.path === testRuntime)) continue;
+      } catch {
+        return { status: "unavailable", reason: "Cannot inspect a matching source's imports" };
+      }
+    }
+    try {
+      if (referencesSymbol(path, content, pattern)) matchedFiles++;
+    } catch {
+      return { status: "unavailable", reason: "Cannot parse a matching production source" };
+    }
   }
 
   return matchedFiles > 0 ? { status: "found", count: matchedFiles } : { status: "zero" };

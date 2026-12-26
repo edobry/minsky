@@ -7,6 +7,12 @@ At the end of every turn the hook type-checks each project root that was edited 
 and, when none was, the current folder. A root with type errors blocks the stop (exit 2). The
 same error set three times in a row ends the turn as UNRESOLVED instead of blocking again.
 
+Local edit and stop hooks, pre-commit and `validate.typecheck` run a full
+`tsgo --noEmit --checkers 2` per selected project. The limit applies inside each process.
+A pass from a different set of checker arguments cannot satisfy the hook. CI keeps the
+compiler defaults, as do the root `typecheck:*` scripts even when run locally. CI runs
+those scripts directly and its coverage check reads the projects from their commands.
+
 ## A pass is reused while the tree is the same
 
 A full check costs 1 to 2 GB and several seconds, and most turns end in a checkout that
@@ -78,10 +84,22 @@ Not covered, and why it does not matter here:
 
 A lock file beside the proof makes one process check while the others wait for its proof,
 polling every 200 ms. A waiter passes only on a proof whose fingerprint equals its own. It
-stops waiting when the holder's process is gone, when the time the holder wrote into its
-own lock has passed (its check limit plus 15 seconds for the fingerprints around it), or
-when its own wait limit is reached: 20 seconds, and less or nothing when several roots still
-have to be checked within the hook's 60 seconds. It then takes the lock or checks without it.
+stops waiting when the holder dies, the lock expires, or its own wait deadline arrives.
+The waiter's deadline allows at most 20 seconds and less or nothing when several roots
+still need checks within the hook's 60 seconds.
+
+The holder sets its lock expiry independently. From the later of acquisition and its
+machine admission deadline, it allows 15 seconds for a Stop check (30 seconds for an
+edit) and another 15 seconds for fingerprints and overhead. A waiter reaching its own
+deadline can run without taking or removing a live holder's lock.
+
+A waiter checks the fingerprint again before accepting a result that arrived during
+the wait. If it no longer matches, the waiter tries to acquire the lock again under
+the original deadline. Only a caller that still needs the compiler asks for one of the machine's
+[two shared places](../../development-workflow.md#type-checks-share-the-machine).
+The stop hook shares one deadline between the proof and machine waits. The checker
+still gets its 15 seconds after admission. If the wait budget runs out or the folder
+is unavailable, the hook runs the full check and records why it ran without a place.
 
 The lock only saves work. Nothing passes because of it. When two processes replace a dead
 holder in the same instant, both may check; the result is still right.
@@ -96,8 +114,9 @@ Each root of each run writes one line to `<state dir>/typecheck-runs.jsonl`:
 
 `outcome` is `proof` (reused at once), `proof-after-wait` (another process checked),
 `checked-pass`, `checked-fail` or `checked-timeout`. `waitedMs` is the time spent waiting
-for another process and is 0 when nothing was waited for; `durationMs` is the whole root,
-fingerprint included. `note` says why no proof was used or stored when one could have been. Starts of the checker are the `checked-*` lines:
+for another proof. A local compiler launch adds `waitedForPlaceMs` for machine admission
+and `ranWithoutPlace` when applicable (`wait-limit`, `no-folder` or `not-limited`).
+`durationMs` covers the whole root, fingerprint included. `note` says why no proof was used or stored when one could have been. Starts of the checker are the `checked-*` lines:
 
 ```
 grep -c '"outcome":"checked-' ~/.local/state/minsky/typecheck-runs.jsonl
@@ -106,5 +125,8 @@ grep -c '"outcome":"proof' ~/.local/state/minsky/typecheck-runs.jsonl
 
 The file is moved to `typecheck-runs.jsonl.1` when it passes 5 MB.
 
-`typecheck-on-edit` uses the same library without waiting. A pass after the last edit of a
-turn is therefore already proven when the turn ends, and the stop does not check again.
+`typecheck-on-edit` never waits for a proof or a place. It tries once and, if all places
+are busy, records `wait-limit` and checks immediately. That can put the machine over its
+limit. The harness gives all edited roots 30 seconds together and the edit compiler has
+no separate timeout. Waiting could cost a slow check its diagnostics. Stop can reuse
+a pass from the last edit of a turn.

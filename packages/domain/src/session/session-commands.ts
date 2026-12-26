@@ -1457,7 +1457,7 @@ async function tryResumePendingPush(
   const metadata = await collectCommitMetadata(gitService, workdir, { branch, sha: headSha });
 
   const resumed: SessionCommitResult = {
-    success: true,
+    success: pushOutcome.pushState !== "unknown",
     nothingToCommit: true,
     resumedPush: true,
     // mt#3049: `commitHash` matches the SHORT-hash convention every other

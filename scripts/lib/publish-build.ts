@@ -117,6 +117,121 @@ export interface BuildPart {
   target: string;
 }
 
+/** Both build records have a single writer under their respective locks. */
+export function replaceBuildRecord(
+  path: string,
+  record: object,
+  rename: PublishDeps["rename"] = renameSync
+): void {
+  const staged = `${path}.${process.pid}.new`;
+  try {
+    writeFileSync(staged, JSON.stringify(record));
+    rename(staged, path);
+  } finally {
+    rmSync(staged, { force: true });
+  }
+}
+
+interface PublicationDeps {
+  rename?: PublishDeps["rename"];
+  now?: PublishDeps["now"];
+  publish?: typeof publishFolder;
+}
+
+// A damaged record loses the start times of ALL targets, including those this build
+// does not write. Keep the recovery time across subsequent single-target publications.
+const RECOVERED_AT = "$recoveredAt";
+export const PAGE_FOLDER = "src/cockpit/web/dist";
+const pendingKey = (target: string) => `$pending:${target}`;
+const completedKey = (target: string) => `$completed:${target}`;
+const TARGETS = ["dist", PAGE_FOLDER];
+const STATE_KEYS = new Set([
+  ...TARGETS,
+  ...TARGETS.map(pendingKey),
+  ...TARGETS.map(completedKey),
+  RECOVERED_AT,
+]);
+
+function readStartTimes(path: string, deps: PublicationDeps): Record<string, number> {
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
+  }
+  try {
+    const times = JSON.parse(raw);
+    if (
+      times !== null &&
+      typeof times === "object" &&
+      !Array.isArray(times) &&
+      Object.keys(times).length > 0 &&
+      Object.keys(times).every((key) => STATE_KEYS.has(key)) &&
+      TARGETS.every((target) => {
+        const pending = times[pendingKey(target)];
+        const completed = times[completedKey(target)];
+        if (pending === undefined) return completed === undefined;
+        return target in times && (completed === undefined || completed <= pending);
+      }) &&
+      Object.values(times).every(
+        (time) => typeof time === "number" && Number.isSafeInteger(time) && time >= 0
+      )
+    )
+      return times;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    // A truncated file needs the same recovery as a record with invalid timestamps.
+  }
+  const recoveredAt = (deps.now ?? Date.now)();
+  const repaired: Record<string, number> = { [RECOVERED_AT]: recoveredAt };
+  // The previous publisher only skips strictly later timestamps. Include writers
+  // started in the same millisecond, even for targets outside this call.
+  for (const target of TARGETS) repaired[target] = recoveredAt + 1;
+  replaceBuildRecord(path, repaired, deps.rename);
+  throw new Error(`Invalid build state at ${path}. Preserved existing files, start a new build.`);
+}
+
+function hasEntryPoints(target: string, folder: string): boolean {
+  const entries = target === PAGE_FOLDER ? ["index.html"] : ["minsky.js", "cockpit-web/index.html"];
+  return entries.every((entry) =>
+    statSync(join(folder, entry), { throwIfNoEntry: false })?.isFile()
+  );
+}
+
+/**
+ * Legacy writers update only the bare key, after copying. An older one may restore
+ * a missing directory. Keep the pending fence in that case. A strictly newer stamp
+ * supersedes the reservation only when the target also has its entry points.
+ * Equal stamps are ambiguous and must stay pending.
+ */
+function reconcileLegacy(
+  root: string,
+  path: string,
+  times: Record<string, number>,
+  deps: PublicationDeps
+): void {
+  let changed = false;
+  for (const target of TARGETS) {
+    const pending = pendingKey(target);
+    const reserved = times[pending];
+    const stamp = times[target];
+    if (reserved === undefined || stamp === undefined || stamp === reserved) continue;
+    const prior = completedKey(target);
+    const present = hasEntryPoints(target, join(root, target));
+    if (stamp > reserved && present) {
+      delete times[pending];
+      delete times[prior];
+    } else {
+      if (present) times[prior] = stamp;
+      times[target] = Math.max(stamp, reserved);
+      times[pending] = times[target];
+    }
+    changed = true;
+  }
+  if (changed) replaceBuildRecord(path, times, deps.rename);
+}
+
 /**
  * Bring in a finished build. A folder that already has the files of a build that started
  * later is left alone, because that one read newer sources.
@@ -124,23 +239,60 @@ export interface BuildPart {
  * @param startedAt  When this build started, before it read its first source file
  * @returns The targets that were left alone
  */
-export function publishBuild(root: string, startedAt: number, parts: BuildPart[]): string[] {
+export function publishBuild(
+  root: string,
+  startedAt: number,
+  parts: BuildPart[],
+  deps: PublicationDeps = {}
+): string[] {
   const statePath = join(root, `${PREFIX}.json`);
   const skipped: string[] = [];
   withSyncFileLock(
     statePath,
     () => {
-      const startTimes: Record<string, number> = existsSync(statePath)
-        ? JSON.parse(String(readFileSync(statePath, "utf8")))
-        : {};
+      const startTimes = readStartTimes(statePath, deps);
+      reconcileLegacy(root, statePath, startTimes, deps);
+      // Both callers treat a skip as success. Recovery needs a fresh build instead.
+      if ((startTimes[RECOVERED_AT] ?? -1) >= startedAt) {
+        throw new Error("Build predates publication state recovery, start a new build.");
+      }
+      const interrupted: string[] = [];
       for (const { source, target } of parts) {
-        if ((startTimes[target] ?? 0) > startedAt && existsSync(join(root, target))) {
-          skipped.push(target);
-          continue;
+        const folder = join(root, target);
+        const pending = pendingKey(target);
+        const prior = completedKey(target);
+        const fence = startTimes[target] ?? 0;
+        if (fence > startedAt) {
+          // Entry points prove only that there is something to preserve. They can
+          // be from a previous build, so only the completion record permits a skip.
+          const present = hasEntryPoints(target, folder);
+          if (pending in startTimes && (present || prior in startTimes)) {
+            interrupted.push(target);
+            continue;
+          }
+          if (present) {
+            skipped.push(target);
+            continue;
+          }
         }
-        publishFolder(source, join(root, target));
+
+        // A publisher loaded before the checkout changed checks only the bare target.
+        // Keep the prior completion separately while reserving that key. A first
+        // publication has no prior completion, even on retry.
+        if (!(pending in startTimes) && target in startTimes) startTimes[prior] = fence;
+        startTimes[target] = Math.max(fence, startedAt);
+        startTimes[pending] = startTimes[target];
+        replaceBuildRecord(statePath, startTimes, deps.rename);
+        (deps.publish ?? publishFolder)(source, folder);
         startTimes[target] = startedAt;
-        writeFileSync(statePath, JSON.stringify(startTimes));
+        delete startTimes[pending];
+        delete startTimes[prior];
+        replaceBuildRecord(statePath, startTimes, deps.rename);
+      }
+      if (interrupted.length) {
+        throw new Error(
+          `Interrupted newer publication of ${interrupted.join(", ")}, start a new build.`
+        );
       }
     },
     LOCK

@@ -5,7 +5,10 @@
  * Skips without a database:
  *
  *   RUN_INTEGRATION_TESTS=1
- *   INTEGRATION_POSTGRES_URL=<connection string of a throwaway database with all migrations>
+ *   INTEGRATION_POSTGRES_URL=<connection string on a minsky-throwaway Postgres server>
+ *
+ * The test role must be able to create a database, install the extensions
+ * and run CHECKPOINT. Each run migrates and removes its own database.
  */
 /* eslint-disable custom/no-real-fs-in-tests -- one test writes real files in pieces, which is what it is about */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -16,6 +19,13 @@ import { asc, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 
+import { bootstrapFreshPostgres } from "@minsky/domain/persistence/postgres-bootstrap";
+import { applyMigrationsGuarded } from "@minsky/domain/persistence/guarded-migrate";
+import { MINSKY_MIGRATIONS } from "@minsky/domain/persistence/unmerged-migration-guard";
+import {
+  resolvePgMigrationsFolder,
+  type Journal,
+} from "@minsky/domain/persistence/postgres-migration-operations";
 import type { ConversationId } from "@minsky/domain/ids";
 import { AgentTranscriptService } from "@minsky/domain/provenance/transcript-service";
 import { agentSpawnsTable } from "@minsky/domain/storage/schemas/agent-spawns-schema";
@@ -183,8 +193,12 @@ function randomChat(length: number, random: () => number): RawTurnLine[] {
 }
 
 if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
+  const admin = postgres(DATABASE_URL, { max: 1, onnotice: () => {} });
+  const database = `tail_${crypto.randomUUID().replaceAll("-", "")}`;
+  let created = false;
   const traffic = { statements: 0, received: 0, projectionReads: 0 };
   const client = postgres(DATABASE_URL, {
+    database,
     max: 6,
     onnotice: () => {},
     debug: (_connection, query) => {
@@ -305,10 +319,32 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
     return storedOf(id);
   }
 
-  // Some of the tests write to every chat of the database.
+  // Full sweeps, failure triggers and WAL measurements need the entire database
+  // to themselves. Give every connection in the pool the same private database.
   beforeAll(async () => {
-    const [row] = await client`SELECT current_setting('cluster_name') AS name`;
-    if (row?.["name"] !== "minsky-throwaway") throw new Error("not a throwaway database");
+    const marker = "minsky-throwaway";
+    const [row] = await admin`SELECT current_setting('cluster_name') AS name`;
+    if (row?.["name"] !== marker) throw new Error("not a throwaway database");
+    await admin`CREATE DATABASE ${admin(database)}`;
+    created = true;
+    const [target] =
+      await client`SELECT current_database() AS db, current_setting('cluster_name') AS name`;
+    if (target?.db !== database || target.name !== marker)
+      throw new Error("unexpected fixture database");
+
+    const migrationsFolder = resolvePgMigrationsFolder();
+    const journal: Journal = await Bun.file(join(migrationsFolder, "meta", "_journal.json")).json();
+    const snapshot = await bootstrapFreshPostgres(client, migrationsFolder, journal);
+    if (!snapshot) throw new Error("missing Postgres bootstrap snapshot");
+    await applyMigrationsGuarded(client, {
+      migrationsFolder,
+      tree: MINSKY_MIGRATIONS,
+      target: database,
+      freshAtStart: true,
+      say: () => {},
+    });
+    // The real sweeps below must start without chats belonging to any other run.
+    expect(await client`SELECT 1 FROM agent_transcripts LIMIT 1`).toHaveLength(0);
   });
 
   /** Runs `work` while the database refuses one kind of write to one table. */
@@ -331,7 +367,12 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
   }
 
   afterAll(async () => {
-    await client.end({ timeout: 5 });
+    try {
+      await client.end({ timeout: 5 });
+      if (created) await admin`DROP DATABASE ${admin(database)}`;
+    } finally {
+      await admin.end({ timeout: 5 });
+    }
   });
 
   describe("tool call projection drift", () => {

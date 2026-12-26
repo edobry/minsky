@@ -14,9 +14,14 @@ import {
   type WakeSignalSink,
 } from "@minsky/domain/ask/wake-on-respond";
 import { DrizzleWakePendingRepository } from "@minsky/domain/ask/wake-pending-repository";
-import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+
+/** The Cockpit and command registry share the persistence binding. */
+export interface WakePersistenceContainer {
+  has(key: "persistence"): boolean;
+  get(key: "persistence"): unknown;
+}
 
 /**
  * Build a `CompositeWakeSignalSink` that fans out wake events to the logging
@@ -27,12 +32,14 @@ import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
  *
  * @param logPrefix Command name used to prefix the warning logged when the
  *   persistent sink cannot be initialized (e.g. `"asks.reconcile"`).
+ * @param onUnavailable Report a logging-only fallback without exposing connection details.
  */
 export async function buildCompositeWakeSink(
-  container: AppContainerInterface | undefined,
-  logPrefix: string
+  container: WakePersistenceContainer | undefined,
+  logPrefix: string,
+  onUnavailable?: () => void
 ): Promise<WakeSignalSink> {
-  const sinks: WakeSignalSink[] = [new LoggingWakeSignalSink()];
+  let persistent: WakeSignalSink | undefined;
 
   if (container?.has("persistence")) {
     try {
@@ -40,16 +47,21 @@ export async function buildCompositeWakeSink(
       if (persistenceProvider.getDatabaseConnection) {
         const db = await persistenceProvider.getDatabaseConnection();
         if (db) {
-          sinks.push(new PersistentWakeSignalSink(new DrizzleWakePendingRepository(db)));
+          persistent = new PersistentWakeSignalSink(new DrizzleWakePendingRepository(db));
         }
       }
     } catch (err: unknown) {
-      log.warn(`${logPrefix}: could not initialize PersistentWakeSignalSink`, {
-        error: getLoggableErrorSummary(err),
-      });
+      if (!onUnavailable) {
+        log.warn(`${logPrefix}: could not initialize PersistentWakeSignalSink`, {
+          error: getLoggableErrorSummary(err),
+        });
+      }
     }
   }
 
+  const sinks: WakeSignalSink[] = [new LoggingWakeSignalSink()];
+  if (persistent) sinks.push(persistent);
+  else onUnavailable?.();
   return new CompositeWakeSignalSink(sinks);
 }
 

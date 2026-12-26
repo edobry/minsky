@@ -321,17 +321,19 @@ export async function getTrackerForDispatch(
 ): Promise<SubagentDispatchTracker | null> {
   if (!getTracker) return null;
   const TIMEOUT_SENTINEL = Symbol("dispatch-tracker-lookup-timeout");
-  const timeout = new Promise<typeof TIMEOUT_SENTINEL>((resolve) => {
-    setTimeout(() => resolve(TIMEOUT_SENTINEL), timeoutMs);
-  });
+  // Arm before invoking the lookup. The shared raceAgainstTimeout takes an existing promise.
+  const timeout = Promise.withResolvers<typeof TIMEOUT_SENTINEL>();
+  const timer = setTimeout(() => timeout.resolve(TIMEOUT_SENTINEL), timeoutMs);
   try {
-    const result = await Promise.race([getTracker(), timeout]);
+    const result = await Promise.race([getTracker(), timeout.promise]);
     return result === TIMEOUT_SENTINEL ? null : result;
   } catch (err: unknown) {
     log.debug("[tasks.dispatch] getTracker threw while resolving for Step 5", {
       error: getLoggableErrorSummary(err),
     });
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

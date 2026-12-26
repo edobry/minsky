@@ -1,3 +1,7 @@
+import type { ResetView } from "../lib/conductor-reset";
+import { ConductorOutlook, type Timings } from "./ConductorOutlook";
+import type { PlanReading } from "../lib/conductor-plan";
+import type { Refresh } from "../lib/conductor-claude";
 import { z } from "zod";
 import { useQuery } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
@@ -17,7 +21,7 @@ import { cn } from "../lib/utils";
 
 type Groups = Array<AntigravityPlan["groups"][number] & { expired: ("weekly" | "fiveHour")[] }>;
 type Reading = { observedAt: number; groups: Groups };
-export type GroupLoader = () => Promise<Reading>;
+export type GroupLoader = (signal: AbortSignal) => Promise<Reading>;
 
 const unavailable = "Limits unavailable";
 const muted = "text-xs text-muted-foreground";
@@ -54,14 +58,15 @@ const quotaResponse = z.object({
     )
     .min(1),
 });
-export async function checkGroups(): Promise<Reading> {
+export async function checkGroups(signal: AbortSignal): Promise<Reading> {
   const response = await fetch("/api/conductor/antigravity-reading", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: "{}",
     cache: "no-store",
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
   });
+  if (response.status >= 500) throw new TypeError(unavailable);
   if (!response.ok) throw new Error(unavailable);
   const result = quotaResponse.parse(await response.json());
   return result;
@@ -85,12 +90,13 @@ function groupRows(group: Groups[number], observedAt: number): PlanRow[] {
 }
 
 function renewal(row: PlanRow, nowMs: number) {
-  if (!row.resetAt) return "Renewal unknown";
+  if (!row.resetAt)
+    return row.left === 100 ? "Full · no renewal time reported" : "Renewal time not reported";
   const today = new Date(row.resetAt).toDateString() === new Date(nowMs).toDateString();
   return today ? "Renews at " + clock.format(row.resetAt) : "Renews " + stamp.format(row.resetAt);
 }
 
-type Entry = { name: string; rows: PlanRow[]; pending?: boolean; imported?: boolean };
+type Entry = { name: string; rows: PlanRow[]; pending?: boolean };
 type Balance = ReturnType<typeof allowance>;
 
 function Evidence({ entry, nowMs }: { entry: Entry; nowMs: number }) {
@@ -177,7 +183,7 @@ function Provider({
   nowMs: number;
   group?: boolean;
 }) {
-  const { name, rows, imported, pending } = entry;
+  const { name, rows, pending } = entry;
   const { left, lead, note, stale, incomplete, severity } = balance;
   const empty = severity === "empty";
   const warning = empty || severity === "low" || (stale && left !== null && left <= NEAR_EMPTY);
@@ -272,7 +278,6 @@ function Provider({
                 />
               </div>
             )}
-            {imported && <p className="text-xs text-warn-amber">Imported reading</p>}
             {lead ? (
               <div
                 className={cn(
@@ -282,7 +287,7 @@ function Provider({
               >
                 {stale && (
                   <p className="text-warn-amber">
-                    Stale ·{" "}
+                    Last reading ·{" "}
                     {lead.observedAt ? (
                       <span className="inline-block">{stamp.format(lead.observedAt)}</span>
                     ) : (
@@ -339,6 +344,12 @@ function Provider({
               <span className="sr-only">All {name} limits</span>
               <ChevronDown aria-hidden="true" className="size-4 group-open/limits:rotate-180" />
             </summary>
+            {group && name === "Other models" && (
+              <p className={muted}>
+                Shared Antigravity allowance including Claude models. Separate from Claude’s own
+                subscription.
+              </p>
+            )}
             <Evidence entry={entry} nowMs={nowMs} />
           </details>
         )}
@@ -354,8 +365,18 @@ export function ConductorAllowance({
   refreshMs,
   claudeLoading,
   codexLoading,
+  resetOutlook,
+  timings,
+  plan,
+  refresh,
+  last,
 }: {
   snapshots: Snapshot[];
+  resetOutlook?: ResetView;
+  timings?: Timings;
+  plan?: PlanReading | null;
+  refresh?: Refresh;
+  last?: (Snapshot | null | undefined)[];
   nowMs: number;
   load?: GroupLoader | null;
   refreshMs?: number;
@@ -367,62 +388,117 @@ export function ConductorAllowance({
   // during a Strict Mode remount. Stop periodic reads on failure until a new visit.
   const query = useQuery({
     queryKey: ["conductor", "antigravity"],
-    queryFn: () => load?.() ?? null,
+    queryFn: async ({ signal }) => {
+      // Strict Mode discards the first subscription synchronously. Only start a live read.
+      await Promise.resolve();
+      signal.throwIfAborted();
+      try {
+        return (await load?.(signal)) ?? null;
+      } catch (error) {
+        if (signal.aborted) throw error;
+        if (error instanceof TypeError || (error instanceof Error && error.name === "TimeoutError"))
+          throw error;
+        // Replace cached data on denial or invalid responses. Later network errors
+        // must never expose a reading from before access was lost.
+        return null;
+      }
+    },
     enabled: !!load && active,
     retry: false,
     gcTime: 0,
-    staleTime: refreshMs ?? Infinity,
+    staleTime: (q) => (q.state.data && q.state.status === "success" ? (refreshMs ?? Infinity) : 0),
     refetchInterval: (q) =>
-      active && q.state.status === "success" && load ? (refreshMs ?? false) : false,
+      active && q.state.status === "success" && q.state.data && load ? (refreshMs ?? false) : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
   const entries = ["Claude", "Codex"].map((name) => {
-    const snapshot = snapshots.find((s) => s.source === name);
+    const current = snapshots.find((s) => s.source === name);
+    const prior = last?.find((s) => s?.source === name);
+    // The receipt marks a failed attempt explicitly, even if its retained
+    // observation is still within the normal freshness window.
     const entry = {
       name,
-      rows: snapshot?.rows ?? [],
-      imported: snapshot && "revision" in snapshot && snapshot.revision !== 0,
+      rows: prior ? prior.rows.map((row) => ({ ...row, expiresAt: 0 })) : (current?.rows ?? []),
       pending: name === "Claude" ? claudeLoading : codexLoading,
     };
     return { entry, balance: allowance(entry.rows, nowMs) };
   });
-  const order = { empty: 0, low: 1, normal: 2, unknown: 3 };
-  entries.sort((a, b) => order[a.balance.severity] - order[b.balance.severity]);
-  const reading = query.isError ? null : query.data;
+  const reading = !load || query.isError ? null : query.data;
+  const priorGroups = load && query.isError ? query.data : null;
+  const observed = reading ?? priorGroups;
+  const groups = ["Gemini", "Other models"].map((name, i) => {
+    const group = observed?.groups.find(
+      (g) => g.models === (i === 0 ? "Gemini" : "Claude and GPT")
+    );
+    return {
+      name,
+      rows:
+        group && observed
+          ? groupRows(group, observed.observedAt).map((r) =>
+              priorGroups ? { ...r, expiresAt: 0 } : r
+            )
+          : [],
+      eligible:
+        group?.availability === "headroom" &&
+        !!group.weekly?.resetsAt &&
+        !!group.fiveHour?.resetsAt,
+      pending: !!load && query.isPending,
+    };
+  });
   return (
-    <section aria-label="Remaining allowance" className="mb-5">
-      <h2 className="mb-4 text-xl font-semibold tracking-tight">Remaining allowance</h2>
-      <div className="grid gap-3 lg:grid-cols-2">
-        {entries.map(({ entry, balance }) => (
-          <Provider key={entry.name} entry={entry} balance={balance} nowMs={nowMs} />
-        ))}
-      </div>
-      <div className="mt-3 rounded-2xl border bg-card px-4 pt-3 sm:px-5">
-        <h3 className="text-lg font-semibold tracking-tight">Antigravity</h3>
-        {reading ? (
-          <div className="grid divide-y lg:grid-cols-2 lg:divide-x lg:divide-y-0">
-            {reading.groups.map((group) => {
-              const rows = groupRows(group, reading.observedAt);
-              return (
-                <div key={group.models} className="lg:odd:pr-5 lg:even:pl-5">
-                  <Provider
-                    entry={{ name: group.models, rows }}
-                    balance={allowance(rows, nowMs)}
-                    nowMs={nowMs}
-                    group
-                  />
-                </div>
-              );
-            })}
+    <>
+      <ConductorOutlook
+        pools={[...entries.map((pair) => pair.entry), ...groups]}
+        plan={plan}
+        resetOutlook={resetOutlook}
+        timings={timings}
+        now={nowMs}
+        refresh={refresh}
+      />
+      <section aria-label="Remaining allowance" className="mb-5">
+        <details>
+          <summary className="cursor-pointer py-2 text-sm font-semibold">
+            Limits, renewals and last readings
+          </summary>
+          <div className="grid gap-3 lg:grid-cols-2">
+            {entries.map(({ entry, balance }) => (
+              <Provider key={entry.name} entry={entry} balance={balance} nowMs={nowMs} />
+            ))}
           </div>
-        ) : (
-          <p className={cn(muted, "pb-4 pt-1")}>
-            {load && query.isPending ? "Reading…" : unavailable}
-          </p>
-        )}
-      </div>
-    </section>
+          <div className="mt-3 rounded-2xl border bg-card px-4 pt-3 sm:px-5">
+            <h3 className="text-lg font-semibold tracking-tight">Antigravity</h3>
+            {reading ? (
+              <div className="grid divide-y lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+                {reading.groups
+                  .slice()
+                  .sort((a, b) => Number(b.models === "Gemini") - Number(a.models === "Gemini"))
+                  .map((group) => {
+                    const rows = groupRows(group, reading.observedAt);
+                    return (
+                      <div key={group.models} className="lg:odd:pr-5 lg:even:pl-5">
+                        <Provider
+                          entry={{
+                            name: group.models === "Gemini" ? "Gemini" : "Other models",
+                            rows,
+                          }}
+                          balance={allowance(rows, nowMs)}
+                          nowMs={nowMs}
+                          group
+                        />
+                      </div>
+                    );
+                  })}
+              </div>
+            ) : (
+              <p className={cn(muted, "pb-4 pt-1")}>
+                {load && query.isPending ? "Reading…" : unavailable}
+              </p>
+            )}
+          </div>
+        </details>
+      </section>
+    </>
   );
 }

@@ -51,7 +51,7 @@ export interface ReviewerFallback {
 export interface WatchReadings {
   chats: Reading<ChatsReading>;
   main: Reading<MainRedIssue[]>;
-  reviewer: Reading<ReviewerFallback[]>;
+  reviewer: Reading<ReviewerFallback[]> & { coverage?: string };
 }
 
 // ---------------------------------------------------------------------------
@@ -175,10 +175,11 @@ export function nextLookMs(state: WatchState, config: WatchConfig = DEFAULT_WATC
 // One look
 // ---------------------------------------------------------------------------
 
-export type CheckResult =
+export type CheckResult = (
   | { state: "found"; detail: string }
   | { state: "clear" }
-  | { state: "could-not-look"; reason: string };
+  | { state: "could-not-look"; reason: string }
+) & { coverage?: string };
 
 export interface OutgoingMessage extends SentMessage {
   address: string | null;
@@ -330,6 +331,10 @@ export function decideLook(
         : null
     ),
   };
+
+  if (readings.reviewer.ok && readings.reviewer.coverage) {
+    checks.reviewer.coverage = readings.reviewer.coverage;
+  }
 
   // The shared services come first, because many chats depend on them.
   const drafts = [

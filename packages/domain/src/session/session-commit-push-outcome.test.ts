@@ -340,6 +340,35 @@ describe("sessionCommit clean resume verification", () => {
     expect(fixtureGit(bare, "rev-parse", `refs/heads/${branch}`)).toBe(commit);
   });
 
+  test("an unknown push after the gates cannot confirm a resumed commit", async () => {
+    const { provider, workdir } = await syncedCheckout();
+    fixtureGit(workdir, "commit", "--allow-empty", "-qm", "pending");
+    const detail = "Remote confirmation unavailable";
+    const result = await sessionCommit(
+      params,
+      provider,
+      undefined,
+      undefined,
+      async (_push, config) => {
+        if (!config?.beforePush) throw new Error("Expected resume gates");
+        await config.beforePush();
+        return {
+          workdir,
+          pushed: false,
+          pushState: "unknown",
+          pushUnconfirmed: true,
+          pushDetail: detail,
+        };
+      }
+    );
+    expect(result).toMatchObject({
+      ...unconfirmed,
+      resumedPush: true,
+      commitHash: fixtureGit(workdir, "rev-parse", "--short", "HEAD"),
+      pushDetail: detail,
+    });
+  });
+
   test("an unreachable origin cannot produce a successful no-op", async () => {
     const { workdir, provider } = await syncedCheckout();
     fixtureGit(workdir, "remote", "set-url", "origin", join(workdir, "missing.git"));

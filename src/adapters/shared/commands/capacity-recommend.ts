@@ -41,7 +41,6 @@ import {
   UNKNOWN_PACE_POINTS_PER_HOUR,
 } from "@minsky/domain/capacity/planning-balance";
 import {
-  buildRecommendation,
   conciseRecommendation,
   recentPaceFrom,
   type DemandSpec,
@@ -85,9 +84,9 @@ import {
 } from "@minsky/domain/capacity/promotions";
 import {
   countingSince,
-  explainResetBacked,
-  resetStrategy,
+  recommendWithReset,
   type ResetStrategy,
+  type ResetStrategyInput,
 } from "@minsky/domain/capacity/reset-strategy";
 import { planInForce, type StoredPacePlan } from "@minsky/domain/capacity/pace-plan";
 import { createFilePacePlanStore } from "@minsky/domain/capacity/pace-plan-store";
@@ -102,6 +101,13 @@ import {
   type ResetOfferReport,
 } from "@minsky/domain/capacity/reset-offer-reading";
 import { defaultCapacityStateDir } from "@minsky/domain/capacity/live";
+import { localAccount } from "../../../commands/ops/codex-identity";
+import { readPrivateReset, resetBinding } from "../../../commands/ops/reset-store";
+import { resetNoticeStateSchema } from "@minsky/domain/capacity/codex-reset-notice";
+import { currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
+import { parseResetJournal, supervisorOutlook } from "@minsky/domain/capacity/reset-journal";
+import { readLocalResetHistory } from "../../../commands/ops/codex-reset-history";
+import type { ResetDecision } from "@minsky/domain/capacity/reset-pace";
 import type { VerifiedAccount } from "@minsky/domain/capacity/subscriptions";
 import type { CapacityState, Provider } from "@minsky/domain/capacity/types";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
@@ -112,6 +118,7 @@ import { CAPACITY_WAIT_COMMAND } from "./capacity-wait";
 export const CAPACITY_RECOMMEND_COMMAND_ID = "capacity.recommend";
 
 type Env = Readonly<Record<string, string | undefined>>;
+type KnownWindow = CachedReading & { readonly usedPercent: number };
 
 export interface RecommendCommandDeps {
   readonly codexClient?: ReturnType<typeof liveCodexClient>;
@@ -172,6 +179,12 @@ export interface RecommendCommandDeps {
    * chat that asks; the ranking and the reset strategy do not read it.
    */
   readonly resetOffers?: ResetOfferLookup;
+  /** Read only the account-bound assessment written by the local Conductor service. */
+  readonly resetAdvice?: (
+    account: string,
+    windows: readonly KnownWindow[],
+    plan: string | null
+  ) => Promise<ResetDecision["outlook"] | undefined>;
   /**
    * The Claude chats and workers active on this machine (mt#5588). Optional: without it the
    * response carries no running-work block. A failure is reported as unknown running work.
@@ -227,9 +240,10 @@ const params = {
   difficulty: {
     schema: z.enum(["hard", "routine"]),
     description:
-      "hard = design, unclear bugs, risky changes, review of important code: Fable is ranked " +
-      "first while it fits and a Fable reset is recorded. Without a cost estimate it also sets " +
-      "which Claude model is named first: Sonnet for routine or absent, Opus for hard.",
+      "Use hard for design, unclear bugs, risky changes and important reviews. Without an " +
+      "estimate, Claude normally ranks Sonnet first for routine work and Opus for hard work. " +
+      "A confirmed Fable reset favors Fable for hard work and, with enough weekly room, " +
+      "routine work without an estimate.",
     required: false,
   },
   demand: {
@@ -326,6 +340,7 @@ interface Gathered {
   readonly candidate: CandidateAccount;
   readonly snapshot: Extract<CapacitySnapshot, { kind: "collected" | "cached" }>;
   readonly verified: VerifiedAccount;
+  readonly codexPlan: string | null;
 }
 
 function untrusted(deps: RecommendCommandDeps) {
@@ -562,21 +577,20 @@ async function readingsSinceConfirmed(
   }
 }
 
-/** The Fable reset strategy for the Claude account (mt#5589); null when there is nothing to say. */
-async function claudeResetStrategy(
+/** Gather the weekly readings and grants for the verified Claude account. */
+async function claudeResetInput(
   deps: RecommendCommandDeps,
   gathered: readonly { handle: string; provider: Provider; value: Gathered }[],
   promotions: Record<string, AccountPromotions> | undefined,
   recentPace: Readonly<Record<string, number>>,
-  assessedAt: number,
-  hard: boolean
-): Promise<ResetStrategy | null> {
+  assessedAt: number
+): Promise<Omit<ResetStrategyInput, "hard"> | null> {
   const claude = gathered.find((g) => g.handle === CLAUDE);
   const view = promotions?.[CLAUDE]?.view;
   if (claude === undefined || view === undefined || view === null) return null;
   const { accountRef, readings } = claude.value.snapshot;
   const own = `${CLAUDE}|`;
-  return resetStrategy({
+  return {
     now: assessedAt,
     grants: view.grants,
     readings,
@@ -586,8 +600,7 @@ async function claudeResetStrategy(
         .filter(([key]) => key.startsWith(own))
         .map(([key, pace]) => [key.slice(own.length), pace])
     ),
-    hard,
-  });
+  };
 }
 
 /**
@@ -701,6 +714,42 @@ export async function recommendFromLocal(
   return { ...response, telemetry };
 }
 
+async function readCodexAdvice(deps: RecommendCommandDeps, account: Gathered | undefined) {
+  if (!account || !deps.resetAdvice) return undefined;
+  const { snapshot, verified } = account;
+  if (
+    snapshot.provider !== "openai" ||
+    snapshot.kind !== "collected" ||
+    !verified.matches(snapshot.accountRef)
+  )
+    return undefined;
+  const windows = snapshot.readings.filter(
+    (row) => row.limitId === "codex" && row.scope === "none"
+  );
+  if (
+    !windows.length ||
+    !windows.every(
+      (row): row is KnownWindow =>
+        row.provider === "openai" &&
+        row.accountRef === snapshot.accountRef &&
+        row.usedPercent !== null &&
+        Number.isFinite(row.usedPercent) &&
+        row.usedPercent >= 0 &&
+        row.usedPercent <= 100
+    )
+  )
+    return undefined;
+  try {
+    if (windows.some((r) => r.planType && r.planType !== account.codexPlan)) return undefined;
+    const outlook = await deps.resetAdvice(snapshot.accountRef, windows, account.codexPlan);
+    const now = deps.now();
+    return outlook && outlook.asOf <= now && now < outlook.expiresAt ? outlook : undefined;
+  } catch {
+    // intentional-swallow: a local cache failure must neither expose paths nor veto ordinary work.
+    return undefined;
+  }
+}
+
 async function adviseFromLocal(
   input: Params,
   deps: RecommendCommandDeps,
@@ -777,6 +826,10 @@ async function adviseFromLocal(
         candidate: fromVerifiedAccount(client.handle, verified, clientModels),
         snapshot,
         verified,
+        codexPlan:
+          "livePlan" in snapshot && snapshot.livePlan
+            ? snapshot.livePlan.observed
+            : (snapshot.readings[0]?.planType ?? null),
       },
     });
   }
@@ -855,19 +908,8 @@ async function adviseFromLocal(
     ...(pin === undefined ? {} : { pin }),
   });
   const promotions = await readPromotionViews(deps, gathered, assessedAt);
-  const hard = input.difficulty === "hard";
   const timeZone = zoneOf(deps);
-  const strategy = await claudeResetStrategy(
-    deps,
-    gathered,
-    promotions,
-    recentPace,
-    assessedAt,
-    hard
-  );
-  const resetBacked = hard
-    ? (strategy?.backs ?? []).map((model) => ({ account: CLAUDE, model }))
-    : [];
+  const resetInput = await claudeResetInput(deps, gathered, promotions, recentPace, assessedAt);
   const request = {
     eligibility,
     ...(input.workers === undefined ? {} : { workers: input.workers }),
@@ -885,25 +927,31 @@ async function adviseFromLocal(
     ...(input.difficulty === undefined ? {} : { difficulty: input.difficulty }),
     ...(timeZone === undefined ? {} : { timeZone }),
   };
-  const usual = buildRecommendation(request);
-  const built = resetBacked.length === 0 ? usual : buildRecommendation({ ...request, resetBacked });
+  const { result: built, strategy } = recommendWithReset(request, CLAUDE, resetInput);
   const blocks =
     promotions &&
     Object.fromEntries(Object.entries(promotions).map(([k, p]) => [k, promotionBlock(p)]));
   const detail = input.detail === true;
   const stored = await claudeResetOffers(deps, gathered, assessedAt);
   const resetOffers = stored === undefined || detail ? stored : summarizeResetOffers(stored);
-  const withPromotions = <T extends object>(r: T) => ({
-    ...(blocks === undefined ? r : { ...r, promotions: blocks }),
-    ...(resetOffers === undefined ? {} : { resetOffers }),
-    ...(pacePlan === undefined ? {} : { pacePlan }),
-  });
-  if (built.kind !== "recommendation") return { response: withPromotions(built), options: null };
-  const result = withWaitCommand(withResetHint(explainResetBacked(built, usual), strategy));
+  const openai = gathered.find((g) => g.provider === "openai")?.value;
+  const withPromotions = async <T extends object>(r: T) => {
+    // Read last, after the optional running-work inspection. A decision can expire during it.
+    const resetOutlook = await readCodexAdvice(deps, openai);
+    return {
+      ...(resetOutlook === undefined ? {} : { resetOutlook }),
+      ...(blocks === undefined ? r : { ...r, promotions: blocks }),
+      ...(resetOffers === undefined ? {} : { resetOffers }),
+      ...(pacePlan === undefined ? {} : { pacePlan }),
+    };
+  };
+  if (built.kind !== "recommendation")
+    return { response: await withPromotions(built), options: null };
+  const result = withWaitCommand(withResetHint(built, strategy));
   const runningWork = await runningWorkContext(deps, result, detail);
   return {
     response: {
-      ...withPromotions(detail ? result : conciseRecommendation(result)),
+      ...(await withPromotions(detail ? result : conciseRecommendation(result))),
       ...(waitsForClaude(result) ? { waitCommand: CAPACITY_WAIT_COMMAND } : {}),
       ...(strategy === null ? {} : { resetStrategy: strategy }),
       ...(runningWork === undefined ? {} : { runningWork }),
@@ -943,6 +991,28 @@ export const liveRecommendDeps = (): RecommendCommandDeps => {
  */
 const liveCommandDeps = (base: RecommendCommandDeps): RecommendCommandDeps => ({
   ...base,
+  resetAdvice: async (account, windows, plan) => {
+    if ((await localAccount()) !== account) return undefined;
+    const journal = await readPrivateReset("pace", parseResetJournal);
+    if (!journal) return undefined;
+    const recommendation = journal.decision.outlook.recommended;
+    const history =
+      recommendation === "elevated" || recommendation === "push"
+        ? await readLocalResetHistory(account, () => base.now())
+        : null;
+    const notice = await readPrivateReset("notice", (value) => resetNoticeStateSchema.parse(value));
+    if ((await localAccount()) !== account) return undefined;
+    const now = base.now();
+    return supervisorOutlook(
+      journal,
+      resetBinding(account),
+      windows,
+      now,
+      currentResetOffer(notice, now),
+      history,
+      plan
+    );
+  },
   resetOffers: (accountBinding) => fileResetOfferLookup(defaultCapacityStateDir())(accountBinding),
   runningWork: async () =>
     summarizeRunningWork(

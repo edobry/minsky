@@ -11,6 +11,7 @@
  * operator went back and rewrote a message. That is not applied here: the
  * message he took back is still something he typed.
  */
+import { suppliedTool, linkToolResults } from "./codex-rollout-tools";
 import type { ConversationId } from "../ids";
 import type { RawTurnLine } from "./transcript-source";
 import { parseJsonlLine, readField } from "./transcript-line-fields";
@@ -165,6 +166,9 @@ export function* codexRolloutLines(
       if (storage && !input) continue;
       const content = [{ type: "tool_use", name: QUESTION_TOOL, input }];
       yield { ...line, type: "assistant", message: { content } };
+    } else if (storage) {
+      const projected = suppliedTool(payload);
+      if (projected) yield { ...line, ...projected };
     }
   }
 }
@@ -218,10 +222,32 @@ interface Projection {
   sourceId?: string;
 }
 
-function project(part: CodexRolloutPart, conversationId: string, initialSource: unknown) {
+function project(
+  part: CodexRolloutPart,
+  conversationId: string,
+  initialSource: unknown,
+  reserved: Set<string>
+) {
   let source = initialSource;
   if (!isCodexRollout(part.records[0])) throw new Error("Missing Codex conversation identity");
   for (const record of part.records) {
+    // A peer delivery, public question or discarded undated tool record
+    // can still make another call's ID ambiguous, even across parts.
+    if (readField(record, "type") === "response_item") {
+      const payload = readField(record, "payload");
+      const tool = readField(payload, "name");
+      const type = readField(payload, "type");
+      const timestamp = readField(record, "timestamp");
+      const key = readField(payload, "call_id");
+      if (
+        typeof key === "string" &&
+        ((type === "function_call_output" && TOOLS_OF_OTHER_CHATS.includes(tool)) ||
+          (type === "function_call" && tool === CODEX_QUESTION_TOOL) ||
+          typeof timestamp !== "string" ||
+          !Number.isFinite(Date.parse(timestamp)))
+      )
+        reserved.add(key);
+    }
     if (!isCodexRollout(record)) continue;
     const header = readField(record, "payload");
     source = readField(header, "source") ?? source;
@@ -285,13 +311,13 @@ function copiedPrefix(
  * replays. The header id identifies the conversation, never a continuation
  * suffix or fork parent. Rewinds do not erase earlier utterances.
  *
- * An older import that omitted routed peer messages can have different
+ * An older import that omitted routed peer messages or tools can have different
  * ordinals from the first such message onward. Reconcile that projection
- * before appending across reader versions. This reader never updates storage.
+ * and recount explicit overlaps before appending across reader versions. This reader never updates storage.
  *
  * Ordinary queued steering and replies are read as user messages. No separate
  * queue, card-answer or rewind event format is inferred. Omit internal events,
- * reasoning, instructions, unrecognised tools, malformed records and missing
+ * reasoning, instructions, unsupported tools, outputs without call IDs and missing
  * times. Audit still receives the original unfiltered projection.
  */
 export function readCodexConversation(parts: readonly CodexRolloutPart[]): {
@@ -301,10 +327,11 @@ export function readCodexConversation(parts: readonly CodexRolloutPart[]): {
   const id = readField(readField(parts[0]?.records[0], "payload"), "id");
   if (typeof id !== "string" || !id.trim()) throw new Error("Missing Codex conversation identity");
   const messages: Projection[] = [];
+  const reserved = new Set<string>();
   const positions = new Map<string, number>();
   let source: unknown;
   for (const part of parts) {
-    const projection = project(part, id, source);
+    const projection = project(part, id, source, reserved);
     source = projection.source;
     const projected = projection.messages;
     const offset = copiedPrefix(messages, projected, part.overlap, positions);
@@ -318,5 +345,6 @@ export function readCodexConversation(parts: readonly CodexRolloutPart[]): {
   // A rollout item ID identifies a record, not a model turn. Leave message.id
   // absent so commentary and a final answer can belong to the same turn.
   const lines = messages.map(({ line }, index) => ({ ...line, uuid: `codex:${id}:${index}` }));
+  linkToolResults(lines, reserved);
   return { conversationId: id as ConversationId, lines };
 }

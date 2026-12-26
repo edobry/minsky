@@ -377,6 +377,19 @@ The runner assigns the longest files first to the least loaded worker, then dist
 the rest round-robin in sorted order. Test discovery decides which files run. An obsolete
 weight cannot add a file, and a new test needs no entry.
 
+**Reading worker costs.** With `CI=true`, look for one `[shard-resources]` record per
+worker before the shard output. Match `shard` to the assignment in that suite and part.
+The Pacific job runs main and hooks together, each with its own shard zero. The runner
+uses a monotonic clock anchored to Unix time for `startUnixMs`. Add `wallMs` to get the
+observed exit time. Compare these intervals on the same machine to see overlap. The
+suite clock also includes draining the output pipes and stops before logging the records.
+
+`userUs` and `systemUs` are CPU microseconds reported by Bun for that worker. Zero is
+a reading. A `null` means the reading was missing or invalid. The counters cannot tell
+you how busy the whole machine was or which descendant processes they include.
+`maxRssRaw` is the raw peak resident memory reading in the platform's units. Workers
+can peak at different times, so adding their peaks does not give the machine's peak.
+
 To refresh the table, use a clean checkout and set aside the original
 `scripts/test-duration-cache.json` if it exists. Take three successful runs of
 `TEST_SHARD_COUNT=8 bun run test:sharded` at the same revision. Start **each** run
@@ -389,9 +402,37 @@ Use the median milliseconds for each. Missing JUnit measurements can otherwise c
 over from a previous run. Compare the slowest worker in both time zones before
 committing a new snapshot. Timing drift affects balance, never test selection.
 
-A single clearly wrong entry can be corrected from the hosted logs instead: take the file's
-time from the "slowest files" tables of both jobs (see Slow cases below). A file outside its
-shard's ten does not show there.
+**Correcting outliers from hosted runs.** For a missing or clearly wrong entry, use the
+"slowest files" tables from both time zones (see Slow cases below). Each worker reports only
+ten files. An absent time is unknown. For several corrections, reserve whole pairs of
+successful first attempts before estimating costs. Use files consistently visible in both
+jobs and keep hook and component timings separate.
+
+Replay both tables on the same sorted list from `discoverTestFiles()` with eight workers.
+For each reserved job, subtract the reported times from their original workers and add
+them to the workers assigned by each table. Try spreading the remaining time evenly too.
+Compare the slowest worker in each replay, check that each file still runs once and
+compare the actual CI jobs separately. A projection assumes that a file costs the same
+after it moves. Process startup, contention and the unreported files can change that cost.
+
+The December 2026 correction used ten pairs. A file qualified if it took at least one
+second in every job and its median differed from its weight by at least 2.5 seconds.
+Missing weights counted as zero. For 29 files the weight is the median in milliseconds.
+Three estimates allow for faster startup. For `skipped-sources` and `build-copy-skills`,
+62.5% of the median is halfway between the observed cost and a 75% cut.
+For `run-tests-nested-summary`, the estimate is the median of the faster half.
+These adjustments are specific to this sample.
+
+Adding a file can move every later unweighted file to another worker. Check the
+discovered file count and the original worker for every reported path in both jobs.
+A match on those fields still leaves the unreported paths unknown. Repeat the comparison
+when the file list or startup costs change.
+
+Seven further pairs projected a lower peak in both time zones on the 1,757-file list.
+Older assignments gave mixed results, including higher peaks on shorter lists. Of 29
+later pairs matching the counts and reported assignments, the projected peak fell in
+24 normal jobs and 21 forced time zone jobs. The larger of the two projected
+peaks rose in seven pairs. Record first-attempt wall times, setup and queueing separately.
 
 To reproduce the grouping of a CI job, run
 `TEST_SHARD_COUNT=8 bun run test:sharded --ci-shards --part=1/1` with the part from the job's name.
@@ -507,6 +548,18 @@ The pre-push gate keeps Bun's `--changed` selection. For any change it also runs
 whole folders and tests in the main list that quote a changed filename. It skips files already
 in Bun's report. An unreadable diff or missing merge base still selects the full list.
 
+The staged check also selects the tests that enumerate workflow files. For a direct
+child of `.github/workflows`, `bundle-reflect-polyfill.test.ts` and
+`main-watch-workflows.test.ts` check both `.yaml` and `.yml`. Only `.yml` enters
+`folded-ci-checks.test.ts`. None of these scans includes nested files.
+In a sample of 50 commits the two workflow changes already selected the bundle and
+folded checks. Adding the main watcher check twice cost an estimated 0.05 seconds
+based on its measured test time. A new workflow can now select the checks even when
+nothing imports or names it.
+The hook suite remains separate. Its nine whole-folder tests took 31.57 seconds in one
+local run, while the 81 whole-folder tests on the main list alone exhausted the 60-second
+staged partition in another.
+
 When workspace source changes, the gate also follows imports through package exports and
 relative re-exports. For example, changing a helper behind `@minsky/domain/ask/blocking-wait`
 selects tests that import the public entry point, even when Bun misses the package boundary.
@@ -581,6 +634,21 @@ two-stage kill.
 
 ### Default budgets
 
+The normal local gate shares 875 seconds across selection, the main run and any additional
+tests. The pre-push hook calls the same command as `bun run test:all`. A fallback to the
+full list still spends this budget. The main runner gets the remaining time, with its
+nested test watchdog set 10 seconds earlier for cleanup. The additional step gets only
+what remains when the main runner finishes. Either step fails the gate if time runs out.
+
+The default push allows 900 seconds. The gate leaves 10 seconds for the two 5-second
+watchdog waits (child, then descendants) and 15 seconds for Git, using the remote verification
+timeout as an allowance for one remote operation. This is headroom, not a guarantee of
+transfer time. The gate cannot see time spent before it starts, a shorter caller deadline,
+or a blocked synchronous operation until it returns.
+
+CI and explicitly full runs (`MINSKY_PREPUSH_FULL_SUITE=1`) keep the independent limits below.
+The normal gate also caps these limits and any override at its remaining time.
+
 | Runner                                    | Budget | Observed normal runtime |
 | ----------------------------------------- | ------ | ----------------------- |
 | `run-tests-gated.ts` -> one runner script | 20 min | — (outermost)           |
@@ -595,7 +663,7 @@ is asserted by a test, not just by this table.
 ### Overriding the budget
 
 ```bash
-MINSKY_TEST_WATCHDOG_MS=1800000 bun scripts/run-tests-gated.ts   # 30 min
+MINSKY_TEST_WATCHDOG_MS=1800000 bun scripts/run-tests-main.ts   # 30 min
 ```
 
 Applies to whichever runner reads it. Non-numeric, zero, and negative values are **ignored** in

@@ -820,10 +820,12 @@ export function buildDataReadGraph(
  */
 export const DIRECTORY_CENSUS_TESTS: ReadonlyArray<{
   readonly dir: string;
+  readonly includes: (name: string) => boolean;
   readonly tests: readonly string[];
 }> = [
   {
     dir: ".minsky/hooks",
+    includes: (name) => name.endsWith(".ts") && !name.endsWith(".test.ts"),
     // `hook-module-inventory.test.ts` is the one that fires on mere ADDITION — it walks
     // the live tree and fails with the new module listed as `unclassified` plus a
     // bucket-count mismatch. `interceptor-coordinates.test.ts` censuses the DESCRIPTION
@@ -834,6 +836,19 @@ export const DIRECTORY_CENSUS_TESTS: ReadonlyArray<{
       ".minsky/hooks/hook-module-inventory.test.ts",
       ".minsky/hooks/interceptor-coordinates.test.ts",
     ],
+  },
+  {
+    dir: ".github/workflows",
+    includes: (name) => name.endsWith(".yml") || name.endsWith(".yaml"),
+    tests: [
+      "scripts/ci/main-watch-workflows.test.ts",
+      "tests/architecture/bundle-reflect-polyfill.test.ts",
+    ],
+  },
+  {
+    dir: ".github/workflows",
+    includes: (name) => name.endsWith(".yml"),
+    tests: ["tests/architecture/folded-ci-checks.test.ts"],
   },
 ];
 
@@ -859,13 +874,7 @@ export function censusTestsFor(changedFile: string): string[] {
     const prefix = `${scope.dir}/`;
     if (!changedFile.startsWith(prefix)) continue;
     const name = changedFile.slice(prefix.length);
-    if (name.includes("/")) continue;
-    // `.ts` exactly — deliberately NOT the module-level `TS_EXT_RE`, which also matches
-    // `.tsx` (PR #3289 R2). The census filters `f.endsWith(".ts") && !f.endsWith(".test.ts")`,
-    // and a hook is a node process rather than a component, so a `.tsx` under this tree
-    // would not be in the population it enumerates. Mirroring the predicate means mirroring
-    // its extension too, or the claim above is only approximately true.
-    if (!name.endsWith(".ts") || name.endsWith(".test.ts")) continue;
+    if (name.includes("/") || !scope.includes(name)) continue;
     out.push(...scope.tests);
   }
   return out;
@@ -976,7 +985,7 @@ export function findRelatedTestFiles(
   // 0b. Directory-census edges (mt#4508): a test asserting over the whole population of
   //     a declared directory. Seeded from `allChanged` rather than the TS-only
   //     `normalizedChanged` because membership is decided by `censusTestsFor`, which
-  //     applies the census's OWN predicate (direct child, `.ts`, non-test) rather than
+  //     applies the census's OWN predicate (a direct child matching that census) rather than
   //     this function's admission filter. Gated on existence for the same reason every
   //     other edge here is: a declared test that has been renamed or deleted must produce
   //     no edge rather than a path bun cannot run.

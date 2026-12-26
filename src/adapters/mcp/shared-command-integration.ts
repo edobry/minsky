@@ -301,6 +301,11 @@ export interface McpSharedCommandConfig {
     {
       /** Override command description */
       description?: string;
+      /** Optional MCP-only projection. Existing clients get the original result by default. */
+      modelView?: {
+        description: string;
+        project: (result: unknown, params: Record<string, unknown>) => unknown;
+      };
       /** Override command spec */
       spec?: string;
       /** Hide command from MCP */
@@ -578,7 +583,17 @@ export function registerSharedCommandsWithMcp(
 
       // Register command with MCP using the command mapper
       // Convert shared command parameters to MCP-compatible format
-      const mcpSchema = convertParametersToZodSchema(command.parameters);
+      const modelView = overrides?.modelView;
+      if (modelView && command.parameters?.modelView) {
+        throw new Error(`MCP modelView would shadow a parameter of ${command.id}`);
+      }
+      const mcpParameters = modelView
+        ? {
+            ...command.parameters,
+            modelView: { schema: z.boolean(), description: modelView.description, required: false },
+          }
+        : command.parameters;
+      const mcpSchema = convertParametersToZodSchema(mcpParameters);
       commandMapper.addCommand({
         name: command.id,
         description,
@@ -593,7 +608,7 @@ export function registerSharedCommandsWithMcp(
         // Advertising-only omission (mt#4579). The schema above stays FULL so
         // `declaredParamKeys` keeps accepting the server's injected value.
         mcpHiddenParamKeys: collectMcpHiddenParamKeys(command.parameters),
-        paramDescriptions: collectParamDescriptions(command.parameters),
+        paramDescriptions: collectParamDescriptions(mcpParameters),
         connectorGetsParamTexts: CONNECTOR_TEXT_COMMANDS.has(command.id),
         // This handler refuses a wrong value itself, with the CLI's message.
         validatesParamValues: true,
@@ -687,7 +702,12 @@ export function registerSharedCommandsWithMcp(
               filteredArgs: redact(filteredArgs),
             });
 
-            const parameters = { ...convertMcpArgsToParameters(filteredArgs, command.parameters) };
+            const parameters = { ...convertMcpArgsToParameters(filteredArgs, mcpParameters) };
+            // A view changes the response alone. Keep it out of validation and execution
+            // of the shared command, including the set of parameters it observes.
+            const project =
+              modelView && parameters.modelView === true ? modelView.project : undefined;
+            if (modelView) delete parameters.modelView;
             // Force json=true so commands that gate on params.json (rather
             // than ctx.format) return structured data to MCP callers. The
             // `json` parameter is stripped from the MCP-facing schema, so
@@ -752,7 +772,8 @@ export function registerSharedCommandsWithMcp(
             // when the payload is genuinely large, caps arrays with mt#2817's
             // loud `{returned, total, truncated}` triple. A small result is
             // returned by the same reference, untouched.
-            return boundWireResult(result, parameters, command.id) as
+            const wireResult = boundWireResult(result, parameters, command.id);
+            return (project ? project(wireResult, parameters) : wireResult) as
               | string
               | Record<string, unknown>;
           } catch (error) {

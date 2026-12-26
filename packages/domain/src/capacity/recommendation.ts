@@ -18,7 +18,7 @@
  *   about to renew is the cheapest to spend), then coverage, then input order.
  * - **Pins and preferences are the caller's.** Eligibility already evaluates a pin alone, so a
  *   pinned exceed waits instead of substituting; a preference reorders within a class only.
- * - **A recorded reset can lead hard work (mt#5589).** An option the caller names in
+ * - **A recorded reset can change the order (mt#5589, mt#6215).** An option the caller names in
  *   `resetBacked` ranks right after a preference, and its tight fit ranks with the fits. It
  *   changes the order only: no fit, balance or headroom, and an exceeding option stays out.
  * - **Nothing identity-derived leaves.** Output names assignments by the caller's handle.
@@ -30,6 +30,7 @@
  * - Without those two request fields every answer is as it was before they existed.
  */
 import { z } from "zod";
+import { STRETCH_FALL_POINTS } from "./pace-measure";
 import type { Confidence, RiskBand } from "./advice";
 import type {
   Billing,
@@ -365,7 +366,8 @@ const unique = <T>(items: readonly T[]): T[] => [...new Set(items)];
 
 /**
  * Points per hour over the newest run of one reset window: the first to the last usable reading.
- * Null without two readings spanning at least `MIN_PACE_SPAN_MS`, when the counter fell, or when
+ * A drop of at least a point starts a new run even if the renewal stays the same.
+ * Null without a full `MIN_PACE_SPAN_MS` in this run, when its net change is negative, or when
  * the newest reading is older than `maxAgeMs` (when given).
  */
 export function recentPaceFrom(
@@ -378,17 +380,26 @@ export function recentPaceFrom(
   maxAgeMs?: number
 ): number | null {
   const usable = readings
-    .filter((r) => r.usedPercent !== null && r.observedAt <= assessedAt)
+    .filter(
+      (r): r is (typeof readings)[number] & { usedPercent: number } =>
+        r.usedPercent !== null && r.observedAt <= assessedAt
+    )
     .sort((a, b) => a.observedAt - b.observedAt);
   const newest = usable.at(-1);
   if (newest === undefined) return null;
   // A pace measured long ago says nothing about the present one.
   if (maxAgeMs !== undefined && assessedAt - newest.observedAt > maxAgeMs) return null;
-  const run = usable.filter((r) => r.resetAt === newest.resetAt);
-  const first = run[0];
-  const span = newest.observedAt - (first?.observedAt ?? newest.observedAt);
-  if (first === undefined || span < MIN_PACE_SPAN_MS) return null;
-  const delta = (newest.usedPercent as number) - (first.usedPercent as number);
+  // Walk adjacent readings. A net rise can hide a reset, and a renewal time can recur.
+  let first = newest;
+  for (let i = usable.length - 2; i >= 0; i--) {
+    const prior = usable[i];
+    if (prior === undefined || prior.resetAt !== first.resetAt) break;
+    if (prior.usedPercent - first.usedPercent >= STRETCH_FALL_POINTS) break;
+    first = prior;
+  }
+  const span = newest.observedAt - first.observedAt;
+  if (span < MIN_PACE_SPAN_MS) return null;
+  const delta = newest.usedPercent - first.usedPercent;
   return delta < 0 ? null : delta / (span / HOUR_MS);
 }
 

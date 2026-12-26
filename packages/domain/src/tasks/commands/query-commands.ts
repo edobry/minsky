@@ -23,6 +23,7 @@ import {
   ValidationError,
   ResourceNotFoundError,
   getLoggableErrorSummary,
+  truncateForLog,
 } from "../../errors/index";
 import { log } from "@minsky/shared/logger";
 import { isSqlCapable } from "../../persistence/types";
@@ -315,6 +316,56 @@ export async function getTaskStatusFromParams(
   }
 }
 
+const SPEC_HEADING = "## ";
+const MAX_LISTED_HEADINGS = 10;
+const MAX_HEADING_CHARS = 100;
+
+function parseSpecSection(section: string | undefined) {
+  if (section === undefined) return undefined;
+  const heading = section.trim();
+  if (/^#{3,}(?:\s|$)/.test(heading)) {
+    throw new ValidationError(
+      'For a ### subheading, request its parent section, e.g. "## Summary".'
+    );
+  }
+  const name = heading.replace(/^##(?:\s+|$)/, "");
+  if (!name) {
+    throw new ValidationError('Provide a section name such as "Summary" or "## Summary".');
+  }
+  const prefix = `${SPEC_HEADING}${name.toLowerCase()}`;
+  const copied = heading.toLowerCase();
+  return {
+    name,
+    findStart(lines: string[]) {
+      const findPrefix = (candidate: string) =>
+        lines.findIndex(
+          (line) => line.startsWith(SPEC_HEADING) && line.toLowerCase().startsWith(candidate)
+        );
+      // An earlier normalized match must not hide the copied heading's literal spacing.
+      if (copied.startsWith(SPEC_HEADING) && copied !== prefix) {
+        const literal = findPrefix(copied);
+        if (literal !== -1) return literal;
+      }
+      return findPrefix(prefix);
+    },
+  };
+}
+
+function describeSpecHeadings(lines: string[]): string {
+  const headings: string[] = [];
+  for (const line of lines) {
+    if (!line.startsWith(SPEC_HEADING)) continue;
+    if (headings.length === MAX_LISTED_HEADINGS) {
+      headings.push("… and more");
+      break;
+    }
+    headings.push(truncateForLog(line.trimEnd(), MAX_HEADING_CHARS));
+  }
+  return headings.length
+    ? `The spec contains ${headings.join(", ")}.`
+    : "The spec has no ## headings.";
+}
+
 /**
  * Get task specification content using the provided parameters
  */
@@ -332,6 +383,7 @@ export async function getTaskSpecContentFromParams(
   try {
     // Validate params with Zod schema
     const validParams = taskSpecContentParamsSchema.parse(params);
+    const section = parseSpecSection(validParams.section);
 
     // Normalize task ID
     const taskIdString = Array.isArray(validParams.taskId)
@@ -363,24 +415,22 @@ export async function getTaskSpecContentFromParams(
     // as it did: the envelope echoed `section` back while quietly returning
     // everything.
     let sectionContent = result.content;
-    if (validParams.section) {
-      const section = validParams.section;
+    if (section) {
       const lines = (result.content ?? "").toString().split("\n");
-      const sectionStart = lines.findIndex((line) =>
-        line.toLowerCase().startsWith(`## ${section.toLowerCase()}`)
-      );
+      const sectionStart = section.findStart(lines);
 
       if (sectionStart === -1) {
+        const requested = truncateForLog(section.name, MAX_HEADING_CHARS);
         throw new ResourceNotFoundError(
-          `Section "${section}" not found in spec for task ${taskId}`,
+          `Section "${requested}" not found in spec for task ${taskId}. ${describeSpecHeadings(lines)}`,
           "task-spec-section",
-          `${taskId}#${section}`
+          `${taskId}#${section.name}`
         );
       }
 
       let sectionEnd = lines.length;
       for (let i = sectionStart + 1; i < lines.length; i++) {
-        if (lines[i]?.startsWith("## ")) {
+        if (lines[i]?.startsWith(SPEC_HEADING)) {
           sectionEnd = i;
           break;
         }

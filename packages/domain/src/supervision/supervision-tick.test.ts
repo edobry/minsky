@@ -122,9 +122,7 @@ describe("runSupervisionTick — the DAG walk (AT1)", () => {
 
     await runSupervisionTick(buildDeps(store, graph, spawner));
 
-    // The PR merged, but the task status has NOT been updated — which is the
-    // real-world case mt#4574 describes: applyPostMergeStateSync writes the
-    // status without emitting task.status_changed, and a status read can lag.
+    // The PR merged while the task status read still lags behind.
     store.mergedEvents.push({ taskId: "mt#901", at: new Date("2026-08-25T11:00:00Z") });
 
     const tick = await runSupervisionTick(buildDeps(store, graph, spawner));

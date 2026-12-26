@@ -7,7 +7,14 @@ import { validateQualifiedTaskId } from "../tasks/task-id-utils";
 import { isUuidSessionId, taskIdToBranchName } from "../tasks/task-id";
 import { getLoggableErrorSummary } from "../errors/index";
 
+import {
+  assertOrdinaryWorkspace,
+  ManagedWorkspaceError,
+  type ManagedPathCheck,
+} from "../utils/managed-workspace-path";
+
 export interface SessionAutoRepairDependencies {
+  isManaged?: ManagedPathCheck;
   sessionDB: SessionProviderInterface;
   gitService: GitServiceInterface;
   getSessionsBaseDir: () => string;
@@ -38,6 +45,11 @@ export async function attemptSessionAutoRepair(
 
   log.debug("Generated possible session IDs", { taskId, possibleSessionIds });
 
+  // A legacy alias must not let us rebuild another record around an allocation.
+  for (const id of possibleSessionIds) {
+    assertOrdinaryWorkspace(join(baseDir, id), id, deps.isManaged);
+  }
+
   // Check each possible session ID for existing directory
   for (const sessionId of possibleSessionIds) {
     const sessionDir = join(baseDir, sessionId);
@@ -56,6 +68,7 @@ export async function attemptSessionAutoRepair(
 
         if (reconstructedSession) {
           // Add the reconstructed session to the database
+          assertOrdinaryWorkspace(sessionDir, sessionId, deps.isManaged);
           await deps.sessionDB.addSession(reconstructedSession);
 
           log.cli(`🔧 Auto-repair: Reconstructed session '${sessionId}' from existing workspace`);
@@ -63,6 +76,7 @@ export async function attemptSessionAutoRepair(
           return reconstructedSession;
         }
       } catch (error) {
+        if (error instanceof ManagedWorkspaceError) throw error;
         log.warn("Failed to reconstruct session from directory", {
           sessionId,
           sessionDir,

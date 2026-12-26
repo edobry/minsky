@@ -471,6 +471,37 @@ describe("observing a push after a lost reply", () => {
     expect(pidsIn(fixture.hookRuns)).toHaveLength(1);
   }, 40000);
 
+  test("retargeting during the final checkout read invalidates a matching remote", async () => {
+    const fixture = await makePushFixture();
+    letHooksGo(fixture);
+    const commit = git(fixture.work, "rev-parse", "HEAD");
+    await push(fixture);
+    const other = join(fixture.root, "later.git");
+    git(fixture.root, "init", "--bare", other);
+    let observed = false;
+    const result = await pushWithConfirmation(
+      { repoPath: fixture.work },
+      {
+        requireClaim: true,
+        claimPush: createPushClaimer(execAsync),
+        execAsync: async (command, options) => {
+          const response = await execAsync(command, options);
+          if (command.includes(" ls-remote ")) observed = true;
+          if (observed && command.endsWith(" rev-parse HEAD")) {
+            git(fixture.work, "remote", "set-url", "origin", other);
+          }
+          return response;
+        },
+      },
+      { resume: true }
+    );
+    expect(git(fixture.work, "remote", "get-url", "origin")).toBe(other);
+    expect(remoteHead(fixture)).toBe(commit);
+    expect(git(other, "branch", REF_NAME_FORMAT)).toBe("");
+    expect(pidsIn(fixture.hookRuns)).toHaveLength(1);
+    expect(result).toMatchObject({ pushed: false, pushState: "unknown", pushUnconfirmed: true });
+  }, 40000);
+
   test("a clean resume sees a late landing before starting another hook", async () => {
     const fixture = await makePushFixture();
     letHooksGo(fixture);
