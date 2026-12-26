@@ -2,6 +2,7 @@
  * Matching path-scoped rules to a dispatch's file list (mt#5784).
  */
 import { describe, test, expect } from "bun:test";
+import { assembleShortText, SHORT_TEXT_SOURCE } from "../compile/short-text";
 import { createMockFs } from "../interfaces/mock-fs";
 import { MONOLITHIC_GENERATED_BANNER } from "../rules/compile/banner-constants";
 import {
@@ -364,6 +365,34 @@ describe("createScopedRuleLoader — the filesystem loader", () => {
     expect(findScopedRules(ROOT, [TEST_FILE], loader)?.rules).toEqual([`${sourceDir}/local.mdc`]);
   });
 
+  test("Codex keeps matching rules across a change of guide and regeneration", () => {
+    const source = ["BASE", "CLAUDE", "CODEX"]
+      .map((part) => `<!-- ${part} START -->\n${part}.\n<!-- ${part} END -->\n`)
+      .join("");
+    const index = [MONOLITHIC_GENERATED_BANNER, heading, listed("local"), end].join("\n");
+    const short = assembleShortText(source, "codex");
+    const mixed = shortOnly.replace("true", "codex");
+    const matches = (config: string, text?: string) => {
+      const loader = loaderOver(
+        {
+          [project]: config,
+          [localRule]: matching,
+          [`${ROOT}/${SHORT_TEXT_SOURCE}`]: source,
+          ...(text === undefined ? {} : { [guide]: text }),
+        },
+        []
+      );
+      return findScopedRules(ROOT, [TEST_FILE], loader)?.rules ?? [];
+    };
+    const expected = [`${sourceDir}/local.mdc`];
+    expect(matches(codex, index)).toEqual(expected);
+    expect(matches(mixed, index)).toEqual(expected);
+    expect(matches(mixed)).toEqual(expected);
+    expect(matches(mixed, short)).toEqual(expected);
+    expect(matches(mixed, `${short}Mine.`)).toEqual([]);
+    expect(matches(`${mixed}\nrules: {disabled: [local]}`, short)).toEqual([]);
+  });
+
   test("a stale guide cannot reactivate a disabled rule or an excluded output", () => {
     const index = [MONOLITHIC_GENERATED_BANNER, heading, listed("local"), end].join("\n");
     const withGuide = (config: string) =>
@@ -441,7 +470,12 @@ describe("createScopedRuleLoader — the filesystem loader", () => {
         },
         [claude]
       );
-      expect(findScopedRules(ROOT, [TEST_FILE], loader)?.rules).toEqual([".claude/rules/kept.md"]);
+      // Codex-only short text still selects local.mdc. The old generated copy stays excluded.
+      const expected = [".claude/rules/kept.md"];
+      if (files[project] === shortOnly.replace("true", "codex")) {
+        expected.push(`${sourceDir}/local.mdc`);
+      }
+      expect(findScopedRules(ROOT, [TEST_FILE], loader)?.rules).toEqual(expected);
     }
   });
 

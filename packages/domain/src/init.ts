@@ -37,7 +37,8 @@ import type { LocalDaemonEnsureOutcome } from "./setup";
 import { RULE_FORMAT_OUTPUT_DIR, RULE_SOURCE_DIR } from "./rules/types";
 import { runMinskyCompile } from "./compile/compile";
 import { isMinskySourceCheckout } from "./compile/run-checkout-compile";
-import { readDeclaredCompileTargets } from "./compile/declared-targets";
+import { declaredCompileTargets, readProjectConfig } from "./compile/declared-targets";
+import { readShortTextSetting, shortTextSetting } from "./compile/short-text";
 import {
   claudeMdIsOurs,
   MONOLITHIC_TARGET_OUTPUTS,
@@ -391,10 +392,13 @@ export async function initializeProject(
   }
   // An existing list may deliberately exclude a default output. Keep the list and
   // compile only what it names, plus Cursor if the caller explicitly requests it.
-  const codexTargets =
-    initClient === "codex" ? await readDeclaredCompileTargets(repoPath, fileSystem) : undefined;
+  let codexTargets: string[] | undefined;
   let ruleNotice: string | undefined;
+  // Validate the existing selector before selection flags, scaffolding or a compile can write.
   if (initClient === "codex") {
+    const config = await readProjectConfig(repoPath, fileSystem);
+    codexTargets = declaredCompileTargets(config);
+    shortTextSetting(config, "codex");
     if (codexTargets ? codexTargets.includes("agents.md") : ruleFormat === "minsky") {
       await checkCodexInstructions(repoPath, fileSystem);
     } else if (codexTargets && ruleFormat === "minsky") {
@@ -404,6 +408,9 @@ export async function initializeProject(
         ".minsky/config.yaml and run `minsky compile`.";
       notices.push(ruleNotice);
     }
+  } else if (overwrite) {
+    // Keep the path-specific merge error for unreadable or malformed YAML on this path.
+    await readShortTextSetting(repoPath, fileSystem, "claude");
   }
 
   // === Phase 1: Project initialization ===

@@ -23,7 +23,7 @@ import {
   type ScopedRuleFile,
 } from "../compile/scoped-rule-index";
 import { COMPILE_TARGET_ORDER, declaredCompileTargets } from "../compile/declared-targets";
-import { shortTextSetting } from "../compile/short-text";
+import { assembleShortText, SHORT_TEXT_SOURCE, shortTextSetting } from "../compile/short-text";
 import { parseYamlText } from "../configuration/parse-config-text";
 import { deriveRulePresets, resolveActiveRules, type RuleTierInfo } from "../rules/rule-selection";
 import {
@@ -107,8 +107,18 @@ function selectedSourceFiles(
 
   try {
     if (!fs.existsSync(dir)) return hasConfig ? [] : null;
-    if (hasConfig && shortTextSetting(raw, "codex")) return [];
-    return indexedOrSelectedSources(fs, dir, guide, hasConfig ? raw : undefined, unread);
+    // With both short guides, Claude's generated directory owns the additional scopes.
+    if (hasConfig && shortTextSetting(raw, "claude")) return [];
+    // A selected short Codex guide has no index. Discover ordinary Markdown directly
+    // only for the exact generated guide. Keep honoring a long index until recompile.
+    const text = fs.existsSync(guide) ? fs.readTextFileSync(guide) : undefined;
+    let entries = text === undefined ? undefined : indexedSourceFiles(text);
+    if (hasConfig && entries === null && shortTextSetting(raw, "codex")) {
+      const source = fs.readTextFileSync(join(root, SHORT_TEXT_SOURCE));
+      if (assembleShortText(source, "codex") !== text) return [];
+      entries = undefined;
+    }
+    return indexedOrSelectedSources(fs, dir, entries, hasConfig ? raw : undefined, unread);
   } catch {
     // intentional-swallow: an unreadable guide or source cannot undo a declared
     // exclusion of Claude output. A project without a declaration needs a valid index.
@@ -119,11 +129,10 @@ function selectedSourceFiles(
 function indexedOrSelectedSources(
   fs: ScopedRuleFs,
   dir: string,
-  guide: string,
+  entries: ScopedRuleFile[] | null | undefined,
   raw: Record<string, unknown> | undefined,
   unread: string[]
 ): ScopedRuleFile[] | null {
-  const entries = fs.existsSync(guide) ? indexedSourceFiles(fs.readTextFileSync(guide)) : undefined;
   const available = (file: ScopedRuleFile): boolean => {
     const id = sourceId(file);
     let probe = join(id, RULE_TS_SOURCE);
