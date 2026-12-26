@@ -130,7 +130,7 @@ After pushing a follow-up commit that addresses BLOCKING findings, \`minsky-revi
    | \`deliberately-skipped\` | Draft PR, or tier=skip | Not silence, and not reviewable in this state |
    | \`declined-to-run\` | Another caller held the in-flight marker | Push a NEW HEAD; a retrigger is refused (mem#1093) |
    | \`failed-before-dispatch\` | Signature or routing failed | Not silence |
-   | \`dispatched-never-finished\` | Dispatched, killed mid-review | Retrigger once, then report |
+   | \`awaiting-result\` (older reports say \`dispatched-never-finished\`) | Dispatch recorded. The review may still be running. | Check the review on the current commit. Use the existing review wait. If it ends without a result, check the delivery and Reviewer logs before deciding what happened. A pending result alone never justifies a retrigger. |
    | \`ran-and-failed\` | **Ran and could not complete** | **Do not bypass** — see below |
    | \`review-submitted\` | A review was posted for this delivery | Read it (§7b); if none is on the PR, that is a different problem |
 
