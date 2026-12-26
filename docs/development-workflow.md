@@ -452,10 +452,11 @@ workspaces commit at once the type check can wait up to two minutes for a place.
 
 ### Type checks share the machine
 
-A type check takes 1 to 2 GB of memory. So at most two checker processes run at
-the same time on one machine, over all workspaces: those of the commit hook and
-those of `validate typecheck`. The merge check is outside this limit, because
-every merge waits for it. On CI (`CI=true` or `CI=1`) nothing is limited.
+A type check takes 1 to 2 GB of memory. Edit and stop hooks, pre-commit and
+`validate typecheck` share two compiler places across local workspaces by
+default. A deadline or an unavailable folder can cause a check to run without
+a place. Direct `typecheck:*` scripts and CI (`CI=true` or `CI=1`) run outside
+this pool. Merge checks have their own limit because every merge waits for them.
 
 - **Local reuse.** Validation records successful root and Cockpit web checks in
   `~/.local/state/minsky/typecheck-results`. It uses the native checker's list
@@ -465,7 +466,9 @@ every merge waits for it. On CI (`CI=true` or `CI=1`) nothing is limited.
   The checker must resolve the same interpreter throughout validation and reuse.
   Validation launches the verified wrapper with the selected interpreter's
   absolute path and keeps the environment intact. Reuse requires the pinned
-  wrapper and resolver with a native system, Homebrew or nvm installation.
+  wrapper and resolver with a native system, Homebrew, nvm or fnm installation.
+  For fnm the resolved binary must be under the account home's
+  `.local/share/fnm/node-versions/vX.Y.Z/installation/bin` directory.
   After waiting for a machine place, validation rechecks the launcher and flags
   immediately before starting the compiler. A change to the launcher, its execute
   permission, the search path or the flags means a normal check with no saved result.
@@ -482,9 +485,15 @@ every merge waits for it. On CI (`CI=true` or `CI=1`) nothing is limited.
   the commit step or 300 seconds from the start of validation. A check that still
   has no place at the deadline runs anyway and says so. The hook reports waits
   of a second or more, including waits that end in a reused pass. Validation sums
-  both waits in `waitedForPlaceMs` and lists projects that ran after exhausting
-  the wait budget without a place in `ranWithoutPlace`. The hook's 60-second
-  check limit starts after waiting.
+  both waits in `waitedForPlaceMs` and lists projects that ran after a wait
+  timeout or an unavailable machine folder in `ranWithoutPlace`. The commit
+  hook's 60-second check limit starts after waiting.
+- **Edit and stop.** A proof hit uses no place. Stop shares one deadline between
+  both waits. Edit tries once for a free place. If the pool is full, edit runs
+  immediately without a place and can exceed the configured limit. This keeps
+  the 30-second harness window available for diagnostics across all edited roots.
+  The [hook log](architecture/hooks/typecheck-on-stop.md) records this fallback
+  and distinguishes machine waits from waits for a proof.
 - **The number of places.** The default is two. To change it for a machine, write
   the number into the file `~/.local/state/minsky/machine-slots/typecheck/limit`
   (`0` turns the limit off):

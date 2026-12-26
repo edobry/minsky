@@ -610,6 +610,30 @@ describe("runTypecheckTargets with the places of the whole machine", () => {
     });
   });
 
+  test("releases the place if reporting the wait throws before the launch", async () => {
+    await withPlaces(async (dir) => {
+      const places = { dir, defaultLimit: 1 };
+      const other = await takeMachineSlot({ ...places, waitUntil: 0 });
+      const clock = fakeClock((now) => {
+        if (now >= 1000) other.release();
+      });
+
+      await expect(
+        runTypecheckTargets(one, PASSES, dir, execAsync, {
+          places,
+          clock,
+          report: () => {
+            throw new Error("output closed");
+          },
+        })
+      ).rejects.toThrow("output closed");
+
+      const next = await takeMachineSlot({ ...places, waitUntil: 0 });
+      next.release();
+      expect(next.held).toBe(true);
+    });
+  });
+
   test("after the time limit for waiting the check runs without a place and says so", async () => {
     await withPlaces(async (dir) => {
       const places = { dir, defaultLimit: 1 };

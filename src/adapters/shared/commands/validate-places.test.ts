@@ -124,6 +124,15 @@ describe("runChecksInPlaces", () => {
     }
   });
 
+  test("checks and reports projects when the machine folder is unavailable", async () => {
+    const result = await runChecksInPlaces([{ label: "a", check: async () => [error("a")] }], {
+      places: { dir: undefined, defaultLimit: 2 },
+      clock: fakeClock(),
+    });
+
+    expect(result).toEqual({ errors: [error("a")], waitedForPlaceMs: 0, ranWithoutPlace: ["a"] });
+  });
+
   test("without places nothing is limited, as on CI", async () => {
     const result = await runChecksInPlaces([{ label: "a", check: async () => [error("a")] }], {});
 

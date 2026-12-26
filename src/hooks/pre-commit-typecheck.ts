@@ -192,36 +192,39 @@ export async function runTypecheckTargets(
           const hold = machine
             ? await takeMachineSlot({ ...machine.places, waitUntil, clock: machine.clock })
             : undefined;
-          const waited = hold && describeSlotWait({ ...hold, waitedMs: hold.waitedMs + proofWait });
-          if (waited) {
-            report(`   ${label}: ${waited}`);
-            proofWait = 0;
-          }
-          // The time limit of the check starts here, after the wait.
-          const started = now();
           try {
-            await exec(command, { cwd: root, timeout: TYPECHECK_TIMEOUT_MS });
-            log.cli(`   ${label}: ok (${((now() - started) / 1000).toFixed(1)}s)`);
-          } catch (error: unknown) {
-            const err = error as { stdout?: string; stderr?: string; message?: string };
-            const { stdout, message } = err;
-            // Include BOTH streams — tsgo's real type errors print to stdout, but a runner
-            // crash (missing tsconfig, spawn failure) often puts the actionable diagnostic on
-            // stderr instead (PR #2057 R1).
-            const output =
-              [stdout, err.stderr].filter((s) => s && s.trim().length > 0).join("\n") ||
-              message ||
-              String(error);
-            // mt#3406: "type errors found" is a claim this catch cannot make — a child the
-            // kernel killed lands here too. describeSubprocessFailure only relabels when the
-            // process demonstrably did not finish.
-            failures[i] = {
-              label: describeSubprocessFailure(error, {
-                step: `TypeScript type check (${label})`,
-                timeoutMs: TYPECHECK_TIMEOUT_MS,
-              }),
-              output,
-            };
+            const waited =
+              hold && describeSlotWait({ ...hold, waitedMs: hold.waitedMs + proofWait });
+            if (waited) {
+              report(`   ${label}: ${waited}`);
+              proofWait = 0;
+            }
+            // The time limit of the check starts here, after the wait.
+            const started = now();
+            try {
+              await exec(command, { cwd: root, timeout: TYPECHECK_TIMEOUT_MS });
+              log.cli(`   ${label}: ok (${((now() - started) / 1000).toFixed(1)}s)`);
+            } catch (error: unknown) {
+              const err = error as { stdout?: string; stderr?: string; message?: string };
+              const { stdout, message } = err;
+              // Include BOTH streams — tsgo's real type errors print to stdout, but a runner
+              // crash (missing tsconfig, spawn failure) often puts the actionable diagnostic on
+              // stderr instead (PR #2057 R1).
+              const output =
+                [stdout, err.stderr].filter((s) => s && s.trim().length > 0).join("\n") ||
+                message ||
+                String(error);
+              // mt#3406: "type errors found" is a claim this catch cannot make — a child the
+              // kernel killed lands here too. describeSubprocessFailure only relabels when the
+              // process demonstrably did not finish.
+              failures[i] = {
+                label: describeSubprocessFailure(error, {
+                  step: `TypeScript type check (${label})`,
+                  timeoutMs: TYPECHECK_TIMEOUT_MS,
+                }),
+                output,
+              };
+            }
           } finally {
             hold?.release();
           }

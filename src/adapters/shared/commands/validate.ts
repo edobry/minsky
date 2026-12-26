@@ -200,8 +200,10 @@ export async function runChecksInPlaces(
     const run = async (record?: RecordPass) => {
       const hold = places ? await takeMachineSlot({ ...places, waitUntil, clock }) : undefined;
       waitedForPlaceMs += Math.round(hold?.waitedMs ?? 0);
-      if (hold?.without === "wait-limit") ranWithoutPlace.push(label);
       try {
+        if (hold?.without === "wait-limit" || hold?.without === "no-folder") {
+          ranWithoutPlace.push(label);
+        }
         errors.push(...(await check(record)));
       } finally {
         hold?.release();
@@ -242,7 +244,7 @@ export interface TypecheckResult {
   workspaces: string[];
   /** Milliseconds spent waiting for identical checks and for machine places, summed over projects. */
   waitedForPlaceMs: number;
-  /** Projects that ran without a place because the time limit for waiting had passed. */
+  /** Projects checked despite a wait timeout or an unavailable machine folder. */
   ranWithoutPlace: string[];
   /** The base directory that was actually validated — prevents silent main-repo checks. */
   validatedWorkspace: string;

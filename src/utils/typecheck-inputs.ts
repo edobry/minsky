@@ -156,10 +156,14 @@ const RUNTIME_INSTALL = [
   /^\/(?:opt\/homebrew|usr\/local)\/Cellar\/node(?:@\d+)?\/[^/]+\/bin\/node$/,
 ];
 
-function installedRuntime(path: string): boolean {
+export function installedRuntime(path: string, home: string): boolean {
   if (RUNTIME_INSTALL.some((pattern) => pattern.test(path))) return true;
-  const versions = join(userInfo().homedir, ".nvm", "versions", "node");
-  return /^v\d+\.\d+\.\d+\/bin\/node$/.test(relative(versions, path));
+  const nvm = join(home, ".nvm", "versions", "node");
+  const fnm = join(home, ".local", "share", "fnm", "node-versions");
+  return (
+    /^v\d+\.\d+\.\d+\/bin\/node$/.test(relative(nvm, path)) ||
+    /^v\d+\.\d+\.\d+\/installation\/bin\/node$/.test(relative(fnm, path))
+  );
 }
 
 // The wrapper selects its platform package by the interpreter's architecture.
@@ -189,7 +193,11 @@ function interpreter(root: string): string {
   const loader = PATH && Bun.which("node", { PATH, cwd: root });
   if (!loader) throw new Error("Unknown typecheck interpreter");
   const target = realpathSync(loader);
-  if (inside(root, target) || !installedRuntime(target) || !lstatSync(target).isFile()) {
+  if (
+    inside(root, target) ||
+    !installedRuntime(target, userInfo().homedir) ||
+    !lstatSync(target).isFile()
+  ) {
     throw new Error("Unsupported typecheck launcher");
   }
   // A script installed at a familiar path can still delegate to another tool.

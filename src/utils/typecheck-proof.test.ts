@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { interpreterSearchPath } from "./typecheck-inputs";
+import { installedRuntime, interpreterSearchPath } from "./typecheck-inputs";
 import {
   runWithProof,
   splitTypecheckOutput,
@@ -59,6 +59,22 @@ function fixture() {
 }
 
 describe("interpreter search for local type checks", () => {
+  test("recognizes only versioned native fnm and nvm layouts under the account home", () => {
+    const home = "/Users/dev";
+    const fnm = `${home}/.local/share/fnm/node-versions`;
+    const target = `${fnm}/v23.4.0/installation/bin/node`;
+    expect(installedRuntime(target, home)).toBe(true);
+    expect(installedRuntime(`${home}/.nvm/versions/node/v23.4.0/bin/node`, home)).toBe(true);
+    expect(installedRuntime("/opt/homebrew/Cellar/node/23.4.0/bin/node", home)).toBe(true);
+    expect(installedRuntime(target, "/Users/other")).toBe(false);
+    expect(installedRuntime(`${fnm}/current/installation/bin/node`, home)).toBe(false);
+    expect(installedRuntime(`${fnm}/v23.4.0/bin/node`, home)).toBe(false);
+    expect(installedRuntime(`${home}/.nvm/versions/node/v23.4.0/installation/bin/node`, home)).toBe(
+      false
+    );
+    expect(installedRuntime(`${home}/.local/share/fnm/shims/node`, home)).toBe(false);
+  });
+
   test.each([undefined, "", ":/bin", "/bin:", "/bin::/usr/bin", ".", "tools:/bin", "/bin:../bin"])(
     "refuses a missing or working-directory-dependent search path %p",
     (PATH) => {
