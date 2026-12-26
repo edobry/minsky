@@ -18,6 +18,7 @@ import { describe, test, expect } from "bun:test";
 import { spawnSync } from "child_process";
 import { Command } from "commander";
 import { leaked } from "@minsky/domain/capacity/sign-in-fixtures";
+import completionManifest from "./generated/completion-manifest.json";
 import {
   isCapacityPaceInvocation,
   isCapacityPlansInvocation,
@@ -37,9 +38,40 @@ const command = (...segments: string[]) =>
   segments.reduce((parent, name) => parent.command(name), new Command("minsky"));
 
 describe("loading shared CLI commands", () => {
+  // The completion manifest lists the public tree independently of this invocation.
+  // A request for a shared command does not also construct the direct command groups.
+  const direct = new Set([
+    "behaviors",
+    "cockpit",
+    "compile",
+    "completions",
+    "context",
+    "github",
+    "init",
+    "lint",
+    "mcp",
+    "ops",
+    "setup",
+  ]);
+  interface ListedCommand {
+    name: string;
+    subcommands?: ListedCommand[];
+  }
+  function pathsOf(commands: ListedCommand[], prefix = ""): string[] {
+    return commands.flatMap(({ name, subcommands }) => {
+      const path = `${prefix}${name}`;
+      return [path, ...pathsOf(subcommands ?? [], `${path} `)];
+    });
+  }
+  const sharedPaths = pathsOf(
+    completionManifest.subcommands.filter(({ name }) => !direct.has(name))
+  );
+  // The hidden shell entry point is deliberately absent from the public manifest.
+  const allPaths = [...pathsOf(completionManifest.subcommands), "completion-server"];
+
   // The root command and registry are singletons. Use a clean process for each construction
   // so a previous command cannot make the compiler appear to register shared commands.
-  function registeredCommands(argument: string) {
+  function registeredCommands(argument: string, expectedPaths: string[]) {
     const probe = `
       process.argv = [process.execPath, "minsky", ${JSON.stringify(argument)}];
       const { createCli } = await import("./src/cli");
@@ -48,9 +80,16 @@ describe("loading shared CLI commands", () => {
       try {
         const root = await createCli(container);
         const names = root.commands.map(command => command.name());
+        function pathsOf(commands, prefix = "") {
+          return commands.flatMap(command => {
+            const path = prefix + command.name();
+            return [path, ...pathsOf(command.commands, path + " ")];
+          });
+        }
         const shared = require.resolve("./src/adapters/shared/commands/index");
         const tokenizer = require.resolve("@minsky/domain/ai/tokenization/index");
         console.log(JSON.stringify({
+          paths: pathsOf(root.commands).sort(),
           loaded: Object.hasOwn(require.cache, shared),
           tokenizerLoaded: Object.hasOwn(require.cache, tokenizer),
           tasks: names.includes("tasks"),
@@ -69,11 +108,14 @@ describe("loading shared CLI commands", () => {
     });
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(0);
-    return JSON.parse(result.stdout);
+    const { paths, ...registration } = JSON.parse(result.stdout);
+    // Compare arrays to retain duplicate registrations as well as missing and extra paths.
+    expect(paths).toEqual(expectedPaths.toSorted());
+    return registration;
   }
 
   test("constructs the direct compiler without loading or exposing shared commands", () => {
-    expect(registeredCommands("compile")).toEqual({
+    expect(registeredCommands("compile", ["compile"])).toEqual({
       loaded: false,
       tokenizerLoaded: false,
       tasks: false,
@@ -83,12 +125,12 @@ describe("loading shared CLI commands", () => {
   }, 20000);
 
   test("constructs the shared command requested by an ordinary invocation", () => {
-    expect(registeredCommands("tasks")).toMatchObject({ loaded: true, tasks: true });
+    expect(registeredCommands("tasks", sharedPaths)).toMatchObject({ loaded: true, tasks: true });
   }, 20000);
 
   test("exposes shared and direct commands together for enumeration", () => {
     // Listing context must not pay for token counting before a command runs.
-    expect(registeredCommands("--help")).toEqual({
+    expect(registeredCommands("--help", allPaths)).toEqual({
       loaded: true,
       tokenizerLoaded: false,
       tasks: true,
