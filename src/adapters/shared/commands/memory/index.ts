@@ -103,9 +103,13 @@ const memorySearchParams = {
   },
   excludeSuperseded: {
     schema: z.boolean(),
-    description: "When true, exclude superseded memories from results",
+    description: "Return only current versions (default). In MCP, false includes history.",
     required: false as const,
-    defaultValue: false,
+  },
+  includeSuperseded: {
+    schema: z.boolean(),
+    description: "Include historical versions unless explicitly excluded.",
+    required: false as const,
   },
   workspace: {
     schema: z.string().optional(),
@@ -391,6 +395,12 @@ const memoryCreateParams = {
   },
 } satisfies CommandParameterMap;
 
+// Both update and supersede merge keys. An empty list can remove even a legacy key.
+function validateAssociationChanges(associations: MemoryCreateInput["associations"]): void {
+  const error = summarizeAssociationIssues(validateAssociations(associations, "update"));
+  if (error) throw new Error(error);
+}
+
 const memoryUpdateParams = {
   id: {
     schema: z.string(),
@@ -563,34 +573,41 @@ const memorySupersededParams = {
   },
   scope: {
     schema: z.enum(memoryScopeValues),
-    description: "Scope for the replacement memory",
+    description: "Use the original scope. A replacement cannot move between scopes.",
     required: true as const,
   },
   projectId: {
     // uuid FK to projects.id (mt#4668) — see memorySearchParams.projectId's comment.
     schema: z.string().uuid().nullable(),
-    description: "Project identifier for the replacement (uuid)",
+    description:
+      "Omit or pass null to inherit the existing project. A different project is rejected.",
     required: false as const,
   },
   tags: {
     schema: z.array(z.string()),
-    description: "Tags for the replacement memory",
+    description: "Tags for the replacement. Omit to inherit or supply an empty list to clear.",
     required: false as const,
   },
   sourceAgentId: {
     schema: z.string().nullable(),
-    description: "Source agent for the replacement",
+    description: "Source agent. Omit to inherit or pass null to clear.",
     required: false as const,
   },
   sourceSessionId: {
     schema: z.string().nullable(),
-    description: "Source session for the replacement",
+    description: "Source conversation. Omit to inherit or pass null to clear.",
     required: false as const,
   },
   confidence: {
     schema: z.number().nullable(),
-    description: "Confidence score for the replacement",
+    description: "Confidence score. Omit to inherit or pass null to clear.",
     required: false as const,
+  },
+  associations: {
+    ...memoryUpdateParams.associations,
+    description:
+      "Omit keys to inherit their links. Supply a list to replace a link or [] to remove it. " +
+      "Non-empty lists must use an ADR-012 association type.",
   },
   reason: {
     schema: z.string(),
@@ -973,7 +990,7 @@ export function registerMemoryCommands(
             scope: params.scope,
             projectId: params.projectId,
             projectScope,
-            excludeSuperseded: params.excludeSuperseded,
+            excludeSuperseded: params.excludeSuperseded ?? !params.includeSuperseded,
           },
         });
 
@@ -1273,16 +1290,7 @@ export function registerMemoryCommands(
       const { id: rawId, ...updateFields } = params;
       const id = await resolveMemoryIdInput(rawId, ctx ?? {});
 
-      // ADR-012 vocabulary check (mt#4448), in `update` mode: an empty value array is a
-      // key REMOVAL under this command's merge semantics and stays legal for any key, so
-      // the divergent keys can be cleaned up through the supported path. A non-empty value
-      // under an unknown key is rejected exactly as it is on create.
-      const associationError = summarizeAssociationIssues(
-        validateAssociations(updateFields.associations, "update")
-      );
-      if (associationError) {
-        throw new Error(associationError);
-      }
+      validateAssociationChanges(updateFields.associations);
 
       const service = await resolveMemoryService(deps, ctx ?? {});
       const record = await service.update(id, updateFields);
@@ -1423,6 +1431,7 @@ export function registerMemoryCommands(
 
       const oldId = await resolveMemoryIdInput(params.oldId, ctx ?? {});
 
+      validateAssociationChanges(params.associations);
       const service = await resolveMemoryService(deps, ctx ?? {});
 
       const newInput: MemoryCreateInput = {
@@ -1430,12 +1439,15 @@ export function registerMemoryCommands(
         name: params.name,
         description: params.description,
         content: params.content,
+        // The service inherits omitted fields from the locked predecessor. A supplied
+        // empty tag list or null source is an explicit edit.
         scope: params.scope,
-        projectId: params.projectId ?? null,
-        tags: params.tags ?? [],
-        sourceAgentId: params.sourceAgentId ?? null,
-        sourceSessionId: params.sourceSessionId ?? null,
-        confidence: params.confidence ?? null,
+        projectId: params.projectId,
+        tags: params.tags,
+        sourceAgentId: params.sourceAgentId,
+        sourceSessionId: params.sourceSessionId,
+        confidence: params.confidence,
+        associations: params.associations,
       };
 
       const result: { old: MemoryRecord; replacement: MemoryRecord } = await service.supersede(

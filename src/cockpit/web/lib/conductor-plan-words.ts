@@ -92,7 +92,7 @@ function verdictText(read: PaceRead, point: VerdictPoint | null, clock: Clock): 
       return withEnd("Ahead of plan.");
     case "behind":
       return point?.kind === "renews-with"
-        ? `Behind plan. At this pace about ${point.percent}% of the week is used when it renews; the plan is ${pct(point.planPercent)}.`
+        ? `Behind plan. Claude’s projected weekly use is ${point.usedRange} against a budget of ${pct(point.planPercent)}.`
         : withEnd("Behind plan.");
     case "stopped-for-today":
       return verdict.line === "today-limit"
@@ -135,8 +135,8 @@ function subText(read: PaceRead, point: VerdictPoint | null, clock: Clock): stri
     }
     case "paused-by-five-hour-window": {
       const share = today.state === "known" ? shareWords(today, clock) : null;
-      const used = share?.known ? `: ${share.text}` : "";
-      return `The 5-hour window is full; work goes on when it renews. The week's plan stays as it is${used}.`;
+      const used = share?.known ? ` ${share.text}.` : "";
+      return `Claude’s 5-hour allowance is used up. The weekly budget is unchanged.${used}`;
     }
     case "no-pace-target":
       return `Claude's shared week is ${pct(verdict.usedPercent)} used. The plan sets no pace target for it.`;
@@ -144,22 +144,24 @@ function subText(read: PaceRead, point: VerdictPoint | null, clock: Clock): stri
       let last = "No plan has been recorded.";
       if (read.plan.state === "ended") last = `The last plan, ${read.plan.name}, has ended.`;
       if (read.plan.state === "unread") last = `The plan is ${unknownWith(UNREAD)}.`;
-      const used = shared ? `: ${pct(shared.usedPercent)} of the week is used` : "";
+      const used = shared
+        ? ` At the last reading, ${pct(shared.usedPercent)} of its shared week was used.`
+        : "";
       const end =
         point?.kind === "runs-out" && point.level === "shared-week"
-          ? `, and at this pace it is used up ${pointWhen(point, clock)}`
+          ? ` At that pace it would run out ${pointWhen(point, clock)}.`
           : "";
-      return `${last} Work goes on without a limit${used}${end}.`;
+      return `${last} Claude has no confirmed budget.${used}${end}`;
     }
     case "stopped-for-today": {
-      const used = `That is planned: ${pct(verdict.usedPercent)} of the week is used and`;
+      const used = `Claude has used ${pct(verdict.usedPercent)} of the week.`;
       if (verdict.line === "today-limit") {
         const on =
-          today.state === "known" ? ` Work goes on ${momentLong(today.endsAt, clock)}.` : "";
-        return `${used} the limit for today is ${pct(verdict.linePercent)}.${on}`;
+          today.state === "known" ? ` The next day starts ${momentLong(today.endsAt, clock)}.` : "";
+        return `${used} Today’s budget is ${pct(verdict.linePercent)}.${on}`;
       }
-      const until = renews ? ` Nothing new starts until the week renews ${renews}.` : "";
-      return `${used} the plan stops new work at ${pct(verdict.linePercent)}.${until}`;
+      const until = renews ? ` The week renews ${renews}.` : "";
+      return `${used} The budget calls for a pause at ${pct(verdict.linePercent)}.${until}`;
     }
     default: {
       const numbers = `${pct(verdict.usedPercent)} of the week is used; the plan expects ${pct(verdict.expectedPercent)} by now.`;
@@ -192,7 +194,7 @@ function youLine(read: PaceRead): PlanView["you"] {
   if (needs.state === "nothing") {
     const more =
       read.verdict.value === "behind"
-        ? "To use more of the week, tell Conductor who else should work."
+        ? "Claude is below its planned usage. No change is required."
         : null;
     return { ...line("Nothing needs you.", more), need: false };
   }
@@ -204,7 +206,7 @@ function youLine(read: PaceRead): PlanView["you"] {
   if (address) {
     return { ...line(words.text), link: { href: address, label: words.link }, need: true };
   }
-  const detail = ASK_SHORT_ID.test(ask) ? ask : "It is not named in the plan.";
+  const detail = ASK_SHORT_ID.test(ask) ? ask : "No direct link to this question was provided.";
   return { ...line(words.text, detail), link: OPEN_QUESTIONS, need: true };
 }
 

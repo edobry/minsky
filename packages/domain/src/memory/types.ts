@@ -110,7 +110,10 @@ export interface MemoryCreateInput {
   sourceAgentId?: string | null;
   sourceSessionId?: string | null;
   confidence?: number | null;
-  /** Optional structured entity associations. Defaults to {} if not provided. */
+  /**
+   * Creation defaults to an empty map. Supersession inherits omitted keys and applies
+   * changes as in {@link MemoryUpdateInput.associations}, including removal by empty array.
+   */
   associations?: MemoryAssociations;
 }
 
@@ -273,7 +276,7 @@ export interface MemoryListFilter {
    * Takes precedence over `projectId` when both are set.
    */
   projectScope?: import("../project/scope").ProjectScope;
-  /** When true, excludes memories that have been superseded (superseded_by IS NOT NULL) */
+  /** Search defaults to current versions. List includes history unless this is true. */
   excludeSuperseded?: boolean;
   /**
    * When true, filter to records with `last_accessed_at IS NULL OR older than

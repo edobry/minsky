@@ -98,7 +98,7 @@ describe("stopped for today", () => {
     });
     expect(view.verdict).toBe("Stopped for today.");
     expect(view.sub).toBe(
-      "That is planned: 45% of the week is used and the limit for today is 45%. Work goes on Friday at 12:00 AM."
+      "Claude has used 45% of the week. Today’s budget is 45%. The next day starts Friday at 12:00 AM."
     );
     expect(view.tone).toBe("calm");
   });
@@ -108,7 +108,7 @@ describe("stopped for today", () => {
     });
     expect(view.verdict).toBe("Stopped: the plan's stop line is reached.");
     expect(view.sub).toBe(
-      "That is planned: 85% of the week is used and the plan stops new work at 85%. Nothing new starts until the week renews Tuesday at 2:00 AM."
+      "Claude has used 85% of the week. The budget calls for a pause at 85%. The week renews Tuesday at 2:00 AM."
     );
   });
 });
