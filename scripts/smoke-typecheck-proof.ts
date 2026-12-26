@@ -6,10 +6,12 @@
 import { strict as assert } from "node:assert";
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -29,7 +31,7 @@ import { localTypecheckStore } from "../src/utils/typecheck-proof";
 import { TSGO_BIN_RELATIVE } from "../src/utils/tsgo-binary";
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), "typecheck-proof-")));
-const root = join(base, "checkout");
+const root = join(base, "checkout with spaces");
 const checker = join(root, TSGO_BIN_RELATIVE);
 const targets = [{ label: "root" }];
 const compiler = "node_modules/@typescript/native-preview";
@@ -124,11 +126,15 @@ async function smoke() {
   console.log("PASS validation to commit, compiler calls at commit = 0");
   assert.equal(localTypecheckStore(root, checker, { CI: "true" }, account), undefined);
 
+  assert.deepEqual(await check(true), [], "the ordinary shell must launch the same checker");
+  assert.equal(calls, 1);
+  console.log("PASS direct and shell invocations agree with spaces in the checkout path");
+
   const manifest = `${compiler}/package.json`;
   const pin = await Bun.file(join(root, manifest)).json();
   put(manifest, JSON.stringify({ ...pin, version: "0.0.1-test" }));
   assert.deepEqual(await check(), []);
-  assert.equal(calls, 1, "an installed compiler change must recheck");
+  assert.equal(calls, 2, "an installed compiler change must recheck");
   console.log("PASS compiler package change and CI exclusion");
 
   // A commit arriving during validation must reuse its success after the lock.
@@ -172,6 +178,46 @@ async function smoke() {
     assert.deepEqual(await check(), []);
     console.log(`PASS fresh diagnostics after ${path}`);
   }
+
+  // A case-insensitive volume resolves package.json even when the directory
+  // entry has different casing. Edit that entry in place, keeping both
+  // declarations and the containing directory unchanged.
+  const manifestPath = "node_modules/local-dep/package.json";
+  const variant = "node_modules/local-dep/package.JSON";
+  renameSync(join(root, manifestPath), join(root, variant));
+  const insensitive = existsSync(join(root, manifestPath));
+  await validatePass();
+  await validatePass();
+  const warm = calls;
+  assert.deepEqual(await check(), []);
+  assert.equal(calls, warm);
+  put(variant, '{"types":"other.d.ts"}');
+  const redirected = await check();
+  assert.equal(calls, warm + 1, "a case-variant manifest edit must recheck");
+  assert.deepEqual(redirected, await check(true));
+  if (insensitive) assert.match(redirected[0]?.output ?? "", /error TS2322/);
+  else assert.deepEqual(redirected, []);
+  renameSync(join(root, variant), join(root, manifestPath));
+  put(manifestPath, initial[manifestPath] ?? "");
+  console.log(`PASS package.JSON edit (case-insensitive volume = ${insensitive})`);
+
+  // A manifest link may point to a file whose own name has no JSON suffix.
+  const backing = "node_modules/local-dep/metadata";
+  renameSync(join(root, manifestPath), join(root, backing));
+  symlinkSync(join(root, backing), join(root, manifestPath));
+  await validatePass();
+  await validatePass();
+  const linked = calls;
+  assert.deepEqual(await check(), []);
+  assert.equal(calls, linked);
+  put(backing, '{"types":"other.d.ts"}');
+  const relinked = await check();
+  assert.match(relinked[0]?.output ?? "", /error TS2322/);
+  assert.deepEqual(relinked, await check(true));
+  rmSync(join(root, manifestPath));
+  renameSync(join(root, backing), join(root, manifestPath));
+  put(manifestPath, initial[manifestPath] ?? "");
+  console.log("PASS manifest link with an extensionless target");
 
   // A successful child that saw the file partway through an edit must not supply a proof.
   put(consumer, source);
@@ -242,7 +288,6 @@ async function smoke() {
   // A package's missing types target may fall back to its local index. When
   // an outside target appears, the package and consumer both remain untouched.
   put(consumer, source);
-  const manifestPath = "node_modules/local-dep/package.json";
   put(manifestPath, JSON.stringify({ types: "../../../external/optional.d.ts" }));
   await validatePass();
   await validatePass();

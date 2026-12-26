@@ -332,7 +332,7 @@ describe("validation followed by pre-commit", () => {
         env,
         store
       );
-      const plain = `${checker} --noEmit --checkers 2`;
+      const plain = `'${checker}' --noEmit --checkers 2`;
       // The hook consumes validation results only. It needs no inventory or retry.
       expect(commands).toEqual([plain]);
       expect(failures.map((f) => f.output)).toEqual(pass ? [] : [error]);
@@ -346,7 +346,7 @@ describe("validation followed by pre-commit", () => {
     const commit = () =>
       runTypecheckTargets([{ label: "root" }], checker, root, exec, undefined, env, store);
     expect(await Promise.all([commit(), commit()])).toEqual([[], []]);
-    const plain = `${checker} --noEmit --checkers 2`;
+    const plain = `'${checker}' --noEmit --checkers 2`;
     expect(committed).toEqual([plain, plain]);
     expect((await validate()).errors).toEqual([]);
     expect(launched).toHaveLength(targets.length);
@@ -394,9 +394,33 @@ describe("validation followed by pre-commit", () => {
 describe("runTypecheckTargets", () => {
   const targets = ["a", "b", "c", "d", "e"].map((label) => ({ label, tsconfig: `${label}.json` }));
 
+  // The executable is one shell argument, just like the project path.
+  test("passes an executable path containing spaces and quotes as one shell word", async () => {
+    const ran: string[] = [];
+    const exec = (async (command: string) => {
+      ran.push(command);
+      return { stdout: "", stderr: "" };
+    }) as Exec;
+    const path = "/a user's checkout/node_modules/.bin/tsgo";
+    const failures = await runTypecheckTargets(
+      [{ label: "root" }],
+      path,
+      "/repo",
+      exec,
+      undefined,
+      {
+        CI: "false",
+      }
+    );
+    expect(failures).toEqual([]);
+    expect(ran).toEqual([
+      String.raw`'/a user'\''s checkout/node_modules/.bin/tsgo' --noEmit --checkers 2`,
+    ]);
+  });
+
   test.each([
-    ["false", "tsgo --noEmit --checkers 2"],
-    ["true", "tsgo --noEmit"],
+    ["false", "'tsgo' --noEmit --checkers 2"],
+    ["true", "'tsgo' --noEmit"],
   ])(
     "uses the same checker policy for default and explicit projects with CI=%s",
     async (CI, expected) => {
@@ -522,7 +546,7 @@ describe("runTypecheckTargets with the places of the whole machine", () => {
 
         expect(failures).toEqual([]);
         // The local worker limit still applies when the machine slot wait expires.
-        expect(ran).toEqual(["tsgo --noEmit --checkers 2"]);
+        expect(ran).toEqual(["'tsgo' --noEmit --checkers 2"]);
         expect(lines).toEqual([
           "   root: no place after waiting 120.0s (at most 1 type checks run at once on this " +
             "machine), checking anyway",

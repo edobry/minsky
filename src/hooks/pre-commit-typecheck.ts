@@ -188,7 +188,7 @@ export async function runTypecheckTargets(
         { checker, root, args, waitUntil, onWait, caller: "commit" },
         async () => {
           const commandArgs = tsgoCheckArgs(checker, tsconfig && safeShellQuote(tsconfig), env);
-          const command = `${checker} ${commandArgs.join(" ")}`;
+          const command = `${safeShellQuote(checker)} ${commandArgs.join(" ")}`;
           const hold = machine
             ? await takeMachineSlot({ ...machine.places, waitUntil, clock: machine.clock })
             : undefined;

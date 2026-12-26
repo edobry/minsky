@@ -6,6 +6,8 @@ import type { ProofStore, TypecheckRequest } from "./typecheck-proof";
 
 const MODULES = "node_modules";
 const PACKAGE = "package.json";
+// A lookup for package.json can open package.JSON on the host volume.
+const METADATA = /(?:\.json|^bun\.lock)$/i;
 const CONFIG = "tsconfig.json";
 const NANOSECONDS_PER_MS = 1_000_000n;
 
@@ -200,11 +202,7 @@ function typecheckFingerprint(
     let listing = directories.get(dir);
     if (listing?.identity !== identity) {
       const entries = readdirSync(dir, { withFileTypes: true }).filter(
-        (entry) =>
-          entry.isDirectory() ||
-          entry.isSymbolicLink() ||
-          entry.name.endsWith(".json") ||
-          entry.name === "bun.lock"
+        (entry) => entry.isDirectory() || entry.isSymbolicLink() || METADATA.test(entry.name)
       );
       entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
       listing = { identity, entries };
@@ -219,6 +217,8 @@ function typecheckFingerprint(
         stamp(path);
         const target = realpathSync(path);
         if (!inside(boundary, target)) throw new Error("External typecheck input");
+        // The target may have no extension and escape the normal directory filter.
+        if (METADATA.test(entry.name)) stamp(target);
         hash.update(JSON.stringify(target));
       } else {
         stamp(path);
