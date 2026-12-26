@@ -290,6 +290,21 @@ function day(read: (nowMs: number) => Reading<GoalReading[]>) {
   };
 }
 
+describe("goals whose open questions can change between looks", () => {
+  test("includes moving goals without a line and leaves an unreadable goal alone", async () => {
+    const moving = goal({ workerRunning: true });
+    const unreadable = goal({ id: "mt#20", chat: SECOND_NAME, unreadable: "too many tasks" });
+    const run = day(() => ({ ok: true, value: [moving, unreadable] }));
+
+    const result = await run.lookAt(9);
+
+    expect(result.questionGoals).toEqual([
+      { id: moving.id, title: moving.title, chat: moving.chat },
+    ]);
+    expect(kinds(result.list.lines)).toEqual(["could-not-look"]);
+  });
+});
+
 describe("who was told", () => {
   test("the key names the goal, the moment it last moved, and the chat", () => {
     expect(standstillKey("mt#10", 5, FIRST_CHAT)).toBe(`main-goal:mt#10:5:${FIRST_CHAT}`);

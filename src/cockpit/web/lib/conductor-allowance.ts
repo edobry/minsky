@@ -72,7 +72,7 @@ export function allowance(rows: PlanRow[], nowMs: number) {
     ) {
       note = "Usable Fable allowance unknown";
     } else {
-      note = `Fable can use up to ${percent(weeklyAmount.usable)} of its week`;
+      note = `Fable shares Claude’s limits · up to ${percent(weeklyAmount.usable)} of its own week`;
     }
   }
   return { lead, left, stale, incomplete, severity, note, alongside };
