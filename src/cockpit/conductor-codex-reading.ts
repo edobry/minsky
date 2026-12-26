@@ -134,8 +134,14 @@ export async function readCodexReading({
       return unavailable("unavailable");
     }
     const outlook = codexRunout(windows, readings, assessedAt);
+    // The history query can observe a new limit before the next assessment.
+    // codexRunout checks that its latest complete batch matches the displayed rows,
+    // and retains earlier exhaustion within each still-active period.
+    const advice = journal?.decision.outlook;
+    const increasing = advice?.recommended === "elevated" || advice?.recommended === "push";
+    const corroborated = outlook && outlook.windows.every((w) => w.kind !== "used-up");
     const resetOutlook = projectResetOutlook(
-      journal,
+      increasing && (!corroborated || advice.status !== "scheduled") ? null : journal,
       resetBinding(key),
       windows,
       assessedAt,

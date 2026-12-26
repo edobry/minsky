@@ -131,3 +131,8 @@ The estimate describes what would happen if the pace continued. A dated announce
 provides a separate comparison time. Neither proves a refill. An earlier exhausted
 limit stays binding for that period. If account, window or timing evidence is
 uncertain, the balance can still appear without a run-out estimate.
+
+Before showing a suggestion to increase work, the Cockpit checks each displayed
+window against the latest usage history read during the same request. A missing
+or different reading, or exhaustion in any active window, hides the suggestion.
+The original balance and its observation time remain visible.

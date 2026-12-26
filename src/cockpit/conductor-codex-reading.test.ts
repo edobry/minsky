@@ -177,7 +177,7 @@ function schedule() {
   );
 }
 
-test("a withdrawal during the history read hides outdated acceleration but keeps balances", async () => {
+function positiveOffer() {
   const record = schedule();
   record.decision = {
     ...record.decision,
@@ -211,10 +211,66 @@ test("a withdrawal during the history read hides outdated acceleration but keeps
     archive: [],
     failures: 0,
   };
-  let changed = false;
+  return { record, active, post };
+}
+
+test("a later quota read must still support every displayed limit before suggesting extra work", async () => {
+  const { record, active } = positiveOffer();
+  const week = { ...weekly, receivedAt: now };
+  const short = { ...week, durationMinutes: 300, usedPercent: 82, resetAt: now + 4 * minute };
+  const pair = [week, short];
+  const shortRow = passive(0, short.usedPercent, short);
+  const frame = [passive(0, week.usedPercent, week), shortRow];
+  const saved = { ...record, windows: pair };
   const source = {
     account: async () => account,
-    latest: async () => [weekly],
+    latest: async () => pair,
+    now: () => now,
+    resetJournal: async () => saved,
+    resetNotice: async () => active,
+  };
+  const baseline = await read(pair);
+  const matching = await readCodexReading({ ...source, history: async () => frame });
+  expect(matching).toMatchObject({ resetOutlook: { recommended: "elevated" } });
+  const newer = frame.map((w) => ({
+    ...w,
+    observedAt: now,
+    usedPercent: w.durationMinutes === 300 ? 100 : w.usedPercent,
+  }));
+  for (const evidence of [
+    [...frame, ...newer],
+    [...frame, { ...shortRow, observedAt: now, usedPercent: 100 }],
+    frame.slice(0, 1),
+    [...frame, { ...shortRow, durationMinutes: 60 }],
+    frame.map((w) => (w.durationMinutes === 300 ? { ...w, usedPercent: 100 } : w)),
+    null,
+  ]) {
+    expect(await readCodexReading({ ...source, history: async () => evidence })).toEqual(baseline);
+  }
+  const held = await readCodexReading({
+    ...source,
+    history: async () => [passive(minute, 100, short), ...frame],
+  });
+  expect(held).not.toHaveProperty("resetOutlook");
+  expect(held).toMatchObject(baseline);
+  expect(
+    await readCodexReading({
+      ...source,
+      history: async () => {
+        throw new Error("missing history");
+      },
+    })
+  ).toEqual(baseline);
+});
+
+test("a withdrawal during the history read hides outdated acceleration but keeps balances", async () => {
+  const { record, active, post } = positiveOffer();
+  let changed = false;
+  const fresh = { ...weekly, receivedAt: now };
+  const corroborate = async () => [passive(0, fresh.usedPercent, fresh)];
+  const source = {
+    account: async () => account,
+    latest: async () => [fresh],
     now: () => now,
     resetJournal: async () => record,
     resetNotice: async () =>
@@ -225,21 +281,28 @@ test("a withdrawal during the history read hides outdated acceleration but keeps
           }
         : active,
   };
-  const shown = await readCodexReading(source);
+  const shown = await readCodexReading({ ...source, history: corroborate });
   expect(shown).toMatchObject({ resetOutlook: { recommended: "elevated" } });
-  const plain = await read([weekly]);
+  // A matching later read isolates the notice check. Missing history alone rules out acceleration.
+  const plain = await readCodexReading({
+    ...source,
+    history: corroborate,
+    resetJournal: async () => null,
+  });
+  expect(await readCodexReading(source)).toEqual(await read([fresh]));
   expect(
     await readCodexReading({
       ...source,
       history: async () => {
         changed = true;
-        return null;
+        return corroborate();
       },
     })
   ).toEqual(plain);
   expect(
     await readCodexReading({
       ...source,
+      history: corroborate,
       resetNotice: async () => {
         throw new Error("unavailable");
       },
