@@ -89,7 +89,12 @@ export function summarizeReset(
           : at >= deadline
             ? "expired"
             : "inconclusive";
-  if (!evidence && state === "inconclusive" && !tick.replacing) return book;
+  // While waiting, only an existing record needs new observations if the
+  // supervisor's receipt has rotated. Never open an event on a sample alone.
+  if (!evidence && state === "inconclusive" && !tick.replacing) {
+    const prior = book?.entries.find((entry) => entry.event === event)?.summary;
+    if (prior?.announcedAt !== announcedAt || prior.deadline !== deadline) return book;
+  }
   return reconcileResetReport(
     book,
     {

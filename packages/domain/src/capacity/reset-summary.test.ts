@@ -149,6 +149,71 @@ function reportIO() {
 }
 
 describe("private reset report handoff", () => {
+  test("a conflicting tick before the deadline withdraws a saved gain after receipt rotation", async () => {
+    const { io, read } = reportIO();
+    const stop = deadline - 2 * MINUTE;
+    const start = stop - MINUTE;
+    const resetAt = NOW + 60 * MINUTE;
+    const durationMinutes = 10080;
+    const period = `${durationMinutes}:${resetAt}`;
+    const span = (from: number, before: number, after: number) => ({
+      start: { at: from, usedPercent: before, period },
+      end: { at: from + MINUTE, usedPercent: after, period },
+    });
+    const reading = { durationMinutes, resetAt };
+    const point = { ...reading, observedAt: stop, usedPercent: 45 };
+    const active: EpisodeTick = {
+      ...tick,
+      status: "scheduled",
+      at: stop,
+      observations: [{ ...reading, observedAt: start, usedPercent: 30 }, point],
+    };
+    const receipt = parseSupervisorReceipt({
+      ...control,
+      reportedAt: stop,
+      kind: "push",
+      start,
+      stop,
+      windows: [
+        {
+          kind: "weekly",
+          accelerated: span(start, 30, 45),
+          adjacent: span(start - MINUTE, 29, 30),
+          comparable: span(start - 2 * MINUTE, 27, 29),
+          monthlyFeeUsd: 200,
+        },
+      ],
+      work: [{ receiptId: "run", startMs: start, endMs: stop, outcome: "finished", retries: 0 }],
+      usage: [],
+      localTotalTokens: 0,
+    });
+    await reconcileSavedReset({
+      ...io,
+      current: async () => active,
+      now: () => stop,
+      receipt: async () => receipt,
+    });
+    const prior = await readSavedReset(io);
+    expect(prior?.windows[0]?.accelerated?.consumedPoints).toBe(15);
+    expect(prior?.windows[0]?.planValueUsd).toEqual(expect.any(Object));
+    const at = stop + MINUTE;
+    const later = { ...active, at, observations: [{ ...point, usedPercent: 44 }] };
+    const rotated = { ...io, current: async () => later, now: () => at, receipt: async () => null };
+    await reconcileSavedReset({ ...rotated, current: async () => ({ ...later, event: "89" }) });
+    expect(read().writes).toBe(1);
+    await reconcileSavedReset(rotated);
+    const after = await readSavedReset(rotated);
+    expect(after).toMatchObject({
+      state: "inconclusive",
+      activity: "push",
+      reportedAt: stop,
+      work: { completed: 1 },
+      windows: [{ accelerated: null, incrementalPoints: null, planValueUsd: null }],
+    });
+    await reconcileSavedReset(rotated);
+    expect(read().writes).toBe(2);
+  });
+
   test("records one event on repeated service reads and publishes an aggregate only to its owner", async () => {
     const { io, read } = reportIO();
     await reconcileSavedReset(io);
