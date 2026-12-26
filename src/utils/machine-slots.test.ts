@@ -13,6 +13,7 @@ import {
   runInLintPlace,
   POLL_MS,
   takeMachineSlot,
+  takeMachineSlotSync,
   type SlotClock,
   type SlotHold,
 } from "./machine-slots";
@@ -50,8 +51,8 @@ class Holder {
   private readonly lines: ReadableStreamDefaultReader<Uint8Array>;
   private text = "";
 
-  constructor(dir: string, limit: number) {
-    this.process = Bun.spawn(["bun", HOLDER, dir, String(limit)], {
+  constructor(dir: string, limit: number, mode = "async") {
+    this.process = Bun.spawn(["bun", HOLDER, dir, String(limit), mode], {
       stdin: "pipe",
       stdout: "pipe",
       stderr: "inherit",
@@ -118,9 +119,9 @@ describe("between real processes", () => {
     expect(then?.waitedMs).toBeGreaterThan(0);
   });
 
-  test("a holder that is killed leaves its place free", async () => {
+  test.each(["sync", "async"])("a killed %s holder leaves its place free", async (mode) => {
     const dir = folder();
-    const holder = new Holder(dir, 1);
+    const holder = new Holder(dir, 1, mode);
     expect(await holder.next()).toMatchObject({ event: "start", held: true });
     const next = new Holder(dir, 1);
     expect(await next.next()).toEqual({ event: "waiting" });
@@ -132,6 +133,30 @@ describe("between real processes", () => {
 });
 
 describe("takeMachineSlot", () => {
+  test("hook and asynchronous callers compete for the same places and honor short deadlines", async () => {
+    const dir = folder();
+    const other = await take(dir, 1);
+    let at = 0;
+    const clock = {
+      now: () => at,
+      sleep: (ms: number) => {
+        at += ms;
+      },
+    };
+    const places = { dir, defaultLimit: 1 };
+    const late = takeMachineSlotSync({ ...places, clock, waitUntil: 13 });
+    holds.push(late);
+    expect(late).toMatchObject({ held: false, without: "wait-limit", waitedMs: 13 });
+    other.release();
+
+    const hook = takeMachineSlotSync({ ...places, clock, waitUntil: 0 });
+    holds.push(hook);
+    expect(hook.held).toBe(true);
+    expect((await take(dir, 1, fakeClock())).without).toBe("wait-limit");
+    hook.release();
+    expect((await take(dir, 1)).held).toBe(true);
+  });
+
   test("one process takes a place for each of its checks", async () => {
     const dir = folder();
     const clock = fakeClock();
@@ -213,6 +238,15 @@ describe("machineTypecheckPlaces", () => {
 
     expect(places?.dir).toBe(join(home, ".local/state/minsky/machine-slots/typecheck"));
     expect(places?.defaultLimit).toBe(2);
+  });
+
+  test("reports a missing account home separately from CI", async () => {
+    const places = machineTypecheckPlaces({}, () => "");
+    if (!places) throw new Error("Local checks must report unavailable places");
+    expect(await takeMachineSlot({ ...places, waitUntil: 0 })).toMatchObject({
+      held: false,
+      without: "no-folder",
+    });
   });
 
   test("limits nothing on CI", () => {
