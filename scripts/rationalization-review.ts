@@ -95,11 +95,12 @@
 // by resolveFamilyRecurrences below) — mirrors scripts/backfill-close-stale-asks.ts.
 import "reflect-metadata";
 
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { reinitializeDefaultLoggerFromEnv } from "@minsky/shared/logger";
+import { privateHomeEnvironment } from "../src/utils/test-utils/private-home";
 
 import {
   buildPanel,
@@ -132,23 +133,23 @@ async function runCanarySuite(useDatabase: boolean): Promise<CanaryStatusInput[]
       // the caller's database from their environment, home or local configuration.
       command.push("--no-persist");
       home = mkdtempSync(join(tmpdir(), "review-canaries-"));
+      // Stop project discovery here even when TMPDIR is inside another checkout.
+      writeFileSync(join(home, "package.json"), "{}");
     }
     const proc = Bun.spawn(command, {
-      cwd: process.cwd(),
+      cwd: home ?? process.cwd(),
       // Without `env` Bun passes the environment this process started with, so the child
       // would log to stdout and every guard would read as `canary=MISSING`.
       env: home
-        ? {
+        ? privateHomeEnvironment(home, {
             PATH: process.env.PATH,
             TMPDIR: process.env.TMPDIR,
-            HOME: home,
             XDG_CONFIG_HOME: join(home, "config"),
             XDG_STATE_HOME: join(home, "state"),
-            MINSKY_TEST_IGNORE_LOCAL_FILES_IN: process.cwd(),
             BUN_OPTIONS: "--no-env-file",
             MINSKY_LOG_MODE: "HUMAN",
             LOGLEVEL: "error",
-          }
+          })
         : process.env,
       stdout: "pipe",
       stderr: "pipe",

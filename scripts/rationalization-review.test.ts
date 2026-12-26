@@ -27,9 +27,11 @@
    for the identical class of regression test. */
 
 import { describe, test, expect } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+import { privateHomeEnvironment } from "../src/utils/test-utils/private-home";
 
 const SCRIPT_PATH = join(import.meta.dir, "rationalization-review.ts");
 const SEED_RECORD = `${JSON.stringify({
@@ -49,10 +51,11 @@ interface RunResult {
 async function runScript(
   stateDir: string,
   args: string[],
-  env: Record<string, string | undefined>
+  env: Record<string, string>,
+  cwd: string
 ): Promise<RunResult> {
   const proc = Bun.spawn([process.execPath, SCRIPT_PATH, ...args], {
-    cwd: process.cwd(),
+    cwd,
     env: { ...env, MINSKY_STATE_DIR: stateDir, CLAUDE_PROJECT_DIR: stateDir },
     stdout: "pipe",
     stderr: "pipe",
@@ -71,7 +74,7 @@ interface ReviewReport {
 }
 
 /** Both the review and its canary child see the same private database endpoint. */
-async function observeReview(root: string, args: string[]) {
+async function observeReview(root: string, args: string[], source: "project" | "environment") {
   // Stands in for a database that is restarting: it takes the connection and drops it.
   let connections = 0;
   const database = Bun.listen({
@@ -86,27 +89,50 @@ async function observeReview(root: string, args: string[]) {
     },
   });
 
+  let project: string | undefined;
   try {
-    // Built from nothing, so no setting of this machine can name another database.
-    const result = await runScript(root, args, {
+    const url = `postgresql://u:synthetic@127.0.0.1:${database.port}/db`;
+    // Only the project case supplies a committed configuration. No database
+    // variable can mask a guard finding the endpoint via the working directory.
+    if (source === "project") {
+      project = mkdtempSync(join(tmpdir(), "review-project-"));
+      writeFileSync(join(project, "package.json"), "{}");
+      mkdirSync(join(project, ".minsky"));
+      writeFileSync(
+        join(project, ".minsky/config.yaml"),
+        `persistence:\n  backend: postgres\n  postgres:\n    connectionString: "${url}"\n`
+      );
+      symlinkSync(import.meta.dir, join(project, "scripts"), "dir");
+    }
+    const cwd = project ?? process.cwd();
+    const env = privateHomeEnvironment(root, {
       PATH: process.env["PATH"],
-      HOME: root,
       XDG_CONFIG_HOME: join(root, "config"),
       XDG_STATE_HOME: join(root, "state"),
       BUN_OPTIONS: "--no-env-file",
-      MINSKY_TEST_IGNORE_LOCAL_FILES_IN: process.cwd(),
+      MINSKY_TEST_IGNORE_LOCAL_FILES_IN: cwd,
       MINSKY_LOG_MODE: "STRUCTURED",
-      MINSKY_PERSISTENCE_BACKEND: "postgres",
-      MINSKY_PERSISTENCE_POSTGRES_URL: `postgresql://u:synthetic@127.0.0.1:${database.port}/db`,
+      MINSKY_PERSISTENCE_BACKEND: project ? undefined : "postgres",
+      MINSKY_PERSISTENCE_POSTGRES_URL: project ? undefined : url,
     });
+    const result = await runScript(root, args, env, cwd);
     return { connections, result };
   } finally {
     database.stop(true);
+    if (project) rmSync(project, { recursive: true, force: true });
   }
 }
 
-async function runFileReview(root: string, ...args: string[]): Promise<RunResult> {
-  const { connections, result } = await observeReview(root, ["--json", "--no-database", ...args]);
+async function runFileReview(
+  root: string,
+  source: "project" | "environment",
+  ...args: string[]
+): Promise<RunResult> {
+  const { connections, result } = await observeReview(
+    root,
+    ["--json", "--no-database", ...args],
+    source
+  );
   expect(connections).toBe(0);
   const report = JSON.parse(result.stdout) as ReviewReport;
   expect(report.caveats).toContain(
@@ -124,7 +150,7 @@ describe("scripts/rationalization-review.ts isolation (mt#2876 discipline)", () 
     const before = readFileSync(logPath, "utf-8");
 
     try {
-      const result = await runFileReview(stateDir);
+      const result = await runFileReview(stateDir, "project");
       expect(result.exitCode).toBe(0);
       expect(() => JSON.parse(result.stdout)).not.toThrow();
 
@@ -141,7 +167,7 @@ describe("scripts/rationalization-review.ts isolation (mt#2876 discipline)", () 
     writeFileSync(logPath, SEED_RECORD);
 
     try {
-      const result = await runFileReview(stateDir, "--execute");
+      const result = await runFileReview(stateDir, "environment", "--execute");
       expect(result.exitCode).toBe(0);
 
       const lines = readFileSync(logPath, "utf-8")
@@ -173,7 +199,7 @@ describe("scripts/rationalization-review.ts isolation (mt#2876 discipline)", () 
     const logPath = join(root, "fire-log.jsonl");
     writeFileSync(logPath, SEED_RECORD);
     try {
-      const { connections, result } = await observeReview(root, ["--json"]);
+      const { connections, result } = await observeReview(root, ["--json"], "project");
       expect(connections).toBeGreaterThan(0);
       expect(result.exitCode).toBe(0);
       const report = JSON.parse(result.stdout) as ReviewReport;
@@ -196,7 +222,7 @@ describe("scripts/rationalization-review.ts isolation (mt#2876 discipline)", () 
     const stateDir = mkdtempSync(join(tmpdir(), "mt2901-rr-isolation-empty-"));
 
     try {
-      const result = await runFileReview(stateDir);
+      const result = await runFileReview(stateDir, "environment");
       expect(result.exitCode).toBe(0);
 
       const { readdirSync } = await import("node:fs");
