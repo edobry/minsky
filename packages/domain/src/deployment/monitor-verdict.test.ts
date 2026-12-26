@@ -19,6 +19,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
   missingImageDigest,
+  planMonitorActions,
   scoreService,
   type CheckSummary,
   type ServiceCheckSummary,
@@ -52,6 +53,28 @@ const healthyRepoSourceService = (): ServiceCheckSummary => ({
   health: ran(),
   digest: notApplicable("repo-source service — no configured image to compare"),
   recovery: NO_COUNTERS,
+});
+
+describe("planMonitorActions", () => {
+  test.each([200, 500])("pending digest preserves a lag tracker with HTTP %i", (status) => {
+    const summary = {
+      ...healthyRepoSourceService(),
+      health: ran(status === 500),
+      digest: missingImageDigest("INITIALIZING"),
+    };
+    const plan = planMonitorActions(summary, false);
+    expect(plan.closeLagTracker).toBe(false);
+    expect(plan.alerts.map((alert) => alert.class)).toEqual(status === 500 ? ["health-down"] : []);
+  });
+
+  test("only a completed comparison without lag closes the tracker", () => {
+    const service = healthyRepoSourceService();
+    expect(planMonitorActions({ ...service, digest: ran() }, false).closeLagTracker).toBe(true);
+    expect(planMonitorActions({ ...service, digest: ran(true) }, false).closeLagTracker).toBe(
+      false
+    );
+    expect(planMonitorActions(service, false).closeLagTracker).toBe(false);
+  });
 });
 
 describe("scoreService", () => {

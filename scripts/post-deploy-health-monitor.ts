@@ -232,7 +232,7 @@ import { isLoopbackUrl } from "../packages/domain/src/deployment/loopback";
 // main() at module scope; a test cannot import it without running the monitor.
 import {
   missingImageDigest,
-  scoreService,
+  planMonitorActions,
   type AlertClass,
   type CheckOutcome,
   type CheckSummary,
@@ -2065,7 +2065,10 @@ async function main(): Promise<void> {
       );
       console.log(`  Digest-lag sustained-check: ${sustained.note}`);
       digestLagSustained = sustained.escalate;
-    } else if (svc.image && result.summary.digest.outcome === "ok") {
+    }
+
+    const score = planMonitorActions(result.summary, digestLagSustained);
+    if (score.closeLagTracker) {
       // Digest check ran cleanly and found no lag this run — if a pending
       // tracker exists from an earlier observation, the transient lag
       // resolved before it persisted past the elapsed-time threshold
@@ -2073,10 +2076,6 @@ async function main(): Promise<void> {
       // rather than leaving a stale "possible lag" issue open forever.
       await closeDigestLagPendingTracker(githubRepo, githubToken, svc.name, dryRun);
     }
-
-    // mt#3921 — a check that could not run alerts here rather than passing
-    // silently into a HEALTHY verdict. See monitor-verdict.ts for the rule.
-    const score = scoreService(result.summary, digestLagSustained);
 
     // mt#3963 — retire P0s whose condition this run observed as RECOVERED.
     // Runs for healthy and degraded services alike: a service that is down on

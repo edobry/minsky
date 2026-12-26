@@ -224,3 +224,11 @@ export function scoreService(
   const observedAny = CHECK_KEYS.some((key) => summary[key].outcome !== "not-applicable");
   return { verdict: observedAny ? "HEALTHY" : "UNOBSERVED", alerts };
 }
+
+/** Only positive evidence of a match retires a pending lag tracker. */
+export function planMonitorActions(summary: ServiceCheckSummary, digestLagSustained: boolean) {
+  return {
+    ...scoreService(summary, digestLagSustained),
+    closeLagTracker: summary.digest.outcome === "ok" && !summary.digest.problem,
+  };
+}
