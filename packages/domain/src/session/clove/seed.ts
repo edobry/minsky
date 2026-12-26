@@ -185,6 +185,44 @@ export interface Command {
   input?: string;
 }
 export type Run = (command: Command) => string;
+const COMMAND_BUDGET = 120_000;
+const MAX_OUTPUT = 16 * 1024 * 1024;
+
+/** Service calls never occupy the MCP event loop while an external command runs. */
+export async function runChecked({
+  executable,
+  args,
+  cwd,
+  home,
+  input,
+  https,
+  quiet,
+}: Command & { https?: boolean; quiet?: boolean }): Promise<string> {
+  const process = Bun.spawn({
+    cmd: [executable, ...args],
+    cwd,
+    env: {
+      ...cleanEnvironment(home),
+      GIT_NO_LAZY_FETCH: "1",
+      GIT_OPTIONAL_LOCKS: "0",
+      ...(https ? { GIT_ALLOW_PROTOCOL: "https" } : {}),
+    },
+    stdin: input === undefined ? "ignore" : Buffer.from(input),
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: COMMAND_BUDGET,
+    killSignal: "SIGKILL",
+  });
+  const [code, stdout, stderr] = await Promise.all([
+    process.exited,
+    new Response(process.stdout).text(),
+    new Response(process.stderr).text(),
+  ]);
+  if (code !== 0 || (quiet && stderr.length) || stdout.length > MAX_OUTPUT) {
+    throw new Error(`Unconfirmed Clove operation (${executable.split("/").at(-1)})`);
+  }
+  return stdout;
+}
 
 // Bound each subprocess to the workspace command budget, including the initial warm.
 // Never forward installer or Git stderr. It may contain credentials.
@@ -203,9 +241,9 @@ export const runLocal: Run = ({ executable, args, cwd, home, input }) => {
     stdin: input === undefined ? "ignore" : Buffer.from(input),
     stdout: "pipe",
     stderr: "pipe",
-    timeout: 120_000,
+    timeout: COMMAND_BUDGET,
     killSignal: "SIGKILL",
-    maxBuffer: 16 * 1024 * 1024,
+    maxBuffer: MAX_OUTPUT,
   });
   if (!result.success) throw new Error("Local Clove command failed or exceeded its budget");
   return result.stdout.toString("utf8");

@@ -1,5 +1,7 @@
 import {
   closeSync,
+  constants,
+  fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
@@ -9,7 +11,8 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
-  rmdirSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -33,6 +36,7 @@ import {
   runLocal,
   safePath,
   type GenerationPaths,
+  cleanEnvironment,
   type Run,
 } from "./seed";
 import {
@@ -77,7 +81,7 @@ export function assertOwned(
   }
 }
 
-function owned(path: string, kind: "file" | "dir" = "file") {
+export function owned(path: string, kind: "file" | "dir" = "file") {
   const stat = lstatSync(path);
   const uid = process.getuid?.();
   if (!uid || !(kind === "file" ? stat.isFile() : stat.isDirectory())) {
@@ -88,7 +92,7 @@ function owned(path: string, kind: "file" | "dir" = "file") {
   return stat;
 }
 
-function absent(path: string) {
+export function absent(path: string) {
   return lstatSync(path, { throwIfNoEntry: false }) === undefined;
 }
 
@@ -97,7 +101,7 @@ function privateDir(path: string, exclusive = false) {
   if (owned(path, "dir").mode & 0o077) throw new Error("Clove directory is not private");
 }
 
-function sync(path: string) {
+export function sync(path: string) {
   const fd = openSync(path, "r");
   try {
     fsyncSync(fd);
@@ -106,26 +110,137 @@ function sync(path: string) {
   }
 }
 
-function create(path: string, text: string) {
+export function create(path: string, text: string) {
   writeFileSync(path, text, { flag: "wx", mode: 0o600 });
   sync(path);
   sync(dirname(path));
 }
 
-function read(path: string) {
+export function read(path: string) {
   owned(path);
   return readFileSync(path, "utf8");
 }
 
-function saveRecord(root: string, record: CloveRecord) {
+export interface CloveControls {
+  kind: "clove";
+  trustedRepository: string;
+  cloveBinary: string;
+  bunBinary: string;
+}
+
+interface LockFile {
+  uid: number;
+  mode: number;
+  nlink: number;
+  regular: boolean;
+  dev: bigint;
+  ino: bigint;
+}
+
+export function checkLockFile(fd: LockFile, entry: LockFile, uid: number) {
+  if (
+    fd.dev !== entry.dev ||
+    fd.ino !== entry.ino ||
+    [fd, entry].some(
+      (file) =>
+        !file.regular || file.uid !== uid || file.nlink !== 1 || (file.mode & 0o777) !== 0o600
+    )
+  ) {
+    throw new Error("Unverified Clove lock file");
+  }
+}
+
+/** Keep the same inode. macOS lockf locks the shared open file description. */
+export async function lockProfile(root: string, profile: string) {
+  const uid = process.getuid?.();
+  if (!uid || process.platform !== "darwin" || !/^[a-f0-9]{32}$/.test(profile)) {
+    throw new Error("Unsupported Clove ownership lock");
+  }
+  if (owned(root, "dir").mode & 0o077 || !absent(join(root, `${profile}.lock`))) {
+    throw new Error("Unsafe Clove directory or unresolved legacy lock");
+  }
+  const path = join(root, `${profile}.lockf`);
+  const fd = openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  const proof = (stat: import("node:fs").BigIntStats) => ({
+    uid: Number(stat.uid),
+    mode: Number(stat.mode),
+    nlink: Number(stat.nlink),
+    regular: stat.isFile(),
+    dev: stat.dev,
+    ino: stat.ino,
+  });
+  const verify = () =>
+    checkLockFile(
+      proof(fstatSync(fd, { bigint: true })),
+      proof(lstatSync(path, { bigint: true })),
+      uid
+    );
+  try {
+    verify();
+    // The command never waits for another holder. The caller owns the retry budget.
+    const child = Bun.spawn({
+      cmd: ["/usr/bin/lockf", "-s", "-t", "0", "0"],
+      cwd: root,
+      stdin: fd,
+      stdout: "ignore",
+      stderr: "ignore",
+      env: cleanEnvironment(root),
+      timeout: 1000,
+    });
+    const code = await child.exited;
+    if (code === 75) throw new Error("Clove profile busy");
+    if (code !== 0) throw new Error("Cannot establish Clove profile lock");
+    verify();
+    return () => closeSync(fd);
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+}
+
+export function replaceOwner(path: string, expected: unknown, updated: unknown) {
+  if (!Bun.deepEquals(decode(read(path)), expected)) throw new Error("Clove owner changed");
+  const next = `${path}.next`;
+  create(next, JSON.stringify(updated));
+  renameSync(next, path);
+  sync(dirname(path));
+}
+
+export function mutationPath(root: string, profile: string) {
+  return join(root, `${profile}.mutating`);
+}
+
+export function completeMutation(root: string, profile: string, id: string) {
+  const path = mutationPath(root, profile);
+  if (read(path) !== id) throw new Error("Clove execution owner changed");
+  unlinkSync(path);
+  sync(root);
+}
+
+function saveRecord(root: string, record: CloveRecord, controls: CloveControls) {
   const path = ownerPath(root, record.id);
-  const data = JSON.stringify(record);
+  const logicalPath = join(dirname(root), "sessions", record.id);
+  const extra = { ...controls, logicalPath };
+  const data = { ...extra, ...record };
   if (record.state === "reserved") {
-    create(path, data);
+    const parent = dirname(logicalPath);
+    if (absent(parent)) privateDir(parent, true);
+    owned(parent, "dir");
+    if (
+      !absent(logicalPath) ||
+      !absent(`${logicalPath}.deleting`) ||
+      !absent(path) ||
+      !absent(`${path}.next`) ||
+      !absent(`${path}.released`)
+    )
+      throw new Error("Clove workspace already reserved");
+    create(mutationPath(root, record.profile), record.id);
+    create(path, JSON.stringify(data));
     return;
   }
   const { id, generation, profile, sourceCommit, targetCommit } = record;
   const expected = {
+    ...extra,
     id,
     generation,
     profile,
@@ -134,14 +249,18 @@ function saveRecord(root: string, record: CloveRecord) {
     ...volumePaths(root, id),
     state: "reserved",
   };
-  if (!Bun.deepEquals(decode(read(path)), expected)) throw new Error("Clove reservation changed");
-  const next = `${path}.next`;
-  create(next, data);
-  renameSync(next, path);
-  sync(dirname(path));
+  if (record.state === "mounted") {
+    if (realpathSync(record.repoPath) !== record.repoPath || !absent(`${logicalPath}.deleting`)) {
+      throw new Error("Clove workspace path changed");
+    }
+    symlinkSync(record.repoPath, logicalPath);
+    sync(dirname(logicalPath));
+  }
+  replaceOwner(path, expected, data);
+  if (record.state === "mounted") completeMutation(root, profile, id);
 }
 
-function imageFile(dir: string) {
+export function imageFile(dir: string) {
   owned(dir, "dir");
   const files = readdirSync(dir).filter((name) => IMAGE_NAMES.includes(name));
   const [file] = files;
@@ -232,6 +351,12 @@ export function createLocalCloveHost(options: LocalCloveOptions, run: Run = runL
   const stateDir = safePath(options.fixtureState ?? getMinskyStateDir());
   const root = join(stateDir, "clove");
   const profile = digest(JSON.stringify([repo, MINSKY_INSTALL, BUN_VERSION])).slice(0, 32);
+  const controls: CloveControls = {
+    kind: "clove",
+    trustedRepository: repo,
+    cloveBinary: clove,
+    bunBinary: bun,
+  };
   const namespace = join(root, profile);
   const home = join(root, "preflight");
   const pathsFor = (seed: Seed) => generationPaths(root, profile, seed.generation);
@@ -314,11 +439,10 @@ export function createLocalCloveHost(options: LocalCloveOptions, run: Run = runL
       for (const dir of [root, home, join(root, "owners"), join(root, "mounts"), namespace]) {
         privateDir(dir);
       }
-      const lock = join(root, `${profile}.lock`);
-      privateDir(lock, true);
-      return () => rmdirSync(lock);
+      return lockProfile(root, profile);
     },
     async inspect() {
+      if (!absent(mutationPath(root, profile))) throw new Error("Unresolved Clove operation");
       const main = preflight();
       const dirs = readdirSync(namespace);
       if (dirs.length > MAX_GENERATIONS) throw new Error("Unexpected Clove generations");
@@ -344,7 +468,7 @@ export function createLocalCloveHost(options: LocalCloveOptions, run: Run = runL
       return result.reason;
     },
     save(record) {
-      saveRecord(root, record);
+      saveRecord(root, record, controls);
     },
     async build(seed) {
       // Revalidate the trust decision immediately before the only image-building command.
@@ -385,7 +509,11 @@ export function createLocalCloveHost(options: LocalCloveOptions, run: Run = runL
     verify(volume: CloveVolume) {
       if (
         volume.profile !== profile ||
-        !Bun.deepEquals(decode(read(ownerPath(root, volume.id))), volume)
+        !Bun.deepEquals(decode(read(ownerPath(root, volume.id))), {
+          ...controls,
+          logicalPath: join(stateDir, "sessions", volume.id),
+          ...volume,
+        })
       ) {
         throw new Error("Clove owner changed");
       }

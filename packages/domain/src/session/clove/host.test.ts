@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { assertOwned } from "./host";
+import { assertOwned, checkLockFile } from "./host";
 import { decode, generationPaths } from "./seed";
 import {
   checkClone,
@@ -40,6 +40,22 @@ ${DEVICE}\tApple_APFS\t${REQUEST.mountPath}
 const DISK = { device: DEVICE, mount: REQUEST.mountPath, uuid: UUID };
 
 describe("Clove host evidence", () => {
+  test("requires a private lock inode with one owner and a stable directory entry", () => {
+    const lock = { uid: OWNER, mode: 0o600, nlink: 1, dev: 3n, ino: 7n, regular: true };
+    checkLockFile(lock, lock, OWNER);
+    for (const changed of [
+      { uid: 0 },
+      { mode: 0o644 },
+      { nlink: 2 },
+      { regular: false },
+      { dev: 4n },
+      { ino: 8n },
+    ]) {
+      expect(() => checkLockFile({ ...lock, ...changed }, lock, OWNER)).toThrow("lock");
+      expect(() => checkLockFile(lock, { ...lock, ...changed }, OWNER)).toThrow("lock");
+    }
+  });
+
   test("does not expose private content when rejecting malformed JSON", () => {
     expect(() => decode("private malformed output")).toThrow(/^Invalid Clove JSON$/);
     expect(() => checkClone(decode("{}"), REQUEST)).toThrow("clone");
