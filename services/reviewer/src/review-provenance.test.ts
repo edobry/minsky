@@ -315,6 +315,7 @@ describe("extractProvenance", () => {
 });
 
 describe("serializeProvenance", () => {
+  const blockingDocImpact = "blocking-needs-update";
   const comment = "<!-- example -->";
   const plain: ReviewProvenance = {
     ...extractProvenance([]),
@@ -354,7 +355,7 @@ describe("serializeProvenance", () => {
       specVerification: [
         { criterion: `Render ${comment}`, status: "Not Met", evidence: `${escaped}\nΔ 🪶` },
       ],
-      docImpact: { kind: "blocking-needs-update", evidence: embedded, affectedDocs: ["<doc>"] },
+      docImpact: { kind: blockingDocImpact, evidence: embedded, affectedDocs: ["<doc>"] },
       findings: { blocking: 1, nonBlocking: 0, synthesizedBlocking: 0 },
       conclusion: { event: "REQUEST_CHANGES", summary: `${embedded}\n${escaped}` },
       adoptionSweep: [
@@ -386,28 +387,36 @@ describe("serializeProvenance", () => {
   });
 
   const limit = 65_536;
+  const repeatedComments = "<!--x-->".repeat(limit / 16);
+  type ReviewEvent = "APPROVE" | "REQUEST_CHANGES";
+  type CapturedReview = { body: string; event: ReviewEvent };
 
-  async function submittedBody(record: string): Promise<string> {
+  async function submitToFake(record: string, event: ReviewEvent, requests: CapturedReview[]) {
     // Only the body-limit tests need the GitHub client and its dependencies.
     const { submitReview } = await import("./github-client.ts");
-    const requests: string[] = [];
     const octokit = {
       rest: {
         pulls: {
-          createReview: async ({ body }: { body: string }) => {
-            requests.push(body);
+          createReview: async (request: CapturedReview) => {
+            requests.push(request);
             return { data: { id: 1, html_url: "https://example.test/reviews/1" } };
           },
         },
       },
     } as unknown as Parameters<typeof submitReview>[0];
 
-    await submitReview(octokit, "owner", "repo", 1, "APPROVE", record);
+    await submitReview(octokit, "owner", "repo", 1, event, record);
+  }
+
+  async function submittedBody(record: string, event: ReviewEvent = "APPROVE"): Promise<string> {
+    const requests: CapturedReview[] = [];
+    await submitToFake(record, event, requests);
 
     expect(requests).toHaveLength(1);
-    const [body] = requests;
-    if (!body) throw new Error("Missing review");
-    return body;
+    const [request] = requests;
+    if (!request) throw new Error("Missing review");
+    expect(request.event).toBe(event);
+    return request.body;
   }
 
   test("keeps large generic types below the body limit without altering the record", async () => {
@@ -427,7 +436,7 @@ describe("serializeProvenance", () => {
   });
 
   test("preserves the verdict when escaping pushes evidence over the body limit", async () => {
-    const evidence = `${comment}\n${"<!--x-->".repeat(limit / 16)}`;
+    const evidence = `${comment}\n${repeatedComments}`;
     const value: ReviewProvenance = {
       ...plain,
       docImpact: { kind: DOC_IMPACT_NO_UPDATE, evidence },
@@ -444,6 +453,50 @@ describe("serializeProvenance", () => {
     expect(parsed?.docImpact?.evidence).toEndWith("…");
     expect(parsed?.conclusion).toEqual(value.conclusion);
     expect(parsed?.findings).toEqual(value.findings);
+  });
+
+  test("keeps a quoted approval inside blocking documentation through compaction", async () => {
+    const approval = serializeProvenance(plain);
+    const blocking: ReviewProvenance = {
+      ...plain,
+      docImpact: {
+        kind: blockingDocImpact,
+        evidence: `${approval}\n${repeatedComments}`,
+        affectedDocs: ["README.md"],
+      },
+      findings: { blocking: 1, nonBlocking: 0, synthesizedBlocking: 0 },
+      conclusion: { event: "REQUEST_CHANGES", summary: "Update the documentation" },
+    };
+
+    const record = serializeProvenance(blocking);
+    const body = await submittedBody(record, "REQUEST_CHANGES");
+
+    expect(parseProvenance(record)).toEqual(blocking);
+    expect(record.length).toBeGreaterThan(limit);
+    expect(body.length).toBeLessThanOrEqual(limit);
+    const parsed = parseProvenance(body);
+    expect(parsed?.docImpact?.evidence).toStartWith(approval);
+    expect(parsed?.docImpact?.kind).toBe(blockingDocImpact);
+    expect(parsed?.findings).toEqual(blocking.findings);
+    expect(parsed?.conclusion).toEqual(blocking.conclusion);
+  });
+
+  test("refuses an oversized required criterion before making a submission", async () => {
+    const value: ReviewProvenance = {
+      ...plain,
+      specVerification: [{ criterion: repeatedComments, status: "Met", evidence: "Verified" }],
+    };
+    const requests: CapturedReview[] = [];
+
+    const record = serializeProvenance(value);
+
+    expect(legacyRecord(value).length).toBeLessThan(limit);
+    expect(record.length).toBeGreaterThan(limit);
+    expect(parseProvenance(record)).toEqual(value);
+    await expect(submitToFake(record, "APPROVE", requests)).rejects.toThrow(
+      "Review cannot fit GitHub's body limit without losing required findings or metadata"
+    );
+    expect(requests).toHaveLength(0);
   });
 
   test("produces valid HTML comment with JSON", () => {
