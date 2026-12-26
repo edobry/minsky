@@ -382,6 +382,17 @@ function makeListTasksRecordingDb(rows: unknown[] = []) {
 describe("MinskyTaskBackend.listTasks kind filter (mt#2762)", () => {
   const dialect = new PgDialect();
 
+  test("selects only candidate titles ignoring case in one backend query", async () => {
+    const { db, getCapturedWhere } = makeListTasksRecordingDb();
+    const backend = new MinskyTaskBackend({ db, workspacePath: "/tmp/ws" } as never);
+    await backend.listTasks({ exactTitles: ["One", "two_%"] });
+    const { sql, params } = dialect.sqlToQuery(getCapturedWhere() as never);
+    expect(sql).toContain('lower("tasks"."title") in (');
+    expect(params).toContain("one");
+    expect(params).toContain("two_%");
+    expect(await backend.listTasks({ exactTitles: [] })).toEqual([]);
+  });
+
   test("filters by kind when options.kind is set", async () => {
     const { db, getCapturedWhere } = makeListTasksRecordingDb();
     const backend = new MinskyTaskBackend({ db, workspacePath: "/tmp/ws" } as never);

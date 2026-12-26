@@ -56,8 +56,11 @@ export class FakeTaskService implements TaskServiceInterface {
     }
   }
 
-  async listTasks(_options?: TaskListOptions): Promise<Task[]> {
-    return Array.from(this.tasks.values());
+  async listTasks(options?: TaskListOptions): Promise<Task[]> {
+    const tasks = Array.from(this.tasks.values());
+    if (!options?.exactTitles) return tasks;
+    const titles = new Set(options.exactTitles.map((title) => title.toLowerCase()));
+    return tasks.filter((task) => titles.has(task.title.toLowerCase()));
   }
 
   async getTask(taskId: string): Promise<Task | null> {

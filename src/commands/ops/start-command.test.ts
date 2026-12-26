@@ -486,12 +486,12 @@ describe("adoptionSweeperTick follow-up lookup", () => {
     const events: Parameters<typeof collectingEmitEvent>[0] = [];
     let failNextLookup = false;
     let signals = [signalName];
-    const lookup = mock(async () => {
+    const lookup = mock(async (titles?: readonly string[]) => {
       if (failNextLookup) {
         failNextLookup = false;
         throw new Error("private backend detail");
       }
-      return [...tasks];
+      return tasks.filter((task) => !titles || titles.includes(task.title.toLowerCase()));
     });
     const create = mock(async (name: string, _spec: string, opts: { status: string }) => {
       const task = { id: `mt#${tasks.length + 1}`, title: name, status: opts.status };
@@ -500,9 +500,9 @@ describe("adoptionSweeperTick follow-up lookup", () => {
     });
     const container = makeFakeContainer({
       getWorkspacePath: () => REPO_ROOT,
-      async listTasks(opts?: { status?: string }) {
+      async listTasks(opts?: { status?: string; exactTitles?: readonly string[] }) {
         if (opts?.status === "DONE") return doneIds.map((id) => ({ id, status: "DONE" }));
-        return lookup();
+        return lookup(opts?.exactTitles);
       },
       getTaskSpecContent: () => ({
         content: signals.map((name) => `export function ${name}() {}`).join("\n"),
@@ -553,6 +553,14 @@ describe("adoptionSweeperTick follow-up lookup", () => {
         event: unavailable,
         payload: { event: unavailable, taskId, signalKind: "function", signalName },
       },
+    ]);
+  });
+
+  test("bounds the shared follow-up query to distinct candidate titles", async () => {
+    const { run, lookup } = fixture();
+    await run({ names: [...sameTitle, secondExport], execute: false });
+    expect(lookup.mock.calls).toEqual([
+      [[title.toLowerCase(), `${taskId} adoption: ${secondExport}`.toLowerCase()]],
     ]);
   });
 

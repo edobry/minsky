@@ -762,17 +762,14 @@ export async function adoptionSweeperTick(
   const lookupUnavailableEvent = "adoption_sweeper.follow_up_lookup_unavailable";
   const errors: string[] = [];
 
-  // Share the first lookup, including a rejection, across all batches in this
-  // tick. Skip the unfiltered task list when no follow-up needs checking.
-  type FollowUpTitles = Map<string, string | null>;
-  let titleIndex: Promise<FollowUpTitles> | undefined;
-  async function readFollowUpTitles(): Promise<FollowUpTitles> {
-    const titles: FollowUpTitles = new Map();
-    for (const { title, id } of await taskService.listTasks()) {
-      if (typeof title === "string") titles.set(title.toLowerCase(), id);
-    }
-    return titles;
-  }
+  // Resolve all candidate titles together after checking the sources. A failed
+  // lookup leaves the whole tick unverified, even across concurrency batches.
+  type Candidate = {
+    taskId: string;
+    signal: ReturnType<typeof extractAdoptionSignals>[number];
+    targetTitle: string;
+  };
+  const candidates: Candidate[] = [];
 
   // Step 2–5: Process each task (cap concurrency at 3).
   const CONCURRENCY = 3;
@@ -837,70 +834,11 @@ export async function adoptionSweeperTick(
 
               if (checkResult.status === "found") continue; // Already adopted.
 
-              const targetTitle = `${taskId} adoption: ${signal.name}`;
-              const titleKey = targetTitle.toLowerCase();
-              let titles: FollowUpTitles;
-              try {
-                titleIndex ??= readFollowUpTitles();
-                titles = await titleIndex;
-              } catch {
-                // A previous attempt may already have committed this follow-up.
-                followUpLookupUnavailableCount++;
-                emitEvent("error", lookupUnavailableEvent, {
-                  event: lookupUnavailableEvent,
-                  taskId,
-                  signalKind: signal.kind,
-                  signalName: signal.name,
-                });
-                continue;
-              }
-
-              const existingId = titles.get(titleKey);
-              if (existingId === null) continue;
-              if (existingId) {
-                log.info("adoption_sweeper.gap_already_tracked", {
-                  event: "adoption_sweeper.gap_already_tracked",
-                  taskId,
-                  signalName: signal.name,
-                  existingFollowUpId: existingId,
-                });
-                continue;
-              }
-
-              // File a new adoption follow-up task — or, in dry-run mode
-              // (the default; mt#3328), only log the proposed filing.
-              const followUpSpec = buildAdoptionFollowUpSpec(taskId, signal);
-
-              if (dryRun) {
-                totalGapsProposed++;
-                const proposedEvent = classifyDryRunProposedFiling(taskId, signal, targetTitle);
-                emitEvent("info", proposedEvent.event, proposedEvent);
-                continue;
-              }
-
-              // Reserve before awaiting the write. A lost reply may hide a committed
-              // task, so keep its reservation until the next tick can check again.
-              titles.set(titleKey, null);
-              try {
-                const newTask = await taskService.createTaskFromTitleAndSpec(
-                  targetTitle,
-                  followUpSpec,
-                  // mt#5136: an ops loop filing a follow-up is an automated channel.
-                  { status: "TODO", origin: "automated" }
-                );
-                titles.set(titleKey, newTask.id);
-                totalGapsFiled++;
-                log.info("adoption_sweeper.gap_filed", {
-                  event: "adoption_sweeper.gap_filed",
-                  parentTaskId: taskId,
-                  signalKind: signal.kind,
-                  signalName: signal.name,
-                  followUpTaskId: newTask.id,
-                });
-              } catch (createErr) {
-                const msg = createErr instanceof Error ? createErr.message : String(createErr);
-                errors.push(`Failed to create adoption task for ${taskId}/${signal.name}: ${msg}`);
-              }
+              candidates.push({
+                taskId,
+                signal,
+                targetTitle: `${taskId} adoption: ${signal.name}`,
+              });
             } catch (signalErr) {
               const msg = signalErr instanceof Error ? signalErr.message : String(signalErr);
               errors.push(`Error processing signal ${signal.name} for ${taskId}: ${msg}`);
@@ -918,6 +856,82 @@ export async function adoptionSweeperTick(
         }
       })
     );
+  }
+
+  if (candidates.length) {
+    const exactTitles = [...new Set(candidates.map((c) => c.targetTitle.toLowerCase()))];
+    const titles = new Map<string, string | null>();
+    try {
+      for (const { title, id } of await taskService.listTasks({ exactTitles })) {
+        if (typeof title === "string") titles.set(title.toLowerCase(), id);
+      }
+    } catch {
+      for (const { taskId, signal } of candidates) {
+        followUpLookupUnavailableCount++;
+        emitEvent("error", lookupUnavailableEvent, {
+          event: lookupUnavailableEvent,
+          taskId,
+          signalKind: signal.kind,
+          signalName: signal.name,
+        });
+      }
+    }
+    if (followUpLookupUnavailableCount === 0) {
+      for (const { taskId, signal, targetTitle } of candidates) {
+        try {
+          const titleKey = targetTitle.toLowerCase();
+          const existingId = titles.get(titleKey);
+          if (existingId === null) continue;
+          if (existingId) {
+            log.info("adoption_sweeper.gap_already_tracked", {
+              event: "adoption_sweeper.gap_already_tracked",
+              taskId,
+              signalName: signal.name,
+              existingFollowUpId: existingId,
+            });
+            continue;
+          }
+
+          // File a new adoption follow-up task — or, in dry-run mode
+          // (the default; mt#3328), only log the proposed filing.
+          const followUpSpec = buildAdoptionFollowUpSpec(taskId, signal);
+
+          if (dryRun) {
+            totalGapsProposed++;
+            const proposedEvent = classifyDryRunProposedFiling(taskId, signal, targetTitle);
+            emitEvent("info", proposedEvent.event, proposedEvent);
+            continue;
+          }
+
+          // Reserve before awaiting the write. A lost reply may hide a committed
+          // task, so keep its reservation until the next tick can check again.
+          titles.set(titleKey, null);
+          try {
+            const newTask = await taskService.createTaskFromTitleAndSpec(
+              targetTitle,
+              followUpSpec,
+              // mt#5136: an ops loop filing a follow-up is an automated channel.
+              { status: "TODO", origin: "automated" }
+            );
+            titles.set(titleKey, newTask.id);
+            totalGapsFiled++;
+            log.info("adoption_sweeper.gap_filed", {
+              event: "adoption_sweeper.gap_filed",
+              parentTaskId: taskId,
+              signalKind: signal.kind,
+              signalName: signal.name,
+              followUpTaskId: newTask.id,
+            });
+          } catch (createErr) {
+            const msg = createErr instanceof Error ? createErr.message : String(createErr);
+            errors.push(`Failed to create adoption task for ${taskId}/${signal.name}: ${msg}`);
+          }
+        } catch (signalErr) {
+          const msg = signalErr instanceof Error ? signalErr.message : String(signalErr);
+          errors.push(`Error processing signal ${signal.name} for ${taskId}: ${msg}`);
+        }
+      }
+    }
   }
 
   // Distinct event when degraded (mt#3328 review R2): the sweep did finish

@@ -49,6 +49,15 @@ describe("conditional status changes", () => {
     return { service, backend, advance };
   }
 
+  test("forwards exact title filters to the registered backend", async () => {
+    const { service } = fixture();
+    expect(await service.listTasks({ exactTitles: ["Plan extra"] })).toEqual([]);
+    expect((await service.listTasks({ exactTitles: ["PLAN"] })).map((task) => task.id)).toEqual([
+      id,
+    ]);
+    expect(await service.listTasks({ exactTitles: [] })).toEqual([]);
+  });
+
   test("the task prefix wins when another backend is the default", async () => {
     const { backend, service, advance } = fixture();
     const other = fixture().backend;
