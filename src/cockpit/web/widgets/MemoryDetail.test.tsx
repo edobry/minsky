@@ -63,6 +63,23 @@ function renderDetail(payload: MemoriesDetailPayload) {
   );
 }
 
+test("explains a missing source embedding alongside the full memory", () => {
+  global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+  const { container } = renderDetail({
+    record: baseRecord(),
+    lineage: [],
+    lineageTruncated: false,
+    similar: [],
+    similarIssue: "source-unindexed",
+  });
+
+  // MemoryDetailContent renders the body. The outer detail page owns the title.
+  expect(container.textContent).toContain("content body");
+  expect(container.textContent).toContain("no usable embedding");
+  // The capture script treats this marker as evidence of a rendered score list.
+  expect(container.querySelector('[data-testid="memory-similar"]')).toBeNull();
+});
+
 describe("MemoryDetail — Shape 3: record.sourceSessionId (mt#3175)", () => {
   test("renders as a linked <EntityRef>, preserving the 8-char-truncated visual", async () => {
     global.fetch = mock(async (url: string) => {
