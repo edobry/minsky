@@ -253,14 +253,13 @@ describe("discovery record", () => {
     expect(readDiscoveryRecord({ env: ENV, deps })).toEqual(record);
   });
 
-  test("a replacement listener without duplicate reporting removes the previous capability", () => {
+  test("a replacing listener needs no extra capability for create warnings", () => {
     const { deps } = makeMemoryFs();
-    writeDiscoveryRecord({ ...record, acceptsDuplicateProbeSkip: true }, { env: ENV, deps });
-    expect(readDiscoveryRecord({ env: ENV, deps })?.acceptsDuplicateProbeSkip).toBe(true);
-    writeDiscoveryRecord({ ...record, pid: record.pid + 1 }, { env: ENV, deps });
-    expect(readDiscoveryRecord({ env: ENV, deps })).not.toHaveProperty("acceptsDuplicateProbeSkip");
+    writeDiscoveryRecord(record, { env: ENV, deps });
+    const replacement = { ...record, pid: record.pid + 1 };
+    writeDiscoveryRecord(replacement, { env: ENV, deps });
+    expect(readDiscoveryRecord({ env: ENV, deps })).toEqual(replacement);
   });
-
   test("writes via a temp file and rename so no reader sees a partial record", () => {
     const { deps, files } = makeMemoryFs();
     writeDiscoveryRecord(record, { env: ENV, deps });

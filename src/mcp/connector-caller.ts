@@ -7,8 +7,10 @@
  */
 import {
   consumeConnectorCallRecord,
+  consumeDuplicateSkip,
   type ConnectorCallStore,
   type ConnectorCallTool,
+  type DuplicateSkip,
 } from "@minsky/shared/connector-call-record";
 
 /**
@@ -18,40 +20,48 @@ import {
  */
 import { SCOPED_RULE_TOOL_NAMES } from "@minsky/domain/session/scoped-rule-delivery";
 import { KNOWN_KINDS, normalizeClientInfoNameToKind } from "@minsky/domain/agent-identity/kinds";
-import { GuardHealthTracker } from "./guard-health-tracker";
+import { requestMetaOf, type RequestExtras } from "@minsky/domain/agent-identity/layer2";
 
 export { SCOPED_RULE_TOOL_NAMES };
 
 const FILE_TOOLS: ReadonlySet<string> = new Set(SCOPED_RULE_TOOL_NAMES);
 
+function isCodexClient(name: string | undefined): boolean {
+  return (
+    name === "codex-mcp-client" ||
+    name === "codex" ||
+    normalizeClientInfoNameToKind(name) === KNOWN_KINDS.CODEX
+  );
+}
+
 /** Client names select guidance only. Never use them to change a claim or permission. */
 export function injectCaller(
-  input: ConnectorCallerInput & { args: Record<string, unknown> },
-  hasSkip: (digest: string) => boolean = (digest) =>
-    GuardHealthTracker.getInstance().hasStandaloneDuplicateSkip(digest)
+  input: ConnectorCallerInput & { args: Record<string, unknown>; extras?: RequestExtras },
+  takeSkip: (call: DuplicateSkip) => boolean = consumeDuplicateSkip
 ): string {
   const resolved = connectorCaller(input);
   input.args.callerActorId = resolved.callerActorId;
-  // A Codex hook can pass a reference to its diagnostic. Only the server supplies
-  // the warning, never a positive verdict. No identity or permission depends on it.
-  if (input.tool === "tasks.create" && "duplicateProbeSkip" in input.args) {
-    const digest = input.args.duplicateProbeSkip;
+  // Always remove a supplied marker. Only a matching single-use hook record
+  // may add the advisory. The self-reported IDs never select an identity.
+  if (input.tool === "tasks.create") {
     delete input.args.duplicateProbeSkip;
+    const meta = requestMetaOf(input.extras);
+    const sessionId = meta?.sessionId;
+    const callId = meta?.callId;
     if (
+      isCodexClient(input.clientName) &&
       !input.args.parent &&
-      typeof digest === "string" &&
-      /^[a-f0-9]{64}$/.test(digest) &&
-      hasSkip(digest)
+      typeof sessionId === "string" &&
+      sessionId.trim() &&
+      typeof callId === "string" &&
+      callId.trim() &&
+      takeSkip({ client: "codex", sessionId, callId, args: input.args })
     ) {
       input.args.duplicateProbeSkip = "skipped";
     }
   }
   if (FILE_TOOLS.has(input.tool)) {
-    const name = input.clientName;
-    input.args.codexRuleView =
-      name === "codex-mcp-client" ||
-      name === "codex" ||
-      normalizeClientInfoNameToKind(name) === KNOWN_KINDS.CODEX;
+    input.args.codexRuleView = isCodexClient(input.clientName);
   }
   return resolved.agentId;
 }

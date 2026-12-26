@@ -129,9 +129,8 @@ describe("recordGuardError", () => {
 });
 
 describe("recordGuardCheckSkip", () => {
-  test("a skipped duplicate check keeps the call digest alongside the original diagnostic", () => {
+  test("the original skip diagnostic stays independent of one-use result records", () => {
     const storage = { fs: makeInMemoryFs(), logPath: LOG_PATH };
-    const callDigest = "a".repeat(64);
     recordGuardCheckSkip(
       {
         guardName: "standalone-duplicate-matcher",
@@ -139,7 +138,6 @@ describe("recordGuardCheckSkip", () => {
         reason: "probe unavailable",
         causeClass: "infra",
         subject: "Identical title",
-        callDigest,
       },
       { ...storage, now: () => new Date("2026-07-14T00:00:00.000Z") }
     );
@@ -149,9 +147,9 @@ describe("recordGuardCheckSkip", () => {
         message: "probe unavailable",
         causeClass: "infra",
         subject: "Identical title",
-        callDigest,
       }),
     ]);
+    expect(readGuardHealthEvents(storage)[0]).not.toHaveProperty("callDigest");
   });
 
   test("appends a check-skip event distinct from an error event", () => {

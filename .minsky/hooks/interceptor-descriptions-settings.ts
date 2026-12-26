@@ -191,6 +191,16 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     },
   ],
   [
+    "duplicate-check-result",
+    {
+      description:
+        "Adds a warning to the successful task result when the standalone duplicate check was skipped on that call.",
+      failureClasses: ["duplicate-work"],
+      provenance: [hook("duplicate-check-result"), hook("parallel-work-guard-standalone")],
+      stratum: "standalone",
+    },
+  ],
+  [
     "parallel-work-guard",
     {
       description:

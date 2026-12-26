@@ -98,7 +98,7 @@ runs on Codex.
 - PostToolUse: `drive-ready-to-implementation` on `tasks_status_set`
 - PostToolUse: `unowned-finding-scan` on `tasks_status_set`
 - PostToolUse: `record-conversation-run-state` on `*`
-- PostToolUse: `parallel-work-guard` on `tasks_create`
+- PostToolUse: `duplicate-check-result` on `tasks_create`
 - UserPromptSubmit: `dispatch-userpromptsubmit`
 - UserPromptSubmit: `record-conversation-run-state`
 - UserPromptSubmit: `compose-step`

@@ -25,7 +25,6 @@ import {
   duplicateSkipAdvisory,
   duplicateSkipPostOutput,
   createResultAfterDuplicateSkip,
-  duplicateCallDigest,
   runStandaloneDuplicateGuard,
   runStandaloneDuplicateGuardInner,
 } from "./parallel-work-guard-standalone";
@@ -33,7 +32,7 @@ import { STANDALONE_DUP_PROBE_TIMEOUT_MS } from "./standalone-dup-probe";
 import { readGuardHealthEvents, readCleanGuardInvocations } from "./guard-health";
 import { readFireLogEntries } from "./fire-log";
 import type { ToolHookInput } from "./types";
-import { supportsDuplicateSkip } from "../../src/mcp/daemon/local-daemon";
+import type { DuplicateSkip } from "../../packages/shared/src/connector-call-record";
 
 /** The canonical infra-class probe failure these tests simulate. */
 const CONNECT_TIMEOUT_ERROR = "write CONNECT_TIMEOUT 192.0.2.1:5432";
@@ -64,7 +63,7 @@ describe("runStandaloneDuplicateGuardInner -> guard-health log (mt#3072 AT1)", (
       const events = readGuardHealthEvents();
       expect(events).toHaveLength(1);
       const [event] = events;
-      expect(event?.guardName).toBe("standalone-duplicate-matcher");
+      expect(event?.guardName).toBe(STANDALONE_DUPLICATE_GUARD_NAME);
       expect(event?.kind).toBe("check-skip");
       // The diagnosable content: the ACTUAL underlying error, not a generic
       // "see stderr" pointer with zero content in the persisted record.
@@ -201,49 +200,24 @@ describe("the result of a standalone create", () => {
     hook_event_name: "PostToolUse",
     tool_response: [block, extra],
   };
-  const skip = (input: ToolHookInput) => ({
-    timestamp: "2026-07-14T00:00:00.000Z",
-    guardName: STANDALONE_DUPLICATE_GUARD_NAME,
-    event: "PreToolUse",
-    kind: "check-skip" as const,
-    message: TIMED_OUT_PROBE.failed,
-    sessionId: input.session_id,
-    toolName: input.tool_name,
-    callDigest: duplicateCallDigest(input),
-  });
+  const forCalls = (...calls: ToolHookInput[]) => {
+    const references = new Set(
+      calls.map((input) => JSON.stringify([input.session_id, input.tool_use_id, input.tool_name]))
+    );
+    return (call: DuplicateSkip) =>
+      call.client === "claude" &&
+      references.delete(JSON.stringify([call.sessionId, call.callId, before.tool_name]));
+  };
 
-  test("only a single matching listener can confirm support for the extra argument", () => {
-    const receiver = {
-      host: "127.0.0.1",
-      port: 48765,
-      pid: 222,
-      startedAt: "2026-07-14T00:00:00.000Z",
-      acceptsDuplicateProbeSkip: true as const,
-    };
-    expect(supportsDuplicateSkip(receiver, "222\n")).toBe(true);
-    expect(supportsDuplicateSkip(null, "222")).toBe(false);
-    for (const changes of [
-      { acceptsDuplicateProbeSkip: undefined },
-      { host: "example.invalid" },
-      { port: 5000 },
-      { pid: 333 },
-    ]) {
-      expect(supportsDuplicateSkip({ ...receiver, ...changes }, "222")).toBe(false);
-    }
-    for (const stale of ["", "222\n333", "222oops"]) {
-      expect(supportsDuplicateSkip(receiver, stale)).toBe(false);
-    }
-  });
-
-  test("missing or uncertain receiver support leaves Codex arguments alone", async () => {
+  test("missing or unwritable storage leaves the original reminder and arguments intact", () => {
     const call = { ...before, turn_id: "turn" };
-    for (const check of [
-      async () => false,
-      async () => {
-        throw new Error("not readable");
+    for (const save of [
+      () => false,
+      () => {
+        throw new Error("not writable");
       },
     ]) {
-      const output = await duplicateSkipAdvisory(call, "unavailable", codex, check);
+      const output = duplicateSkipAdvisory(call, "unavailable", codex, save);
       expect(output.hookSpecificOutput).toEqual({
         hookEventName: "PreToolUse",
         additionalContext: expect.stringContaining("SKIPPED"),
@@ -251,26 +225,34 @@ describe("the result of a standalone create", () => {
     }
   });
 
-  test("the Codex hook attaches its skip reference without replacing the user's arguments", async () => {
+  test("Codex records the harness IDs without changing any input or deciding permission", () => {
     const call = {
       ...before,
       turn_id: "turn",
       tool_input: { title: "Same", spec: "Test", tag: ["db"] },
     };
-    const output = await duplicateSkipAdvisory(call, "unavailable", codex, async () => true);
-    const specific = output.hookSpecificOutput;
-    expect(specific?.additionalContext).toContain("SKIPPED");
-    expect(specific?.updatedInput).toEqual({
-      title: "Same",
-      spec: "Test",
-      tag: ["db"],
-      duplicateProbeSkip: skip(call).callDigest,
+    const receipts: DuplicateSkip[] = [];
+    const output = duplicateSkipAdvisory(call, "unavailable", codex, (receipt) => {
+      receipts.push(receipt);
+      return true;
     });
-    expect(call.tool_input).not.toHaveProperty("duplicateProbeSkip");
-    expect(specific?.permissionDecision).toBe("allow");
+    expect(output.hookSpecificOutput).toEqual({
+      hookEventName: "PreToolUse",
+      additionalContext: expect.stringContaining("SKIPPED"),
+    });
+    expect(receipts).toEqual([
+      {
+        client: "codex",
+        sessionId: call.session_id,
+        callId: call.tool_use_id,
+        args: call.tool_input,
+      },
+    ]);
+    expect(call.tool_input).toEqual({ title: "Same", spec: "Test", tag: ["db"] });
+    expect(output.hookSpecificOutput).not.toHaveProperty("updatedInput");
+    expect(output.hookSpecificOutput).not.toHaveProperty("permissionDecision");
   });
-
-  test("Claude, uncertain clients, dispatch and missing identifiers get only the existing reminder", async () => {
+  test("mismatched clients, dispatch and missing identifiers get only the existing reminder", () => {
     const call = { ...before, turn_id: "turn" };
     const cases: [ToolHookInput, string][] = [
       [call, "/sandbox/.claude/hooks"],
@@ -279,10 +261,10 @@ describe("the result of a standalone create", () => {
       [{ ...call, tool_use_id: undefined }, codex],
       [{ ...call, tool_name: "mcp__minsky__tasks_dispatch" }, codex],
     ];
-    let receiverChecks = 0;
+    let receipts = 0;
     for (const [input, dir] of cases) {
-      const output = await duplicateSkipAdvisory(input, "unavailable", dir, async () => {
-        receiverChecks++;
+      const output = duplicateSkipAdvisory(input, "unavailable", dir, () => {
+        receipts++;
         return true;
       });
       expect(output).toEqual({
@@ -292,27 +274,45 @@ describe("the result of a standalone create", () => {
         },
       });
     }
-    expect(receiverChecks).toBe(0);
+    expect(receipts).toBe(0);
+  });
+
+  test("a receipt can update only one result and needs no history scan", () => {
+    const pending = new Set<string>();
+    const out = duplicateSkipAdvisory(before, "unavailable", "/sandbox/.claude/hooks", (call) => {
+      pending.add(call.callId);
+      return true;
+    });
+    expect(out.hookSpecificOutput).not.toHaveProperty("permissionDecision");
+    expect(pending.size).toBe(1);
+    const take = (call: DuplicateSkip) => pending.delete(call.callId);
+    expect(duplicateSkipPostOutput(after, take)?.hookSpecificOutput).toHaveProperty(
+      "updatedToolOutput"
+    );
+    expect(duplicateSkipPostOutput(after, take)).toBeUndefined();
+    expect(pending.size).toBe(0);
   });
 
   test("only the matching post-hook replaces the MCP output, without touching permissions", () => {
-    const events = [skip(before)];
-    expect(duplicateSkipPostOutput(after, () => events)).toEqual({
+    expect(duplicateSkipPostOutput(after, forCalls(before))).toEqual({
       hookSpecificOutput: {
         hookEventName: "PostToolUse",
-        updatedToolOutput: createResultAfterDuplicateSkip(after, events),
+        updatedToolOutput: createResultAfterDuplicateSkip(after, forCalls(before)),
       },
     });
-    expect(duplicateSkipPostOutput(after, () => [])).toBeUndefined();
-    expect(duplicateSkipPostOutput(before, () => events)).toBeUndefined();
+    expect(duplicateSkipPostOutput(after, forCalls())).toBeUndefined();
+    expect(duplicateSkipPostOutput(before, forCalls(before))).toBeUndefined();
   });
 
   test("only the two skipped creates carry the warning among three identical titles", () => {
     const last = { ...before, tool_use_id: "last" };
-    const events = [skip(before), skip(last)];
-    expect(events[0]?.callDigest).toMatch(/^[a-f0-9]{64}$/);
+    const take = forCalls(before, last);
+    expect(createResultAfterDuplicateSkip({ ...after, session_id: "other" }, take)).toBeUndefined();
+    expect(
+      createResultAfterDuplicateSkip({ ...after, tool_use_id: "clean" }, take)
+    ).toBeUndefined();
     for (const id of [last.tool_use_id, before.tool_use_id]) {
-      const updated = createResultAfterDuplicateSkip({ ...after, tool_use_id: id }, events);
+      const updated = createResultAfterDuplicateSkip({ ...after, tool_use_id: id }, take);
       expect(updated).toEqual([{ ...block, text: expect.any(String) }, extra]);
       if (!updated) throw new Error("missing skip advisory");
       expect(JSON.parse(updated[0].text)).toEqual({
@@ -322,27 +322,29 @@ describe("the result of a standalone create", () => {
       });
     }
     expect(
-      createResultAfterDuplicateSkip({ ...after, tool_use_id: "clean" }, events)
+      createResultAfterDuplicateSkip({ ...after, tool_use_id: "clean" }, take)
     ).toBeUndefined();
     expect(block.text).toBe(JSON.stringify(result));
   });
 
   test("missing identifiers, unrelated events, malformed results and errors stay untouched", () => {
-    const events = [skip(before)];
     for (const changes of [
       { session_id: "other" },
+      { tool_input: { parent: "mt#2" } },
       { tool_use_id: undefined },
       { tool_name: "mcp__minsky__tasks_dispatch" },
       { tool_response: [{ type: "text", text: "malformed" }] },
       { tool_response: [{ type: "text", text: JSON.stringify({ ...result, success: false }) }] },
     ]) {
-      expect(createResultAfterDuplicateSkip({ ...after, ...changes }, events)).toBeUndefined();
+      expect(
+        createResultAfterDuplicateSkip({ ...after, ...changes }, forCalls(before))
+      ).toBeUndefined();
     }
     expect(
-      createResultAfterDuplicateSkip(after, [{ ...skip(before), callDigest: undefined }])
+      createResultAfterDuplicateSkip(after, forCalls({ ...before, tool_use_id: undefined }))
     ).toBeUndefined();
     expect(
-      createResultAfterDuplicateSkip(after, [{ ...skip(before), guardName: "other" }])
+      createResultAfterDuplicateSkip(after, forCalls({ ...before, tool_name: "other" }))
     ).toBeUndefined();
   });
 });

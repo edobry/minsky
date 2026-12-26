@@ -77,8 +77,6 @@ export interface GuardHealthEvent {
    * because these two type declarations are kept in sync by hand.
    */
   subject?: string;
-  /** Optional hook invocation digest, never used to establish caller identity. */
-  callDigest?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -451,21 +449,6 @@ export class GuardHealthTracker {
       });
       return [];
     }
-  }
-
-  /** Only the hook reporting a skip asks for this lookup. No last-event or title matching. */
-  hasStandaloneDuplicateSkip(
-    digest: string,
-    events: readonly GuardHealthEvent[] = this.readEvents()
-  ): boolean {
-    return events.some(
-      (event) =>
-        event.guardName === "standalone-duplicate-matcher" &&
-        event.event === "PreToolUse" &&
-        event.kind === "check-skip" &&
-        event.toolName === "mcp__minsky__tasks_create" &&
-        event.callDigest === digest
-    );
   }
 
   /**

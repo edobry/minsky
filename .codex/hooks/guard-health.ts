@@ -112,8 +112,6 @@ export interface GuardHealthEvent {
    * absence means "not recorded", never "no subject".
    */
   subject?: string;
-  /** Digest of this invocation, only when a post-hook needs to match the skip. */
-  callDigest?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -232,7 +230,6 @@ export function recordGuardCheckSkip(
     reason: string;
     causeClass?: "infra" | "logic";
     subject?: string;
-    callDigest?: string;
   },
   options?: GuardHealthRecordOptions
 ): void {
@@ -249,7 +246,6 @@ export function recordGuardCheckSkip(
       ...(input.toolName ? { toolName: input.toolName } : {}),
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       ...(subject ? { subject: truncateSubject(subject) } : {}),
-      ...(input.callDigest ? { callDigest: input.callDigest } : {}),
     };
     appendEvent(ev, options);
   } catch {

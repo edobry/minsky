@@ -243,9 +243,55 @@ describe("this repository, with its generated outputs removed", () => {
     ".claude/skills/marketing-site-design/references/minsky-myth-2026-05.md",
   ];
 
+  const source = ".minsky/hooks/example.ts";
+  const claudeHook = ".claude/hooks/example.ts";
+  const codexHook = ".codex/hooks/example.ts";
+
+  test("accepts a complete new hook for comparison and ignores its test file", () => {
+    const files = new Set([source, claudeHook, codexHook, ".minsky/hooks/example.test.ts"]);
+    expect(unstagedHookOutputs(files)).toEqual([claudeHook, codexHook]);
+    expect(unstagedHookOutputs(new Set())).toEqual([]);
+  });
+
+  test.each(
+    [
+      [source],
+      [claudeHook],
+      [codexHook],
+      [source, claudeHook],
+      [source, codexHook],
+      [claudeHook, codexHook],
+    ].map((files) => ({ files }))
+  )("rejects a partially staged or missing hook set %j", ({ files }) => {
+    expect(() => unstagedHookOutputs(new Set(files))).toThrow("Incomplete hook set for example.ts");
+  });
+
+  // copySources sees new hooks too. Compare both generated copies before staging only
+  // when the source and both copies are untracked. Check all three directions because
+  // tracked() alone would accept staged outputs whose source had never been staged.
+  function unstagedHookOutputs(files: ReadonlySet<string>): string[] {
+    const names = new Set<string>();
+    for (const file of files) {
+      const name = /^\.(?:minsky|claude|codex)\/hooks\/([^/]+\.ts)$/.exec(file)?.[1];
+      if (name && !name.endsWith(".test.ts")) names.add(name);
+    }
+    const outputs: string[] = [];
+    for (const name of names) {
+      const copies = [`.claude/hooks/${name}`, `.codex/hooks/${name}`];
+      const missing = [`.minsky/hooks/${name}`, ...copies].filter((file) => !files.has(file));
+      if (missing.length) {
+        throw new Error(
+          `Incomplete hook set for ${name}. Missing or staged: ${missing.join(", ")}`
+        );
+      }
+      outputs.push(...copies);
+    }
+    return outputs;
+  }
+
   // copySources includes new skills before staging. Count a new output only while both
   // halves are untracked. Staging a source alone must still fail, as must stale content.
-  function unstagedSkillPairs(): string[] {
+  function unstagedOutputs(): string[] {
     const files = new Set(
       execFileSync(
         "git",
@@ -257,6 +303,9 @@ describe("this repository, with its generated outputs removed", () => {
           "--",
           ".minsky/skills",
           ".claude/skills",
+          ".minsky/hooks",
+          ".claude/hooks",
+          ".codex/hooks",
         ],
         { cwd: REPO, encoding: "utf-8" }
       ).split("\0")
@@ -270,7 +319,7 @@ describe("this repository, with its generated outputs removed", () => {
       const output = `.claude/skills/${name}/SKILL.md`;
       if (files.has(output)) pairs.push(output);
     }
-    return pairs;
+    return [...pairs, ...unstagedHookOutputs(files)];
   }
 
   const tracked = () =>
@@ -328,7 +377,7 @@ describe("this repository, with its generated outputs removed", () => {
     await runMinskyCompile({ workspacePath: root });
 
     const expected = [
-      ...new Set([...tracked(), ...unstagedSkillPairs(), ...(await scopedOutputs())]),
+      ...new Set([...tracked(), ...unstagedOutputs(), ...(await scopedOutputs())]),
     ].sort();
     expect(written()).toEqual(expected);
     const different = expected.filter(

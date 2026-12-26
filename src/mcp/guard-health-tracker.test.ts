@@ -62,9 +62,8 @@ afterEach(() => {
 // computeGuardHealthSummary — pure aggregation
 // ---------------------------------------------------------------------------
 
-describe("matching a standalone duplicate skip", () => {
-  test("excludes other calls, other guards, crashes and older events without a digest", () => {
-    const callDigest = "a".repeat(64);
+describe("standalone duplicate skip diagnostics", () => {
+  test("counts failures per guard independently of which call received a warning", () => {
     const skipped = {
       timestamp: "2026-07-14T00:00:00.000Z",
       toolName: "mcp__minsky__tasks_create",
@@ -72,19 +71,18 @@ describe("matching a standalone duplicate skip", () => {
       kind: "check-skip" as const,
       event: "PreToolUse",
       message: "probe unavailable",
-      callDigest,
     };
-    const tracker = new GuardHealthTracker();
     const unrelated = [
       { ...skipped, guardName: "other" },
       { ...skipped, toolName: "mcp__minsky__tasks_dispatch" },
       { ...skipped, event: "PostToolUse" },
       { ...skipped, kind: "error" as const },
-      { ...skipped, callDigest: undefined },
-      { ...skipped, callDigest: "b".repeat(64) },
+      { ...skipped, sessionId: "other" },
+      { ...skipped, sessionId: "same" },
     ];
-    expect(tracker.hasStandaloneDuplicateSkip(callDigest, unrelated)).toBe(false);
-    expect(tracker.hasStandaloneDuplicateSkip(callDigest, [skipped, ...unrelated])).toBe(true);
+    const summary = computeGuardHealthSummary([skipped, ...unrelated], new Date(skipped.timestamp));
+    expect(summary.byGuard[skipped.guardName]?.failureCount24h).toBe(6);
+    expect(summary.byGuard.other?.failureCount24h).toBe(1);
   });
 });
 

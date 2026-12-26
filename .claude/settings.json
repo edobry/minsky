@@ -784,9 +784,9 @@
         "matcher": "^mcp__.+__tasks_create$",
         "hooks": [
           {
-            "_comment": "Return a skipped duplicate check on the same create. Reads local guard health only, with the same 5s ceiling as the ask attribution hook. No second probe or permission decision.",
+            "_comment": "Use the matching one-use skip record to annotate the same create, with the same 5s ceiling as the ask attribution hook. No second probe or permission decision.",
             "type": "command",
-            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/parallel-work-guard.ts",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/duplicate-check-result.ts",
             "timeout": 5
           }
         ]

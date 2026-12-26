@@ -1105,7 +1105,6 @@ async function startHttpServer(
     if (options.localDaemon) {
       try {
         const written = writeDiscoveryRecord({
-          acceptsDuplicateProbeSkip: true,
           port: httpPort,
           host: options.host,
           pid: process.pid,
