@@ -58,12 +58,45 @@ describe("chronological first-worker evaluation", () => {
     expect(report.conditional?.mae).toBe(22.5);
   });
 
+  test("compares the prior and fitted forecasts on the same covered tasks without refitting", () => {
+    const forecasts = [
+      { ...row(70, 5, false, next), previous: 65 },
+      { ...row(25, 10, true, next), previous: 20 },
+    ];
+    const extra = row(2000, 2, false, next);
+    const report = evaluateSizing(readCases([...training, ...forecasts, extra]), next);
+    const paired = evaluateSizing(readCases([...training, ...forecasts]), next);
+    expect(report.tested).toBe(3);
+    expect(report.previousCoverage).toBe(2);
+    expect(report.previous).toMatchObject({ hits: 1, misses: 0, falseAlarms: 0, mae: 5 });
+    expect(report.learnedOnPrevious).toEqual(paired.learned);
+    expect(report.learned.mae).toBeGreaterThan(paired.learned.mae);
+    expect(report.model).toEqual(paired.model);
+    expect(report.calibration).toEqual(paired.calibration);
+  });
+
+  test("keeps all test families out of training even when only one has a prior forecast", () => {
+    const paired = { ...row(70, 5, false, next), previous: 65 };
+    const related = { ...row(100, 20, false, next), family: 20 };
+    const report = evaluateSizing(readCases([...training, paired, related]), next, true);
+    expect(report.calibration.overall.count).toBe(5);
+    expect(report.previousCoverage).toBe(1);
+    expect(report.previous?.mae).toBe(5);
+    const comparable = evaluateSizing(
+      readCases([...training.filter((r) => r.family !== 20), paired]),
+      next
+    );
+    expect(report.learnedOnPrevious).toEqual(comparable.learned);
+  });
+
   test("removes related training cases on request and makes incomplete comparisons explicit", () => {
     const related = { ...row(100, 20, false, next), family: 20 };
     const report = evaluateSizing(readCases([...training, related]), next, true);
     expect(report.calibration.overall.count).toBe(5);
     expect(report.overlappingFamilies).toBe(1);
     expect(report.previous).toBeNull();
+    expect(report.previousCoverage).toBe(0);
+    expect(report.learnedOnPrevious).toBeNull();
   });
 
   test("declines unrecognized or missing predictors and omits unmatched worker comparisons", () => {

@@ -157,12 +157,16 @@ export function evaluateSizing(
     return history.p50;
   };
   const workerMatch = test.filter(conditional);
+  const learned = (r: Case) => demandPrediction(r.features, model).estimate;
+  // Match after splitting, removing related families and fitting. Missing
+  // forecasts must not change the sample used to calibrate either threshold.
+  const paired = test.filter((r): r is Case & { previous: number } => r.previous !== undefined);
   const within = test.filter((r) => r.units >= group(r).p10 && r.units <= group(r).p90);
   return {
     calibration,
     model,
     tested: test.length,
-    learned: compare((r) => demandPrediction(r.features, model).estimate),
+    learned: compare(learned),
     insideLearnedRange: predictions.filter((p) => p.units >= p.low && p.units <= p.high).length,
     outsideTrainingRange: predictions.filter((p) => p.outsideTrainingRange).length,
     upperThird: {
@@ -177,11 +181,9 @@ export function evaluateSizing(
     aboveP80: test.filter((r) => r.units > group(r).p80).length,
     grouped: compare((r) => group(r).p50),
     overall: compare(() => calibration.overall.p50),
-    // Null keeps an unavailable or mismatched baseline out of the comparison.
-    previous:
-      !excludeFamilies && test.every((r) => r.previous !== undefined)
-        ? compare((r) => units.parse(r.previous))
-        : null,
+    previousCoverage: paired.length,
+    previous: paired.length ? errors(paired, calibration, (r) => units.parse(r.previous)) : null,
+    learnedOnPrevious: paired.length ? errors(paired, calibration, learned) : null,
     conditional: test.every(conditional) ? compare(workerMedian) : null,
   };
 }

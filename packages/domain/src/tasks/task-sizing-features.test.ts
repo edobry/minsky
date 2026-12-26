@@ -2,6 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { sizingFeatures, type SizingInput, type SizingRejection } from "./task-sizing-features";
 import { TaskStatus } from "./taskConstants";
 
+const heading = {
+  summary: "## Summary",
+  scope: "## Scope",
+  criteria: "## Success Criteria",
+  checks: "## Acceptance Tests",
+  context: "## Context",
+};
+
 const base: SizingInput = {
   title: "Show named sections",
   kind: "implementation",
@@ -10,16 +18,16 @@ const base: SizingInput = {
   parent: false,
   dependencies: 0,
   spec: [
-    "## Summary",
+    heading.summary,
     "Make headings visible.",
-    "## Scope",
+    heading.scope,
     "In scope: src/render.ts",
     "Out of scope: migrations and rollback",
-    "## Success Criteria",
+    heading.criteria,
     "- [ ] Show each section",
-    "## Acceptance Tests",
+    heading.checks,
     "1. Check an empty view",
-    "## Context",
+    heading.context,
     "Review of earlier migration and deploy",
   ].join("\n"),
 };
@@ -36,7 +44,7 @@ describe("sizing evidence before work", () => {
     expect(facts).toMatchObject({ criteria: 1, checks: 1, files: 1, signals: [] });
     const more = features({
       spec: base.spec?.replace(
-        "## Context",
+        heading.context,
         "2. Verify rollback after database migration\n## Context"
       ),
       dependencies: 2,
@@ -48,12 +56,54 @@ describe("sizing evidence before work", () => {
     expect(more.fingerprint).not.toBe(facts.fingerprint);
   });
 
+  test("uses nested planned changes and checks while skipping excluded subtrees", () => {
+    const plan = [
+      heading.scope,
+      "### In scope",
+      "- Update src/list.ts",
+      "### Out of scope",
+      "#### Migration",
+      "- Alter schema and migrate src/old.ts",
+      "### Compatibility",
+      "#### Existing callers",
+      "- Keep src/input.ts working",
+      heading.criteria,
+      "### List view",
+      "- [ ] Retain focus",
+      heading.checks,
+      "### Integration",
+      "- Open a list",
+      "### Review",
+      "#### Rollback",
+      "1. Test deployment of src/new.ts",
+      "### Unit",
+      "- Verify sort order",
+    ];
+    const facts = features({ spec: plan.join("\n") });
+    expect(facts).toMatchObject({
+      files: 2,
+      criteria: 1,
+      checks: 2,
+      signals: ["compatibility", "integration"],
+    });
+    const clean = plan.filter((_, i) => ![3, 4, 5, 15, 16, 17].includes(i));
+    expect(facts).toEqual(features({ spec: clean.join("\n") }));
+  });
+
+  test("headings and notes alone cannot qualify a task for an estimate", () => {
+    const empty = "## Scope\n### In scope\n## Acceptance Tests\n### Integration\n- Write the check";
+    expect(sizingFeatures({ ...base, spec: empty })).toEqual({ reason: "missing-scope" });
+    const notes =
+      "## Summary\nPlan this\n## Acceptance Tests\n### Integration\n### Implementation notes\n#### Results\n- Deployed";
+    expect(sizingFeatures({ ...base, spec: notes })).toEqual({ reason: "missing-verification" });
+  });
+
   test("ignores outcomes, nested work notes, IDs, checks marked done and fenced examples", () => {
     const extra = [
       "### Review",
       "security failure in PR #666",
       "```md",
-      "## Scope",
+      heading.scope,
       "deploy all changes",
       "```",
       "## Outcome",
@@ -66,7 +116,7 @@ describe("sizing evidence before work", () => {
     expect(features({ spec: marked })).toEqual(features());
     expect(features({ title: "mt#453 Show named sections" })).toEqual(features());
     expect(
-      features({ spec: base.spec?.replace("## Context", "### Notes\nDeployed\n## Context") })
+      features({ spec: base.spec?.replace(heading.context, "### Notes\nDeployed\n## Context") })
     ).toEqual(features());
   });
 
@@ -104,24 +154,24 @@ describe("sizing evidence before work", () => {
     const copied = "\n## Scope\nMigrate a database\n## Acceptance Tests\n- run an integration test";
     expect(features({ spec: base.spec + copied })).toEqual(features());
     expect(features({ spec: base.spec + "x".repeat(100_000) })).toEqual(features());
-    expect(features({ spec: base.spec?.replace("## Context", "## Outcome") + copied })).toEqual(
+    expect(features({ spec: base.spec?.replace(heading.context, "## Outcome") + copied })).toEqual(
       features()
     );
   });
 
   test("admits evidence before the plan and stops at an appendix after the last field", () => {
     const spec = [
-      "## Summary",
+      heading.summary,
       "Use blank rows",
       "## Evidence and diagnosis",
       "Database migrations trigger rollbacks",
-      "## Context",
+      heading.context,
       "Deploy now",
-      "## Success Criteria",
+      heading.criteria,
       "- Keep blank rows",
-      "## Scope",
+      heading.scope,
       "Filter empty columns",
-      "## Acceptance Tests",
+      heading.checks,
       "- Verify a blank row",
       "## Planning",
       "x".repeat(55_000),

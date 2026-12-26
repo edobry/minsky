@@ -33,7 +33,7 @@ const signals = {
   interfaces: /\b(?:api|cli|mcp|webhooks?|rpc|sdk|http|grpc)\b/i,
   presentation: /\b(?:ui|ux|react|css|layout|render|dom|viewport|a11y|accessibility)\b/i,
 } as const;
-export type SizingSignal = keyof typeof signals;
+type SizingSignal = keyof typeof signals;
 
 export function isSizingSignal(value: string): value is SizingSignal {
   return Object.hasOwn(signals, value);
@@ -81,10 +81,16 @@ const sections = new Map<string, "scope" | "criteria" | "checks">([
   ["verification", "checks"],
 ]);
 
+const excludedSection =
+  /^(?:out[ -]of[ -]scope|exclusions?|excluded?|does not cover|non[ -]?goals?|implementation notes?|notes?|outcomes?|reviews?|evidence|results?|appendix|context|work log|post[ -]merge|validation results?)\b/i;
+
 function prospectiveSections(spec: string) {
   const parts = { scope: [] as string[], criteria: [] as string[], checks: [] as string[] };
   let section: keyof typeof parts | undefined;
   let fence: string | undefined;
+  let depth = 2;
+  let ignoredDepth: number | undefined;
+  const headings = new Map<number, string>();
   const seen = new Set<string>();
   for (const raw of safeTruncate(spec, SIZING_SPEC_LIMIT, "head").split("\n")) {
     const line = raw.trim();
@@ -97,10 +103,26 @@ function prospectiveSections(spec: string) {
       fence = marker;
       continue;
     }
-    // Only the level-two intake fields from the Minsky task template.
-    // Unknown and nested headings end a field, including appended evidence.
-    if (/^#{1,6}(?:\s|$)/.test(line)) {
-      const heading = /^##\s+(.+)$/.exec(line)?.[1]?.toLowerCase().replace(/:$/, "");
+    // Only a template field can start an intake section. Its subheadings
+    // inherit that field. Exclusions hide a whole subtree up to its next peer.
+    const match = /^(#{1,6})(?:\s+|$)(.*)$/.exec(line);
+    if (match?.[1]) {
+      depth = match[1].length;
+      const label = (match[2] ?? "")
+        .replace(/\*\*/g, "")
+        .replace(/\s+#+$/, "")
+        .replace(/:$/, "")
+        .trim();
+      if (ignoredDepth !== undefined && depth > ignoredDepth) continue;
+      ignoredDepth = undefined;
+      for (const level of headings.keys()) if (level >= depth) headings.delete(level);
+      if (depth > 2) {
+        if (!section) continue;
+        if (excludedSection.test(label)) ignoredDepth = depth;
+        else if (label && !/^in scope$/i.test(label)) headings.set(depth, normalize(label));
+        continue;
+      }
+      const heading = depth === 2 ? label.toLowerCase() : undefined;
       if (
         heading &&
         /^(?:outcomes?|reviews?|implementation notes|results?|appendix)\b/.test(heading)
@@ -119,18 +141,21 @@ function prospectiveSections(spec: string) {
       if (heading && section) seen.add(heading);
       continue;
     }
-    if (!section || !line) continue;
+    if (!section || !line || ignoredDepth !== undefined) continue;
     const body = line.replace(/^[-+*]\s+/, "").replace(/\*\*/g, "");
     if (
       /^(?:out(?: of scope)?|excluded?|non[- ]?goals?|notes?|implementation notes|outcomes?|review|evidence|results?|duplicate check)\s*[:\u2014-]/i.test(
         body
       )
     ) {
-      section = undefined;
+      ignoredDepth = depth;
       continue;
     }
     const clean = normalize(line.replace(/\s+out of scope\s*:.*$/i, ""));
-    if (clean && !/^\W*in scope:\W*$/i.test(clean)) parts[section].push(clean);
+    if (!clean || /^\W*in scope:\W*$/i.test(clean)) continue;
+    // An empty heading cannot satisfy scope or verification on its own.
+    parts[section].push(...headings.values(), clean);
+    headings.clear();
   }
   return spec.length > SIZING_SPEC_LIMIT ? undefined : parts;
 }

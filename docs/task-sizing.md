@@ -76,9 +76,10 @@ still writable. Reads never persist estimates.
 The worker accepts Minsky implementation tasks in TODO, PLANNING or READY. Recorded implementer
 launches and previous transitions into execution, review or completion exclude restarted work.
 Absent history cannot establish that work never started. The parser reads title, Summary,
-Scope, Success Criteria and Acceptance Tests or equivalent verification headings. It ignores
-fenced examples, out-of-scope sections and appended notes. Rewriting prospective fields can
-change a fresh forecast. Only put prospective work there.
+Scope, Success Criteria and Acceptance Tests or equivalent verification headings. Nested
+headings such as In scope and Integration inherit their parent field. Excluded work,
+reviews, implementation notes and their nested sections stay out. Fenced examples and
+empty headings supply no evidence. Rewriting a planning field can change a fresh estimate.
 
 One indexed query loads eligible inputs by returned ID, including parent and dependency
 edges. It inspects up to the normal list cap of 500 distinct Minsky IDs per call. Additional
@@ -87,7 +88,7 @@ larger than the 32,768-character prefix needs an explicit end of plan within the
 
 ## Calibration and checks
 
-Version `minsky-2026-12-24-v1` uses separate log-linear ridge fits to 13 numeric features.
+Version `minsky-2026-12-24-v2` uses separate log-linear ridge fits to 13 numeric features.
 The fit uses log-transformed counts, training centering and scaling, clipping at three
 standard deviations and a unit ridge penalty. Prediction is on the original scale. Size
 boundaries are thirds of the training outcomes. The range applies the 10th and 90th
@@ -105,12 +106,12 @@ both results. These are single-project exploratory checks.
 
 | Target and UTC window  | Earlier fits | Later cases | Correct band vs single median | Large caught | False alarms | In range | Mean absolute error vs median |
 | ---------------------- | -----------: | ----------: | ----------------------------: | -----------: | -----------: | -------: | ----------------------------: |
-| Files, Dec 24–25       |          423 |          91 |                      42 vs 27 |        10/23 |           11 |       73 |                  7.07 vs 6.80 |
-| Files, Dec 23          |          326 |          67 |                      32 vs 21 |        11/32 |            6 |       56 |                  7.81 vs 8.25 |
-| Weighted units, Dec 24 |          144 |          71 |                      26 vs 19 |        11/28 |            3 |       50 |                3.59M vs 3.86M |
-| Weighted units, Dec 23 |           83 |          59 |                      17 vs 18 |         2/20 |            2 |       46 |                2.38M vs 2.33M |
+| Files, Dec 24–25       |          423 |          91 |                      42 vs 27 |        10/23 |           11 |       73 |                  7.02 vs 6.80 |
+| Files, Dec 23          |          326 |          67 |                      31 vs 21 |        10/32 |            6 |       56 |                  7.88 vs 8.25 |
+| Weighted units, Dec 24 |          144 |          71 |                      26 vs 19 |        11/28 |            3 |       51 |                3.57M vs 3.86M |
+| Weighted units, Dec 23 |           83 |          59 |                      18 vs 18 |         2/20 |            1 |       46 |                2.39M vs 2.33M |
 
-On Dec 24, a broader upper-third screen caught 18 of 28 large runs with 13 false alarms.
+On Dec 24, a broader upper-third screen caught 17 of 28 large runs with 13 false alarms.
 The earlier private text model caught 12 with one false alarm and 3.38M error. A simple
 interface-or-access and verification-length grouping caught nine with 12 false alarms
 and 3.89M error. The numeric worker keeps private vocabulary out of the release at a
@@ -120,7 +121,7 @@ These comparisons do not establish a routing rule. On the later file sample, alw
 guessing the most common observed class would have scored 41 of 91.
 
 Excluding training families shared with the later test set removed 29 breadth and 14 workload
-cases. Refit errors were 7.21 files and 3.63M units. The latter refit changed the large
+cases. Refit errors were 7.18 files and 3.61M units. The latter refit changed the large
 threshold, so compare raw errors across these splits. Use prospective snapshots and
 independent completion, rework and review evidence before changing dispatch policy.
 
@@ -133,11 +134,11 @@ PR opening, whichever came first. Of those reads, 83 preceded or coincided with 
 This check can overlap the two Dec 25 cases in the table. Do not pool the samples.
 
 The replay held the published fit fixed and treated parent and dependency links as absent because
-the earlier responses did not include the graph. Mean absolute error was 3.36 files
-against 5.14 for the historical median of nine. With the graph at replay time it was 3.27. The task
+the earlier responses did not include the graph. Mean absolute error was 3.40 files
+against 5.14 for the historical median of nine. With the graph at replay time it was 3.37. The task
 mix changed sharply. The model assigned the right band to 51 tasks, while simply guessing
 small would have scored 69 correctly. Both actual large changes were scored small. On 3,030
-pairs with different file counts the model ranked 57.2% correctly, giving a tie half
+pairs with different file counts the model ranked 57% correctly, giving a tie half
 credit. Title length alone ranked 47.0% correctly. Pairs share tasks.
 
 This is a check on scope only. All 138 first implementer records for Dec 25 were still
@@ -175,7 +176,12 @@ bun scripts/evaluate-task-sizing.ts "$FILE_CASES" 2026-12-23 --files --until=202
 
 Only outcomes closed before the split train the model. The default test uses starts on
 the specified day. With `--until`, test starts on or after the split with outcomes before
-the exclusive end. Add `--exclude-families` to remove overlapping training families.
+the exclusive end. Compare `learned` across all `tested` cases with `overall` (median).
+For a comparison with an earlier pilot use `learnedOnPrevious` and `previous`. Both use
+the same `previousCoverage` paired cases and are null if there are none. This subset
+does not change the fit or thresholds. Adding `--exclude-families` removes training
+relatives of every test case before fitting. Supplied historical predictions remain
+fixed, so that sensitivity check does not retrain the old pilot.
 The evaluator requires all three historical comparison groups. It prints aggregate
 coefficients and metrics without updating the running worker. Publish reviewed model,
 thresholds, counts, worker summaries and a new version together in

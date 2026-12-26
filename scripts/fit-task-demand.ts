@@ -9,7 +9,7 @@ import {
   type Scaling,
 } from "@minsky/domain/tasks/task-sizing-model";
 
-export interface DemandCase {
+interface DemandCase {
   family: number;
   features: DemandInputs;
   units: number;

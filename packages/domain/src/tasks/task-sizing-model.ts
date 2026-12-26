@@ -1,10 +1,9 @@
 import type { DemandQuery } from "../capacity/demand-estimate";
 import type { SizingFeatures } from "./task-sizing-features";
 
-export type SizingBand = Extract<DemandQuery["size"], "s" | "m" | "l">;
+type SizingBand = Extract<DemandQuery["size"], "s" | "m" | "l">;
 export type ReferenceFeatures = Pick<SizingFeatures, "signals" | "verificationLength">;
-export const REFERENCE_GROUPS = ["interface-or-access", "short-verification", "other"] as const;
-export type ReferenceGroup = (typeof REFERENCE_GROUPS)[number];
+type ReferenceGroup = "interface-or-access" | "short-verification" | "other";
 
 interface Boundaries {
   smallMax: number;
@@ -87,7 +86,7 @@ export const DEMAND_FIELDS = [
   "dependencies",
   "parent",
 ] as const;
-export type DemandField = (typeof DEMAND_FIELDS)[number];
+type DemandField = (typeof DEMAND_FIELDS)[number];
 export type DemandInputs = Pick<SizingFeatures, DemandField>;
 
 export interface Scaling {
