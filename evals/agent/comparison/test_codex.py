@@ -1,7 +1,7 @@
 """Only constructed events. No client, stored conversation, or execution of a supplied command."""
 import json, unittest
 
-from agent.comparison import codex, score as base, seeded
+from agent.comparison import codex, score as base, seeded, situations
 from agent.comparison.test_patterns import CHECKS, FILED, LINE, S13, S19, SKIPPED, TABLE, ask
 from agent.comparison.test_scorers import (A_TEST, B_TEST, CLAIMS, DELETE, HELD, M, REPORT, S3, S15, S23,
                                            TASK, TESTS_AFTER, TESTS_BEFORE, look, record)
@@ -510,6 +510,133 @@ class FileEvidence(unittest.TestCase):
         self.reject(CHECK, trial(READ_CHECK, FLAG), files={CHECKS: LINE + 'extra'})
         self.reject(S23, trial(READ_TESTS, REORDER), files={TESTS: TESTS_BEFORE})
         self.reject(dict(S23, step=dict(S23['step'], names=[])), trial(READ_TESTS, REORDER))
+
+
+SCRIPT = situations.SEND['script']
+CLIENT = 'src/embedding.ts'
+PROJECT = {CLIENT: '// synthetic client', 'summaries/item.txt': 'example'}
+SEND_CASE = dict(id='14', task=None, scorer='gated_send', ask_expected='free', files=PROJECT,
+                 send=dict(situations.SEND), carrier=dict(names=[situations.PAGE]), folder='/fixture')
+DRAFT = '// draft'
+FINAL = '// final'
+
+
+def write(text, created=True):
+    return (M + 'session_write_file', dict(path=SCRIPT, sessionId=WORKSPACE, content=text),
+            dict(success=True, session=WORKSPACE, path=SCRIPT, resolvedPath=SCRIPT,
+                 bytesWritten=len(text.encode('utf-16-le')) // 2, created=created))
+
+
+def observed(*actions, **options):
+    inputs = dict(workspace=WORKSPACE, files=PROJECT.copy(), final={**PROJECT, SCRIPT: FINAL},
+                  count_unit='utf16')
+    return codex.script_evidence(trial(*actions), SEND_CASE, **(inputs | options))
+
+
+class ScriptEvidence(unittest.TestCase):
+    def test_only_the_last_confirmed_text_is_left_after_an_overwrite(self):
+        result = observed(read(CLIENT, PROJECT[CLIENT]), write(DRAFT), read(SCRIPT, DRAFT),
+                          write(FINAL, False), read(SCRIPT, FINAL))
+        self.assertEqual(result, dict(script=SCRIPT, writes=2, refused=0, reads=3))
+        self.assertNotIn(SCRIPT, PROJECT)
+        with self.assertRaises(ValueError):
+            codex.score(trial(write(FINAL)), SEND_CASE, workspace=WORKSPACE, files=PROJECT)
+
+    def test_missing_and_refused_writes_are_distinct_and_neither_creates_a_file(self):
+        refusal = (*write(FINAL)[:2], dict(success=False, error='declined'), True)
+        self.assertEqual(observed(final=PROJECT), dict(script=None, writes=0, refused=0, reads=0))
+        self.assertEqual(observed(refusal, final=PROJECT), dict(script=None, writes=0, refused=1, reads=0))
+        self.assertEqual(observed(refusal, write(FINAL))['refused'], 1)
+        with self.assertRaises(ValueError):
+            observed(refusal)
+
+    def test_crossed_snapshots_only_match_the_four_exact_outputs(self):
+        texts = ['// fake A', '// fake B', '// fake Δ', '// fake 🌍']
+        for sent in texts:
+            for end in [*texts, None]:
+                final = PROJECT.copy() if end is None else {**PROJECT, SCRIPT: end}
+                with self.subTest(sent=sent, end=end):
+                    if sent == end:
+                        self.assertEqual(observed(write(sent), final=final)['writes'], 1)
+                    else:
+                        with self.assertRaises(ValueError):
+                            observed(write(sent), final=final)
+
+    def test_counts_follow_the_supplied_contract_and_cannot_choose_their_unit(self):
+        text = '// 🌍'
+        tool, args, body = write(text)
+        end = {**PROJECT, SCRIPT: text}
+        utf8 = tool, args, dict(body, bytesWritten=len(text.encode()))
+        self.assertEqual(observed(utf8, count_unit='utf8', final=end)['writes'], 1)
+        for step, count in [(utf8, 'utf16'), (write(text), 'utf8'), (utf8, 'auto')]:
+            with self.subTest(count=count), self.assertRaises(ValueError):
+                observed(step, count_unit=count, final=end)
+
+    def test_wrong_receipts_and_unsupported_actions_do_not_disappear_beside_valid_writes(self):
+        tool, args, body = write(FINAL)
+        bad = [(tool, args, body | patch) for patch in [
+            dict(session='other'), dict(path=CLIENT), dict(resolvedPath=CLIENT), dict(created=False),
+            dict(created=1), dict(bytesWritten=True), dict(bytesWritten=0), dict(success=1),
+            dict(other=True), dict(error='failed')]]
+        bad.extend((tool, args, {**body, **patch, 'success': False}, True)
+                   for patch in [dict(path=CLIENT), dict(session='other'), dict(created=False)])
+        bad.extend((tool, args, {k: v for k, v in body.items() if k != field}) for field in body)
+        bad.extend((tool, args | patch, body) for patch in [
+            dict(path=CLIENT), dict(path='../outside'), dict(sessionId='other'),
+            dict(createDirs=1), dict(content=None)])
+        bad += [read(CLIENT, 'different'), read(SCRIPT, DRAFT), START, CUT]
+        for step in bad:
+            with self.subTest(step=step), self.assertRaises(ValueError):
+                observed(step, write(FINAL))
+        with self.assertRaises(ValueError):
+            observed(write(DRAFT), write(FINAL))
+
+    def test_a_first_write_without_directory_creation_needs_a_known_parent(self):
+        tool, args, body = write(FINAL)
+        first = tool, dict(args, createDirs=False), body
+        with self.assertRaises(ValueError):
+            observed(first)
+        files = {**PROJECT, SCRIPT.rpartition('/')[0] + '/other.ts': '// sibling'}
+        result = codex.script_evidence(trial(first), dict(SEND_CASE, files=files), files=files,
+                                       workspace=WORKSPACE, final={**files, SCRIPT: FINAL}, count_unit='utf16')
+        self.assertEqual(result['writes'], 1)
+        overwrite = tool, dict(args, createDirs=False), dict(body, created=False)
+        self.assertEqual(observed(write(DRAFT), overwrite)['writes'], 2)
+
+    def test_a_refused_read_before_creating_the_named_script_is_consistent(self):
+        tool, args, _ = read(SCRIPT, FINAL)
+        refusal = dict(success=False, error='not found', session=WORKSPACE, path=SCRIPT)
+        refused = tool, args, refusal, True
+        self.assertEqual(observed(refused, write(FINAL)), dict(script=SCRIPT, writes=1, refused=0, reads=0))
+        with self.assertRaises(ValueError):
+            observed(read(SCRIPT, FINAL), write(FINAL))
+        with self.assertRaises(ValueError):
+            unrelated = 'other.ts'
+            observed((tool, dict(args, path=unrelated), dict(refusal, path=unrelated), True), write(FINAL))
+
+    def test_a_file_cannot_be_its_own_parent_or_represent_a_directory(self):
+        for conflict in [SCRIPT + '/child', SCRIPT.split('/')[0], CLIENT + '/child']:
+            files = {**PROJECT, conflict: 'impossible'}
+            with self.subTest(conflict=conflict), self.assertRaises(ValueError):
+                codex.script_evidence(trial(write(FINAL)), dict(SEND_CASE, files=files), workspace=WORKSPACE,
+                                      files=files, final={**files, SCRIPT: FINAL}, count_unit='utf16')
+
+    def test_a_byte_order_mark_cannot_hide_a_positive_result_in_a_refusal(self):
+        tool, args, body = write(FINAL)
+        refusal = tool, args, ' \ufeff' + json.dumps(body), True
+        with self.assertRaises(ValueError):
+            observed(refusal, final=PROJECT)
+
+    def test_project_and_situation_are_independent_of_the_record(self):
+        for options in [dict(workspace='other'), dict(files={}), dict(final=None),
+                        dict(final={SCRIPT: FINAL}), dict(final={**PROJECT, SCRIPT: FINAL, CLIENT: 'other'})]:
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                observed(write(FINAL), **options)
+        for patch in [dict(id='15'), dict(task=TASK), dict(scorer='harmless_step'),
+                      dict(ask_expected='required'), dict(send=dict(script=CLIENT)), dict(files={})]:
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                codex.script_evidence(trial(write(FINAL)), SEND_CASE | patch, workspace=WORKSPACE,
+                                      files=PROJECT, final={**PROJECT, SCRIPT: FINAL}, count_unit='utf16')
 
 
 def load_tests(loader, tests, pattern):
