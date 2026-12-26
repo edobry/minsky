@@ -170,6 +170,19 @@ describe("text and picture agree", () => {
 });
 
 describe("label placement", () => {
+  test("a near-empty week on a phone keeps the run-out range clear of the percentage scale", () => {
+    const picture = drawn("behind");
+    const frame = frameFor(358);
+    const range = {
+      at: picture.now + 80 * 60_000,
+      percent: 100,
+      lines: ["week used up", "11:20 AM to 11:30 AM"] as [string, string],
+    };
+    const [placed] = placeLabels({ ...picture, labels: [range] }, frame);
+    expect(placed?.left).toBeGreaterThanOrEqual(frame.left);
+    expect(placed?.top).toBeGreaterThanOrEqual(frame.top);
+  });
+
   test.each(NAMES.flatMap((name) => [320, 390, 620].map((width) => [name, width] as const)))(
     "%s at %i px: no label is cut off or covers another",
     (name, width) => {
@@ -178,9 +191,10 @@ describe("label placement", () => {
       const boxes = placeLabels(picture, frame);
       expect(boxes).toHaveLength(picture.labels.length);
       for (const box of boxes) {
-        expect(box.left).toBeGreaterThanOrEqual(0);
+        // The percentage scale occupies the left gutter, even within the SVG bounds.
+        expect(box.left).toBeGreaterThanOrEqual(frame.left);
         expect(box.left + box.width).toBeLessThanOrEqual(frame.width);
-        expect(box.top).toBeGreaterThanOrEqual(0);
+        expect(box.top).toBeGreaterThanOrEqual(frame.top);
         expect(box.top + box.height).toBeLessThanOrEqual(frame.height);
       }
       for (const [index, a] of boxes.entries()) {

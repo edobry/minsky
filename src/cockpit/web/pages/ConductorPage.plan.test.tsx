@@ -72,7 +72,10 @@ test("allowances precede the expandable plan and the calculators follow under on
   expect(await screen.findByText(/Claude’s shared weekly allowance/)).toBeDefined();
   const verdict = await screen.findByRole("heading", { level: 2, name: BEHIND });
   expect(screen.getByText(/Forecast assumptions and history/).closest("details")?.open).toBe(false);
-  expect(screen.getByText(/About 66% of Claude/)).toBeDefined();
+  // Keep the headline in the same remaining units as the comparison. The usage graph keeps the original 66% projection.
+  expect(screen.getByText(/about 34% left at weekly renewal/i)).toBeDefined();
+  expect(screen.getByText(/about 66% used/i)).toBeDefined();
+  expect(screen.getByText(/Claude’s shared weekly allowance · percent used/)).toBeDefined();
   expect(verdict.textContent).toBe(BEHIND);
   expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
   const plan = screen.getByRole("region", { name: "The plan" });
@@ -164,9 +167,13 @@ test("a daily Claude stop explains which work should pause", async () => {
     now
   );
   expect(
-    await screen.findByText("Today’s Claude budget is spent. Pause Claude work for today.")
+    await screen.findByText(
+      "Today’s Claude budget is spent. Conductor recommends a pause until tomorrow."
+    )
   ).toBeDefined();
-  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Pause Claude work");
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
+    "Claude’s budget calls for a pause"
+  );
 });
 
 test("an active roster without a usage target cannot confirm a Claude budget", async () => {

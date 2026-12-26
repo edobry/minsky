@@ -119,8 +119,8 @@ describe("the plan view, one reading per state", () => {
     expect(verdict()).toBe("No plan set.");
     const you = row(plan, "You");
     // Even without a named question, the row routes the reader to Open questions.
-    expect(you.textContent).toContain("Choose a plan: tell Conductor what you want this week.");
-    expect(within(you).getByText("It is not named in the plan.")).toBeDefined();
+    expect(you.textContent).toContain("Choose a weekly budget for Claude.");
+    expect(within(you).getByText("No direct link to this question was provided.")).toBeDefined();
     expect(within(you).getByRole("link", { name: "Open questions" }).getAttribute("href")).toBe(
       "/asks"
     );
@@ -206,7 +206,10 @@ describe("unknown is shown as unknown", () => {
       expect(row(plan, label).textContent).toBe("Unknown: the plan can't be read.");
     }
     expect(within(plan).queryByRole("img")).toBeNull();
-    expect(within(plan).getByText("No picture: the plan can't be read.")).toBeDefined();
+    // Name the missing chart and retain the exact cause for unavailable plan data.
+    expect(
+      within(plan).getByText("Chart unavailable because the plan can't be read.")
+    ).toBeDefined();
     expect(plan.textContent).not.toMatch(/\b0%/);
   });
 

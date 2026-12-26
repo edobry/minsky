@@ -82,12 +82,12 @@ export function ConductorPlan({
       : "No weekly forecast available."
     : read?.verdict.value === "stopped-for-today"
       ? read.verdict.line === "today-limit"
-        ? "Today’s Claude budget is spent. Pause Claude work for today."
-        : "Claude has reached its spending limit. Pause Claude work."
+        ? "Today’s Claude budget is spent. Conductor recommends a pause until tomorrow."
+        : "Conductor recommends a pause to keep the remaining Claude allowance in reserve."
       : read?.verdict.value === "paused-by-five-hour-window"
         ? "Claude’s five-hour allowance is spent. " + view.verdict
-        : point?.kind === "renews-with"
-          ? `About ${point.percent}% of Claude’s weekly allowance will be used by renewal at this rate.`
+        : point?.kind === "renews-with" && point.percent >= 0 && point.percent <= 100
+          ? `At this pace, Claude should have about ${100 - point.percent}% left at weekly renewal.`
           : view.verdict
               .replace(/^On plan\./, "Claude usage is on budget.")
               .replace(/^Ahead of plan\./, "Claude usage is above budget.")
@@ -95,15 +95,12 @@ export function ConductorPlan({
   const cantTell = view.tone === "cant-tell";
   return (
     <section aria-label="The plan" data-tone={view.tone}>
-      <p
-        className={cn(
-          "font-mono text-xs",
-          view.stamp.old ? "text-warn-amber" : "text-muted-foreground"
-        )}
-      >
-        {view.stamp.text}
-      </p>
-      {named && <p className="mt-2 text-sm font-medium">Claude budget · {named}</p>}
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        {named && <span>Claude budget · {named}</span>}
+        <span className={cn("tabular-nums", view.stamp.old && "text-warn-amber")}>
+          {view.stamp.text}
+        </span>
+      </div>
       {summary && <p className="my-2 max-w-prose text-lg font-semibold leading-snug">{summary}</p>}
       {picture?.state === "drawn" && picture.to > nowMs && !expired && (
         <ConductorPlanPicture picture={picture} clock={clock} />
