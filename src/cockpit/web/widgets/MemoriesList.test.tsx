@@ -103,9 +103,10 @@ function RouterPath() {
 interface RenderOptions {
   records?: MemoryRecord[];
   total?: number;
+  incomplete?: boolean;
 }
 
-function renderList({ records = [baseRecord()], total }: RenderOptions = {}) {
+function renderList({ records = [baseRecord()], total, incomplete }: RenderOptions = {}) {
   const calls: string[] = [];
   global.fetch = mock(async (url: string) => {
     calls.push(url);
@@ -117,7 +118,8 @@ function renderList({ records = [baseRecord()], total }: RenderOptions = {}) {
         state: "ok",
         payload: {
           results: records.map((record) => ({ record, score: 0.9 })),
-          backend: "lexical",
+          backend: incomplete ? "embeddings" : "lexical",
+          issue: incomplete ? "candidate-limit" : undefined,
           degraded: false,
           query: "",
         },
@@ -285,6 +287,16 @@ describe("MemoriesList — tag provenance demotion (mt#4762 AT4)", () => {
 });
 
 describe("MemoriesList — search folds into the table toolbar (mt#4762 AT5)", () => {
+  test("a partial empty search explains its limit without declaring no matches", async () => {
+    const { container } = renderList({ records: [], incomplete: true });
+    await waitFor(() => expect(container.querySelector('input[type="search"]')).not.toBeNull());
+    const input = container.querySelector('input[type="search"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "partial" } });
+
+    await waitFor(() => expect(container.textContent).toContain("Only part of the memory index"));
+    expect(container.textContent).not.toContain("No memories match");
+  });
+
   test("typing a query switches to memories-search and narrows the table in place", async () => {
     const listRecord = baseRecord({ id: "mem-1", name: "Unrelated", shortId: "mem#1" });
     const searchRecord = baseRecord({ id: "mem-2", name: "Matched result", shortId: "mem#2" });

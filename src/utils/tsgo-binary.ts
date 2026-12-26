@@ -23,13 +23,24 @@
  */
 
 import { existsSync, readFileSync } from "fs";
-import { basename, dirname, join } from "path";
+import { basename, dirname, join, sep } from "path";
 
-/** The npm package that provides the checker. Its bin is `tsgo`, NOT the package name. */
-export const TSGO_PACKAGE = "@typescript/native-preview";
-
-/** Where a `bun install` puts the checker's bin, relative to the directory it ran in. */
-export const TSGO_BIN_RELATIVE = join("node_modules", ".bin", "tsgo");
+// Root TypeScript still supplies the JavaScript compiler API. Only the isolated
+// workspace owns the native CLI. Use its official launcher without a PATH lookup.
+export const TSGO_PACKAGE = "typescript";
+const TSGO_WORKSPACE = join("packages", "tsgo");
+export const TSGO_COMPILER = join(TSGO_WORKSPACE, "node_modules", TSGO_PACKAGE);
+export const TSGO_BIN_RELATIVE = join(TSGO_COMPILER, "bin", "tsc");
+export const TSGO_PLATFORM = join(
+  "node_modules",
+  "@typescript",
+  `typescript-${process.platform}-${process.arch}`
+);
+export const TSGO_EXECUTABLE = join(
+  TSGO_PLATFORM,
+  "lib",
+  process.platform === "win32" ? "tsc.exe" : "tsc"
+);
 
 /**
  * Limit workers inside each local tsgo process, independently of machine-wide process slots.
@@ -42,7 +53,11 @@ export function tsgoCheckArgs(
   env: Record<string, string | undefined> = process.env
 ): string[] {
   const args = ["--noEmit"];
-  if (basename(checker) === "tsgo" && env.CI !== "true" && env.CI !== "1") {
+  const native =
+    basename(checker) === "tsgo" ||
+    checker.endsWith(`${sep}${TSGO_BIN_RELATIVE}`) ||
+    checker.endsWith(`${sep}${TSGO_EXECUTABLE}`);
+  if (native && env.CI !== "true" && env.CI !== "1") {
     args.push("--checkers", "2");
   }
   if (projectPath) args.push("-p", projectPath);
@@ -95,8 +110,8 @@ export function decideTsgoBinary(
     kind: "missing",
     searchedPaths,
     message:
-      `the TypeScript checker did not run — no ${TSGO_PACKAGE} binary found in any ` +
-      `node_modules from ${start} upward (looked in ${searchedPaths.length} location(s), ` +
+      `the TypeScript checker did not run — no native ${TSGO_PACKAGE} binary found ` +
+      `from ${start} upward (looked in ${searchedPaths.length} location(s), ` +
       `nearest: ${searchedPaths[0]}). Run \`bun install\`. Nothing was typechecked, so this ` +
       "is a TOOL failure and says nothing about whether the code has type errors.",
   };
@@ -130,7 +145,9 @@ export function parsePinnedTsgoVersion(packageJsonText: string): string | null {
 /** {@link parsePinnedTsgoVersion} against the real filesystem. Null when unreadable. */
 export function readPinnedTsgoVersion(root: string): string | null {
   try {
-    return parsePinnedTsgoVersion(readFileSync(join(root, "package.json"), "utf8").toString());
+    return parsePinnedTsgoVersion(
+      readFileSync(join(root, TSGO_WORKSPACE, "package.json"), "utf8").toString()
+    );
   } catch {
     return null;
   }

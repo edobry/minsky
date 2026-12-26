@@ -153,7 +153,7 @@ describe("the link of the one thing to do", () => {
 
   test("says when the plan does not name a question and links the list", () => {
     expect(youOf(undefined, U("no-ask"))).toMatchObject({
-      detail: "It is not named in the plan.",
+      detail: "No direct link to this question was provided.",
       link: OPEN_QUESTIONS,
     });
   });

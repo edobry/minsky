@@ -450,6 +450,20 @@ The pre-commit hooks are optimized for fast execution:
 idle (the full suite no longer runs at commit time). On a machine where many
 workspaces commit at once the type check can wait up to two minutes for a place.
 
+### Choosing the TypeScript compiler
+
+Run `bun install --frozen-lockfile` at the repository root. The root `typescript`
+dependency supplies the JavaScript API and `.bin/tsc` for tools on TypeScript 5.
+The private `packages/tsgo` workspace pins the stable native CLI separately.
+Check its version with `./node_modules/.bin/tsgo --version`.
+
+The package scripts, coverage check and merge checks use that local `tsgo` entry.
+Validation and pre-commit resolve the workspace's official launcher. They reuse
+a pass only with a recognized launcher and resolver and the same native binary.
+The edit and stop hooks run the installed platform binary directly. Local checks
+use two checker workers per process. The raw package scripts and CI keep the
+compiler defaults.
+
 ### Type checks share the machine
 
 A type check takes 1 to 2 GB of memory. Edit and stop hooks, pre-commit and
