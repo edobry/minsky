@@ -53,6 +53,19 @@ export const defaultWorkspaceFs: WorkspaceFs = {
  */
 const COCKPIT_WEB_TSCONFIG_REL = "src/cockpit/web";
 
+/** Checked on every commit, whether or not the repo declares them. */
+export const ALWAYS_CHECKED: readonly TypecheckTarget[] = [
+  { label: "root" },
+  { label: "cockpit-web", tsconfig: `${COCKPIT_WEB_TSCONFIG_REL}/tsconfig.json` },
+];
+
+export interface TypecheckTarget {
+  /** Name used in messages. */
+  label: string;
+  /** tsconfig path relative to the root; absent for the root project. */
+  tsconfig?: string;
+}
+
 /**
  * Directory names a `<glob>/*` workspace pattern must never enumerate into — heavy or
  * irrelevant trees that can never be a declared workspace. Guards against a stray pattern

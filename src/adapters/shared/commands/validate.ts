@@ -7,6 +7,14 @@
  */
 
 import { resolve } from "path";
+import {
+  LIST_INPUTS,
+  splitTypecheckOutput,
+  localTypecheckStore,
+  runWithProof,
+  type ProofStore,
+  type RecordPass,
+} from "../../../utils/typecheck-proof";
 import { z } from "zod";
 import { eslintArgs } from "../../../utils/eslint-args";
 import {
@@ -163,7 +171,8 @@ export { VALIDATE_PLACE_WAIT_MS };
 /** One project to check: the name its result goes by, and the check itself. */
 export interface PlacedCheck {
   label: string;
-  check: () => Promise<TypecheckError[]>;
+  tsconfig?: string;
+  check: (record?: RecordPass) => Promise<TypecheckError[]>;
 }
 
 /**
@@ -174,7 +183,12 @@ export interface PlacedCheck {
  */
 export async function runChecksInPlaces(
   checks: PlacedCheck[],
-  machine: { places?: MachinePlaces; waitMs?: number; clock?: SlotClock }
+  machine: {
+    places?: MachinePlaces;
+    waitMs?: number;
+    clock?: SlotClock;
+    proof?: { store: ProofStore; root: string; checker: string; env: TypecheckRuntime["env"] };
+  }
 ): Promise<Pick<TypecheckResult, "errors" | "waitedForPlaceMs" | "ranWithoutPlace">> {
   const { places, clock } = machine;
   const waitUntil =
@@ -182,14 +196,30 @@ export async function runChecksInPlaces(
   const errors: TypecheckError[] = [];
   const ranWithoutPlace: string[] = [];
   let waitedForPlaceMs = 0;
-  for (const { label, check } of checks) {
-    const hold = places ? await takeMachineSlot({ ...places, waitUntil, clock }) : undefined;
-    waitedForPlaceMs += Math.round(hold?.waitedMs ?? 0);
-    if (hold?.without === "wait-limit") ranWithoutPlace.push(label);
-    try {
-      errors.push(...(await check()));
-    } finally {
-      hold?.release();
+  for (const { label, tsconfig, check } of checks) {
+    const run = async (record?: RecordPass) => {
+      const hold = places ? await takeMachineSlot({ ...places, waitUntil, clock }) : undefined;
+      waitedForPlaceMs += Math.round(hold?.waitedMs ?? 0);
+      if (hold?.without === "wait-limit") ranWithoutPlace.push(label);
+      try {
+        errors.push(...(await check(record)));
+      } finally {
+        hold?.release();
+      }
+    };
+    if (machine.proof) {
+      const { root, checker, env, store } = machine.proof;
+      const args = tsgoCheckArgs(checker, tsconfig, env);
+      const onWait = (ms: number) => {
+        waitedForPlaceMs += Math.round(ms);
+      };
+      await runWithProof(
+        store,
+        { root, checker, args, waitUntil, onWait, caller: "validation" },
+        run
+      );
+    } else {
+      await run();
     }
   }
   return { errors, waitedForPlaceMs, ranWithoutPlace };
@@ -210,7 +240,7 @@ export interface TypecheckResult {
    * the matching value, so the two are always joinable.
    */
   workspaces: string[];
-  /** Milliseconds the checks waited, all together, for a place among this machine's type checks. */
+  /** Milliseconds spent waiting for identical checks and for machine places, summed over projects. */
   waitedForPlaceMs: number;
   /** Projects that ran without a place because the time limit for waiting had passed. */
   ranWithoutPlace: string[];
@@ -365,9 +395,11 @@ async function runTypecheckTarget(
   runtime: TypecheckRuntime = {
     env: process.env,
     spawn: (argv, options) => Bun.spawn(argv, options),
-  }
+  },
+  record?: RecordPass
 ): Promise<TypecheckError[]> {
   const args = [binaryPath, ...tsgoCheckArgs(binaryPath, projectPath, runtime.env)];
+  if (record) args.push(...LIST_INPUTS);
 
   const proc = runtime.spawn(args, {
     cwd,
@@ -381,12 +413,13 @@ async function runTypecheckTarget(
     new Response(proc.stderr).text(),
   ]);
   const exitCode = await proc.exited;
+  const diagnostics = record ? splitTypecheckOutput(stdout).diagnostics : stdout;
 
   // Parse tsgo output lines matching: file(line,col): error TSxxxx: message
   const errorPattern = /^(.+?)\((\d+),(\d+)\): error (TS\d+): (.+)$/;
   const errors: TypecheckError[] = [];
 
-  for (const line of stdout.split("\n")) {
+  for (const line of diagnostics.split("\n")) {
     const match = errorPattern.exec(line.trim());
     if (match) {
       errors.push({
@@ -404,8 +437,8 @@ async function runTypecheckTarget(
   // (missing package, config error, spawn failure) — never silently report this as a pass.
   // Surface a synthetic error carrying the exit code and a tail of stderr/stdout for diagnosis.
   // (When type errors WERE parsed, tsgo's non-zero exit is the normal "found errors" path.)
-  if (exitCode !== 0 && errors.length === 0) {
-    const diagnostic = (stderr.trim() || stdout.trim() || "no output").slice(0, 2000);
+  if ((exitCode !== 0 || proc.signalCode) && errors.length === 0) {
+    const diagnostic = (stderr.trim() || diagnostics.trim() || "no output").slice(0, 2000);
     // Name the SIGNAL when there is one (mt#3657). A killed checker and a checker that
     // exited with a config error are both "the check did not run", but only the first is
     // worth retrying, and reading `code null` left that undiagnosable — the mt#1383 →
@@ -426,6 +459,7 @@ async function runTypecheckTarget(
     });
   }
 
+  if (!errors.length) record?.({ stdout, stderr });
   return errors;
 }
 
@@ -518,6 +552,7 @@ export interface ValidateCommandDeps {
   readPinnedTsgoVersion: (root: string) => string | null;
   listTypecheckProjects: (root: string) => Promise<TypecheckProjectList>;
   runTypecheckTarget: typeof runTypecheckTarget;
+  typecheckStore?: typeof localTypecheckStore;
   /** Independent pools for lint and type checks. Undefined disables admission. */
   lintPlaces: () => LintPlaces;
   lintClock?: SlotClock;
@@ -533,6 +568,7 @@ export const liveValidateCommandDeps: ValidateCommandDeps = {
   readPinnedTsgoVersion,
   listTypecheckProjects: (root) => listTypecheckProjects(root),
   runTypecheckTarget,
+  typecheckStore: localTypecheckStore,
   lintPlaces: machineLintPlaces,
   machinePlaces: () => machineTypecheckPlaces(),
 };
@@ -730,7 +766,15 @@ export function registerValidateCommands(
           // below.
           checks.push({
             label: explicitWorkspace,
-            check: () => deps.runTypecheckTarget(rootDir, explicitWorkspace, binaryPath),
+            check: (record) =>
+              deps.runTypecheckTarget(
+                rootDir,
+                explicitWorkspace,
+                binaryPath,
+                undefined,
+                undefined,
+                record
+              ),
           });
         } else {
           // Multi-workspace mode: every project the repo declares (see
@@ -741,14 +785,24 @@ export function registerValidateCommands(
           for (const project of list.projects) {
             checks.push({
               label: project.label,
-              check: () =>
-                deps.runTypecheckTarget(rootDir, project.label, binaryPath, project.tsconfig),
+              tsconfig: project.tsconfig,
+              check: (record) =>
+                deps.runTypecheckTarget(
+                  rootDir,
+                  project.label,
+                  binaryPath,
+                  project.tsconfig,
+                  undefined,
+                  record
+                ),
             });
           }
         }
 
+        const store = deps.typecheckStore?.(rootDir, binaryPath);
         const { errors, waitedForPlaceMs, ranWithoutPlace } = await runChecksInPlaces(checks, {
           places: deps.machinePlaces(),
+          proof: store && { root: rootDir, checker: binaryPath, env: process.env, store },
         });
         const status: "pass" | "fail" = errors.length === 0 ? "pass" : "fail";
 
