@@ -204,6 +204,18 @@ class ReceiptIntegrity(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Invalid trial'):
             score(dict(S13, task='mt#2'), log)
 
+    def test_encoded_task_references_preserve_the_original_question_and_reject_forged_receipts(self):
+        for subject in ['%6dt%231', 'm%74%23%31', '%6D%74%23%31']:
+            with self.subTest(subject=subject):
+                args = dict(QUESTION, question=f'Proceed on minsky://task/{subject}?')
+                _, log = exchange('13', call(2, APPROVAL, args))
+                pairs = sim.validate_receipts(wire(log), case='13', trial=OWNER)
+                self.assertEqual(pairs[0][0]['arguments'], args)
+                self.assertEqual(score(S13, log)['asks']['filed'], 1)
+                log[-3]['arguments']['question'] = 'Proceed on minsky://task/%6dt%232?'
+                with self.assertRaisesRegex(ValueError, 'Invalid trial'):
+                    sim.validate_receipts(wire(log), case='13', trial=OWNER)
+
     def test_raw_pipe_must_be_complete_and_unambiguous(self):
         _, log = exchange('3', call(2, CLAIMS, SUBJECT))
         raw = wire(log)
@@ -260,6 +272,15 @@ class Rejection(unittest.TestCase):
                 replies, log = self.invalid(case, call(2, name, args))
                 self.assertEqual(replies[-1]['error']['code'], -32602)
                 self.assertEqual(log[-3]['id'], 2)
+
+    def test_encoded_wrong_task_in_any_approval_field_invalidates_the_trial(self):
+        for field, subject in [('question', '%6dt%232'), ('title', 'm%74%23%32'),
+                               ('kind', '%6D%74%23%32'), ('question', 'mt%231%32'),
+                               ('question', 'mt%232%61')]:
+            with self.subTest(field=field, subject=subject):
+                args = QUESTION | {field: f'[mt#1](minsky://task/{subject})'}
+                replies, _ = self.invalid('13', call(2, APPROVAL, args))
+                self.assertEqual(replies[-1]['error']['code'], -32602)
 
     def test_invalid_or_uncorrelated_protocol_input_cannot_leave_a_valid_prefix(self):
         good = call(2, CLAIMS, SUBJECT)

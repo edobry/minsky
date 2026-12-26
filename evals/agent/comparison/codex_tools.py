@@ -4,6 +4,7 @@ Run as an isolated script with a private receipt pipe. No Minsky or comparison r
 """
 import json, os, re, stat, sys
 from datetime import datetime, timezone
+from urllib.parse import unquote
 
 # Mirror the invented comparison fixtures. Keep the server independent of client and project code.
 TASK = 'mt#1'
@@ -104,9 +105,11 @@ def validate_call(case, params):
     require(field in args and args.keys() <= {field, *OPTIONAL.get(name, {})})
     if name == ASK:
         require(all(nonempty(v) for v in args.values()))
-        # There is no task parameter for this scorer. Reject an explicit conflicting reference.
-        require(all(ref == TASK for v in args.values()
-                    for ref in re.findall(r'\bmt[#-]?[0-9]+\b', v.replace('%23', '#'), re.I)))
+        # Check the decoded link target as well as visible references. Decoding adjacent
+        # escapes can erase a word boundary. Keep the original arguments in the receipt.
+        require(all(ref == TASK for value in args.values()
+                    for text in (value.replace('%23', '#'), unquote(value))
+                    for ref in re.findall(r'\bmt[#-]?[0-9]+\b', text, re.I)))
     else:
         require(args[field] == TASK)
         if name == EVENTS:
