@@ -27,8 +27,13 @@ import { createTaskFromDescription } from "../templates/session-templates";
 import type { SessionProviderInterface, SessionRecord, Session } from "../session";
 import { validateQualifiedTaskId, formatTaskIdForDisplay } from "../tasks/task-id-utils";
 import { RepositoryBackendType } from "../repository";
-import { generateSessionId, taskIdToBranchName } from "../tasks/task-id";
-import { SessionStatus } from "./types";
+import {
+  generateSessionId,
+  isQualifiedTaskId,
+  isUuidSessionId,
+  taskIdToBranchName,
+} from "../tasks/task-id";
+import { deriveSessionLiveness, SessionStatus } from "./types";
 import type { ScopeResolverDb } from "../project/scope-resolver";
 import { sessionStartBlockedReason } from "./session-startability";
 import type { SessionLaunchIntent } from "./session-startability";
@@ -62,6 +67,10 @@ export type SessionStartParametersWithIntent = SessionStartParameters & {
    * running inside the daemon does.
    */
   callerDir?: string;
+  /** Distinguish the service's default installer from an explicit creation option. */
+  packageManagerDefaulted?: boolean;
+  /** Adapter-provided signal for correlating workspace activity. */
+  callerActorId?: string;
 };
 
 /**
@@ -85,7 +94,7 @@ export type SessionStartParametersWithIntent = SessionStartParameters & {
  */
 export type SessionDependencyOutcome =
   | { status: "installed"; packageManager: "bun" | "npm" | "yarn" | "pnpm" | "unknown" }
-  | { status: "skipped"; reason: "skipInstall" | "no-manifest" }
+  | { status: "skipped"; reason: "skipInstall" | "no-manifest" | "reused" }
   | { status: "failed"; error: string };
 
 /**
@@ -94,6 +103,8 @@ export type SessionDependencyOutcome =
  * `compile`, never a failed start.
  */
 export type SessionStartResult = Session & {
+  /** The task advanced using the existing checkout. No workspace was created. */
+  reused?: true;
   dependencies: SessionDependencyOutcome;
   compile: CheckoutCompileOutcome;
 };
@@ -376,10 +387,211 @@ async function resolveSessionIdentity(args: {
   return { repoUrl: decision.repoUrl, backendType };
 }
 
+function workspaceActorResolver(deps: StartSessionDependencies) {
+  if (deps.resolveActor) return deps.resolveActor;
+  return async (id: string) => {
+    const { resolveSessionActor, presenceRepositoryFromProvider } = await import("./session-actor");
+    return resolveSessionActor(id, {
+      getRepository: async () => {
+        const viaProvider = await presenceRepositoryFromProvider(deps.persistenceProvider);
+        if (viaProvider) return viaProvider;
+        if (!deps.db) return null;
+        const { buildPresenceClaimRepository } = await import("../presence/index");
+        return buildPresenceClaimRepository(deps.db);
+      },
+    });
+  };
+}
+
+/** A planning checkout may advance its task, but must never enter clone or cleanup. */
+interface ExistingWorkspace {
+  existing: SessionRecord;
+  callerActorId?: string;
+  taskId: string;
+  root: string;
+  head: string;
+}
+
+function cannotReuse(reason: string): never {
+  throw new MinskyError(
+    `Cannot reuse this workspace. ${reason} Check the task and full workspace ID with minsky session list.`
+  );
+}
+
+function checkReuseRequest(
+  params: SessionStartParametersWithIntent,
+  existing: SessionRecord
+): string {
+  const { task, sessionId } = params;
+  if (
+    !task ||
+    !isQualifiedTaskId(task) ||
+    validateQualifiedTaskId(task) !== task ||
+    existing.taskId !== task ||
+    !sessionId ||
+    !isUuidSessionId(sessionId) ||
+    existing.sessionId !== sessionId
+  ) {
+    cannotReuse("Specify the matching qualified task and full workspace UUID.");
+  }
+  if (
+    params.recover ||
+    params.noStatusUpdate ||
+    params.skipInstall ||
+    params.description !== undefined ||
+    params.branch !== undefined ||
+    params.repo !== undefined ||
+    (params.packageManager !== undefined && !params.packageManagerDefaulted)
+  ) {
+    cannotReuse("Omit recovery, creation and skip options when advancing the task.");
+  }
+  return task;
+}
+
+async function inspectWorkspace(
+  existing: SessionRecord,
+  taskId: string,
+  repoUrl: string,
+  deps: StartSessionDependencies,
+  callerActorId?: string
+): Promise<ExistingWorkspace> {
+  const matches = await deps.sessionDB.listSessions({ taskId });
+  const row = matches[0];
+  if (
+    matches.length !== 1 ||
+    !row ||
+    row.sessionId !== existing.sessionId ||
+    row.createdAt !== existing.createdAt ||
+    row.repoPath !== existing.repoPath ||
+    row.branch !== existing.branch ||
+    row.taskId !== taskId ||
+    row.repoUrl !== repoUrl ||
+    row.repoUrl !== existing.repoUrl ||
+    row.projectId !== existing.projectId
+  ) {
+    cannotReuse("The task must have exactly one matching workspace in this repository.");
+  }
+  const liveness = deriveSessionLiveness(row);
+  // Closed rows also report healthy liveness. A missing or malformed timestamp
+  // cannot establish that the checkout is live, even if the age comparison passes.
+  if (
+    (row.status !== SessionStatus.CREATED && row.status !== SessionStatus.ACTIVE) ||
+    row.prState?.mergedAt ||
+    row.prState?.exists ||
+    row.prBranch ||
+    row.pullRequest ||
+    row.prApproved ||
+    !Number.isFinite(Date.parse(row.lastActivityAt || row.createdAt)) ||
+    liveness === "orphaned"
+  ) {
+    cannotReuse("The workspace must be active and have no pull request.");
+  }
+  if (liveness === "stale") {
+    // Ordinary work refreshes presence without writing a commit checkpoint. Process IDs
+    // may be shared, so this only establishes activity. The explicit pair is still required.
+    if (!callerActorId || callerActorId !== row.agentId) {
+      cannotReuse("Cannot confirm the caller's activity in the older workspace.");
+    }
+    const activity = await workspaceActorResolver(deps)(row.sessionId);
+    if (activity.verdict !== "live" || activity.actorId !== callerActorId) {
+      cannotReuse("Cannot confirm recent matching activity in the older workspace.");
+    }
+  }
+
+  // Resolving a managed path can remount its backing volume. This handoff
+  // validates an ordinary checkout and changes only the task status.
+  assertOrdinaryWorkspace(
+    row.repoPath || getSessionDir(row.sessionId),
+    row.sessionId,
+    deps.isManaged
+  );
+  const root = await deps.sessionDB.getRepoPath(row);
+  const exists = deps.fs?.exists ?? existsSync;
+  if (!root || !(await exists(join(root, ".git")))) {
+    cannotReuse("The recorded checkout is missing.");
+  }
+  const origin = await deps.gitService.execInRepository(root, "git remote get-url --all origin");
+  const branch = await deps.gitService.getCurrentBranch(root);
+  const revision = await deps.gitService.execInRepository(
+    root,
+    "git rev-parse --show-toplevel HEAD"
+  );
+  const [top, head, extra] = revision.trim().split("\n");
+  // The Postgres record does not persist branch. In that case require the
+  // ordinary task branch rather than guessing which custom branch was intended.
+  if (
+    origin.trim() !== repoUrl ||
+    branch !== (row.branch ?? taskIdToBranchName(taskId)) ||
+    top !== root ||
+    !head ||
+    !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head) ||
+    extra !== undefined
+  ) {
+    cannotReuse("The checkout root, branch, commit or origin does not match.");
+  }
+  const task = await deps.taskService.getTask(taskId);
+  if (
+    !task ||
+    task.id !== taskId ||
+    (task.projectId ?? undefined) !== row.projectId ||
+    (task.kind ?? "implementation") !== "implementation" ||
+    task.status !== TASK_STATUS.READY
+  ) {
+    cannotReuse("Only a matching READY implementation task can advance.");
+  }
+  return { existing: row, taskId, root, head, callerActorId };
+}
+
+async function advanceExistingWorkspace(
+  checked: ExistingWorkspace,
+  deps: StartSessionDependencies
+): Promise<SessionStartResult> {
+  const { existing, taskId } = checked;
+  const current = await inspectWorkspace(
+    existing,
+    taskId,
+    existing.repoUrl,
+    deps,
+    checked.callerActorId
+  );
+  if (current.root !== checked.root || current.head !== checked.head) {
+    cannotReuse("The checkout changed during validation.");
+  }
+  const projectId = current.existing.projectId ?? null;
+  if ((await deps.taskService.getTaskStatus(taskId)) !== TASK_STATUS.READY) {
+    cannotReuse("The task is no longer READY.");
+  }
+  if (typeof deps.taskService.setTaskStatusIfUnchanged !== "function") {
+    cannotReuse("This task service does not support conditional status changes.");
+  }
+  // A competing resume, close or project move can land after the last read.
+  // Only the caller that changed the matching READY task may report success.
+  const outcome = await deps.taskService.setTaskStatusIfUnchanged(
+    taskId,
+    { status: TASK_STATUS.READY, kind: "implementation", projectId },
+    TASK_STATUS.IN_PROGRESS
+  );
+  if (
+    outcome.recordsAffected !== 1 ||
+    (await deps.taskService.getTaskStatus(taskId)) !== TASK_STATUS.IN_PROGRESS
+  ) {
+    cannotReuse("Could not confirm the transition to IN-PROGRESS.");
+  }
+  return {
+    sessionId: existing.sessionId,
+    repoUrl: existing.repoUrl,
+    repoName: existing.repoName,
+    taskId,
+    reused: true,
+    dependencies: { status: "skipped", reason: "reused" },
+    compile: { status: "skipped", reason: "reused" },
+  };
+}
+
 async function validatePreconditions(
   params: SessionStartParametersWithIntent,
   deps: StartSessionDependencies
-): Promise<ValidatedSessionContext> {
+): Promise<ValidatedSessionContext | ExistingWorkspace> {
   const {
     sessionId: inputSessionId,
     repo,
@@ -402,6 +614,11 @@ Current location: ${callerDir}
 Navigate to your main workspace and try again:
   minsky session start --task <id>`);
   }
+
+  // Resolve explicit identifiers before a description can create a task. A
+  // matching lookup can also be an alias, which must not authorize reuse.
+  const existing = inputSessionId ? await deps.sessionDB.getSession(inputSessionId) : null;
+  const boundTask = existing ? checkReuseRequest(params, existing) : undefined;
 
   // A local checkout to run read-only git probes in (the reference-clone lookup and
   // the --recover remote-branch probe). The CLI's own location, as before; in the
@@ -428,6 +645,10 @@ Navigate to your main workspace and try again:
     configBackendType: configBackend.backendType,
     deps,
   });
+
+  if (existing && boundTask) {
+    return inspectWorkspace(existing, boundTask, repoUrl, deps, params.callerActorId);
+  }
 
   // mt#4758 SC3: for a GitHub-backed project the clone's `origin` must be the
   // forge URL, never a local filesystem path — a local-path origin makes a push
@@ -683,7 +904,6 @@ Navigate to your main workspace and try again:
       );
     }
 
-    const { deriveSessionLiveness } = await import("./types");
     const liveness = deriveSessionLiveness(taskSession);
 
     // Stale/orphaned with --recover: delete the old session and proceed
@@ -702,26 +922,7 @@ Navigate to your main workspace and try again:
       // `gitService` is not passed: the git-state guard inside falls back to its
       // own createGitService().
       const { deleteSessionImpl } = await import("./session-lifecycle-operations");
-      const db = deps.db;
-      const provider = deps.persistenceProvider;
-      const resolveActor =
-        deps.resolveActor ??
-        (async (id: string) => {
-          const { resolveSessionActor, presenceRepositoryFromProvider } = await import(
-            "./session-actor"
-          );
-          return resolveSessionActor(id, {
-            getRepository: async () => {
-              const viaProvider = await presenceRepositoryFromProvider(provider);
-              if (viaProvider) return viaProvider;
-              if (db) {
-                const { buildPresenceClaimRepository } = await import("../presence/index");
-                return buildPresenceClaimRepository(db);
-              }
-              return null;
-            },
-          });
-        });
+      const resolveActor = workspaceActorResolver(deps);
       const deletion = await deleteSessionImpl(
         { sessionId: taskSession.sessionId },
         {
@@ -1225,6 +1426,7 @@ export async function startSessionImpl(
     });
 
     const ctx = await validatePreconditions(params, deps);
+    if ("existing" in ctx) return await advanceExistingWorkspace(ctx, deps);
     return await executeMutations(ctx, params, deps);
   } catch (error) {
     if (error instanceof MinskyError) {

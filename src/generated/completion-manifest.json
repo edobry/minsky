@@ -3082,11 +3082,11 @@
         },
         {
           "name": "start",
-          "description": "Start a new session",
+          "description": "Start a workspace or resume a READY task with its matching workspace UUID",
           "options": [
             {
               "flags": ["-t", "--task"],
-              "description": "Task ID to associate with the session (required if --description not provided)",
+              "description": "Task ID (required without --description). With the existing workspace UUID, a qualified ID such as mt#123 advances a READY implementation task to IN-PROGRESS.",
               "takesValue": true
             },
             {
@@ -3135,7 +3135,7 @@
             {
               "name": "sessionId",
               "required": false,
-              "description": "Session ID (optional, alternative to --task)"
+              "description": "Optional ID for a new workspace. To reuse a planning workspace, pass its full UUID here with --task and the matching qualified task ID."
             }
           ],
           "commandId": "session.start"
