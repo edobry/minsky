@@ -67,11 +67,12 @@ export async function assertDeletionAllowedForPush(
     persistenceProvider?: PersistenceProvider;
     sessionId?: string;
     taskId?: string;
-    /** The operation that pushes. */
-    operation: "session_commit" | "session_update" | "session_pr_create";
-  }
+  } & (
+    | { operation: "session_update"; destinationTip: string }
+    | { operation: "session_commit" | "session_pr_create"; destinationTip?: never }
+  )
 ): Promise<void> {
-  const deletionStats = await computePushDeletionStats(gitService, workdir);
+  const deletionStats = await computePushDeletionStats(gitService, workdir, context.destinationTip);
   if (deletionStats.deletionCount <= DEFAULT_MASS_DELETION_THRESHOLD) return;
 
   const override = resolveDestructiveOverride(context.overrideReason);
