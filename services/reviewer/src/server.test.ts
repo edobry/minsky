@@ -516,18 +516,20 @@ describe("terminal check-run publication wiring (mt#4271)", () => {
   const overloadCode = "server_is_overloaded";
   const privateMarker = "synthetic-private-provider-detail";
   const overload = { code: overloadCode, message: privateMarker };
-  const unrelated = { code: "server_error", message: `${overloadCode} ${privateMarker}` };
+  const failed = { type: "response.failed", response: { error: overload } } as const;
+  const message = `${overloadCode} ${privateMarker}`;
+  const unrelated = { type: "error", code: "server_error", message } as const;
+  const generic = "an internal error occurred";
 
   test.each([
     ["error", { type: "error", ...overload }, "OpenAI was overloaded"],
-    [
-      "response.failed",
-      { type: "response.failed", response: { error: overload } },
-      "OpenAI was overloaded",
-    ],
-    ["unrelated failure", { type: "error", ...unrelated }, "an internal error occurred"],
-  ] as const)("stream %s publishes only safe failure details", async (_, terminal, expected) => {
+    ["response.failed", failed, "OpenAI was overloaded"],
+    ["unrelated failure", unrelated, generic],
+    ["timeout prefix", new Error(`timeout: ${privateMarker}`), generic],
+    ["thrown string", `routing: ${privateMarker}`, generic],
+  ] as const)("%s publishes only safe failure details", async (_, terminal, expected) => {
     startWithResult(async () => {
+      if (terminal instanceof Error || typeof terminal === "string") throw terminal;
       foldResponsesStream([terminal], BASE_CONFIG.providerModel, 0);
       return STUB_REVIEW_RESULT;
     });

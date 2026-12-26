@@ -2,7 +2,12 @@ import type { Octokit } from "@octokit/rest";
 import { withTimeout } from "./with-timeout";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import type { ReviewResult } from "./review-worker";
-import { OpenAIStreamError } from "./subscription-limit-error";
+import { UnavailableDiffError } from "./diff-reconstruction";
+import {
+  OPENAI_OVERLOAD,
+  OPENAI_OVERLOAD_REASON,
+  OpenAIStreamError,
+} from "./subscription-limit-error";
 
 const STATUS_MARKER = "<!-- minsky-reviewer-status -->";
 
@@ -199,21 +204,39 @@ export function buildCompletedBody(result: ReviewResult, durationMs?: number): s
   return lines.join("\n");
 }
 
-/** Both the status comment and the failed check are public. Keep provider detail internal. */
-export function publicFailureReason(reason: unknown): string {
-  if (reason instanceof OpenAIStreamError && reason.overloaded) {
-    return "OpenAI was overloaded. Use `/review` to try again later.";
-  }
-  return sanitizeReason(reason instanceof Error ? reason.message : String(reason));
+const INTERNAL_ERROR = "an internal error occurred. Use `/review` to retry.";
+const OVERLOAD_ADVICE = `${OPENAI_OVERLOAD_REASON}. Use \`/review\` to try again later.`;
+
+/** Only typed failures select specific advice. Thrown text is never public, even with a familiar prefix. */
+export function publicFailureReason(error: unknown): string {
+  if (error instanceof OpenAIStreamError && error.category === OPENAI_OVERLOAD)
+    return OVERLOAD_ADVICE;
+  if (error instanceof UnavailableDiffError) return UnavailableDiffError.advice;
+  return INTERNAL_ERROR;
 }
 
-export function buildErrorBody(reason: unknown): string {
+export function buildThrownFailure(error: unknown): { body: string; detail: string } {
+  const detail = publicFailureReason(error);
+  return { body: renderErrorBody(detail), detail };
+}
+
+/** Only reviewer-authored results use the existing reason allowlist. */
+export function buildErrorBody(
+  result: string | Pick<ReviewResult, "reason" | "providerFailure">
+): string {
+  if (typeof result !== "string" && result.providerFailure === OPENAI_OVERLOAD) {
+    return renderErrorBody(OVERLOAD_ADVICE);
+  }
+  return renderErrorBody(sanitizeReason(typeof result === "string" ? result : result.reason));
+}
+
+function renderErrorBody(detail: string): string {
   return [
     STATUS_MARKER,
     "",
     "## Minsky Reviewer Status",
     "",
-    `Review failed — ${publicFailureReason(reason)}`,
+    `Review failed — ${detail}`,
     "",
     "### Commands",
     "- `/review` — request a fresh review",
@@ -276,7 +299,7 @@ const SAFE_REASON_PATTERNS = [
 function sanitizeReason(reason: string): string {
   const short = safeTruncate(reason, 200, "head");
   if (SAFE_REASON_PATTERNS.some((p) => p.test(short))) return short;
-  return "an internal error occurred. Use `/review` to retry.";
+  return INTERNAL_ERROR;
 }
 
 function formatTokenCount(n: number): string {

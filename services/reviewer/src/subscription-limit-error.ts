@@ -48,14 +48,17 @@ export class SubscriptionTokenError extends Error {
   }
 }
 
+export const OPENAI_OVERLOAD = "openai_overload";
+export const OPENAI_OVERLOAD_REASON = "OpenAI was overloaded";
+
 /** A failed OpenAI stream is still a failed review, even when the provider was overloaded. */
 export class OpenAIStreamError extends Error {
-  readonly overloaded: boolean;
+  readonly category?: typeof OPENAI_OVERLOAD;
 
   constructor(code: string | undefined, message: string | undefined) {
     super(`OpenAI Responses stream failed (${code ?? "unknown"}): ${message ?? ""}`);
     this.name = "OpenAIStreamError";
-    this.overloaded = code === "server_is_overloaded";
+    if (code === "server_is_overloaded") this.category = OPENAI_OVERLOAD;
   }
 }
 
