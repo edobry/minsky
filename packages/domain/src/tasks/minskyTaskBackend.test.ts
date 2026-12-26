@@ -379,8 +379,46 @@ function makeListTasksRecordingDb(rows: unknown[] = []) {
   return { db, getCapturedWhere: () => capturedWhere };
 }
 
+test("reads several native parent specs with one query and omits absent IDs", async () => {
+  const ids = ["mt#11", "mt#12", "mt#13"];
+  const { db, getCapturedWhere } = makeListTasksRecordingDb([{ taskId: ids[0], content: "body" }]);
+  let reads = 0;
+  const counted = {
+    select() {
+      reads++;
+      return db.select();
+    },
+  };
+  const backend = new MinskyTaskBackend({ db: counted, workspacePath: "/tmp/ws" } as never);
+  expect(await backend.getTaskSpecTexts(ids)).toEqual({ "mt#11": "body" });
+  expect(reads).toBe(1);
+  expect(new PgDialect().sqlToQuery(getCapturedWhere() as never).params).toEqual(ids);
+});
+
 describe("MinskyTaskBackend.listTasks kind filter (mt#2762)", () => {
   const dialect = new PgDialect();
+
+  test("bounds DONE parent reads while including unknown timestamps", async () => {
+    const { db, getCapturedWhere } = makeListTasksRecordingDb();
+    const backend = new MinskyTaskBackend({ db, workspacePath: "/tmp/ws" } as never);
+    const updatedSince = new Date(Date.UTC(2026, 11, 11));
+    await backend.listTasks({ status: "DONE", updatedSince });
+    const query = dialect.sqlToQuery(getCapturedWhere() as never);
+    expect(query.sql).toMatch(/"updated_at" >= \$\d+ or "tasks"\."updated_at" is null/i);
+    expect(query.params).toContain(updatedSince.toISOString());
+    expect(query.params).toContain("DONE");
+  });
+
+  test("selects only candidate titles ignoring case in one backend query", async () => {
+    const { db, getCapturedWhere } = makeListTasksRecordingDb();
+    const backend = new MinskyTaskBackend({ db, workspacePath: "/tmp/ws" } as never);
+    await backend.listTasks({ exactTitles: ["One", "two_%"] });
+    const { sql, params } = dialect.sqlToQuery(getCapturedWhere() as never);
+    expect(sql).toContain('lower("tasks"."title") in (');
+    expect(params).toContain("one");
+    expect(params).toContain("two_%");
+    expect(await backend.listTasks({ exactTitles: [] })).toEqual([]);
+  });
 
   test("filters by kind when options.kind is set", async () => {
     const { db, getCapturedWhere } = makeListTasksRecordingDb();
@@ -484,6 +522,22 @@ describe("MinskyTaskBackend.setTaskStatusIfUnchanged", () => {
     const { sql, params } = dialect.sqlToQuery(updates[0]?.where as never);
     expect(sql).toContain(`${predicate} ${projectId === null ? "is null" : "= $4"}`);
     expect(params).toEqual([id, expected.status, expected.kind, ...(projectId ? [projectId] : [])]);
+  });
+
+  test("a stored NULL status matches only NULL and preserves the kind and project guards", async () => {
+    const { backend, updates } = recordingBackend(1);
+
+    await backend.setTaskStatusIfUnchanged(
+      id,
+      { ...expected, status: null, projectId: project },
+      next
+    );
+
+    const { sql, params } = dialect.sqlToQuery(updates[0]?.where as never);
+    expect(sql).toContain(
+      '"tasks"."status" is null and "tasks"."kind" = $2 and "tasks"."project_id" = $3'
+    );
+    expect(params).toEqual([id, expected.kind, project]);
   });
 
   test.each([0, 2])("reports %i affected rows without a second write", async (rows) => {

@@ -548,6 +548,7 @@ async function main(): Promise<void> {
       let outcome: Outcome;
       try {
         const result = (await completionService.generateObject({
+          operation: "field-compliance",
           messages: [
             { role: "system", content: arm.systemPrompt },
             { role: "user", content: userPrompt },

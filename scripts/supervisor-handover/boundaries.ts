@@ -36,19 +36,98 @@ const OTHER_METADATA = new Set([
 const CONFLICT = "inconsistent turn metadata";
 const UNREADABLE = "missing, unreadable or malformed rollout";
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function object(value: unknown): Record<string, unknown> {
-  if (typeof value !== "object" || !value || Array.isArray(value)) throw new Error(UNREADABLE);
-  return value as Record<string, unknown>;
+  if (!isRecord(value)) throw new Error(UNREADABLE);
+  return value;
+}
+
+const GOAL = "goal";
+const GOAL_CONTEXT = "goal.internal_context";
+type GoalStage = "setup" | "objective" | "confirmed" | "resumed" | "invalid";
+
+function isConfirmed(stage: GoalStage | undefined): boolean {
+  return stage === "confirmed" || stage === "resumed";
+}
+
+// Host messages can precede the objective. A later contact can join the turn,
+// but must never repair missing or conflicting evidence at its start.
+function readGoalItem(
+  stage: GoalStage,
+  body: Record<string, unknown>,
+  consecutiveStart: boolean
+): GoalStage {
+  if (stage === "invalid") return stage;
+  if (body.type === "function_call_output" && body.name === "goal_objective") {
+    return stage === "setup" && body.namespace === "agent" ? "objective" : "invalid";
+  }
+  if (body.type === "message" && body.role === "user") {
+    const metadata = body.internal_chat_message_metadata_passthrough;
+    if (metadata !== undefined && !isRecord(metadata)) return "invalid";
+    const kinds = metadata?.content_item_kinds;
+    if (Array.isArray(kinds) && kinds.includes(GOAL_CONTEXT)) {
+      if (kinds.length !== 1) return "invalid";
+      if (stage === "objective") return "confirmed";
+      return consecutiveStart ? "resumed" : "invalid";
+    }
+  }
+  if (isConfirmed(stage)) return stage;
+  if (stage === "setup" && body.type === "message" && body.role === "developer") return stage;
+  return "invalid";
 }
 
 function scan(lines: Iterable<string>, holder: string, completed: string[]) {
+  let refresh: "snapshot" | "binding" | undefined;
   let identified = false;
-  let current: { id: string; trigger: unknown; automation: boolean; queued?: boolean } | undefined;
+  let lastCompletedGoal = false;
+  let current:
+    | {
+        id: string;
+        trigger: unknown;
+        automation: boolean;
+        queued?: boolean;
+        goalStage?: GoalStage;
+        contextBound?: boolean;
+      }
+    | undefined;
   const turns: { id: string; scheduled: boolean | undefined }[] = [];
   const seen = new Set<string>();
   for (const line of lines) {
     const { type, payload } = object(JSON.parse(line));
     const body = object(payload);
+    // Codex restates the same turn after compaction. Only the contiguous host sequence
+    // can refresh an already confirmed binding. It cannot establish a new one.
+    if (
+      refresh === "binding" &&
+      type === "turn_context" &&
+      current &&
+      body.turn_id === current.id
+    ) {
+      refresh = undefined;
+      continue;
+    }
+    if (
+      current?.goalStage === "resumed" &&
+      type === "compacted" &&
+      typeof body.window_id === "string" &&
+      body.window_id.length > 0 &&
+      Number.isInteger(body.window_number) &&
+      Array.isArray(body.replacement_history)
+    ) {
+      refresh = "snapshot";
+    } else if (
+      refresh === "snapshot" &&
+      type === "world_state" &&
+      body.full === true &&
+      isRecord(body.state)
+    ) {
+      refresh = "binding";
+    } else {
+      refresh = undefined;
+    }
     if (type === "session_meta") {
       if (identified || body.id !== holder) return { uncertain: "conflicting rollout identity" };
       identified = true;
@@ -57,6 +136,14 @@ function scan(lines: Iterable<string>, holder: string, completed: string[]) {
     if (!identified || typeof type !== "string") return { uncertain: CONFLICT };
     if (type === "response_item") {
       if (typeof body.type !== "string") return { uncertain: CONFLICT };
+      if (!current) lastCompletedGoal = false;
+      if (current?.trigger === GOAL) {
+        // Codex can omit the repeated objective on consecutive goal turns.
+        // Require the new turn's own binding and its very first response.
+        const consecutiveStart =
+          lastCompletedGoal && current.contextBound === true && current.goalStage === undefined;
+        current.goalStage = readGoalItem(current.goalStage ?? "setup", body, consecutiveStart);
+      }
       if (body.type === "function_call_output" && body.name === "automation_run") {
         if (!current) return { uncertain: CONFLICT };
         current.automation = true;
@@ -65,7 +152,7 @@ function scan(lines: Iterable<string>, holder: string, completed: string[]) {
       // corroborate a queued input, and automation evidence still disqualifies it.
       if (current && current.trigger === "queue" && current.queued === undefined) {
         const metadata = body.internal_chat_message_metadata_passthrough;
-        const kinds = metadata && object(metadata).content_item_kinds;
+        const kinds = isRecord(metadata) ? metadata.content_item_kinds : undefined;
         current.queued =
           body.type === "message" &&
           body.role === "user" &&
@@ -78,6 +165,12 @@ function scan(lines: Iterable<string>, holder: string, completed: string[]) {
       if (type === "turn_context") {
         if (body.turn_id !== undefined && body.turn_id !== current?.id)
           return { uncertain: CONFLICT };
+        if (current?.trigger === GOAL) {
+          // A context-only resumption needs exactly one binding before the first response.
+          // Once missing or repeated, a later matching ID cannot repair the evidence.
+          current.contextBound = current.contextBound === undefined && body.turn_id === current.id;
+          if (current.goalStage === "resumed") current.goalStage = "invalid";
+        }
       } else if (!OTHER_METADATA.has(type)) return { uncertain: "unsupported rollout record" };
       continue;
     }
@@ -96,13 +189,18 @@ function scan(lines: Iterable<string>, holder: string, completed: string[]) {
     }
     if (body.type === "task_complete" || body.type === "turn_aborted") {
       if (!current || current.id !== body.turn_id) return { uncertain: CONFLICT };
+      lastCompletedGoal = false;
       if (body.type === "task_complete") {
         const { trigger, queued, automation, id } = current;
         const ordinary =
-          typeof trigger === "string" && (ORDINARY.has(trigger) || (trigger === "queue" && queued));
+          typeof trigger === "string" &&
+          (ORDINARY.has(trigger) ||
+            (trigger === "queue" && queued) ||
+            (trigger === GOAL && isConfirmed(current.goalStage)));
         // Unknown attribution before the latest ordinary boundary need not invalidate it.
         const scheduled =
           automation && trigger === SCHEDULE ? true : ordinary && !automation ? false : undefined;
+        lastCompletedGoal = trigger === GOAL && scheduled === false;
         turns.push({ id, scheduled });
       }
       current = undefined;

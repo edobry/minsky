@@ -65,6 +65,18 @@ describe("init with a rule source the compile cannot read", () => {
     expect(about[0]).toContain("minsky compile");
   });
 
+  test("under Codex: a broken source blocks AGENTS.md and reports the repair once", async () => {
+    writeBrokenRule();
+
+    const { warnings } = await init("codex");
+
+    expect(existsSync(join(root, "AGENTS.md"))).toBe(false);
+    const about = warnings.filter((message) => message.includes(RULE_FILE));
+    expect(about).toHaveLength(1);
+    expect(about[0]).toContain(NO_RULE_FILE);
+    expect(about[0]).toContain("minsky compile");
+  });
+
   test("under Cursor: the same warning", async () => {
     writeBrokenRule();
 

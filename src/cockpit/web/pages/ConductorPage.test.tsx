@@ -1,3 +1,4 @@
+import { resetExample } from "../lib/conductor-reset.fixtures";
 import { afterEach, describe, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import {
@@ -721,9 +722,10 @@ test("a Codex change updates the balance without discarding the selected plan or
   expect(screen.queryByText("83% left")).toBeNull();
 });
 
-test("a refused Codex reread clears its balances without removing Claude", async () => {
+test("a refused Codex reread clears balances and reset outlook without removing Claude", async () => {
   startFakeClock();
-  let sample = codexSample();
+  const resetOutlook = resetExample(CLAUDE_NOW);
+  let sample: ClaudeFetch = { ...codexSample(), resetOutlook };
   renderPage(
     <ConductorPage
       loadClaude={usable(CLAUDE_NOW)}
@@ -733,8 +735,13 @@ test("a refused Codex reread clears its balances without removing Claude", async
     />
   );
   await findBalance("83% left");
+  expect(screen.getByRole("region", { name: "Codex reset" }).textContent).toContain(
+    "9% of the Codex week"
+  );
   sample = { status: "unavailable", reason: "denied" };
   await screen.findByText(/doesn’t have access to Codex/);
+  expect(screen.queryByRole("region", { name: "Codex reset" })).toBeNull();
+  expect(screen.queryByText(/9% of the Codex week/)).toBeNull();
   expect(screen.queryByText("83% left")).toBeNull();
   expect(screen.getByText(/Claude: last observed/)).toBeDefined();
 });
@@ -1398,7 +1405,7 @@ test("marks the last Codex balance stale separately from missing Claude data", a
     />
   );
   const overview = within(screen.getByRole("region", { name: "Remaining allowance" }));
-  await overview.findByText(/Stale/);
+  expect((await overview.findByText(/Last reading ·/)).textContent).toMatch(/Dec/);
   expect(overview.getByText("No reading")).toBeDefined();
 });
 

@@ -57,6 +57,26 @@ function fixture() {
 }
 
 describe("private Clove volumes", () => {
+  test("awaits the profile lock before inspection and releases it after provisioning", async () => {
+    const { host, calls } = fixture();
+    host.lock = async () => {
+      await Promise.resolve();
+      calls.push("locked");
+      return () => {
+        calls.push("unlocked");
+      };
+    };
+    host.inspect = async () => {
+      calls.push("inspected");
+      return { main: MAIN, seeds: [] };
+    };
+
+    await provisionCloveVolume(REQUEST, host);
+
+    expect(calls.slice(0, 2)).toEqual(["locked", "inspected"]);
+    expect(calls.at(-1)).toBe("unlocked");
+  });
+
   test("reserves before warming main and publishes only after a verified clone", async () => {
     const { host, calls, records } = fixture();
 

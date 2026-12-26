@@ -407,6 +407,11 @@ export const tasksSpecFreshnessParams = {
  */
 export const tasksListParams = {
   ...taskFilterParams,
+  showSizing: {
+    schema: z.boolean().optional(),
+    description: "Include advisory pre-work scope and demand estimates, with uncertainty in JSON",
+    required: false,
+  },
   ...taskContextParams,
   ...outputFormatParams,
 } satisfies CommandParameterMap;

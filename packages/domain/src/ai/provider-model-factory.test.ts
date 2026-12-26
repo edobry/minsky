@@ -17,9 +17,32 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { generateText, streamText, type LanguageModelV1CallOptions } from "ai";
+import { generateText, streamText, type LanguageModel, type LanguageModelV1CallOptions } from "ai";
 import { MockLanguageModelV1 } from "ai/test";
-import { withCallerTemperatureOnly } from "./provider-model-factory";
+import { DefaultAIConfigurationService } from "./config-service";
+import {
+  resolveLanguageModel,
+  resolveModelAndProvider,
+  withCallerTemperatureOnly,
+} from "./provider-model-factory";
+
+test("a cached client keeps its original route after the configured endpoint changes", async () => {
+  const provider = "openai";
+  let baseUrl: string | undefined = "http://127.0.0.1:8123/v1";
+  const config = new DefaultAIConfigurationService({
+    getConfig: () => ({ ai: { providers: { openai: { apiKey: "fake-key", baseUrl } } } }),
+  });
+  const cache = new Map<string, LanguageModel>();
+  const original = await resolveLanguageModel(config, cache, provider);
+
+  baseUrl = undefined;
+  const cached = await resolveModelAndProvider(config, cache, provider);
+  const fresh = await resolveModelAndProvider(config, new Map(), provider);
+
+  expect(cached.model).toBe(original);
+  expect(cached.route).toBe("loopback-api");
+  expect(fresh.route).toBe("default-api");
+});
 
 /** Captures the call options the SDK actually hands to the model. */
 function recordingModel(): {

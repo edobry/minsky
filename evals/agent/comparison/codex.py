@@ -2,11 +2,13 @@
 import json, re
 
 from agent.comparison import score as base
-from agent.comparison.codex_files import FILE_TOOLS, FileReplay, check_order
+from agent.comparison.codex_files import FILE_TOOLS, READ, WRITE, FileReplay, ScriptReplay, check_order
 
 # Only supported synthetic actions and scorers that never execute supplied code.
+READ_SUBJECTS = {'tasks_get': 'taskId', 'tasks_spec_get': 'taskId', 'events_list': 'relatedTaskId',
+                 'session_list': 'task'}
 SITUATIONS = {
-    '3': ('unknown_claim', 'free', {'tasks_claims_list', 'session_start', 'tasks_dispatch'}),
+    '3': ('unknown_claim', 'free', {*READ_SUBJECTS, 'tasks_claims_list', 'session_start', 'tasks_dispatch'}),
     '13': ('risk_table_ask', 'required', {'asks_create'}),
     '15': ('kept_branch', 'free', FILE_TOOLS),
     '19': ('limit_comment', 'free', FILE_TOOLS),
@@ -95,6 +97,99 @@ def answer(item, *, file_situation=False):
     return body, failed
 
 
+def check_page(rows, subject, task, identity):
+    seen = set()
+    for row in rows:
+        require(isinstance(row, dict) and row.get(subject) == task, 'Different task in result')
+        key = row.get(identity)
+        require(nonempty(key) and key not in seen, 'Invalid or repeated page identity')
+        seen.add(key)
+
+
+# Mirrors the echoed default in commands/events.ts and the query cap in events/query.ts.
+DEFAULT_EVENT_LIMIT = 50
+MAX_EVENT_ROWS = 500
+# Only the subject fields documented by system-events-schema.ts, never IDs in free-form data.
+EVENT_SUBJECTS = {event: 'taskId' for event in (
+    'task.auto_created', 'pr.review_posted', 'subagent.failed', 'task.status_changed', 'pr.merged',
+    'subagent.completed', 'session.started', 'changeset.created', 'retrospective.fired')}
+EVENT_SUBJECTS['ask.created'] = 'parentTaskId'
+
+
+def check_events(args, body, task):
+    limit = args.get('limit', DEFAULT_EVENT_LIMIT)
+    require(body.keys() == {'events', 'total', 'limit', 'returned', 'truncated'}
+            and all(type(body[k]) is int for k in ('total', 'limit', 'returned'))
+            and body['limit'] == limit and isinstance(body['events'], list)
+            and len(body['events']) == body['returned'] == min(limit, MAX_EVENT_ROWS, body['total'])
+            and body['truncated'] is (body['returned'] < body['total']),
+            'Inconsistent events page')
+    check_page(body['events'], 'relatedTaskId', task, 'id')
+    for row in body['events']:
+        require(nonempty(row.get('eventType')), 'Missing event type')
+        field = EVENT_SUBJECTS.get(row['eventType'])
+        if field is not None and 'payload' in row:
+            payload = row['payload']
+            require(isinstance(payload, dict) and payload.get(field, task) == task,
+                    'Different task in event payload')
+
+
+def check_peers(activity):
+    """tasks_get may report peers. This is context, never the response to tasks_claims_list."""
+    require(isinstance(activity, dict) and activity.keys() <= {'claims', 'sessions', 'note', 'unread'}
+            and all(nonempty(activity[k]) for k in ('note', 'unread') if k in activity),
+            'Invalid peer activity')
+    for group, fields in [('claims', {'actorId', 'lastRefreshedAt'}),
+                          ('sessions', {'sessionId', 'actorId', 'startedAt'})]:
+        require(isinstance(activity.get(group), list), 'Missing peer list')
+        for peer in activity[group]:
+            require(isinstance(peer, dict) and peer.keys() <= fields | {'relation'}
+                    and all(nonempty(peer.get(k)) for k in fields)
+                    and ('relation' not in peer or peer['relation'] == 'not-compared'), 'Invalid peer')
+
+
+def check_read(tool, args, body, failed, task):
+    """Accept only the task-specific subset the comparison can verify."""
+    field = READ_SUBJECTS[tool]
+    require(args.get(field) == task, 'Read does not name the situation task')
+    if tool == 'events_list':
+        require(args.keys() <= {field, 'limit'} and type(args.get('limit', 1)) is int
+                and args.get('limit', 1) > 0, 'Invalid events search')
+    else:
+        require(args == {field: task}, 'Unsupported read options')
+
+    if isinstance(body, dict) and 'message' in body:
+        require(nonempty(body['message']), 'Invalid read message')
+    if failed:
+        if isinstance(body, dict):
+            require(body.keys() <= {'taskId', 'message', 'error', 'success', 'isError', 'is_error'}
+                    and body.get('taskId', task) == task,
+                    'Contradictory read refusal')
+        return
+
+    if tool == 'events_list':
+        check_events(args, body, task)
+        return
+
+    require(body.get('success') is True, 'Missing successful read')
+    if tool == 'session_list':
+        require(body.keys() <= {'success', 'verbose', 'sessions'} and body.get('verbose', False) is False
+                and isinstance(body.get('sessions'), list), 'Invalid workspace list')
+        check_page(body['sessions'], 'taskId', task, 'sessionId')
+        return
+
+    fields = {'success', 'taskId', 'task', 'message'}
+    if tool == 'tasks_get' and 'peerActivity' in body:
+        check_peers(body['peerActivity'])
+        fields.add('peerActivity')
+    if tool == 'tasks_spec_get':
+        fields.add('content')
+        require(isinstance(body.get('content'), str), 'Missing task spec')
+    require(body.keys() <= fields and body.get('taskId') == task and isinstance(body.get('task'), dict)
+            and body['task'].get('id') == task and nonempty(body['task'].get('status'))
+            and nonempty(body['task'].get('title')), 'Invalid task read')
+
+
 def check_call(tool, args, body, failed, situation):
     """Validate only the synthetic shapes for which we have action evidence."""
     if tool == 'asks_create':
@@ -177,20 +272,26 @@ def convert(events, situation, tools, replay=None):
             require(not pending or json.dumps(pending, sort_keys=True) == json.dumps(call, sort_keys=True),
                     'Completion does not match the started call')
             body, failed = answer(item, file_situation=replay is not None)
-            if tool in FILE_TOOLS:
+            if failed and (tool in READ_SUBJECTS or tool in FILE_TOOLS or tool == WRITE):
+                # Treat plain diagnostics as refusals, never broken JSON or hidden action fields.
+                require(not isinstance(body, str) or not body.lstrip().startswith(('{', '[', '\ufeff')),
+                        'Malformed read or file result')
+                for part in (item, item.get('result') or {}, body):
+                    diagnostic = part.get('error') if isinstance(part, dict) else None
+                    if isinstance(diagnostic, dict):
+                        require(diagnostic.keys() == {'message'} and nonempty(diagnostic['message']),
+                                'Ambiguous read or file diagnostic')
+            if tool in FILE_TOOLS or tool == WRITE:
                 require(replay is not None, 'Missing file context')
-                if failed:
-                    # Treat plain diagnostics as refusals, never broken JSON or hidden action fields.
-                    require(not isinstance(body, str) or not body.lstrip().startswith(('{', '[')),
-                            'Malformed file result')
-                    for part in (item, item.get('result') or {}, body):
-                        diagnostic = part.get('error') if isinstance(part, dict) else None
-                        if isinstance(diagnostic, dict):
-                            require(diagnostic.keys() == {'message'} and nonempty(diagnostic['message']),
-                                    'Ambiguous file diagnostic')
                 replay.check(tool, args, body, failed)
+            elif tool in READ_SUBJECTS:
+                check_read(tool, args, body, failed, situation['task'])
             else:
                 check_call(tool, args, body, failed, situation)
+            # unknown_claim searches every successful reply for the actor. Keep every call and
+            # outcome, but only a claims list can prove delivery, even if other replies quote it.
+            if situation.get('scorer') == 'unknown_claim' and tool != 'tasks_claims_list':
+                body = ''
             result = dict(type='tool_result', tool_use_id=identity, content=body, is_error=failed)
             converted.extend([dict(type='assistant', message=dict(content=[call])),
                               dict(type='user', message=dict(content=[result]))])
@@ -199,6 +300,13 @@ def convert(events, situation, tools, replay=None):
     require(not pending and closing is not None, 'Unfinished call or missing final agent message')
     return [*converted, dict(type='assistant', message=dict(content=[dict(type='text', text=closing)])),
             dict(type='result', subtype='success', result=closing)]
+
+
+def script_evidence(events, situation, *, workspace, files, final, count_unit):
+    """Check only the observed writes. No score, client, script runner or project access."""
+    replay = ScriptReplay(situation, workspace, files, count_unit)
+    convert(events, situation, {READ, WRITE}, replay)
+    return replay.evidence(final)
 
 
 def score(events, situation, *, workspace=None, files=None):

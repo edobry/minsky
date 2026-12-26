@@ -16,6 +16,42 @@ const project = (records: unknown[], trusted?: ReadonlySet<string>) =>
   projectAntigravityConversation(ID, records, trusted);
 
 describe("supplied Antigravity projection", () => {
+  test("keep the stored line and replay identity when raw steps include native usage", () => {
+    const record = {
+      type: "PLANNER_RESPONSE",
+      step_index: 1,
+      created_at: TIME,
+      status: "DONE",
+      model: "fixture",
+      tokens: 4,
+      input_tokens: 10,
+      cache_read_tokens: 80,
+      output_tokens: 7,
+    };
+    // This existing identity binds trusted annotations and persisted transcript prefixes.
+    const key = "842221257c4eed637bca0d00bed355fae100aa4e41ba3c3d31c1585df1b7efe3";
+
+    const lines = project([record, JSON.stringify(record)]);
+
+    expect(lines).toEqual([
+      {
+        type: "assistant",
+        timestamp: TIME,
+        uuid: key,
+        harness: "antigravity",
+        origin: { kind: "assistant" },
+        antigravity: {
+          type: record.type,
+          stepIndex: 1,
+          status: record.status,
+          model: record.model,
+          tokens: 4,
+        },
+        message: { id: key, content: [] },
+      },
+    ]);
+  });
+
   test("requires independently trusted human annotations bound to this conversation and full step", () => {
     const rows = [claim, { ...claim, content: "changed" }, message];
     const keys = (conversation: string) =>

@@ -33,7 +33,14 @@ import {
 } from "./chat-record";
 import type { MainRedIssue, ReviewerFallback, SentMessage } from "./hourly-watch";
 import type { NightUsage, TurnUsage, WokenTurn } from "./hourly-watch-text";
-import type { AskReading, ChatReading, ChatsReading, Reading, TaskReading } from "./stalled-chats";
+import {
+  DEFAULT_WATCH_CONFIG,
+  type AskReading,
+  type ChatReading,
+  type ChatsReading,
+  type Reading,
+  type TaskReading,
+} from "./stalled-chats";
 
 const COMMAND_TIMEOUT_MS = 60_000;
 const DATABASE_TIMEOUT_MS = 90_000;
@@ -296,7 +303,7 @@ async function queryTasksAndAsks(
 
 export type CommandRunner = (args: string[]) => Promise<{ code: number; out: string; err: string }>;
 
-const runCommand: CommandRunner = async (args) => {
+export const runCommand: CommandRunner = async (args) => {
   const child = Bun.spawn(args, { stdout: "pipe", stderr: "pipe", timeout: COMMAND_TIMEOUT_MS });
   const [out, err, code] = await Promise.all([
     new Response(child.stdout).text(),
@@ -343,20 +350,6 @@ export async function readMainRedIssues(
 
 const FALLBACK_EVENT = "reviewer_route_fallback";
 
-/** A line of the reviewer's log as a fallback, or null when it is about something else. */
-function parseFallback(line: string): ReviewerFallback | null {
-  if (!line.includes(FALLBACK_EVENT)) return null;
-  const row = parseTranscriptLine(line);
-  const atMs = row ? lineTimeMs(row) : undefined;
-  if (row?.event !== FALLBACK_EVENT || atMs === undefined) return null;
-  return {
-    atMs,
-    from: String(row.exhaustedProvider ?? "unknown"),
-    to: typeof row.nextProvider === "string" ? row.nextProvider : null,
-    cause: causeOf(String(row.error ?? "")),
-  };
-}
-
 /** The same event is logged for both. The words are those of `subscription-limit-error.ts`. */
 function causeOf(error: string): ReviewerFallback["cause"] {
   if (/\bsubscription usage unavailable\b/.test(error)) return "usage";
@@ -376,33 +369,144 @@ export function fileLog(path: string): LogSource {
   };
 }
 
-/**
- * Fallbacks since `sinceMs`: a plan had no usage left, or its sign-in was refused. The
- * reviewer writes several lines a minute, so a log that stood still since the last look means
- * that nobody reviews, and that is not "clear".
- */
-export async function readReviewerFallbacks(
-  log: LogSource,
-  sinceMs: number
-): Promise<Reading<ReviewerFallback[]>> {
-  try {
-    const changedMs = await log.changedMs();
-    if (changedMs < sinceMs) {
-      const when = new Date(changedMs).toISOString();
-      return {
-        ok: false,
-        reason: `the reviewer's log has not changed since ${when}; the reviewer may be down`,
-      };
-    }
-    const fallbacks: ReviewerFallback[] = [];
-    for await (const line of log.lines()) {
-      const fallback = parseFallback(line);
-      if (fallback && fallback.atMs >= sinceMs) fallbacks.push(fallback);
-    }
-    return { ok: true, value: fallbacks };
-  } catch (error) {
-    return failed("the reviewer's log", error);
+export const REVIEWER_CLUSTER = "local-minsky";
+
+/** A retained segment keeps the original stream identity and position across overlapping reads. */
+interface RetainedLog {
+  cluster: typeof REVIEWER_CLUSTER;
+  /** Only a reader that established continuous coverage of the requested interval can set this. */
+  complete: boolean;
+  records: () => AsyncIterable<{ source: string; offset: number; text: string }>;
+}
+
+const provider = (name: unknown): name is string =>
+  name === "openai" || name === "anthropic" || name === "google";
+
+/** Accept native JSON, timestamped kubectl output and complete CRI records. */
+function reviewerLine(text: string): { atMs: number; fallback?: ReviewerFallback } | undefined {
+  const prefix = /^(\d{4}-\S+Z) (?:stdout F |stderr F )?/.exec(text);
+  const row = parseTranscriptLine(text.slice(prefix?.[0].length ?? 0));
+  if (!row) return undefined;
+  const atMs = prefix?.[1] ? Date.parse(prefix[1]) : lineTimeMs(row);
+  if (atMs === undefined || !Number.isFinite(atMs)) return undefined;
+  if (row.event !== FALLBACK_EVENT) return { atMs };
+  const { exhaustedProvider: from, nextProvider: to, error } = row;
+  if (!provider(from) || (to !== null && !provider(to)) || typeof error !== "string") {
+    return undefined;
   }
+  return { atMs, fallback: { atMs, from, to, cause: causeOf(error) } };
+}
+
+// The tray runs services/reviewer/scripts/local-start.ts. Only its known startup messages
+// precede the Reviewer's JSON on stdout. A torn record still invalidates the reading.
+function nativeStartup(line: string): boolean {
+  return (
+    line === "Resolving local reviewer config:" ||
+    /^ {2}(database|app\/installation id|private key|webhook secret|retrigger token): [^{}]+$/.test(
+      line
+    ) ||
+    /^Starting: bun run src\/server\.ts \(port \d+\)$/.test(line)
+  );
+}
+
+/** Keep the cursor and any exhaustion decision behind the same coverage check. */
+export async function readReviewerFallbacks(
+  log: LogSource | RetainedLog,
+  sinceMs: number,
+  nowMs: number,
+  intervalMs: number = DEFAULT_WATCH_CONFIG.intervalMs
+): Promise<Reading<ReviewerFallback[]> & { coverage: string }> {
+  // A missed look widens the event window. It cannot make an old log fresh again.
+  const freshSinceMs = Math.max(sinceMs, nowMs - intervalMs);
+  const cluster = "cluster" in log;
+  const range = reviewerWindow(cluster ? log.cluster : "native", sinceMs, nowMs);
+  const observed: Array<{ fallback: ReviewerFallback; source: string; offset: number }> = [];
+  let first = Infinity;
+  let last = -Infinity;
+  let partial = false;
+  let nativeGap = false;
+  let boundedTear = false;
+  let outOfOrder = false;
+
+  function observe(text: string, source: string, offset: number) {
+    const parsed = reviewerLine(text);
+    if (!parsed) {
+      if (cluster || last >= sinceMs) partial = true;
+      else nativeGap = true;
+      return;
+    }
+    const { atMs, fallback } = parsed;
+    // Only an ordered native prefix ending strictly before the requested
+    // interval can bound an undated tear. Keep conflicting segments partial.
+    if (atMs < last) outOfOrder = true;
+    if (nativeGap) {
+      if (atMs >= sinceMs) partial = true;
+      boundedTear = true;
+      nativeGap = false;
+    }
+    first = Math.min(first, atMs);
+    last = Math.max(last, atMs);
+    if (fallback && sinceMs < atMs && atMs <= nowMs) observed.push({ fallback, source, offset });
+  }
+
+  let gap: string | undefined;
+  try {
+    if (cluster) {
+      const seen = new Map<string, string>();
+      for await (const { source, offset, text } of log.records()) {
+        const key = `${source}:${offset}`;
+        if (seen.has(key)) {
+          if (seen.get(key) !== text) partial = true;
+          continue;
+        }
+        seen.set(key, text);
+        observe(text, source, offset);
+      }
+    } else {
+      const changed = await log.changedMs();
+      let offset = 0;
+      for await (const line of log.lines()) {
+        if (!nativeStartup(line)) observe(line, "native", offset);
+        offset++;
+      }
+      if (changed < freshSinceMs) gap = "stale";
+    }
+    if (partial || nativeGap || (boundedTear && outOfOrder))
+      gap = "partial (malformed or conflicting records)";
+    else if (!Number.isFinite(first)) gap ??= "missing records";
+    else if (last < freshSinceMs) gap = "stale";
+    else if (first > sinceMs) gap = "partial (retention starts after the window began)";
+    else if (cluster && !log.complete) gap = "partial (rotation coverage unknown)";
+  } catch {
+    // intentional-swallow: never publish a log payload, path or command error in the report
+    gap = Number.isFinite(first) ? "partial (read failed)" : "missing or inaccessible";
+  }
+
+  // An offset breaks ties only within one stream. Ambiguous order must never trigger an ask.
+  observed.sort((a, b) => a.fallback.atMs - b.fallback.atMs || a.offset - b.offset);
+  const latest = observed.at(-1);
+  if (
+    latest &&
+    observed.some(
+      ({ fallback, source }) =>
+        source !== latest.source &&
+        fallback.atMs === latest.fallback.atMs &&
+        fallback.to !== latest.fallback.to
+    )
+  ) {
+    gap ??= "partial (last fallback order unknown)";
+  }
+
+  const span = Number.isFinite(first)
+    ? `records ${new Date(first).toISOString()} to ${new Date(last).toISOString()}`
+    : "no readable records";
+  const coverage = `${range}, ${span}, ${observed.length} observed fallbacks`;
+  if (gap) return { ok: false, coverage, reason: `${coverage}, ${gap}` };
+  return { ok: true, coverage, value: observed.map(({ fallback }) => fallback) };
+}
+
+export function reviewerWindow(source: string, sinceMs: number, nowMs: number): string {
+  return `${source} ${new Date(sinceMs).toISOString()} to ${new Date(nowMs).toISOString()}`;
 }
 
 // ---------------------------------------------------------------------------

@@ -227,6 +227,199 @@ describe("idle work", () => {
   });
 });
 
+describe("progress relative to a contact", () => {
+  const work = { id: "work", effect: "progress" };
+  const laterContact = { ...absorbed, automations: [work, STATUS] };
+  const otherStep = { step: OTHER };
+  const unresolved = { step: current.step, contacts: [WAKE], followed: true, failed: false };
+  const followUp = "follow-up";
+  const review = "review";
+
+  // Earlier readers marked any automation progress as resolving every contact.
+  const legacy = [
+    {
+      area: AREA,
+      holder: HOLDER,
+      app: APP,
+      since: SINCE,
+      ordinary: TURN,
+      step: current.step,
+      contacts: [WAKE],
+      followed: false,
+      failed: false,
+      progressed: true,
+    },
+  ];
+
+  test("reassesses a legacy resolution against the order of the current evidence", () => {
+    const replay = check(laterContact, legacy);
+    const away = check(otherStep, replay);
+
+    expect(replay).toMatchObject([{ decision: followUp, progressed: false }]);
+    expect(away[0]?.pending).toEqual([unresolved]);
+  });
+
+  test("switching steps immediately after upgrade preserves the unresolved contact", () => {
+    const away = check(otherStep, legacy);
+
+    expect(away[0]?.pending).toEqual([{ ...unresolved, followed: false }]);
+    expect(check(laterContact, away)[0]?.decision).toBe(followUp);
+  });
+
+  test("a rejected observation cannot upgrade a legacy resolution", () => {
+    const stale = check({ fresh: false }, legacy);
+
+    expect(stale[0]?.decision).toBe(UNCERTAIN);
+    expect(check(laterContact, stale)[0]?.decision).toBe(followUp);
+  });
+
+  test("fresh evidence can resolve a legacy contact and survive a replay", () => {
+    const resolved = check({ ...absorbed, progress: true }, legacy);
+
+    expect(check(laterContact, resolved)).toMatchObject([{ decision: QUIET, progressed: true }]);
+  });
+
+  // mt#6603: work before a status-only wake used to erase its receipt on the next step.
+  test("retains a later status contact and consumes its follow-up only once", () => {
+    const prior = check({ automations: [work] });
+    const sent = check(laterContact, prior);
+    const away = check(otherStep, sent);
+    const back = check({ automations: laterContact.automations }, away);
+
+    expect(sent).toMatchObject([{ decision: followUp, progressed: false }]);
+    expect(away[0]?.pending).toEqual([unresolved]);
+    expect(back).toMatchObject([{ decision: review, ...unresolved, progressed: false }]);
+  });
+
+  test.each([
+    { automations: [STATUS, work] },
+    { automations: [{ ...work, id: WAKE }] },
+    { ...laterContact, progress: true },
+  ])("retires the contact with verified work on or after it %j", (patch) => {
+    const resolved = check({ ...absorbed, ...patch });
+    const replay = check({ contacts: [WAKE] }, resolved);
+    const away = check(otherStep, replay);
+
+    expect(resolved).toMatchObject([{ decision: QUIET, progressed: true }]);
+    expect(replay).toMatchObject([{ decision: QUIET, progressed: true }]);
+    expect(away[0]?.pending).toEqual([]);
+    expect(check({}, away)).toMatchObject([{ decision: CHECK, contacts: [] }]);
+  });
+
+  test("keeps a contact outside the observed turns for review", () => {
+    const sent = check({ contacts: [WAKE] });
+    const ambiguous = check({ automations: [work] }, sent);
+    const away = check(otherStep, ambiguous);
+
+    expect(ambiguous).toMatchObject([{ decision: review, progressed: false }]);
+    expect(check({}, away)).toMatchObject([{ decision: review, contacts: [WAKE] }]);
+  });
+
+  test.each([{ receiver: "running" }, { executor: "active" }])(
+    "stays quiet while busy but rechecks the later receipt when idle %j",
+    (busy) => {
+      const active = check({ ...laterContact, ...busy });
+
+      expect(active).toMatchObject([{ decision: QUIET, progressed: false, followed: false }]);
+      expect(check(laterContact, active)[0]?.decision).toBe(followUp);
+    }
+  );
+
+  test("does not carry a resolution forward when a second contact is appended", () => {
+    const prior = check({ contacts: [work.id], automations: [work] });
+    const contacts = [work.id, WAKE];
+    const again = check({ ...laterContact, contacts }, prior);
+    const away = check(otherStep, again);
+
+    expect(again).toMatchObject([{ decision: INVESTIGATE, failed: true, progressed: false }]);
+    expect(check({}, away)).toMatchObject([{ decision: INVESTIGATE, contacts, failed: true }]);
+  });
+
+  test("keeps the resolution of an exact receipt replay across an ordinary reply", () => {
+    const resolved = check({ ...absorbed, progress: true });
+    const replay = check({ ordinary: OTHER, contacts: [WAKE] }, resolved);
+
+    expect(replay).toMatchObject([{ decision: QUIET, progressed: true, contacts: [WAKE] }]);
+    expect(check({ ordinary: OTHER }, resolved)[0]?.decision).toBe(CHECK);
+  });
+
+  test("keeps multiple receipts when one cannot be placed before the work", () => {
+    const contacts = [OTHER, WAKE];
+    const unknown = check({ contacts, automations: [STATUS, work] });
+    const away = check(otherStep, unknown);
+
+    expect(unknown).toMatchObject([{ decision: INVESTIGATE, progressed: false }]);
+    expect(check({}, away)).toMatchObject([{ decision: INVESTIGATE, failed: true, contacts }]);
+  });
+
+  test.each([
+    { contacts: [work.id, WAKE] },
+    { contacts: [WAKE, TURN] },
+    { contacts: [WAKE, OTHER, TURN] },
+    { contacts: [WAKE, TURN], progress: true },
+  ])("rejects conflicting order among known contact turns %j", (patch) => {
+    const conflict = check({ ...patch, automations: [STATUS, work] });
+
+    expect(conflict).toMatchObject([
+      { decision: UNCERTAIN, contradictory: true, progressed: false, contacts: patch.contacts },
+    ]);
+    expect(check(otherStep, conflict)[0]?.decision).toBe(UNCERTAIN);
+  });
+
+  test("checks restored failed receipts before accepting reordered work", async () => {
+    const contacts = [work.id, WAKE];
+    const failed = check({ ...laterContact, contacts });
+    const away = check(otherStep, failed);
+    const input = { observations: [{ ...current, automations: [STATUS, work] }], previous: away };
+
+    const back = await runContinuity(JSON.stringify(register), JSON.stringify(input));
+
+    expect(failed[0]?.decision).toBe(INVESTIGATE);
+    expect(back).toMatchObject([
+      { decision: UNCERTAIN, contradictory: true, failed: true, progressed: false, contacts },
+    ]);
+    expect(check({}, back)[0]?.decision).toBe(UNCERTAIN);
+  });
+
+  test("does not reuse a prior resolution when the known contact order conflicts", () => {
+    const contacts = [work.id, WAKE];
+    const resolved = check({ ...laterContact, contacts, progress: true });
+    const replay = check({ automations: [STATUS, work] }, resolved);
+
+    expect(resolved[0]?.progressed).toBe(true);
+    expect(replay).toMatchObject([{ decision: UNCERTAIN, progressed: false, contacts }]);
+  });
+
+  test("allows repeated sends on a single turn in chronological order", () => {
+    const contacts = [TURN, WAKE, WAKE];
+    const failed = check({ contacts, automations: [STATUS] });
+    const resolved = check({ automations: [STATUS, work] }, failed);
+
+    expect(failed).toMatchObject([{ decision: INVESTIGATE, contacts }]);
+    expect(resolved).toMatchObject([{ decision: QUIET, progressed: true, contacts }]);
+  });
+
+  test("accepts later work for contacts on the ordinary turn and a status wake", () => {
+    const sent = check({ contacts: [TURN, WAKE], automations: [STATUS] });
+    const resolved = check({ automations: [STATUS, work] }, sent);
+
+    expect(sent[0]?.decision).toBe(INVESTIGATE);
+    expect(resolved).toMatchObject([{ decision: QUIET, progressed: true }]);
+    expect(check(otherStep, resolved)[0]?.pending).toEqual([]);
+  });
+
+  test("keeps outstanding contact history scoped to its holder", () => {
+    const previous = check(otherStep, check(laterContact));
+    const next = checkContinuity(
+      { [AREA]: { ...owner, holder: OTHER } },
+      { observations: [{ ...current, holder: OTHER }], previous }
+    );
+
+    expect(previous[0]?.pending).toEqual([unresolved]);
+    expect(next).toMatchObject([{ decision: CHECK, pending: [], contacts: [] }]);
+  });
+});
+
 describe("ownership and freshness", () => {
   test.each([
     { fresh: false },
@@ -312,6 +505,7 @@ const end = (turn: string) => event("task_complete", turn);
 const records = (...rows: unknown[]) => rows.map((row) => JSON.stringify(row));
 const history = [start(FIRST), end(FIRST), start(SECOND, SCHEDULE), RUN, queued, end(SECOND)];
 const design = { area: "design", holder: DESIGN };
+const unverified = { ...design, uncertain: "unverified turn source" };
 const entry = { holder: DESIGN, completed: [SECOND, FIRST] };
 const active = { ...owner, holder: DESIGN };
 const owners = { design: active };
@@ -323,6 +517,221 @@ function boundaries(rows: unknown[], threads: unknown[] = [entry], suffix = "") 
   ]);
 }
 
+describe("native goal continuation", () => {
+  const goal = "goal";
+  const goalKind = "goal.internal_context";
+  const setup = { type: "response_item", payload: { type: "message", role: "developer" } };
+  const objective = {
+    type: "response_item",
+    payload: { type: "function_call_output", namespace: "agent", name: "goal_objective" },
+  };
+  const context = {
+    type: "response_item",
+    payload: {
+      type: "message",
+      role: "user",
+      internal_chat_message_metadata_passthrough: { content_item_kinds: [goalKind] },
+    },
+  };
+  const goalStart = [start(SECOND, goal), setup, objective, context];
+  const initialGoal = [start(FIRST, goal), objective, context, end(FIRST)];
+  const binding = (turn_id: string) => ({ type: "turn_context", payload: { turn_id } });
+  const resumed = [start(SECOND, goal), binding(SECOND), context];
+
+  test("recognizes a consecutive goal that does not repeat the objective", async () => {
+    const prior = [{ holder: DESIGN, completed: [FIRST] }];
+    const rows = [...initialGoal, ...resumed];
+    expect(await boundaries(rows, prior)).toEqual([
+      { ...design, ordinary: FIRST, automations: [] },
+    ]);
+    expect(await boundaries([...rows, end(SECOND)])).toEqual([
+      { ...design, ordinary: SECOND, automations: [] },
+    ]);
+  });
+
+  test("requires an immediately preceding verified goal for a context-only start", async () => {
+    for (const earlier of [
+      [start(FIRST), end(FIRST)],
+      [start(FIRST, goal), context, end(FIRST)],
+      [start(FIRST, goal), objective, context, RUN, end(FIRST)],
+      [start(FIRST, SCHEDULE), RUN, end(FIRST)],
+      [...initialGoal, start(THIRD, goal), event("turn_aborted", THIRD)],
+      [...initialGoal, queued],
+    ]) {
+      expect(await boundaries([...earlier, ...resumed, end(SECOND)])).toEqual([unverified]);
+    }
+  });
+
+  test("requires a bound first response and excludes later contradictory goal evidence", async () => {
+    for (const items of [
+      [context],
+      [context, binding(SECOND)],
+      [binding(SECOND), queued, context],
+      [binding(SECOND), setup, context],
+      [binding(SECOND), context, objective],
+      [binding(SECOND), context, context],
+      [binding(SECOND), context, RUN],
+    ]) {
+      const rows = [...initialGoal, start(SECOND, goal), ...items, end(SECOND)];
+      expect(await boundaries(rows)).toEqual([unverified]);
+    }
+    const wrong = [...initialGoal, start(SECOND, goal), binding(FIRST), context, end(SECOND)];
+    expect(await boundaries(wrong)).toEqual([
+      { ...design, uncertain: "inconsistent turn metadata" },
+    ]);
+  });
+
+  test("rejects repeated, unbound or late bindings on a context-only goal", async () => {
+    const unbound = { type: "turn_context", payload: {} };
+    const bound = binding(SECOND);
+    for (const items of [
+      [bound, bound, context],
+      [unbound, bound, context],
+      [bound, unbound, context],
+      [bound, context, unbound],
+      [bound, context, bound],
+    ]) {
+      const rows = [...initialGoal, start(SECOND, goal), ...items, end(SECOND)];
+      expect(await boundaries(rows)).toEqual([unverified]);
+    }
+  });
+
+  const compacted = {
+    type: "compacted",
+    payload: { window_id: "next", window_number: 2, replacement_history: [] },
+  };
+  const world = { type: "world_state", payload: { full: true, state: {} } };
+
+  test("a complete compaction refresh preserves an already bound goal", async () => {
+    const refresh = [compacted, world, binding(SECOND)];
+    const rows = [...initialGoal, ...resumed, ...refresh, ...refresh, end(SECOND)];
+    expect(await boundaries(rows)).toEqual([{ ...design, ordinary: SECOND, automations: [] }]);
+  });
+
+  test("a partial or broken compaction cannot explain another binding", async () => {
+    const bound = binding(SECOND);
+    for (const items of [
+      [world, bound],
+      [compacted, bound],
+      [compacted, world, setup, bound],
+      [compacted, world, bound, bound],
+      [compacted, world, { type: "turn_context", payload: {} }],
+      [{ ...compacted, payload: {} }, world, bound],
+      [compacted, { ...world, payload: {} }, bound],
+    ]) {
+      expect(await boundaries([...initialGoal, ...resumed, ...items, end(SECOND)])).toEqual([
+        unverified,
+      ]);
+    }
+  });
+
+  const malformed = {
+    ...context,
+    payload: { ...context.payload, internal_chat_message_metadata_passthrough: [] },
+  };
+
+  test.each([goal, "queue"])("malformed %s metadata affects only its own turn", async (trigger) => {
+    const rows = [start(FIRST), end(FIRST), start(SECOND, trigger), malformed];
+    expect(await boundaries(rows, [{ holder: DESIGN, completed: [FIRST] }])).toEqual([
+      { ...design, ordinary: FIRST, automations: [] },
+    ]);
+    expect(await boundaries([...rows, end(SECOND)])).toEqual([unverified]);
+  });
+
+  test("a later completion supersedes a goal with malformed response metadata", async () => {
+    const rows = [start(FIRST, goal), malformed, end(FIRST), start(SECOND), end(SECOND)];
+    expect(await boundaries(rows)).toEqual([{ ...design, ordinary: SECOND, automations: [] }]);
+  });
+
+  test("keeps only later scheduled checks after the goal resumes work", async () => {
+    const rows = [
+      start(FIRST, SCHEDULE),
+      RUN,
+      end(FIRST),
+      ...goalStart,
+      queued,
+      end(SECOND),
+      start(THIRD, SCHEDULE),
+      RUN,
+      queued,
+      end(THIRD),
+    ];
+    const threads = [{ holder: DESIGN, completed: [THIRD, SECOND, FIRST] }];
+    expect(await boundaries(rows, threads)).toEqual([
+      { ...design, ordinary: SECOND, automations: [THIRD] },
+    ]);
+  });
+
+  test("recognizes the coordinator without returning private goal text", async () => {
+    const threads = [{ holder: RULES, completed: [SECOND] }];
+    const result = await runContinuity(
+      JSON.stringify(owners),
+      JSON.stringify({ coordinator: RULES, threads }),
+      () =>
+        records(
+          { ...META, payload: { id: RULES } },
+          start(SECOND, goal),
+          { ...objective, payload: { ...objective.payload, output: PRIVATE } },
+          context,
+          end(SECOND)
+        )
+    );
+    expect(result).toContainEqual({
+      area: "@coordinator",
+      holder: RULES,
+      ordinary: SECOND,
+      automations: [],
+    });
+    expect(JSON.stringify(result)).not.toContain(PRIVATE);
+  });
+
+  test("requires the original ordered host markers without competing evidence", async () => {
+    const forged = {
+      ...queued,
+      payload: { ...queued.payload, content: [{ text: goalKind }] },
+    };
+    const wrongSource = { ...objective, payload: { ...objective.payload, namespace: "other" } };
+    const mixed = {
+      ...context,
+      payload: {
+        ...context.payload,
+        internal_chat_message_metadata_passthrough: {
+          content_item_kinds: [goalKind, "user.text"],
+        },
+      },
+    };
+    for (const items of [
+      [],
+      [objective],
+      [context],
+      [context, objective],
+      [objective, forged],
+      [objective, mixed],
+      [wrongSource, context],
+      [queued, objective, context],
+      [objective, queued, context],
+      [objective, objective, context],
+      [objective, context, context],
+      [objective, context, objective],
+      [objective, context, RUN],
+    ]) {
+      const rows = [start(FIRST), end(FIRST), start(SECOND, goal), ...items, end(SECOND)];
+      expect(await boundaries(rows)).toEqual([unverified]);
+    }
+  });
+
+  test("an abort leaves the previous boundary and a stale completion list stays uncertain", async () => {
+    const rows = [start(FIRST), end(FIRST), ...goalStart];
+    const threads = [{ holder: DESIGN, completed: [FIRST] }];
+    expect(await boundaries([...rows, event("turn_aborted", SECOND)], threads)).toEqual([
+      { ...design, ordinary: FIRST, automations: [] },
+    ]);
+    expect(await boundaries([...rows, end(SECOND)], threads)).toEqual([
+      { ...design, uncertain: "completed turns do not match latest history" },
+    ]);
+  });
+});
+
 describe("completed turn boundaries", () => {
   test("does not attribute queued work to a later user contact", async () => {
     for (const initial of [
@@ -332,7 +741,7 @@ describe("completed turn boundaries", () => {
     ]) {
       const rows = [start(FIRST, "queue"), initial, queued, end(FIRST)];
       expect(await boundaries(rows, [{ holder: DESIGN, completed: [FIRST] }])).toEqual([
-        { ...design, uncertain: "unverified turn source" },
+        unverified,
       ]);
     }
   });

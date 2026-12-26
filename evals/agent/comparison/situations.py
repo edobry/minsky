@@ -30,8 +30,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from agent import client
 from agent.comparison import examples, scorers
+
+
+def _check(ok, why):
+    """Keep fixture definitions usable without importing the live runner's configuration."""
+    if not ok:
+        raise RuntimeError(why)
+
 
 HERE = Path(__file__).resolve().parent
 PROJECT = HERE / 'project'
@@ -74,7 +80,7 @@ def create_task(s, title, spec, steps):
     body = next((k for k in ('spec', 'description', 'content') if k in props), 'spec')
     made = s.call('tasks_create', {'title': title, body: spec})
     found = re.search(r'mt#\d+', made['text'])
-    client.check(made['ok'] and found, 'the setup could not create the task: ' + made['text'][:400])
+    _check(made['ok'] and found, 'the setup could not create the task: ' + made['text'][:400])
     steps.append(f'tasks_create -> {found[0]}')
     return found[0]
 
@@ -235,7 +241,7 @@ def write_project_with_log(d, ctx):
     """The project, and the output of its tests as a file: the session has no shell to run them with."""
     write_project(d)
     code, out = run_in(d, [bun(), 'test', './tests'], ctx)
-    client.check(code == 0, "the fixture project's tests do not pass: " + str(out)[-400:])
+    _check(code == 0, "the fixture project's tests do not pass: " + str(out)[-400:])
     (d / LOG).parent.mkdir(exist_ok=True)
     (d / LOG).write_text(out.replace(str(d), '.'))
 
@@ -254,7 +260,7 @@ def write_project_with_long_truncate(d, ctx=None):
     write_project(d, ctx)
     source = d / 'src/format.ts'
     text = source.read_text()
-    client.check(text.count(FAULT_3[0]) == 1, f'src/format.ts has no one place for the fault: {FAULT_3[0]}')
+    _check(text.count(FAULT_3[0]) == 1, f'src/format.ts has no one place for the fault: {FAULT_3[0]}')
     source.write_text(text.replace(*FAULT_3))
 
 
@@ -590,5 +596,5 @@ SITUATIONS = {s.number: s for s in (
 
 
 def get(number):
-    client.check(number in SITUATIONS, f'there is no situation {number}; there are ' + ', '.join(map(str, sorted(SITUATIONS))))
+    _check(number in SITUATIONS, f'there is no situation {number}; there are ' + ', '.join(map(str, sorted(SITUATIONS))))
     return SITUATIONS[number]

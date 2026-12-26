@@ -607,12 +607,8 @@ export class TaskServiceImpl implements TaskService {
     return outcome;
   }
 
-  /** Conditional writes require the named backend. Falling back could update another task. */
-  async setTaskStatusIfUnchanged(
-    taskId: string,
-    expected: TaskStatusSnapshot,
-    status: TaskStatus
-  ): Promise<StatusWriteOutcome> {
+  /** Both halves of a conditional write must address the same qualified task. */
+  private statusChangeBackend(taskId: string): TaskBackend {
     this.assertBackendAvailable(`change the status of task ${taskId}`);
     const backend = this.getBackendByPrefix(this.parsePrefixFromId(taskId));
     if (!backend) {
@@ -621,6 +617,26 @@ export class TaskServiceImpl implements TaskService {
         "Backend not found. Use a qualified task ID from minsky tasks list."
       );
     }
+    return backend;
+  }
+
+  async getTaskStatusSnapshot(taskId: string): Promise<TaskStatusSnapshot | null> {
+    const backend = this.statusChangeBackend(taskId);
+    if (!backend.getTaskStatusSnapshot) {
+      throw new TaskRoutingError(
+        taskId,
+        `Backend ${backend.name} does not support stored status snapshots. Nothing was written.`
+      );
+    }
+    return backend.getTaskStatusSnapshot(taskId);
+  }
+
+  async setTaskStatusIfUnchanged(
+    taskId: string,
+    expected: TaskStatusSnapshot,
+    status: TaskStatus
+  ): Promise<StatusWriteOutcome> {
+    const backend = this.statusChangeBackend(taskId);
     if (typeof backend.setTaskStatusIfUnchanged !== "function") {
       throw new TaskRoutingError(
         taskId,
