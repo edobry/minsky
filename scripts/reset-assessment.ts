@@ -1,5 +1,5 @@
 /** Local private tick. No requests to public trackers are made from this process. */
-import { reviewBudget } from "@minsky/domain/capacity/reset-budget";
+import { reviewBudget, reviewInterval } from "@minsky/domain/capacity/reset-budget";
 import type { ResetNoticeState } from "@minsky/domain/capacity/codex-reset-notice";
 import {
   assessResetCycle,
@@ -19,7 +19,10 @@ export interface ResetInputs {
   previous(): Promise<ResetJournal | null>;
   review?(): Promise<unknown>;
   direct(key: string): Promise<Omit<ResetMeter, "passive"> | null>;
-  passive(key: string): Promise<ResetCycleInput["rows"] | null>;
+  passive(
+    key: string,
+    interval?: ReturnType<typeof reviewInterval>
+  ): Promise<ResetCycleInput["rows"] | null>;
   host(): Promise<ResetCycleInput["host"]>;
   match: Parameters<typeof assessResetCycle>[1];
   save(record: ResetJournal): Promise<void>;
@@ -44,9 +47,6 @@ export async function assessAnnouncedReset(io: ResetInputs) {
     prior.post === initial.id &&
     prior.decision.end?.id === initial.id;
   const observe = initial.status !== "cancelled" && !closed;
-  const [direct, history, host] = observe
-    ? await Promise.all([io.direct(account), io.passive(account), io.host()])
-    : ([null, null, null] as const);
   let evidence: unknown = null;
   if (observe && initial.verifiedUntil && io.review) {
     try {
@@ -57,6 +57,10 @@ export async function assessAnnouncedReset(io: ResetInputs) {
       evidence = null;
     }
   }
+  const interval = reviewInterval(evidence, { now: io.now(), binding, offer: initial });
+  const [direct, history, host] = observe
+    ? await Promise.all([io.direct(account), io.passive(account, interval), io.host()])
+    : ([null, null, null] as const);
   const current = await io.source();
   if ((await io.owner()) !== account) throw new Error("Account changed during assessment");
   const now = io.now();

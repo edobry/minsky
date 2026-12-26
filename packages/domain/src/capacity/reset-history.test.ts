@@ -128,6 +128,54 @@ describe("native plan evidence for a tier outside the history allowlist", () => 
     expect(JSON.stringify(result)).not.toContain(id);
     expect((await many([observed]))?.[0]?.planType).toBeNull();
   });
+  test("recovers only the comparison and current plans from each exact native batch", async () => {
+    const before = now - 120000;
+    const after = now - 60000;
+    const between = before + 1000;
+    const sample = (at: number) => ({ ...observed, observedAt: at, receivedAt: at });
+    const rows = [
+      observed,
+      sample(after + 1000),
+      sample(after),
+      sample(between),
+      sample(before),
+      sample(before - 1),
+    ];
+    const calls: number[] = [];
+    const result = await readResetHistory(
+      async () => rows,
+      id,
+      now,
+      async (who, at) => {
+        expect(who).toBe(nativeId);
+        calls.push(at);
+        return { meta, line: line({}, at) };
+      },
+      { before, after }
+    );
+    expect(result?.map((r) => r.planType)).toEqual([
+      "promax",
+      null,
+      "promax",
+      "promax",
+      "promax",
+      null,
+    ]);
+    expect(calls).toEqual([observed.observedAt, after, between, before]);
+    expect(JSON.stringify(result)).not.toContain(nativeId);
+    const partial = await readResetHistory(
+      async () => rows,
+      id,
+      now,
+      async (_, at) => ({
+        meta,
+        line: at === between ? line({}, before) : line({}, at),
+      }),
+      { before, after }
+    );
+    expect(partial?.[0]?.planType).toBe("promax");
+    expect(partial?.find((r) => r.observedAt === between)?.planType).toBeNull();
+  });
   test("a missing or mismatched plan, account, observation or set of windows cannot supply proof", async () => {
     for (const raw of [
       null,

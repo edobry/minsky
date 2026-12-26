@@ -301,7 +301,7 @@ function reviewLimit(
         r.resetAt !== resetAt ||
         r.receivedAt < r.observedAt ||
         r.receivedAt > review.checkedAt ||
-        (r.planType != null && r.planType !== review.plan) ||
+        r.planType !== review.plan ||
         r.usedPercent === null ||
         r.observedAt < resetAt - durationMinutes * MINUTE_MS ||
         r.observedAt <= (span[i - 1]?.observedAt ?? 0) ||
@@ -326,13 +326,14 @@ function reviewLimit(
   };
 }
 
-export function reviewBudget(value: unknown, context: ReviewContext) {
-  const { now, binding, offer, meter } = context;
+type ReceiptContext = Pick<ReviewContext, "now" | "binding" | "offer">;
+
+function eligibleReview(value: unknown, context: ReceiptContext) {
+  const { now, binding, offer } = context;
   const parsed = reviewEvidence.safeParse(value);
   if (
     !parsed.success ||
     !offer ||
-    !meter ||
     offer.status !== "scheduled" ||
     !offer.verifiedUntil ||
     offer.verifiedUntil <= now
@@ -343,7 +344,6 @@ export function reviewBudget(value: unknown, context: ReviewContext) {
   const expiresAt = checkedAt + 2 * MINUTE_MS;
   if (
     review.binding !== binding ||
-    review.plan !== meter.plan ||
     review.post !== offer.id ||
     review.announcedAt !== offer.announcedAt ||
     review.deadline !== offer.deadline ||
@@ -354,10 +354,28 @@ export function reviewBudget(value: unknown, context: ReviewContext) {
     comparison.after > checkedAt ||
     comparison.after - comparison.before > maximumMs ||
     comparison.operating.model !== review.operating.model ||
-    comparison.operating.effort !== review.operating.effort ||
-    review.windows.length !== meter.direct.length
+    comparison.operating.effort !== review.operating.effort
   )
     return null;
+  return { review, expiresAt };
+}
+
+/** Look up earlier native plan evidence only for this owner's fresh comparison.
+ * Recheck the entire receipt after I/O before using any of the measurements. */
+export function reviewInterval(value: unknown, context: ReceiptContext) {
+  const valid = eligibleReview(value, context);
+  if (!valid) return undefined;
+  const { before, after } = valid.review.comparison;
+  return { before, after };
+}
+
+export function reviewBudget(value: unknown, context: ReviewContext) {
+  const valid = eligibleReview(value, context);
+  const { meter } = context;
+  if (!valid || !meter) return null;
+  const { review, expiresAt } = valid;
+  const { maximumMs } = review;
+  if (review.plan !== meter.plan || review.windows.length !== meter.direct.length) return null;
   const windows: ResetLimitBudget[] = [];
   for (const window of review.windows) {
     const evaluated = reviewLimit(window, review, context);

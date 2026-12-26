@@ -36,14 +36,14 @@ const localRead: ResetInputs["direct"] = async (key) => {
   };
 };
 
-async function readNativeEvent(id: string, rateLimitAt: number) {
+async function readNativeEvent(id: string, rateLimitAt: number, signal: AbortSignal) {
+  signal.throwIfAborted();
   const home = process.env.CODEX_HOME?.trim() ? process.env.CODEX_HOME : join(homedir(), ".codex");
   const reader = createCodexSessionReader({
     sessionsRoot: join(home, "sessions"),
     fs: nodeLocalFs,
     rateLimitAt,
   });
-  const signal = AbortSignal.timeout(DEFAULT_DEADLINE_MS);
   const meta = await reader.readMetaLine(id, signal);
   const line = await reader.readLatestRateLimitLine(id, signal);
   return { meta, line };
@@ -57,8 +57,18 @@ export function privateInputs(): ResetInputs {
     previous: () => readPrivateReset("pace", parseResetJournal),
     review: () => readPrivateReset("review", parseReviewEvidence),
     direct: localRead,
-    passive: (key) =>
-      withRecentHistory((sql) => readResetHistory(sql, key, Date.now(), readNativeEvent)),
+    passive: (key, interval) =>
+      withRecentHistory((sql) => {
+        // All selected native batches share one timeout, even with a comparison.
+        const signal = AbortSignal.timeout(DEFAULT_DEADLINE_MS);
+        return readResetHistory(
+          sql,
+          key,
+          Date.now(),
+          (id, at) => readNativeEvent(id, at, signal),
+          interval
+        );
+      }),
     match: matchResetInterval,
     host: () => readResetHost(),
     save: (record) => writePrivateReset("pace", record, parseResetJournal),

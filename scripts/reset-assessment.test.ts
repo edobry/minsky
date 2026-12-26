@@ -145,7 +145,10 @@ describe("enrolled private reset assessment", () => {
       if (!journal) throw new Error("Missing assessment");
       return journal;
     }
-    const assess = (evidence: unknown, samples = history) =>
+    const assess = (
+      evidence: unknown,
+      samples: Awaited<ReturnType<ResetInputs["passive"]>> = history
+    ) =>
       runPrivateAssessment("1", [], {
         ...io,
         previous: async () => prior,
@@ -203,6 +206,35 @@ describe("enrolled private reset assessment", () => {
         outlook: { recommended: "normal", usablePoints: null },
       });
     }
+    // A verified latest sample does not establish a plan for the comparison.
+    for (const planType of [null, undefined, "plus"]) {
+      for (const at of [before, before + 1000, after]) {
+        const missing = { ...seen(at, at === before ? 30 : 33), planType };
+        const samples = [...history.filter((r) => r.observedAt !== at), missing];
+        expect(await assess(review, samples)).toBe(0);
+        expect(writes.at(-1)?.decision.outlook).toMatchObject({
+          recommended: "normal",
+          usablePoints: null,
+        });
+      }
+    }
+    const requested: unknown[] = [];
+    for (const evidence of [
+      review,
+      { ...review, checkedAt: now - 2 * minute },
+      { ...review, binding: "c".repeat(64) },
+    ]) {
+      await assessAnnouncedReset({
+        ...io,
+        previous: async () => prior,
+        passive: async (_, comparison) => {
+          requested.push(comparison);
+          return history;
+        },
+        review: async () => evidence,
+      });
+    }
+    expect(requested).toEqual([{ before, after }, undefined, undefined]);
     for (const samples of [
       history.slice(0, 3),
       [...history, seen(before, 29)],

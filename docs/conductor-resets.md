@@ -84,15 +84,34 @@ The Conductor supervisor reads that advice and decides whether to assign more wo
 A reduced recommendation means fewer new tasks should start in parallel. When a
 rounded reading could put the current pace on either side of the target, the reason
 explains that the account may run out early. The applied pace remains unknown until
-the supervisor confirms the change. An elevated recommendation means there is room
-to consider light work. The service
-cannot start an agent or change its speed. A return to normal pace ends the extra
-starts. Existing tasks continue.
+the supervisor confirms the change. An elevated recommendation covers one
+read-only review of supplied material. The service cannot start an agent or change
+its speed. A return to normal pace ends extra starts. Existing tasks continue.
 
 At the stated time, the service stops recommending extra work against the old allowance.
 It looks for a fall to near zero, a changed weekly renewal and a second reading of the
 new period. A natural renewal, plan change or change in saved reset credits can leave
 the cause unresolved. Public confirmation alone never proves an account refill.
+
+## How the supervisor offers one review
+
+The supervisor can offer one read-only review of supplied material at Standard
+speed. In the private program call `writePrivateReset("review", evidence,
+parseReviewEvidence)`, use the writer from `src/commands/ops/reset-store.ts` and
+the parser from `packages/domain/src/capacity/reset-budget.ts`. Build the account
+binding with `resetBinding` from the signed-in account. Include the dated
+announcement, current plan and limits, time checked, protected demand and the
+maximum duration of the available review. Supply the endpoints of an isolated
+comparison at the same model, effort and speed from before the ordinary usage
+sample. Omit the offer if that evidence is missing. Keep identifiers for work,
+conversation text and credentials out of the record.
+
+The service checks every comparison reading against the current plan. Missing
+or conflicting evidence, a missing receipt or a receipt at least two minutes old
+rules out extra work. The account check continues. With an elevated recommendation,
+`usablePoints` gives the upper cost for the one review in weekly percentage
+points. Recheck the deadline, account, outstanding work and machine load before
+assigning it. A past offer does not authorize a second review.
 
 ## When Codex would run out
 

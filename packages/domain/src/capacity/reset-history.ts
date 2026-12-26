@@ -85,7 +85,8 @@ export async function readResetHistory(
   sql: RecentSql,
   account: string,
   now: number,
-  readNative?: NativeEvidence
+  readNative?: NativeEvidence,
+  comparison?: { readonly before: number; readonly after: number }
 ): Promise<readonly ResetHistoryReading[] | null> {
   const from = now - RECENT_WINDOW_MS;
   const result = await sql`with recent as (
@@ -103,13 +104,15 @@ export async function readResetHistory(
   select observed_at_ms::float8 as "observedAt",received_at_ms::float8 as "receivedAt",
          reset_at_ms::float8 as "resetAt",duration_minutes::float8 as "durationMinutes",
          used_percent::float8 as "usedPercent",plan_type as "planType",
-         case when observed_at_ms=max(observed_at_ms) over () then native_session_id::text end as "nativeId",
+         case when observed_at_ms=max(observed_at_ms) over ()
+           or observed_at_ms between ${comparison?.before ?? null}::bigint and ${comparison?.after ?? null}::bigint
+           then native_session_id::text end as "nativeId",
          (select count(distinct (subscription_id,plan_type))=1
           and bool_and(native_session_id is not null) from recent) as coherent
   from recent order by observed_at_ms desc`;
   if (!result.length || result.length > MAX_RECENT_ROWS) return null;
   const rows: ResetHistoryReading[] = [];
-  const native = new Set<string | null>();
+  const batches = new Map<number, { id: string | null; rows: ResetHistoryReading[] }>();
   for (const raw of result) {
     const parsed = evidence.safeParse(raw);
     if (!parsed.success) return null;
@@ -122,9 +125,7 @@ export async function readResetHistory(
       resetAt <= observedAt
     )
       return null;
-    if (!rows.length || rows[0]?.observedAt === observedAt)
-      native.add(parsed.data.nativeId ?? null);
-    rows.push({
+    const row: ResetHistoryReading = {
       limitId: "codex",
       scope: "none",
       planType: parsed.data.planType,
@@ -133,17 +134,33 @@ export async function readResetHistory(
       resetAt,
       usedPercent,
       durationMinutes,
-    });
-  }
-  const first = rows[0];
-  const [id] = native;
-  if (readNative && first && first.planType === null && id && native.size === 1) {
-    const batch = rows.filter((r) => r.observedAt === first.observedAt);
-    if (batch.every((r) => r.planType === null)) {
-      const planType = await nativePlan(readNative, id, account, batch);
-      if (planType)
-        return rows.map((r) => (r.observedAt === first.observedAt ? { ...r, planType } : r));
+    };
+    rows.push(row);
+    if (
+      readNative &&
+      (observedAt === rows[0]?.observedAt ||
+        (comparison && observedAt >= comparison.before && observedAt <= comparison.after))
+    ) {
+      const id = parsed.data.nativeId ?? null;
+      const group = batches.get(observedAt) ?? { id, rows: [] as ResetHistoryReading[] };
+      if (group.id !== id) group.id = null;
+      group.rows.push(row);
+      batches.set(observedAt, group);
     }
   }
-  return rows;
+  if (!readNative) return rows;
+  const confirmed = new Set<number>();
+  // Check newest first. A missing past proof disqualifies the whole comparison,
+  // but never removes independent evidence about the current subscription.
+  for (const [at, group] of batches) {
+    if (group.rows.every((r) => r.planType !== null)) continue;
+    if (
+      !group.id ||
+      !group.rows.every((r) => r.planType === null) ||
+      !(await nativePlan(readNative, group.id, account, group.rows))
+    )
+      break;
+    confirmed.add(at);
+  }
+  return rows.map((r) => (confirmed.has(r.observedAt) ? { ...r, planType: "promax" } : r));
 }
