@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { afterEach, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { startFakeClock, stopFakeClock, passTime } from "../test-utils/fake-clock";
@@ -166,7 +167,8 @@ test("a tighter short window is its own constraint, never advertised as a weekly
 });
 test("does not assert a current verdict about an old reading", () => {
   const claude = showClaude(1, 80, 120000);
-  expect(claude.getByText(/Stale/)).toBeDefined();
+  expect(claude.getByText(/Last reading ·/).textContent).toContain("Dec");
+  expect(claude.queryByText(/Stale/)).toBeNull();
   expect(claude.queryByText("Claude is almost out")).toBeNull();
   const outlook = screen.getByRole("region", { name: "Work outlook" });
   expect(outlook.textContent).toMatch(/Claude was nearly out on Dec/);
@@ -469,4 +471,31 @@ test("returning to the visible page within the interval retries a denied Antigra
     if (original) Object.defineProperty(document, "hidden", original);
     else Reflect.deleteProperty(document, "hidden");
   }
+});
+
+test("Strict Mode starts one Antigravity read and leaving the page aborts it", async () => {
+  const signals: AbortSignal[] = [];
+  const view = render(
+    <StrictMode>
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ConductorAllowance
+          snapshots={[]}
+          nowMs={NOW}
+          claudeLoading={false}
+          codexLoading={false}
+          load={(signal) =>
+            new Promise<never>((_, reject) => {
+              signals.push(signal);
+              signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+            })
+          }
+        />
+      </QueryClientProvider>
+    </StrictMode>
+  );
+  await waitFor(() => expect(signals).toHaveLength(1));
+  expect(signals[0]?.aborted).toBe(false);
+  view.unmount();
+  expect(signals[0]?.aborted).toBe(true);
+  expect(signals).toHaveLength(1);
 });

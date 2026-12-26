@@ -150,7 +150,12 @@ test("validate.lint waits for a place and returns the runner's findings with the
         calls.push(cwd);
         return {
           stdout: JSON.stringify([
-            { errorCount: 1, warningCount: 0, messages: [{ ruleId: "no-alert" }] },
+            {
+              filePath: "consumer.ts",
+              errorCount: 1,
+              warningCount: 0,
+              messages: [{ ruleId: "no-alert", severity: 2, message: "unexpected alert" }],
+            },
           ]),
           stderr: "",
           exitCode: 1,

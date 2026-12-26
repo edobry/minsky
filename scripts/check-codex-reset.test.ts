@@ -111,6 +111,43 @@ describe("public reset check", () => {
     expect(writes).toHaveLength(2);
   });
 
+  test("an enrolled check refreshes an agreed notice before the earlier evidence expires", async () => {
+    const { io, advance, calls } = example();
+    // Our first installed check completed 479 ms after the minute boundary.
+    // A tick immediately before the old five-minute due time had skipped it.
+    const tick = 60_000;
+    const startedAt = START - 479;
+    const first = await runResetCheck(io);
+    expect(first.state.corroboratedUntil).toBe(START + 5 * tick);
+    for (const index of [1, 2, 3]) {
+      advance(startedAt + index * tick);
+      expect((await runResetCheck(io)).checked).toBe(false);
+    }
+    const next = startedAt + 4 * tick;
+    advance(next);
+    const refreshed = await runResetCheck(io);
+    expect(refreshed.checked).toBe(true);
+    expect(calls).toEqual([START, next]);
+    expect(refreshed.state.corroboratedUntil).toBe(next + 5 * tick);
+    expect(refreshed.state.notice?.firstSeenAt).toBe(START);
+  });
+
+  test("an early refresh respects the shared cache and the mirror's shorter validity", async () => {
+    const { io, calls } = example();
+    const tick = 60_000;
+    const validUntil = START + 2 * tick;
+    const first = await runResetCheck({
+      ...io,
+      beacon: async (at) => ({
+        kind: "ok",
+        payload: { ...forecast(at), validUntil: new Date(validUntil).toISOString() },
+      }),
+    });
+    expect(first.state.corroboratedUntil).toBe(validUntil);
+    expect(first.state.nextCheckAt).toBe(START + tick);
+    expect(calls).toEqual([START]);
+  });
+
   test("an unavailable source keeps its failure through backoff and then recovers", async () => {
     const { io, advance, calls } = example();
     const failed = await runResetCheck({
@@ -178,6 +215,43 @@ describe("public reset check", () => {
     }
     expect(state.corroboratedUntil).toBeUndefined();
     expect(state.notice?.firstSeenAt).toBe(START);
+  });
+
+  test("refreshes a live primary before expiry while an unrelated hint keeps agreement suspended", async () => {
+    const { io, advance, calls } = example();
+    const tick = 60_000;
+    const hint: ResetCheckIo["beacon"] = async (at) => ({
+      kind: "ok",
+      payload: {
+        ...forecast(at),
+        publicationState: "hinted",
+        answer: {
+          state: "hinted",
+          deadline: null,
+          posts: [],
+        },
+      },
+    });
+    const check = () => runResetCheck({ ...io, beacon: hint });
+    const { state } = await check();
+    expect(state.health).toBe("conflict");
+    expect(state.corroboratedUntil).toBeUndefined();
+    expect(state.nextCheckAt).toBeGreaterThanOrEqual(START + tick);
+    advance(START + 4 * tick);
+    const replacement = await check();
+    expect(replacement.checked).toBe(true);
+    expect(replacement.state.cursor).toBe(START + 4 * tick);
+    expect(replacement.state.notice?.status).toBe("uncertain");
+    expect(replacement.state.corroboratedUntil).toBeUndefined();
+    expect(calls).toEqual([START, START + 4 * tick]);
+    advance(replacement.state.nextCheckAt);
+    const retryAt = START + 40 * tick;
+    const failure = await runResetCheck({
+      ...io,
+      beacon: hint,
+      fetch: async () => ({ kind: "error", reason: "network", retryAt }),
+    });
+    expect(failure.state.nextCheckAt).toBeGreaterThanOrEqual(retryAt);
   });
 
   test("a dispute needs a fresh primary and renewed agreement even after a restart", async () => {

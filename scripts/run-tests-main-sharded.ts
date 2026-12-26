@@ -291,6 +291,57 @@ export function binPackFiles(files: FileDuration[], shardCount: number): string[
 //    empty-command guard (hardening requirements #1 and #3).
 // ---------------------------------------------------------------------------
 
+interface WorkerUsage {
+  cpuTime?: { user?: unknown; system?: unknown };
+  maxRSS?: unknown;
+}
+
+function readOptional<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch {
+    // intentional-swallow: diagnostics cannot affect worker cleanup or the test verdict.
+    return undefined;
+  }
+}
+
+// Bun 1.5 declares numbers but also returns bigint on supported hosts. Never
+// coerce strings or objects, round large counters, or treat a missing value as zero.
+function counter(value: unknown): number | null {
+  const n = typeof value === "bigint" ? Number(value) : value;
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
+/** Same monotonic clock for all workers in one run, from spawn to observed exit.
+ * Bun reports CPU in microseconds. Keep maxRSS raw across platforms. These
+ * are per-process observations, not a system CPU or simultaneous memory peak.
+ */
+export function shardResources(
+  start: number | undefined,
+  end: number | undefined,
+  read: () => WorkerUsage | undefined
+) {
+  const startUnixMs = counter(start);
+  const endMs = counter(end);
+  const usage = readOptional(read);
+  const cpu = readOptional(() => usage?.cpuTime);
+  return {
+    startUnixMs,
+    wallMs:
+      startUnixMs !== null && endMs !== null && endMs >= startUnixMs ? endMs - startUnixMs : null,
+    userUs: counter(readOptional(() => cpu?.user)),
+    systemUs: counter(readOptional(() => cpu?.system)),
+    maxRssRaw: counter(readOptional(() => usage?.maxRSS)),
+  };
+}
+
+type ShardResources = ReturnType<typeof shardResources>;
+
+interface ShardDiagnostics {
+  read?: (worker: Pick<Bun.Subprocess, "exitCode" | "resourceUsage">) => WorkerUsage | undefined;
+  report: (slot: number, sample: ShardResources) => void;
+}
+
 export interface ShardCommand {
   label: string;
   command: string[];
@@ -380,6 +431,16 @@ export function attachShardReport(
   };
 }
 
+export async function runShardsConcurrently(
+  shardCommands: ShardCommand[],
+  timeoutMs?: number,
+  env?: Record<string, string>,
+  diagnostics?: ShardDiagnostics
+): Promise<ShardOutcome[]> {
+  const { outcomes } = await runTimedShards(shardCommands, timeoutMs, env, diagnostics);
+  return outcomes;
+}
+
 /**
  * Fans out N shard commands as concurrent `Bun.spawn` child processes and
  * awaits all of them via `Promise.all` -- the plain runtime primitive already
@@ -393,11 +454,14 @@ export function attachShardReport(
  * shard is terminated by a signal, for whatever reason, its siblings are killed
  * the same way -- the overall run has already failed at that point.
  */
-export async function runShardsConcurrently(
+export async function runTimedShards(
   shardCommands: ShardCommand[],
   timeoutMs: number = DEFAULT_SHARD_TIMEOUT_MS,
-  env: Record<string, string> = {}
-): Promise<ShardOutcome[]> {
+  env: Record<string, string> = {},
+  diagnostics?: ShardDiagnostics,
+  clockMs: () => number = Date.now
+): Promise<{ outcomes: ShardOutcome[]; wallClockMs: number }> {
+  const startedAt = clockMs();
   const empty = shardCommands.filter((c) => c.command.length === 0);
   if (empty.length > 0) {
     throw new Error(
@@ -416,11 +480,17 @@ export async function runShardsConcurrently(
       killProcessTree(proc);
     }
   };
+  const samples: ShardResources[] = [];
+  // The main and hook suites can share a machine but have different process
+  // origins. Anchor the monotonic timeline to Unix time to compare their overlap.
+  const nowMs = () => Math.floor(performance.timeOrigin + performance.now());
+  let outcomes: ShardOutcome[];
   const timer = setTimeout(stopAll, timeoutMs);
 
   try {
-    return await Promise.all(
-      shardCommands.map(async ({ label, command }) => {
+    outcomes = await Promise.all(
+      shardCommands.map(async ({ label, command }, slot) => {
+        const start = diagnostics ? readOptional(nowMs) : undefined;
         const proc = Bun.spawn(command, {
           stdout: "pipe",
           stderr: "pipe",
@@ -433,7 +503,13 @@ export async function runShardsConcurrently(
         running.add(proc);
         const exited = proc.exited.then((exitCode) => {
           running.delete(proc);
+          const end = diagnostics ? readOptional(nowMs) : undefined;
           if (proc.signalCode !== null) stopAll();
+          if (diagnostics) {
+            samples[slot] = shardResources(start, end, () =>
+              diagnostics.read ? diagnostics.read(proc) : proc.resourceUsage()
+            );
+          }
           return exitCode;
         });
         const [stdout, stderr, exitCode] = await Promise.all([
@@ -453,6 +529,13 @@ export async function runShardsConcurrently(
   } finally {
     clearTimeout(timer);
   }
+  // The suite ends when the workers and pipes finish. Stop the clock before
+  // writing diagnostics so a slow or broken sink cannot pad the suite time.
+  const wallClockMs = clockMs() - startedAt;
+  if (diagnostics) {
+    samples.forEach((sample, slot) => readOptional(() => diagnostics.report(slot, sample)));
+  }
+  return { outcomes, wallClockMs };
 }
 
 // ---------------------------------------------------------------------------
@@ -1157,9 +1240,18 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
   console.log("");
 
   const leftovers = startLeftoverCheck();
-  const startedAt = Date.now();
-  const rawOutcomes = await runShardsConcurrently(shardCommands, shardTimeoutMs, leftovers.env);
-  const wallClockMs = Date.now() - startedAt;
+  const reportResources = (slot: number, sample: ShardResources) => {
+    // Use the original index even when --only-shard runs one worker in slot zero.
+    const shard = assigned[slot]?.index;
+    if (shard !== undefined)
+      console.log(`[shard-resources] ${JSON.stringify({ shard, ...sample })}`);
+  };
+  const { outcomes: rawOutcomes, wallClockMs } = await runTimedShards(
+    shardCommands,
+    shardTimeoutMs,
+    leftovers.env,
+    process.env.CI === "true" ? { report: reportResources } : undefined
+  );
 
   // Re-emit each shard's own output so a human/CI log still shows real
   // failures and their context, not just the synthesized aggregate below.

@@ -99,6 +99,7 @@ export interface TaskServiceInterface {
   getTask(taskId: string): Promise<Task | null>;
   getTaskStatus(taskId: string): Promise<string | undefined>;
   setTaskStatus(taskId: string, status: string): Promise<StatusWriteOutcome>;
+  getTaskStatusSnapshot?: TaskBackendInterface["getTaskStatusSnapshot"];
   /** Refuse if the routed backend cannot check the expected row in the write itself. */
   setTaskStatusIfUnchanged?: TaskBackendInterface["setTaskStatusIfUnchanged"];
   createTaskFromTitleAndSpec(

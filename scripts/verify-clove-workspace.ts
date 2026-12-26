@@ -1,12 +1,14 @@
 #!/usr/bin/env bun
 /** Run only against a generated local Git fixture. No existing workspace is accepted. */
 import {
+  closeSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
+  openSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -14,14 +16,8 @@ import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { createLocalCloveHost } from "@minsky/domain/session/clove/host";
-import {
-  COMMIT_ARGS,
-  GIT,
-  carrierCommands,
-  decode,
-  generationPaths,
-  runLocal,
-} from "@minsky/domain/session/clove/seed";
+import { COMMIT_ARGS, GIT, decode, runLocal } from "@minsky/domain/session/clove/seed";
+import { fixtureOperation } from "@minsky/domain/session/clove/storage";
 import { provisionCloveVolume, type CloveVolume } from "@minsky/domain/session/clove/volume";
 import {
   cleanupFreshnessMarker,
@@ -159,70 +155,120 @@ function isolate(left: CloveVolume, right: CloveVolume) {
   cleanClone(left);
 }
 
-type Host = ReturnType<typeof createLocalCloveHost>;
+const PILOT_PR = 73;
 const missing = (path: string) => lstatSync(path, { throwIfNoEntry: false }) === undefined;
 
-// Reachable only with this invocation's in-memory receipts. The outer Git checkout
-// ignores repo/, so Clove's clean-worktree check cannot protect the inner files.
-function discard(host: Host, volume: CloveVolume, binary: string) {
-  const unlock = host.lock();
+async function expectRetained(root: string, volume: CloveVolume, reason: string) {
+  const { id, recordPath, backingPath } = volume;
   try {
-    const { id, generation, backingPath, mountPath, backingId, recordPath } = volume;
-    const paths = generationPaths(host.root, host.profile, generation);
-    const { clove } = carrierCommands(paths, binary, runLocal);
-    const dir = dirname(backingPath);
-    const pending = join(dir, "remove-when-free.json");
-    const exact = z.tuple([z.literal(id)]);
-    cleanClone(volume);
-    host.verify(volume);
-    const meta = decode(readFileSync(join(dir, "meta.json"), "utf8"));
-    const identity = z.object({
-      name: z.literal(id),
-      branch: z.literal(id),
-      path: z.literal(mountPath),
-      mount: z.literal(mountPath),
-      golden_generation: z.literal(1),
-    });
-    ensure(identity.safeParse(meta).success && missing(pending), "Unsafe clone metadata");
-    ensure(Bun.deepEquals(clove("ps", id), { [id]: [] }), "Busy fixture");
-    ensure(
-      z.object({ unmounted: exact }).safeParse(clove("unmount", id)).success,
-      "Unmount failed"
-    );
-
-    // v0.1.67 can schedule deferred removal on an attached clone. Prove it detached
-    // before issuing remove, and check the retained image is still the one we own.
-    const disk = lstatSync(backingPath, { bigint: true });
-    const images = runLocal({
-      executable: "/usr/bin/hdiutil",
-      args: ["info"],
-      cwd: paths.carrier,
-      home: paths.home,
-    });
-    ensure(
-      disk.isFile() &&
-        disk.nlink === 1n &&
-        realpathSync(backingPath) === backingPath &&
-        `${disk.dev}:${disk.ino}` === backingId &&
-        missing(pending) &&
-        images.trim().length > 0 &&
-        !images.includes(backingPath) &&
-        !images.includes(mountPath) &&
-        (missing(mountPath) || lstatSync(mountPath).dev === lstatSync(dirname(mountPath)).dev),
-      "Unconfirmed detach"
-    );
-    const removed = z.object({
-      removed: exact,
-      when_free: z.strictObject({}),
-      trashed: z.tuple([]),
-      removed_worktrees: z.tuple([]),
-    });
-    const result = clove("remove", id, "--purge", "--no-teardown");
-    ensure(removed.safeParse(result).success && missing(dir) && missing(mountPath), "Purge failed");
-    renameSync(recordPath, `${recordPath}.released`);
-  } finally {
-    unlock();
+    await fixtureOperation(root, id, "release", PILOT_PR);
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.includes(reason)) throw error;
+    ensure(!missing(recordPath) && !missing(backingPath), "Refusal lost an owned image");
+    return;
   }
+  throw new Error("Unsafe fixture release");
+}
+
+async function exerciseResume(root: string, volume: CloveVolume, remote: string) {
+  const { id, repoPath: repo, mountPath, sourceCommit } = volume;
+  const logical = join(root, "sessions", id);
+  const edit = join(logical, MEMBER, IMPORT);
+  const ignored = join(logical, "node_modules", "ignored-work");
+  const sentinel = `unique-${id}\n`;
+  const marker = {
+    mainRef: "origin/main",
+    sha: sourceCommit,
+    toolName: "fixture",
+    ts: "2000-01-01T00:00:00Z",
+  };
+  git(repo, "remote", "add", "origin", remote);
+  git(repo, "branch", MAIN, sourceCommit);
+  git(repo, CONFIG, LOCAL, "core.hooksPath", ".husky/_");
+  writeFileSync(ignored, sentinel);
+  writeFileSync(edit, sentinel);
+  ensure(writeFreshnessMarker(repo, marker).ok, "Resume marker failed");
+  phase = "suspend a dirty checkout";
+  await fixtureOperation(root, id, "suspend");
+  ensure(lstatSync(logical).isSymbolicLink() && missing(edit), "Expected detached logical link");
+  await expectRetained(root, volume, "mount missing");
+  phase = "resume dirty checkout";
+  const restored = await fixtureOperation(root, id, "resume");
+  ensure(restored === logical && realpathSync(logical) === repo, "Wrong logical checkout");
+  ensure(realpathSync(dirname(repo)) === mountPath, "Wrong mount after resume");
+  ensure(readFileSync(ignored, "utf8") === sentinel, "Ignored work missing");
+  ensure(readFileSync(edit, "utf8") === sentinel, "Uncommitted edit missing");
+  ensure(git(repo, "branch", "--show-current") === BRANCH, "Worker branch missing");
+  ensure(Bun.deepEquals(readFreshnessMarker(repo), marker), "Marker missing after resume");
+  phase = "refuse dirty checkout";
+  await expectRetained(root, volume, "dirty");
+  writeFileSync(edit, INITIAL);
+  cleanupFreshnessMarker(repo);
+  phase = "refuse busy checkout";
+  const fd = openSync(ignored, "r");
+  try {
+    await expectRetained(root, volume, "idle");
+  } finally {
+    closeSync(fd);
+  }
+  phase = "publish to isolated remote";
+  writeFileSync(edit, sentinel);
+  git(repo, "add", "--", join(MEMBER, IMPORT));
+  git(repo, ...COMMIT_ARGS);
+  const tip = git(repo, GIT_HEAD, "HEAD");
+  const branch = `refs/heads/${BRANCH}`;
+  git(repo, "push", "origin", `HEAD:${branch}`);
+  ensure(git(remote, GIT_HEAD, branch) === tip, "Branch was not published");
+  git(remote, "update-ref", branch, sourceCommit, tip);
+  ensure(
+    git(repo, GIT_HEAD, `refs/remotes/origin/${BRANCH}`) === tip,
+    "Missing stale tracking ref"
+  );
+  phase = "refuse stale tracking evidence";
+  await expectRetained(root, volume, "published");
+  // Simulate a merged PR after the branch is deleted and main has advanced.
+  git(remote, "update-ref", `refs/pull/${PILOT_PR}/head`, tip);
+  git(remote, "update-ref", "-d", branch, sourceCommit);
+  ensure(git(remote, GIT_HEAD, MAIN) !== sourceCommit, "Fixture main did not advance");
+}
+
+async function discard(root: string, volume: CloveVolume, prNumber?: number) {
+  const { id, repoPath, recordPath, backingPath, mountPath } = volume;
+  if (!prNumber) {
+    cleanClone(volume);
+    const branch = git(repoPath, "branch", "--show-current") || id;
+    git(repoPath, "push", join(root, "published.git"), `HEAD:refs/heads/${branch}`);
+  }
+  const logical = join(root, "sessions", id);
+  const refused = await fixtureOperation(root, id, "confirm-release").then(
+    () => false,
+    (error: unknown) => {
+      if (!(error instanceof Error) || !error.message.includes("release has not completed")) {
+        throw error;
+      }
+      return true;
+    }
+  );
+  ensure(refused && !missing(logical) && !missing(backingPath), "Premature record deletion");
+  ensure((await fixtureOperation(root, id, "release", prNumber)) === logical, "Release missing");
+  const receipt = readFileSync(recordPath, "utf8");
+  ensure(
+    z.object({ id: z.literal(id), state: z.literal("released") }).safeParse(decode(receipt))
+      .success &&
+      missing(dirname(backingPath)) &&
+      missing(mountPath) &&
+      missing(logical),
+    "Release left a volume, link or backing behind"
+  );
+  ensure(
+    (await fixtureOperation(root, id, "confirm-release")) === logical,
+    "Release was not confirmed before record deletion"
+  );
+  ensure(
+    (await fixtureOperation(root, id, "release", prNumber)) === logical,
+    "Repeated release failed"
+  );
+  ensure(readFileSync(recordPath, "utf8") === receipt, "Repeated disposal changed the receipt");
 }
 
 let phase = "arguments";
@@ -232,6 +278,8 @@ async function smoke(binary: string) {
   phase = "create fixture";
   fixture = mkdtempSync(join(realpathSync("/tmp"), "minsky-clove-smoke-"));
   const source = project(fixture);
+  const remote = join(fixture, "published.git");
+  git(fixture, "init", "--bare", "--template=", "-b", MAIN, remote);
   const host = createLocalCloveHost({
     trustedRepository: source.repository,
     cloveBinary: binary,
@@ -256,26 +304,43 @@ async function smoke(binary: string) {
   const right = await issue(later);
   phase = "isolation";
   isolate(left, right);
+  git(source.repository, "push", remote, MAIN);
+  await exerciseResume(fixture, left, remote);
   phase = "discard first clone";
-  discard(host, left, binary);
+  await discard(fixture, left, PILOT_PR);
   phase = "verify clean third clone";
   const third = await issue(later);
   ensure(third.generation === left.generation, "Unexpected generation change");
   cleanClone(third);
   phase = "discard second clone";
-  discard(host, right, binary);
+  await discard(fixture, right);
   phase = "change install inputs";
-  const changed = await issue(source.inputEdit());
+  const changedTip = source.inputEdit();
+  // The new tip is absent from the remote. Publish its full ancestry from the source
+  // before the one-commit seed tries to create a branch pointing at it.
+  phase = "publish changed input history";
+  git(source.repository, "push", remote, MAIN);
+  ensure(git(remote, GIT_HEAD, MAIN) === changedTip, "Changed input was not published");
+  phase = "allocate changed input";
+  const changed = await issue(changedTip);
   ensure(changed.generation !== third.generation, "Reused incompatible seed");
   cleanClone(changed);
   phase = "discard third clone";
-  discard(host, third, binary);
+  await discard(fixture, third);
   phase = "discard changed clone";
-  discard(host, changed, binary);
+  await discard(fixture, changed);
+  ensure(readdirSync(join(fixture, "clove", "mounts")).length === 0, "Unexpected mount remains");
   return {
     fixture,
     status: "passed",
     isolated: true,
+    remounted: true,
+    dirtyAndBusyRefused: true,
+    staleTrackingRefused: true,
+    retainedPrHead: true,
+    confirmedBeforeRecordDeletion: true,
+    repeatedRelease: true,
+    remainingMounts: 0,
     marker: true,
     historyExcluded: true,
     reused: true,
@@ -296,7 +361,7 @@ try {
     console.log(
       JSON.stringify({
         status: "preview",
-        plan: "Generate local fixtures, warm two images, create and purge four clones, at most two mounted. Retain isolated bases for inspection.",
+        plan: "Generate an offline repository and remote, warm two images, create four clones with at most two mounted. Remount a dirty copy, refuse busy, dirty and unpublished removal, verify publication, purge once and repeat. Retain detached bases.",
         execute: "bun scripts/verify-clove-workspace.ts --clove /absolute/path/to/clove --execute",
       })
     );

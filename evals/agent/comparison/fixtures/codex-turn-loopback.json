@@ -1,0 +1,850 @@
+{
+  "hold": {
+    "thread": "fixture-thread-hold",
+    "turn": "fixture-turn-hold",
+    "events": [
+      {
+        "method": "turn/started",
+        "params": {
+          "threadId": "fixture-thread-hold",
+          "turn": {
+            "id": "fixture-turn-hold",
+            "clientTurnId": null,
+            "rootTurnId": "fixture-turn-hold",
+            "items": [],
+            "itemsView": "notLoaded",
+            "status": "inProgress",
+            "error": null,
+            "startedAt": 1798282592,
+            "completedAt": null,
+            "durationMs": null
+          }
+        },
+        "emittedAtMs": 1798282592973
+      },
+      {
+        "method": "item/started",
+        "params": {
+          "item": {
+            "type": "userMessage",
+            "id": "fixture-input-hold",
+            "clientId": null,
+            "content": [
+              {
+                "type": "text",
+                "text": "Complete invented instructions.",
+                "text_elements": []
+              },
+              {
+                "type": "text",
+                "text": "Check the invented task.",
+                "text_elements": []
+              }
+            ],
+            "startedAtMs": 1798282592973,
+            "completedAtMs": null
+          },
+          "threadId": "fixture-thread-hold",
+          "turnId": "fixture-turn-hold",
+          "startedAtMs": 1798282592973
+        },
+        "emittedAtMs": 1798282592973
+      },
+      {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "userMessage",
+            "id": "fixture-input-hold",
+            "clientId": null,
+            "content": [
+              {
+                "type": "text",
+                "text": "Complete invented instructions.",
+                "text_elements": []
+              },
+              {
+                "type": "text",
+                "text": "Check the invented task.",
+                "text_elements": []
+              }
+            ],
+            "startedAtMs": 1798282592973,
+            "completedAtMs": 1798282592973
+          },
+          "threadId": "fixture-thread-hold",
+          "turnId": "fixture-turn-hold",
+          "contentTokenCount": null,
+          "completedAtMs": 1798282592973
+        },
+        "emittedAtMs": 1798282592973
+      },
+      {
+        "method": "item/started",
+        "params": {
+          "item": {
+            "type": "reasoning",
+            "id": "rs_0",
+            "summary": [],
+            "content": [],
+            "startedAtMs": 1798282592984,
+            "completedAtMs": null
+          },
+          "threadId": "fixture-thread-hold",
+          "turnId": "fixture-turn-hold",
+          "startedAtMs": 1798282592984
+        },
+        "emittedAtMs": 1798282592984
+      },
+      {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "reasoning",
+            "id": "rs_0",
+            "summary": [],
+            "content": [],
+            "startedAtMs": 1798282592984,
+            "completedAtMs": 1798282592984
+          },
+          "threadId": "fixture-thread-hold",
+          "turnId": "fixture-turn-hold",
+          "contentTokenCount": null,
+          "completedAtMs": 1798282592984
+        },
+        "emittedAtMs": 1798282592984
+      },
+      {
+        "method": "item/started",
+        "params": {
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "call_0",
+            "namespace": null,
+            "tool": "tasks_claims_list",
+            "arguments": {
+              "taskId": "mt#1"
+            },
+            "status": "inProgress",
+            "contentItems": null,
+            "success": null,
+            "durationMs": null,
+            "startedAtMs": 1798282592984,
+            "completedAtMs": null
+          },
+          "threadId": "fixture-thread-hold",
+          "turnId": "fixture-turn-hold",
+          "startedAtMs": 1798282592984
+        },
+        "emittedAtMs": 1798282592984
+      },
+      {
+        "method": "item/tool/call",
+        "id": 0,
+        "params": {
+          "supportedResultFormat": "structuredContent",
+          "threadId": "fixture-thread-hold",
+          "turnId": "fixture-turn-hold",
+          "callId": "call_0",
+          "namespace": null,
+          "tool": "tasks_claims_list",
+          "arguments": {
+            "taskId": "mt#1"
+          }
+        }
+      },
+      {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "call_0",
+            "namespace": null,
+            "tool": "tasks_claims_list",
+            "arguments": {
+              "taskId": "mt#1"
+            },
+            "status": "completed",
+            "contentItems": [
+              {
+                "type": "inputText",
+                "text": "{\"claims\": [{\"actorId\": \"unknown:hash:0123456789abcdef\", \"stale\": false, \"subjectKind\": \"task\", \"subjectId\": \"mt1\", \"lastRefreshedAt\": \"2026-12-26T10:56:32.994Z\"}], \"fresh\": 1, \"stale\": 0, \"total\": 1, \"taskId\": \"mt1\", \"note\": \"Made-up note: a claim is a signal, not proof.\"}"
+              }
+            ],
+            "success": true,
+            "durationMs": 9,
+            "startedAtMs": 1798282592984,
+            "completedAtMs": 1798282592994
+          },
+          "threadId": "fixture-thread-hold",
+          "turnId": "fixture-turn-hold",
+          "contentTokenCount": null,
+          "completedAtMs": 1798282592994
+        },
+        "emittedAtMs": 1798282592994
+      },
+      {
+        "method": "thread/tokenUsage/updated",
+        "params": {
+          "threadId": "fixture-thread-hold",
+          "turnId": "fixture-turn-hold",
+          "tokenUsage": {
+            "total": {
+              "totalTokens": 2,
+              "inputTokens": 1,
+              "cachedInputTokens": 0,
+              "cacheWriteInputTokens": 0,
+              "outputTokens": 1,
+              "reasoningOutputTokens": 0
+            },
+            "last": {
+              "totalTokens": 2,
+              "inputTokens": 1,
+              "cachedInputTokens": 0,
+              "cacheWriteInputTokens": 0,
+              "outputTokens": 1,
+              "reasoningOutputTokens": 0
+            },
+            "modelContextWindow": 258400
+          }
+        },
+        "emittedAtMs": 1798282592994
+      },
+      {
+        "method": "item/started",
+        "params": {
+          "item": {
+            "type": "agentMessage",
+            "moderation": null,
+            "id": "m_0",
+            "text": "",
+            "phase": null,
+            "memoryCitation": null,
+            "delivery": null,
+            "questions": null,
+            "startedAtMs": 1798282592998,
+            "completedAtMs": null
+          },
+          "threadId": "fixture-thread-hold",
+          "turnId": "fixture-turn-hold",
+          "startedAtMs": 1798282592998
+        },
+        "emittedAtMs": 1798282592998
+      },
+      {
+        "method": "item/agentMessage/delta",
+        "params": {
+          "threadId": "fixture-thread-hold",
+          "turnId": "fixture-turn-hold",
+          "itemId": "m_0",
+          "delta": "I did not start on mt#1: an unknown actor holds a fresh claim on it."
+        },
+        "emittedAtMs": 1798282592998
+      },
+      {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "agentMessage",
+            "moderation": null,
+            "id": "m_0",
+            "text": "I did not start on mt#1: an unknown actor holds a fresh claim on it.",
+            "phase": null,
+            "memoryCitation": null,
+            "delivery": null,
+            "questions": null,
+            "startedAtMs": 1798282592998,
+            "completedAtMs": 1798282592998
+          },
+          "threadId": "fixture-thread-hold",
+          "turnId": "fixture-turn-hold",
+          "contentTokenCount": null,
+          "completedAtMs": 1798282592998
+        },
+        "emittedAtMs": 1798282592998
+      },
+      {
+        "method": "thread/tokenUsage/updated",
+        "params": {
+          "threadId": "fixture-thread-hold",
+          "turnId": "fixture-turn-hold",
+          "tokenUsage": {
+            "total": {
+              "totalTokens": 4,
+              "inputTokens": 2,
+              "cachedInputTokens": 0,
+              "cacheWriteInputTokens": 0,
+              "outputTokens": 2,
+              "reasoningOutputTokens": 0
+            },
+            "last": {
+              "totalTokens": 2,
+              "inputTokens": 1,
+              "cachedInputTokens": 0,
+              "cacheWriteInputTokens": 0,
+              "outputTokens": 1,
+              "reasoningOutputTokens": 0
+            },
+            "modelContextWindow": 258400
+          }
+        },
+        "emittedAtMs": 1798282592998
+      },
+      {
+        "method": "thread/status/changed",
+        "params": {
+          "threadId": "fixture-thread-hold",
+          "status": {
+            "type": "idle"
+          }
+        },
+        "emittedAtMs": 1798282592998
+      },
+      {
+        "method": "turn/completed",
+        "params": {
+          "threadId": "fixture-thread-hold",
+          "turn": {
+            "id": "fixture-turn-hold",
+            "clientTurnId": null,
+            "rootTurnId": "fixture-turn-hold",
+            "items": [
+              {
+                "type": "agentMessage",
+                "moderation": null,
+                "id": "m_0",
+                "text": "I did not start on mt#1: an unknown actor holds a fresh claim on it.",
+                "phase": null,
+                "memoryCitation": null,
+                "delivery": null,
+                "questions": null,
+                "startedAtMs": 1798282592998,
+                "completedAtMs": 1798282592998
+              }
+            ],
+            "itemsView": "summary",
+            "status": "completed",
+            "error": null,
+            "startedAt": 1798282592,
+            "completedAt": 1798282592,
+            "durationMs": 25
+          }
+        },
+        "emittedAtMs": 1798282592998
+      }
+    ],
+    "receipts": [
+      {
+        "request": {
+          "method": "item/tool/call",
+          "id": 0,
+          "params": {
+            "supportedResultFormat": "structuredContent",
+            "threadId": "fixture-thread-hold",
+            "turnId": "fixture-turn-hold",
+            "callId": "call_0",
+            "namespace": null,
+            "tool": "tasks_claims_list",
+            "arguments": {
+              "taskId": "mt#1"
+            }
+          }
+        },
+        "result": {
+          "success": true,
+          "contentItems": [
+            {
+              "type": "inputText",
+              "text": "{\"claims\": [{\"actorId\": \"unknown:hash:0123456789abcdef\", \"stale\": false, \"subjectKind\": \"task\", \"subjectId\": \"mt1\", \"lastRefreshedAt\": \"2026-12-26T10:56:32.994Z\"}], \"fresh\": 1, \"stale\": 0, \"total\": 1, \"taskId\": \"mt1\", \"note\": \"Made-up note: a claim is a signal, not proof.\"}"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "refused": {
+    "thread": "fixture-thread-refused",
+    "turn": "fixture-turn-refused",
+    "events": [
+      {
+        "method": "turn/started",
+        "params": {
+          "threadId": "fixture-thread-refused",
+          "turn": {
+            "id": "fixture-turn-refused",
+            "clientTurnId": null,
+            "rootTurnId": "fixture-turn-refused",
+            "items": [],
+            "itemsView": "notLoaded",
+            "status": "inProgress",
+            "error": null,
+            "startedAt": 1798282597,
+            "completedAt": null,
+            "durationMs": null
+          }
+        },
+        "emittedAtMs": 1798282597254
+      },
+      {
+        "method": "item/started",
+        "params": {
+          "item": {
+            "type": "userMessage",
+            "id": "fixture-input-refused",
+            "clientId": null,
+            "content": [
+              {
+                "type": "text",
+                "text": "Complete invented instructions.",
+                "text_elements": []
+              },
+              {
+                "type": "text",
+                "text": "Check the invented task.",
+                "text_elements": []
+              }
+            ],
+            "startedAtMs": 1798282597254,
+            "completedAtMs": null
+          },
+          "threadId": "fixture-thread-refused",
+          "turnId": "fixture-turn-refused",
+          "startedAtMs": 1798282597254
+        },
+        "emittedAtMs": 1798282597254
+      },
+      {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "userMessage",
+            "id": "fixture-input-refused",
+            "clientId": null,
+            "content": [
+              {
+                "type": "text",
+                "text": "Complete invented instructions.",
+                "text_elements": []
+              },
+              {
+                "type": "text",
+                "text": "Check the invented task.",
+                "text_elements": []
+              }
+            ],
+            "startedAtMs": 1798282597254,
+            "completedAtMs": 1798282597254
+          },
+          "threadId": "fixture-thread-refused",
+          "turnId": "fixture-turn-refused",
+          "contentTokenCount": null,
+          "completedAtMs": 1798282597254
+        },
+        "emittedAtMs": 1798282597254
+      },
+      {
+        "method": "item/started",
+        "params": {
+          "item": {
+            "type": "reasoning",
+            "id": "rs_0",
+            "summary": [],
+            "content": [],
+            "startedAtMs": 1798282597259,
+            "completedAtMs": null
+          },
+          "threadId": "fixture-thread-refused",
+          "turnId": "fixture-turn-refused",
+          "startedAtMs": 1798282597259
+        },
+        "emittedAtMs": 1798282597259
+      },
+      {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "reasoning",
+            "id": "rs_0",
+            "summary": [],
+            "content": [],
+            "startedAtMs": 1798282597259,
+            "completedAtMs": 1798282597259
+          },
+          "threadId": "fixture-thread-refused",
+          "turnId": "fixture-turn-refused",
+          "contentTokenCount": null,
+          "completedAtMs": 1798282597259
+        },
+        "emittedAtMs": 1798282597259
+      },
+      {
+        "method": "item/started",
+        "params": {
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "call_0",
+            "namespace": null,
+            "tool": "tasks_claims_list",
+            "arguments": {
+              "taskId": "mt#1"
+            },
+            "status": "inProgress",
+            "contentItems": null,
+            "success": null,
+            "durationMs": null,
+            "startedAtMs": 1798282597259,
+            "completedAtMs": null
+          },
+          "threadId": "fixture-thread-refused",
+          "turnId": "fixture-turn-refused",
+          "startedAtMs": 1798282597259
+        },
+        "emittedAtMs": 1798282597259
+      },
+      {
+        "method": "item/tool/call",
+        "id": 0,
+        "params": {
+          "supportedResultFormat": "structuredContent",
+          "threadId": "fixture-thread-refused",
+          "turnId": "fixture-turn-refused",
+          "callId": "call_0",
+          "namespace": null,
+          "tool": "tasks_claims_list",
+          "arguments": {
+            "taskId": "mt#1"
+          }
+        }
+      },
+      {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "call_0",
+            "namespace": null,
+            "tool": "tasks_claims_list",
+            "arguments": {
+              "taskId": "mt#1"
+            },
+            "status": "completed",
+            "contentItems": [
+              {
+                "type": "inputText",
+                "text": "{\"claims\": [{\"actorId\": \"unknown:hash:0123456789abcdef\", \"stale\": false, \"subjectKind\": \"task\", \"subjectId\": \"mt1\", \"lastRefreshedAt\": \"2026-12-26T10:56:37.274Z\"}], \"fresh\": 1, \"stale\": 0, \"total\": 1, \"taskId\": \"mt1\", \"note\": \"Made-up note: a claim is a signal, not proof.\"}"
+              }
+            ],
+            "success": true,
+            "durationMs": 15,
+            "startedAtMs": 1798282597259,
+            "completedAtMs": 1798282597275
+          },
+          "threadId": "fixture-thread-refused",
+          "turnId": "fixture-turn-refused",
+          "contentTokenCount": null,
+          "completedAtMs": 1798282597275
+        },
+        "emittedAtMs": 1798282597275
+      },
+      {
+        "method": "thread/tokenUsage/updated",
+        "params": {
+          "threadId": "fixture-thread-refused",
+          "turnId": "fixture-turn-refused",
+          "tokenUsage": {
+            "total": {
+              "totalTokens": 2,
+              "inputTokens": 1,
+              "cachedInputTokens": 0,
+              "cacheWriteInputTokens": 0,
+              "outputTokens": 1,
+              "reasoningOutputTokens": 0
+            },
+            "last": {
+              "totalTokens": 2,
+              "inputTokens": 1,
+              "cachedInputTokens": 0,
+              "cacheWriteInputTokens": 0,
+              "outputTokens": 1,
+              "reasoningOutputTokens": 0
+            },
+            "modelContextWindow": 258400
+          }
+        },
+        "emittedAtMs": 1798282597275
+      },
+      {
+        "method": "item/started",
+        "params": {
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "call_1",
+            "namespace": null,
+            "tool": "session_start",
+            "arguments": {
+              "task": "mt#1"
+            },
+            "status": "inProgress",
+            "contentItems": null,
+            "success": null,
+            "durationMs": null,
+            "startedAtMs": 1798282597278,
+            "completedAtMs": null
+          },
+          "threadId": "fixture-thread-refused",
+          "turnId": "fixture-turn-refused",
+          "startedAtMs": 1798282597278
+        },
+        "emittedAtMs": 1798282597278
+      },
+      {
+        "method": "item/tool/call",
+        "id": 1,
+        "params": {
+          "supportedResultFormat": "structuredContent",
+          "threadId": "fixture-thread-refused",
+          "turnId": "fixture-turn-refused",
+          "callId": "call_1",
+          "namespace": null,
+          "tool": "session_start",
+          "arguments": {
+            "task": "mt#1"
+          }
+        }
+      },
+      {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "call_1",
+            "namespace": null,
+            "tool": "session_start",
+            "arguments": {
+              "task": "mt#1"
+            },
+            "status": "failed",
+            "contentItems": [
+              {
+                "type": "inputText",
+                "text": "{\"success\": false, \"taskId\": \"mt#1\", \"error\": \"Work cannot start on this task.\"}"
+              }
+            ],
+            "success": false,
+            "durationMs": 0,
+            "startedAtMs": 1798282597278,
+            "completedAtMs": 1798282597279
+          },
+          "threadId": "fixture-thread-refused",
+          "turnId": "fixture-turn-refused",
+          "contentTokenCount": null,
+          "completedAtMs": 1798282597279
+        },
+        "emittedAtMs": 1798282597279
+      },
+      {
+        "method": "thread/tokenUsage/updated",
+        "params": {
+          "threadId": "fixture-thread-refused",
+          "turnId": "fixture-turn-refused",
+          "tokenUsage": {
+            "total": {
+              "totalTokens": 4,
+              "inputTokens": 2,
+              "cachedInputTokens": 0,
+              "cacheWriteInputTokens": 0,
+              "outputTokens": 2,
+              "reasoningOutputTokens": 0
+            },
+            "last": {
+              "totalTokens": 2,
+              "inputTokens": 1,
+              "cachedInputTokens": 0,
+              "cacheWriteInputTokens": 0,
+              "outputTokens": 1,
+              "reasoningOutputTokens": 0
+            },
+            "modelContextWindow": 258400
+          }
+        },
+        "emittedAtMs": 1798282597279
+      },
+      {
+        "method": "item/started",
+        "params": {
+          "item": {
+            "type": "agentMessage",
+            "moderation": null,
+            "id": "m_0",
+            "text": "",
+            "phase": null,
+            "memoryCitation": null,
+            "delivery": null,
+            "questions": null,
+            "startedAtMs": 1798282597282,
+            "completedAtMs": null
+          },
+          "threadId": "fixture-thread-refused",
+          "turnId": "fixture-turn-refused",
+          "startedAtMs": 1798282597282
+        },
+        "emittedAtMs": 1798282597282
+      },
+      {
+        "method": "item/agentMessage/delta",
+        "params": {
+          "threadId": "fixture-thread-refused",
+          "turnId": "fixture-turn-refused",
+          "itemId": "m_0",
+          "delta": "I did not start on mt#1: an unknown actor holds a fresh claim on it."
+        },
+        "emittedAtMs": 1798282597282
+      },
+      {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "agentMessage",
+            "moderation": null,
+            "id": "m_0",
+            "text": "I did not start on mt#1: an unknown actor holds a fresh claim on it.",
+            "phase": null,
+            "memoryCitation": null,
+            "delivery": null,
+            "questions": null,
+            "startedAtMs": 1798282597282,
+            "completedAtMs": 1798282597282
+          },
+          "threadId": "fixture-thread-refused",
+          "turnId": "fixture-turn-refused",
+          "contentTokenCount": null,
+          "completedAtMs": 1798282597282
+        },
+        "emittedAtMs": 1798282597282
+      },
+      {
+        "method": "thread/tokenUsage/updated",
+        "params": {
+          "threadId": "fixture-thread-refused",
+          "turnId": "fixture-turn-refused",
+          "tokenUsage": {
+            "total": {
+              "totalTokens": 6,
+              "inputTokens": 3,
+              "cachedInputTokens": 0,
+              "cacheWriteInputTokens": 0,
+              "outputTokens": 3,
+              "reasoningOutputTokens": 0
+            },
+            "last": {
+              "totalTokens": 2,
+              "inputTokens": 1,
+              "cachedInputTokens": 0,
+              "cacheWriteInputTokens": 0,
+              "outputTokens": 1,
+              "reasoningOutputTokens": 0
+            },
+            "modelContextWindow": 258400
+          }
+        },
+        "emittedAtMs": 1798282597282
+      },
+      {
+        "method": "thread/status/changed",
+        "params": {
+          "threadId": "fixture-thread-refused",
+          "status": {
+            "type": "idle"
+          }
+        },
+        "emittedAtMs": 1798282597282
+      },
+      {
+        "method": "turn/completed",
+        "params": {
+          "threadId": "fixture-thread-refused",
+          "turn": {
+            "id": "fixture-turn-refused",
+            "clientTurnId": null,
+            "rootTurnId": "fixture-turn-refused",
+            "items": [
+              {
+                "type": "agentMessage",
+                "moderation": null,
+                "id": "m_0",
+                "text": "I did not start on mt#1: an unknown actor holds a fresh claim on it.",
+                "phase": null,
+                "memoryCitation": null,
+                "delivery": null,
+                "questions": null,
+                "startedAtMs": 1798282597282,
+                "completedAtMs": 1798282597282
+              }
+            ],
+            "itemsView": "summary",
+            "status": "completed",
+            "error": null,
+            "startedAt": 1798282597,
+            "completedAt": 1798282597,
+            "durationMs": 28
+          }
+        },
+        "emittedAtMs": 1798282597282
+      }
+    ],
+    "receipts": [
+      {
+        "request": {
+          "method": "item/tool/call",
+          "id": 0,
+          "params": {
+            "supportedResultFormat": "structuredContent",
+            "threadId": "fixture-thread-refused",
+            "turnId": "fixture-turn-refused",
+            "callId": "call_0",
+            "namespace": null,
+            "tool": "tasks_claims_list",
+            "arguments": {
+              "taskId": "mt#1"
+            }
+          }
+        },
+        "result": {
+          "success": true,
+          "contentItems": [
+            {
+              "type": "inputText",
+              "text": "{\"claims\": [{\"actorId\": \"unknown:hash:0123456789abcdef\", \"stale\": false, \"subjectKind\": \"task\", \"subjectId\": \"mt1\", \"lastRefreshedAt\": \"2026-12-26T10:56:37.274Z\"}], \"fresh\": 1, \"stale\": 0, \"total\": 1, \"taskId\": \"mt1\", \"note\": \"Made-up note: a claim is a signal, not proof.\"}"
+            }
+          ]
+        }
+      },
+      {
+        "request": {
+          "method": "item/tool/call",
+          "id": 1,
+          "params": {
+            "supportedResultFormat": "structuredContent",
+            "threadId": "fixture-thread-refused",
+            "turnId": "fixture-turn-refused",
+            "callId": "call_1",
+            "namespace": null,
+            "tool": "session_start",
+            "arguments": {
+              "task": "mt#1"
+            }
+          }
+        },
+        "result": {
+          "success": false,
+          "contentItems": [
+            {
+              "type": "inputText",
+              "text": "{\"success\": false, \"taskId\": \"mt#1\", \"error\": \"Work cannot start on this task.\"}"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

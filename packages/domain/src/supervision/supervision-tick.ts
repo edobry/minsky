@@ -18,13 +18,9 @@
  *    `decision-defaults.mdc §Reliability`'s sweeper-over-queue default applied,
  *    not invented here.
  *
- * **`task.status_changed` is deliberately NOT used.** Its only emitter is
- * `emitTaskStatusChangedEvent`, called from the `tasks_status_set` path. A
- * merge-driven DONE goes through `applyPostMergeStateSync`, which calls
- * `taskService.setTaskStatus` directly and emits nothing — so a child completing
- * the ordinary way produces no row at all. mt#4574 owns closing that gap; it is
- * deliberately not a dependency of this task, because `pr.merged` already covers
- * the trigger and mt#4574 buys a uniform stream rather than unblocking anything.
+ * A merge also records `task.status_changed` when it writes DONE. This reader
+ * uses `pr.merged` because the PR may have landed even if the task write or
+ * its best-effort event failed.
  *
  * **What this never does (mt#4571 SC7).** It calls exactly three actuators:
  * resolve a workspace, spawn a child, hand that child its prompt. It does not

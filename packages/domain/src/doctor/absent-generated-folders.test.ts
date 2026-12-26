@@ -5,7 +5,13 @@
  */
 import { describe, test, expect } from "bun:test";
 import * as path from "path";
-import { PROJECT_CHECKS, runProjectDoctorChecks, type ProjectDoctorDeps } from "./project-checks";
+import {
+  PROJECT_CHECKS,
+  runProjectDoctorChecks,
+  type CompileCheckSummary,
+  type ProjectDoctorDeps,
+} from "./project-checks";
+import { MONOLITHIC_GENERATED_BANNER } from "../rules/compile/banner-constants";
 import { getChecksForRule, getEnforcedRules } from "../rules/enforcement-mapping";
 import { DISPATCHER_TABLE_FILE, DISPATCHER_TABLE_NAME } from "../rules/guard-tables";
 
@@ -24,10 +30,12 @@ const CLAUDE_RULES_DIR = path.join(WS, ".claude/rules");
 const CLAUDE_SKILLS_DIR = path.join(WS, ".claude/skills");
 
 /** A rule with a guard that runs through a dispatcher, and the hooks behind the rule. */
-const RULE = getEnforcedRules().find((rule) =>
+const foundRule = getEnforcedRules().find((rule) =>
   getChecksForRule(rule).some((c) => c.type === "claude-code-hook" && c.dispatcherGuard)
 );
-if (!RULE) throw new Error("the rule-to-check list has no guard that runs through a dispatcher");
+if (!foundRule)
+  throw new Error("the rule-to-check list has no guard that runs through a dispatcher");
+const RULE = foundRule;
 const HOOKS = getChecksForRule(RULE).flatMap((c) => (c.type === "claude-code-hook" ? [c] : []));
 const eventsOf = (name: string): string[] => (name.split(/[[:]/)[0] ?? "").split("/");
 const TABLE = path.posix.join(
@@ -61,30 +69,37 @@ function table(): string {
 /** What the project records and what the compile runs there; the defaults are a Claude Code project. */
 interface Project {
   /** The recorded harness; null for a project that records none, with a caller that names none. */
-  harness?: "claude-code" | null;
+  harness?: "claude-code" | "codex" | null;
   targets?: string[];
+  stale?: string[];
+  gatedOut?: CompileCheckSummary["gatedOut"];
 }
 
 async function doctor(
-  files: Record<string, string>,
+  files: Record<string, string | Error>,
   folders: string[] = [RULE_DIR],
-  { harness = "claude-code", targets = ["claude-rules"] }: Project = {}
+  { harness = "claude-code", targets = ["claude-rules"], stale = [], gatedOut = [] }: Project = {}
 ) {
   const deps: ProjectDoctorDeps = {
-    resolveCallerHarness: () => harness ?? "standalone",
+    // A standalone CLI still needs the recorded project's Codex output.
+    resolveCallerHarness: () => (harness === "claude-code" ? harness : "standalone"),
     readOriginUrl: () => null,
-    compileCheck: async () => ({
-      targets: targets.map((target) => ({ target, stale: false })),
-      gatedOut: [],
-    }),
+    compileCheck: async (workspacePath) => {
+      if (workspacePath !== WS) throw new Error("Unexpected workspace");
+      return {
+        targets: targets.map((target) => ({ target, stale: stale.includes(target) })),
+        gatedOut,
+      };
+    },
     appCoverage: async () => [],
     tokenRepoAccess: async (repo) => ({ state: "push" as const, repo }),
     hookInstallDir: "/state/made-up/hooks",
     ruleCorpus: async () => [],
-    listDir: () => [`${RULE}.mdc`],
+    listDir: () => (path.join(RULE_DIR, RULE, "rule.ts") in files ? [RULE] : [`${RULE}.mdc`]),
     pathExists: (p) => folders.includes(p) || p in files,
     readTextFile: (p) => {
       const found = files[p];
+      if (found instanceof Error) throw found;
       if (found === undefined) throw Object.assign(new Error("none"), { code: "ENOENT" });
       return found;
     },
@@ -166,6 +181,169 @@ describe("rule checks: the guard table beside a registered dispatcher", () => {
     });
     expect(rules.status).toBe("pass");
     expect(rules.message).toContain(NOT_REGISTERED);
+  });
+});
+
+describe("compiled outputs for a project that records Codex", () => {
+  const OUTPUT = "AGENTS.md";
+  const TARGET = "agents.md";
+  const SKILLS = "codex-skills";
+  const CURSOR = "cursor-rules-ts";
+  const AGENTS = path.join(WS, OUTPUT);
+  const CONFIG = path.join(WS, ".minsky/config.yaml");
+  const GENERATED = `${MONOLITHIC_GENERATED_BANNER}\n# Project instructions\n`;
+  const FOREIGN = [{ target: TARGET, kind: "foreign" }];
+  const PROJECT = { harness: "codex" as const, targets: [TARGET] };
+  const UNCHECKED = { ...PROJECT, targets: [] };
+  const RULES_AND_SKILLS = [
+    RULE_DIR,
+    SKILL_DIR,
+    path.join(WS, ".cursor/rules"),
+    path.join(WS, ".agents/skills"),
+  ];
+  const managedFiles = () => ({ ...projectFiles(), [AGENTS]: GENERATED });
+
+  test("recognizes a TypeScript-only rule without executing it for a skills-only project", async () => {
+    const { compiled } = await doctor(
+      {
+        [path.join(RULE_DIR, RULE, "rule.ts")]: 'throw new Error("must not run")',
+        [CONFIG]: "compile:\n  targets: [codex-skills]\n",
+      },
+      RULES_AND_SKILLS,
+      { harness: PROJECT.harness, targets: [SKILLS] }
+    );
+    expect(compiled.status).toBe("warning");
+    expect(compiled.message).toContain(OUTPUT);
+    expect(compiled.message).toContain("missing");
+    expect(compiled.message).toContain("excludes");
+  });
+
+  test("skills and Cursor rules cannot stand in for the missing Codex rules", async () => {
+    const { compiled } = await doctor(projectFiles(), RULES_AND_SKILLS, {
+      harness: PROJECT.harness,
+      targets: [SKILLS, CURSOR],
+      gatedOut: [{ target: TARGET, kind: "harness" }],
+    });
+    expect(compiled.status).toBe("error");
+    expect(compiled.message).toContain(OUTPUT);
+    expect(compiled.message).toContain("missing");
+    expect(compiled.suggestion).toContain(`${COMPILE} --target ${TARGET}`);
+  });
+
+  test("no selected targets cannot imply that the project's rules are in sync", async () => {
+    const { compiled } = await doctor(projectFiles(), [RULE_DIR], UNCHECKED);
+    expect(compiled.status).toBe("error");
+    expect(compiled.message).toContain(OUTPUT);
+    expect(compiled.message).toContain("missing");
+    expect(compiled.message).not.toContain("in sync");
+  });
+
+  test.each([false, true])("a missing file is reported even with stale=%s", async (stale) => {
+    const { compiled } = await doctor(projectFiles(), [RULE_DIR], {
+      ...PROJECT,
+      stale: stale ? [TARGET] : [],
+    });
+    expect(compiled.status).toBe("error");
+    expect(compiled.message).toContain(`${OUTPUT} is missing`);
+    expect(compiled.suggestion).toContain(COMPILE);
+  });
+
+  test("the compiler cannot manage an existing project file without its banner", async () => {
+    const { compiled } = await doctor(
+      { ...projectFiles(), [AGENTS]: "# Our instructions" },
+      [RULE_DIR],
+      { ...UNCHECKED, gatedOut: FOREIGN }
+    );
+    expect(compiled.status).toBe("warning");
+    expect(compiled.message).toContain(OUTPUT);
+    expect(compiled.message).toContain("project-owned");
+    expect(compiled.suggestion).toContain("Keep");
+    expect(compiled.suggestion).not.toMatch(/--overwrite|--force|remove|delete/i);
+  });
+
+  test("a failed ownership read does not call the file absent or project-owned", async () => {
+    const { compiled } = await doctor(
+      { ...projectFiles(), [AGENTS]: new Error("read refused") },
+      [RULE_DIR],
+      { ...UNCHECKED, gatedOut: FOREIGN }
+    );
+    expect(compiled.status).toBe("error");
+    expect(compiled.message).toContain(OUTPUT);
+    expect(compiled.message).toContain("could not be read");
+    expect(compiled.message).not.toMatch(/project-owned|missing/);
+    expect(compiled.suggestion).not.toContain(COMPILE);
+  });
+
+  test.each(["missing", "managed", "project-owned"])(
+    "an explicit exclusion explains the choice without bypassing it (%s)",
+    async (owner) => {
+      const files = projectFiles();
+      files[CONFIG] = `compile:\n  targets: [${SKILLS}, ${CURSOR}]\n`;
+      if (owner !== "missing") files[AGENTS] = owner === "managed" ? GENERATED : "# Our rules";
+
+      const { compiled } = await doctor(files, RULES_AND_SKILLS, {
+        harness: PROJECT.harness,
+        targets: [SKILLS, CURSOR],
+      });
+      expect(compiled.status).toBe("warning");
+      expect(compiled.message).toContain("compile.targets");
+      expect(compiled.message).toContain(OUTPUT);
+      expect(compiled.message).toContain("excludes");
+      expect(compiled.message).toContain(owner === "managed" ? "not checked" : owner);
+      expect(compiled.suggestion).not.toContain("--target");
+    }
+  );
+
+  test("an unreadable target list cannot authorize an explicit compile", async () => {
+    const files = { ...projectFiles(), [CONFIG]: new Error("read refused") };
+    const { compiled } = await doctor(files, [RULE_DIR], UNCHECKED);
+    expect(compiled.status).toBe("error");
+    expect(compiled.message).toContain(OUTPUT);
+    expect(compiled.suggestion).not.toContain("--target");
+  });
+
+  test("a stale managed file and any other stale targets remain errors", async () => {
+    const targets = [TARGET, SKILLS];
+    const { compiled } = await doctor(managedFiles(), RULES_AND_SKILLS, {
+      ...PROJECT,
+      targets,
+      stale: targets,
+    });
+    expect(compiled.status).toBe("error");
+    expect(compiled.message).toContain(`${OUTPUT} is stale`);
+    expect(compiled.message).toContain(SKILLS);
+    expect(compiled.suggestion).toContain(COMPILE);
+  });
+
+  test("a managed file unselected by compile has not been checked for freshness", async () => {
+    const { compiled } = await doctor(managedFiles(), [RULE_DIR], UNCHECKED);
+    expect(compiled.status).toBe("warning");
+    expect(compiled.message).toContain(OUTPUT);
+    expect(compiled.message).toContain("not checked");
+    expect(compiled.message).not.toContain("in sync");
+  });
+
+  test("a protected project file does not downgrade errors in other selected targets", async () => {
+    const { compiled } = await doctor(
+      { ...projectFiles(), [AGENTS]: "# Project instructions" },
+      RULES_AND_SKILLS,
+      { harness: PROJECT.harness, targets: [SKILLS], stale: [SKILLS], gatedOut: FOREIGN }
+    );
+    expect(compiled.status).toBe("error");
+    expect(compiled.message).toContain(SKILLS);
+    expect(compiled.message).toContain("project-owned");
+    expect(compiled.suggestion).not.toMatch(/--overwrite|--force/);
+  });
+
+  test("a managed file checked as current passes", async () => {
+    const { compiled } = await doctor(managedFiles(), [RULE_DIR], PROJECT);
+    expect(compiled.status).toBe("pass");
+    expect(compiled.message).toContain(TARGET);
+  });
+
+  test("a skills-only project with no rule sources needs no rule output", async () => {
+    const { compiled } = await doctor({}, [SKILL_DIR], { ...PROJECT, targets: [SKILLS] });
+    expect(compiled.status).toBe("pass");
   });
 });
 

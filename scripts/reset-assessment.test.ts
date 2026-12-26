@@ -1,0 +1,554 @@
+import { projectResetOutlook } from "@minsky/domain/capacity/reset-journal";
+import { currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
+import { matchResetInterval } from "@minsky/domain/capacity/reset-interval";
+import { describe, expect, test } from "bun:test";
+import type { ResetNoticeState } from "@minsky/domain/capacity/codex-reset-notice";
+import { RECENT_WINDOW_MS } from "@minsky/domain/capacity/recent-history";
+import type { ResetJournal } from "@minsky/domain/capacity/reset-cycle";
+import { resetBinding } from "../src/commands/ops/reset-store";
+import { assessAnnouncedReset, runPrivateAssessment, type ResetInputs } from "./reset-assessment";
+
+const minute = 60_000;
+const now = Date.parse("2026-12-26T01:08:00Z");
+const deadline = now + 6 * minute;
+const post = {
+  id: "27",
+  kind: "promise",
+  sourceUrl: "https://x.com/thsottiaux/status/27",
+  announcedAt: now - 2 * minute,
+  firstSeenAt: now - minute,
+  updatedAt: now - minute,
+  status: "scheduled",
+  deadline,
+  zone: "PT",
+  supersededBy: null,
+} as const;
+const active: ResetNoticeState = {
+  source: "codex-resets.com",
+  scope: "public-codex",
+  confidence: "single-source",
+  corroboratedUntil: now + minute,
+  corroboration: "agreed",
+  health: "ok",
+  reason: null,
+  cursor: now - 20_000,
+  lastSuccessAt: now,
+  checkedAt: now,
+  nextCheckAt: now + minute,
+  notice: post,
+  archive: [],
+  failures: 0,
+};
+const row = {
+  planType: "promax",
+  observedAt: now,
+  receivedAt: now,
+  durationMinutes: 10080,
+  scope: "none",
+  limitId: "codex",
+  usedPercent: 34,
+  resetAt: deadline + minute,
+};
+
+const account = "dc124498-b03a-4b1e-8c08-c674820903cf";
+const pending = () => ({ status: "pending" as const, reason: "No evidence of a new week." });
+function example() {
+  const writes: ResetJournal[] = [];
+  const calls: string[] = [];
+  const io: ResetInputs = {
+    now: () => now,
+    source: async () => active,
+    owner: async () => account,
+    previous: async () => null,
+    direct: async (key) => {
+      calls.push("quota");
+      return {
+        matched: key === account,
+        plan: "promax",
+        localPlan: "promax",
+        availableResetCredits: 0,
+        direct: [row],
+      };
+    },
+    passive: async (key) => (key === account ? [row] : null),
+    match: pending,
+    host: async () => ({ at: now, cores: 16, loadOne: 6, pressure: 1, idle: 50, swapouts: 50 }),
+    save: async (record) => {
+      writes.push(record);
+    },
+  };
+  return { io, writes, calls };
+}
+
+describe("enrolled private reset assessment", () => {
+  test("a delayed supervisor cannot use a review after the last safe start in a shorter window", async () => {
+    const { io, writes } = example();
+    const maximumMs = 2 * minute;
+    const cutoff = now + 10_000;
+    const after = now - 119 * minute;
+    const before = after - maximumMs;
+    const short = { ...row, durationMinutes: 300, resetAt: cutoff + maximumMs };
+    const windows = [row, short];
+    const history = windows.flatMap((window) => [
+      window,
+      { ...window, observedAt: now - 60 * minute, receivedAt: now - 60 * minute, usedPercent: 33 },
+      { ...window, observedAt: after, receivedAt: after, usedPercent: 33 },
+      { ...window, observedAt: before, receivedAt: before, usedPercent: 6 },
+    ]);
+    const operating = { model: "astra", effort: "persistent", speed: "standard" };
+    await assessAnnouncedReset(io);
+    const prior = writes[0];
+    if (!prior) throw new Error("Missing initial host reading");
+    await assessAnnouncedReset({
+      ...io,
+      previous: async () => ({ ...prior, host: prior.host && { ...prior.host, at: now - minute } }),
+      passive: async () => history,
+      direct: async (key) => {
+        const live = await io.direct(key);
+        return live ? { ...live, direct: windows } : null;
+      },
+      review: async () => ({
+        binding: resetBinding(account),
+        post: post.id,
+        deadline,
+        announcedAt: post.announcedAt,
+        plan: row.planType,
+        checkedAt: now - minute - 5000,
+        kind: "supplied-review",
+        ready: 1,
+        slots: 1,
+        operating,
+        maximumMs,
+        comparison: { before, after, isolated: true, operating },
+        windows: windows.map(({ durationMinutes, resetAt, usedPercent }) => ({
+          durationMinutes,
+          resetAt,
+          usedPercent,
+          pendingPoints: 1,
+          interactivePoints: 2,
+          reservePoints: 8,
+        })),
+      }),
+    });
+    const journal = writes.at(-1) ?? null;
+    const read = (at: number) =>
+      projectResetOutlook(
+        journal,
+        resetBinding(account),
+        windows,
+        at,
+        currentResetOffer(active, at)
+      );
+    expect(read(cutoff - 1)).toMatchObject({ recommended: "elevated", usablePoints: 28 });
+    expect(read(cutoff)).toBeUndefined();
+    expect(read(now + 30_000)).toBeUndefined();
+    expect(journal?.decision).toMatchObject({
+      starts: 0,
+      expiresAt: cutoff,
+      nextCheckAt: cutoff,
+      outlook: { expiresAt: cutoff },
+    });
+  });
+
+  test("rechecks the announcement and binding before recording a private decision", async () => {
+    const { io, writes } = example();
+    const result = await assessAnnouncedReset(io);
+    expect(result?.outlook).toMatchObject({
+      deadline,
+      announcedAt: post.announcedAt,
+      forecast: null,
+      sourceUrl: post.sourceUrl,
+      status: "scheduled",
+      applied: null,
+      confirmation: "pending",
+    });
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.binding).toBe(resetBinding(account));
+    expect(writes[0]?.frames).toHaveLength(1);
+    expect(JSON.stringify(writes)).not.toContain(account);
+    expect(JSON.stringify(result)).not.toContain(resetBinding(account));
+  });
+
+  test("the enrolled tick prices one verified review without granting a worker start", async () => {
+    const { io, writes } = example();
+    const hour = 60 * minute;
+    const before = now - 2 * hour;
+    const after = before + minute;
+    const seen = (at: number, usedPercent: number) => ({
+      ...row,
+      observedAt: at,
+      receivedAt: at,
+      usedPercent,
+    });
+    const history = [row, seen(now - hour, 33), seen(after, 33), seen(before, 30)];
+    const mode = { model: "astra", effort: "persistent", speed: "standard" };
+    const review = {
+      binding: resetBinding(account),
+      post: post.id,
+      deadline,
+      announcedAt: post.announcedAt,
+      plan: "promax",
+      checkedAt: now - minute - 5000,
+      kind: "supplied-review",
+      ready: 1,
+      slots: 1,
+      operating: mode,
+      comparison: { before, after, isolated: true, operating: mode },
+      maximumMs: minute,
+      windows: [
+        {
+          durationMinutes: row.durationMinutes,
+          resetAt: row.resetAt,
+          usedPercent: row.usedPercent,
+          pendingPoints: 1,
+          interactivePoints: 2,
+          reservePoints: 8,
+        },
+      ],
+    };
+    const prior = {
+      ...(await baseline()),
+      host: { at: now - minute, cores: 16, loadOne: 4, pressure: 1, idle: 75, swapouts: 50 },
+    };
+    async function baseline() {
+      await assessAnnouncedReset(io);
+      const journal = writes[0];
+      if (!journal) throw new Error("Missing assessment");
+      return journal;
+    }
+    const assess = (
+      evidence: unknown,
+      samples: Awaited<ReturnType<ResetInputs["passive"]>> = history
+    ) =>
+      runPrivateAssessment("1", [], {
+        ...io,
+        previous: async () => prior,
+        passive: async () => samples,
+        review: async () => evidence,
+      });
+    // Only a full comparison supports a maximum duration. A burst after the
+    // observed minute is unmeasured even if only one millisecond is missing.
+    for (const maximumMs of [minute + 1, 2 * minute]) {
+      expect(await assess({ ...review, maximumMs })).toBe(0);
+      expect(writes.at(-1)?.decision.outlook).toMatchObject({
+        recommended: "normal",
+        usablePoints: null,
+      });
+    }
+    const measured = (maximumMs: number, points: number) => {
+      const start = after - maximumMs;
+      return {
+        offer: { ...review, maximumMs, comparison: { ...review.comparison, before: start } },
+        samples: [row, seen(now - hour, 33), seen(after, 33), seen(start, 33 - points)],
+      };
+    };
+    const twoMinutes = measured(2 * minute, 7);
+    const justOver = measured(minute + 1, 4);
+    expect(await assess(twoMinutes.offer, twoMinutes.samples)).toBe(0);
+    expect(writes.at(-1)?.decision.outlook.usablePoints).toBe(8);
+    expect(await assess(justOver.offer, justOver.samples)).toBe(0);
+    expect(writes.at(-1)?.decision.outlook.usablePoints).toBe(5);
+    const limited = { ...review, windows: [{ ...review.windows[0], reservePoints: 57 }] };
+    expect(
+      await assess({ ...twoMinutes.offer, windows: limited.windows }, twoMinutes.samples)
+    ).toBe(0);
+    expect(writes.at(-1)?.decision.outlook.usablePoints).toBeNull();
+    expect(await assess(limited)).toBe(0);
+    expect(writes.at(-1)?.decision.outlook.usablePoints).toBe(4);
+    // The weekly allowance still has room. The binding five-hour window
+    // covers the one-minute review but not the two-minute offer.
+    const short = { ...review.windows[0], durationMinutes: 300, usedPercent: 82 };
+    for (const [{ offer, samples }, expected] of [
+      [measured(minute, 3), 4],
+      [twoMinutes, null],
+    ] as const) {
+      const shortHistory = samples.map((r) => ({
+        ...r,
+        durationMinutes: 300,
+        usedPercent: r.usedPercent + 48,
+      }));
+      const decision = await assessAnnouncedReset({
+        ...io,
+        previous: async () => prior,
+        passive: async () => [...samples, ...shortHistory],
+        direct: async (key) => {
+          const live = await io.direct(key);
+          return live
+            ? {
+                ...live,
+                direct: [...live.direct, { ...row, durationMinutes: 300, usedPercent: 82 }],
+              }
+            : null;
+        },
+        review: async () => ({ ...offer, windows: [...offer.windows, short] }),
+      });
+      expect(decision?.outlook.usablePoints).toBe(expected);
+    }
+    for (const planType of [null, undefined, "other"]) {
+      for (const at of [now - hour, now - minute]) {
+        const invalid = { ...seen(at, 33), planType };
+        const mixed = [...history.filter((r) => r.observedAt !== at), invalid];
+        expect(await assess(review, mixed)).toBe(0);
+        expect(writes.at(-1)?.decision.outlook).toMatchObject({
+          usablePoints: null,
+          recommended: "normal",
+        });
+      }
+    }
+    expect(await assess({ ...review, maximumMs: minute })).toBe(0);
+    expect(writes.at(-1)?.decision).toMatchObject({
+      starts: 0,
+      stage: "prepare",
+      outlook: {
+        recommended: "elevated",
+        applied: null,
+        usablePoints: 4,
+        expiresAt: now + minute - 5000,
+      },
+    });
+    expect(
+      await runPrivateAssessment("1", [], {
+        ...io,
+        previous: async () => prior,
+        passive: async () => history,
+        review: async () => {
+          throw new Error("Unreadable local review");
+        },
+      })
+    ).toBe(0);
+    expect(writes.at(-1)?.decision.outlook.usablePoints).toBeNull();
+    for (const patch of [
+      { binding: "b".repeat(64) },
+      { plan: "pro" },
+      { post: "99" },
+      { deadline: deadline + 1 },
+      { announcedAt: post.announcedAt + 1 },
+      { checkedAt: now - 2 * minute },
+      { checkedAt: now + 1 },
+      { slots: 0 },
+      { ready: 0 },
+      { kind: "install" },
+      { maximumMs: hour },
+      { windows: [] },
+      { operating: { ...mode, effort: "high" } },
+      { operating: { ...mode, speed: "fast" } },
+      { comparison: { ...review.comparison, isolated: false } },
+      ...[
+        { resetAt: row.resetAt + 1 },
+        { usedPercent: 10 },
+        { reservePoints: 99 },
+        { pendingPoints: undefined },
+      ].map((update) => ({ windows: [{ ...review.windows[0], ...update }] })),
+    ]) {
+      expect(await assess({ ...review, ...patch })).toBe(0);
+      expect(writes.at(-1)?.decision).toMatchObject({
+        starts: 0,
+        outlook: { recommended: "normal", usablePoints: null },
+      });
+    }
+    // A verified latest sample does not establish a plan for the comparison.
+    for (const planType of [null, undefined, "plus"]) {
+      for (const at of [before, before + 1000, after]) {
+        const missing = { ...seen(at, at === before ? 30 : 33), planType };
+        const samples = [...history.filter((r) => r.observedAt !== at), missing];
+        expect(await assess(review, samples)).toBe(0);
+        expect(writes.at(-1)?.decision.outlook).toMatchObject({
+          recommended: "normal",
+          usablePoints: null,
+        });
+      }
+    }
+    const requested: unknown[] = [];
+    for (const evidence of [
+      review,
+      { ...review, checkedAt: now - 2 * minute },
+      { ...review, binding: "c".repeat(64) },
+    ]) {
+      await assessAnnouncedReset({
+        ...io,
+        previous: async () => prior,
+        passive: async (_, comparison) => {
+          requested.push(comparison);
+          return history;
+        },
+        review: async () => evidence,
+      });
+    }
+    expect(requested).toEqual([{ before, after }, undefined, undefined]);
+    for (const samples of [
+      history.slice(0, 3),
+      [...history, seen(before, 29)],
+      [...history, seen(before + 1000, 26)],
+      [...history.slice(0, 3), { ...seen(before, 30), resetAt: row.resetAt - 1 }],
+    ]) {
+      expect(await assess(review, samples)).toBe(0);
+      expect(writes.at(-1)?.decision.outlook.usablePoints).toBeNull();
+    }
+  });
+
+  test("a restart cannot confirm the wrong passive plan even on identical limits", async () => {
+    for (const planType of ["pro", null, undefined]) {
+      const { io, writes } = example();
+      const result = await assessAnnouncedReset({
+        ...io,
+        passive: async () => [{ ...row, planType }],
+      });
+      expect(writes[0]?.frames).toEqual([]);
+      expect(result).toMatchObject({
+        starts: 0,
+        refresh: true,
+        outlook: { confirmation: "unknown", usablePoints: null, recentPointsPerHour: null },
+      });
+    }
+  });
+
+  test("only the enrolled job can run the private check, with no command arguments", async () => {
+    const { io, calls, writes } = example();
+    expect(await runPrivateAssessment(undefined, [], io)).toBe(2);
+    expect(await runPrivateAssessment("0", [], io)).toBe(2);
+    expect(await runPrivateAssessment("1", ["--execute"], io)).toBe(2);
+    expect(calls).toHaveLength(0);
+    expect(writes).toHaveLength(0);
+    expect(await runPrivateAssessment("1", [], io)).toBe(0);
+    expect(calls).toEqual(["quota"]);
+    expect(writes[0]?.decision.starts).toBe(0);
+    expect(
+      await runPrivateAssessment("1", [], {
+        ...io,
+        source: async () => {
+          throw new Error("private path");
+        },
+      })
+    ).toBe(1);
+    expect(writes).toHaveLength(1);
+  });
+
+  test("an absent announcement starts no client", async () => {
+    const { io, calls, writes } = example();
+    expect(await assessAnnouncedReset({ ...io, source: async () => null })).toBeNull();
+    expect(calls).toHaveLength(0);
+    expect(writes).toHaveLength(0);
+  });
+
+  test("a late refill needs two new signed-in readings, then checks stop across restarts", async () => {
+    const { io, writes } = example();
+    let requests = 0;
+    const oldEnd = deadline + 2 * 24 * 60 * minute;
+    const firstNew = deadline + minute;
+    const newEnd = firstNew + 7 * 24 * 60 * minute;
+    async function check(at: number, usedPercent: number, resetAt: number, sampledAt = at) {
+      const current = { ...row, observedAt: at, receivedAt: at, usedPercent, resetAt };
+      return assessAnnouncedReset({
+        ...io,
+        now: () => at,
+        previous: async () => writes.at(-1) ?? null,
+        match: matchResetInterval,
+        direct: async (key) => {
+          requests++;
+          return {
+            matched: key === account,
+            plan: "promax",
+            localPlan: "promax",
+            availableResetCredits: 0,
+            direct: [current],
+          };
+        },
+        passive: async () => [{ ...current, observedAt: sampledAt, receivedAt: sampledAt }],
+        host: async () => ({ at, cores: 16, loadOne: 6, pressure: 1, idle: 48, swapouts: 50 }),
+      });
+    }
+    expect((await check(deadline, 73, oldEnd))?.outlook.status).toBe("expired");
+    expect((await check(firstNew, 0, newEnd))?.outlook.confirmation).toBe("pending");
+    // A second direct check can still see the first passive sample, even across a restart.
+    const repeated = await check(firstNew + minute / 2, 0, newEnd, firstNew);
+    expect(repeated?.end).toBeNull();
+    expect(repeated?.outlook.confirmation).toBe("pending");
+    expect(writes.at(-1)?.frames).toHaveLength(2);
+    const confirmed = await check(firstNew + minute, 1, newEnd);
+    expect(confirmed).toMatchObject({
+      stage: "ended",
+      starts: 0,
+      end: { id: post.id, by: firstNew },
+      outlook: { status: "confirmed", confirmation: "observed", applied: null },
+    });
+    expect((await check(firstNew + 2 * minute, 1, newEnd))?.end).toEqual({
+      id: post.id,
+      by: firstNew,
+    });
+    // The additional unconfirmed tick reads and saves once. The post-confirmation tick stays quiet.
+    expect(requests).toBe(4);
+    expect(writes).toHaveLength(5);
+  });
+
+  test("an expired notice outside the private evidence window does not keep launching clients", async () => {
+    const { io, writes, calls } = example();
+    const result = await assessAnnouncedReset({ ...io, now: () => deadline + RECENT_WINDOW_MS });
+    expect(result).toBeNull();
+    expect(calls).toHaveLength(0);
+    expect(writes).toHaveLength(0);
+  });
+
+  test("the cutoff still samples the account but cannot start work or assume a refill", async () => {
+    const { io, calls } = example();
+    const result = await assessAnnouncedReset({ ...io, now: () => deadline });
+    expect(calls).toEqual(["quota"]);
+    expect(result).toMatchObject({
+      stage: "verify",
+      starts: 0,
+      outlook: {
+        status: "expired",
+        confirmation: "unknown",
+        recommended: "normal",
+        applied: null,
+        usablePoints: null,
+      },
+    });
+  });
+
+  test("never writes one owner's decision for another owner", async () => {
+    const { io, writes } = example();
+    let current: string | null = account;
+    await expect(
+      assessAnnouncedReset({
+        ...io,
+        owner: async () => current,
+        passive: async () => {
+          current = null;
+          return [row];
+        },
+      })
+    ).rejects.toThrow("Account changed");
+    expect(writes).toHaveLength(0);
+  });
+
+  test("a cancellation during the private read stops admission immediately", async () => {
+    const { io, writes } = example();
+    let source = active;
+    const result = await assessAnnouncedReset({
+      ...io,
+      source: async () => source,
+      passive: async () => {
+        source = { ...active, notice: { ...post, status: "cancelled" } };
+        return [row];
+      },
+    });
+    expect(result).toMatchObject({ stage: "ended", starts: 0, outlook: { status: "cancelled" } });
+    expect(writes).toHaveLength(1);
+  });
+
+  test("a missing meter cannot grant starts and a cache error cannot return a successful decision", async () => {
+    const { io } = example();
+    for (const patch of [{ direct: async () => null }, { passive: async () => null }]) {
+      const decision = await assessAnnouncedReset({ ...io, ...patch });
+      expect(decision).toMatchObject({ starts: 0, refresh: true, outlook: { usablePoints: null } });
+    }
+    await expect(
+      assessAnnouncedReset({
+        ...io,
+        save: async () => {
+          throw new Error("save failed");
+        },
+      })
+    ).rejects.toThrow("save failed");
+  });
+});

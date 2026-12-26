@@ -2,7 +2,7 @@
 
 This opt-in experiment gives each worker a fresh copy-on-write volume with its own
 Git repository and installed dependencies. It leaves ordinary workspace creation,
-cleanup, hooks, services and backup settings unchanged. The smoke test checks
+hooks, services and backup settings unchanged. The smoke test checks
 isolation. It does not measure CPU savings.
 
 ## Run the fixture
@@ -42,8 +42,12 @@ mounted at once. A successful JSON report confirms that the following checks pas
 - Editing a package through its installed link and changing local Git config in one
   clone leaves the other clone and the next fresh clone unchanged.
 - An edit to source alone reuses the image. A changed install input builds a new one.
-- The fixture checks the owner record, mount, backing identity, inner Git status
-  and idle state before unmounting and purging each disposable clone.
+- The same branch, ignored file, freshness marker and uncommitted edit survive a
+  verified remount. A missing mount, dirty checkout and busy file block removal.
+- A generated bare repository supplies live publication evidence. Moving the
+  remote branch behind its tracking ref blocks release. An exact pull request
+  head still protects publication after branch deletion and a change to main.
+- Repeating release leaves the same receipt, with no mount or clone image left.
 
 The report identifies the fixture directory. It retains two detached base images
 and the ownership evidence for inspection. A failure leaves uncertain allocations
@@ -88,16 +92,39 @@ still access each other's files.
 
 ## Ownership and recovery
 
-The adapter reserves `clove/owners/<workspace-uuid>.json` in the Minsky state
-directory before any mount, including initialization. The fixture substitutes its
-own isolated state directory. A per-repository and install-profile lock serializes
-builders. Each profile holds at most two generations so a changed install can
-coexist with live work. Further changes require inspection. Nothing automatically
-evicts a generation or repairs a leftover lock.
+The adapter reserves `clove/owners/<workspace-uuid>.json` under the private Minsky
+state directory before mounting. PostgreSQL remains the workspace authority.
+The marker binds a UUID to a profile, immutable generation, exact tool paths,
+backing image path and inode, volume UUID and physical inner repository. The
+ordinary `sessions/<workspace-uuid>` path is a symlink to that inner repository.
+A missing, dangling or replaced link never authorizes a new checkout. Only the
+verified owner can reattach a detached image. A changed disk device number after
+a reboot is allowed when the image and volume identities still match. Existing
+owners retain their original profile and executable when provisioning is off.
 
-The adapter publishes a generation only after validating a fresh clone. It checks
-the mounted device, volume UUID, canonical image path and the backing file's
-device and inode. It verifies the independent Git directory and the links in the
-checkout. A reserved or quarantined owner record blocks reuse of that workspace
-ID. An interrupted build without a completed generation record blocks that profile.
-Review these records alongside Clove and macOS disk state before any manual recovery.
+A per-profile macOS file lock serializes allocation, remount and release. The
+lock file stays in place when a process exits. A separate `.mutating` record
+survives an interrupted command. A legacy directory lock, incomplete write,
+reserved, attaching, releasing or quarantined owner needs inspection. Do not
+remove a lock, backing or record on age alone. Inspect the owner, generation,
+carrier, clone manifest, Clove pending removals and macOS disk attachments
+together. Keep any unexpected trash in place. The profile retains at most two
+generations and never evicts them automatically.
+
+Recent workspace claims block removal even after merge. An older attachment from a
+shared HTTP server may remain unresolved if the process cannot be proved to have
+exited. Releasing a task claim or closing a connection never authorizes disposal.
+When a workspace is retained, inspect its attachments as well as the volume.
+Neither an override reason nor the merged status bypasses these checks.
+
+Release requires a fresh public GitHub advertisement for the recorded repository.
+The offline fixture uses its own local publication target. A tracking ref cannot
+prove publication. A secondary local branch already reachable from the verified
+head is safe. Dirty files, alternate worktrees, Git operations, unpublished
+refs and uncertainty block disposal. A live open-file probe must see only its
+own descriptor. The adapter requests an ordinary macOS eject and verifies
+detachment before the named Clove purge, since a busy attached clone can schedule
+a delayed removal. It records `released` only after checking the receipt, backing,
+mount and registration. That receipt allows retrying a database cleanup without a
+second purge. Do not use this single-host pilot with a remote workspace cleaner.
+Losing the whole private state directory requires separate recovery.

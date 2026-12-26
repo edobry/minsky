@@ -2,6 +2,7 @@ import { describe, it, expect, mock } from "bun:test";
 const vi = { fn: mock };
 import { startSessionImpl, type StartSessionDependencies } from "./start-session-operations";
 import type { SessionStartParameters } from "../schemas";
+import { SessionStartParametersSchema } from "../schemas/session-schemas";
 import type { SessionRecord } from "../session";
 import { SessionStatus } from "./types";
 import { FakeSessionProvider } from "./fake-session-provider";
@@ -446,6 +447,51 @@ describe("startSessionImpl - --recover honors or refuses on every path (mt#3166)
 // guard by routing through deleteSessionImpl instead of the raw
 // sessionDB.deleteSession. deriveSessionLiveness (which classified the record
 // stale) is a pre-filter only, never the authorizer.
+describe("managed workspace startup exclusion", () => {
+  const params = SessionStartParametersSchema.parse({ task: "md#999" });
+  const repository = "https://github.com/owner/repo.git";
+
+  it.each([true, false])("protects a reserved start path with exists=%s", async (present) => {
+    const deps = createDeps(repository);
+    const rm = mock(async () => {});
+    deps.fs = { exists: () => present, rm };
+    deps.isManaged = () => true;
+
+    await expect(startSessionImpl(params, deps)).rejects.toThrow("managed");
+    expect(rm).not.toHaveBeenCalled();
+    expect(deps.gitService.clone).not.toHaveBeenCalled();
+    expect(deps.addSessionSpy).not.toHaveBeenCalled();
+  });
+
+  it("refuses stale recovery before removing the previous owner or cloning", async () => {
+    const deps = createDepsWithRemote({ branchOnRemote: true });
+    const previous = buildAbandonedCreatedSession();
+    deps.sessionDB = new FakeSessionProvider({ initialSessions: [previous] });
+    deps.isManaged = (_path, id) => id === previous.sessionId;
+
+    await expect(startSessionImpl({ ...params, recover: true }, deps)).rejects.toThrow("managed");
+
+    expect(await deps.sessionDB.getSession(previous.sessionId)).toEqual(previous);
+    expect(deps.gitService.clone).not.toHaveBeenCalled();
+  });
+
+  it("retains a managed path discovered during clone rollback", async () => {
+    const deps = createDeps(repository);
+    const rm = mock(async () => {});
+    let claimed = false;
+    deps.fs = { exists: () => claimed, rm };
+    deps.isManaged = () => claimed;
+    deps.gitService.clone = async () => {
+      claimed = true;
+      throw new Error("clone failed");
+    };
+
+    await expect(startSessionImpl(params, deps)).rejects.toThrow("managed");
+    expect(rm).not.toHaveBeenCalled();
+    expect(deps.addSessionSpy).not.toHaveBeenCalled();
+  });
+});
+
 describe("startSessionImpl - --recover routes through the guarded delete (mt#3106)", () => {
   const liveActor = async () => ({
     verdict: "live" as const,

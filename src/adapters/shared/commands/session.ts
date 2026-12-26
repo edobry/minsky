@@ -181,7 +181,7 @@ export async function registerSessionCommands(
     createSessionGeneratePromptCommand(getDeps, getTaskGraphService),
 
     // At-merge state sync (webhook + sweeper + repair-pass entry point)
-    createApplyPostMergeStateSyncCommand(getDeps),
+    createApplyPostMergeStateSyncCommand(getDeps, getOptionalPersistenceProvider),
 
     // File
     createSessionEditFileCommand(getDeps),
