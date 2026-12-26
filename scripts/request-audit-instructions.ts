@@ -87,8 +87,10 @@ verify into antigravity.json in the same private folder (mode 0600). For example
 For each missing range use its exact string as a key in omissions, for example
 "3-4" for steps 3 and 4, and give independent evidence that no request or answer is missing.
 A missing input or reply requires a better source. Never clear it with a coverage note.
-Use human, peer, worker or hook. A user role, USER_EXPLICIT, a pasted name and an origin
-annotation in the export cannot confirm a human. Leave unverified keys out. Leave the whole
+Use human, peer, worker or hook. Every input needs independent evidence even to exclude it.
+A user role, USER_EXPLICIT, PEER, WORKER, HOOK, a pasted name or an origin annotation in the
+export are only hints. Resolve conflicting evidence before attributing an input.
+Leave unverified keys out. Leave the whole
 entry out if coverage is uncertain. Each uncertainty keeps the audit open. Review evidence
 is a manual judgment, never permission to act.
 

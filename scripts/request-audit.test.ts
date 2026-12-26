@@ -464,14 +464,49 @@ describe("Antigravity predecessors", () => {
     const audit = await chain(fake, FULL);
     const chat = audit.saved().chats.find((c: { id: string }) => c.id === PRIOR);
     expect(chat.his).toBe(0);
-    expect(chat.leftOut).toMatchObject({ peer: 1, worker: 1, hook: 1, unknown: 1 });
-    const [unresolved] = audit.evidence().candidates;
+    // The three in-band labels are hints. Only independent evidence can exclude a request.
+    expect(chat.leftOut).toEqual({ unknown: 4 });
+    const { candidates } = audit.evidence();
+    expect(candidates.map((c: { origin: string }) => c.origin)).toEqual(Array(4).fill("unknown"));
+    const [peer, worker, hook, unresolved] = candidates;
     audit.attest();
     expect(await audit.check()).toBe(1);
-    audit.attest({ [unresolved.key]: { origin: "peer", evidence: "independent sender record" } });
+    const verified = {
+      [peer.key]: { origin: "peer", evidence: "sender log" },
+      [worker.key]: { origin: "worker", evidence: "dispatch record" },
+      [hook.key]: { origin: "hook", evidence: "hook event" },
+    };
+    audit.attest(verified);
+    expect(await audit.check()).toBe(1);
+    const excluded = () => audit.saved().chats.find((c: { id: string }) => c.id === PRIOR).leftOut;
+    expect(excluded()).toMatchObject({ peer: 1, worker: 1, hook: 1, unknown: 1 });
+    audit.attest({
+      ...verified,
+      [unresolved.key]: { origin: "peer", evidence: "independent sender record" },
+    });
     expect(await audit.check()).toBe(0);
+    expect(excluded()).toEqual({ peer: 2, worker: 1, hook: 1 });
     expect(audit.saved().messages.map((m: { text: string }) => m.text)).toEqual([OPENER]);
     expect(fake.printed.join("\n")).not.toContain("peer text");
+  });
+  test("a worker label alone cannot hide an input behind a coverage note", async () => {
+    const audit = await chain(mixed(jsonl(priorStep(PRIOR_TEXT, { source: "WORKER" }))));
+    audit.attest();
+    expect(await audit.check()).toBe(1);
+    expect(audit.evidence().candidates).toMatchObject([{ text: PRIOR_TEXT, origin: "unknown" }]);
+  });
+  test("reads a continued Codex conversation even with a metadata-only segment", async () => {
+    const fake = mixed(jsonl(priorStep(PRIOR_TEXT)));
+    const continuation = CODEX_PATH.replace("09-00-00", "09-45-00");
+    fake.disk.set(continuation, jsonl({ type: "session_meta", payload: { id: CODEX_CHAT } }));
+    const audit = await extract(fake, CODEX_CHAT);
+    expect(audit.listed.map((m) => m.text)).toEqual([OPENER]);
+    audit.judge({ [audit.idOf(OPENER)]: { none: "a comment" } });
+    expect(await audit.check()).toBe(0);
+    const saved = JSON.parse(fake.disk.get(`${audit.folder}/messages.json`) ?? "{}");
+    expect(saved.chats).toMatchObject([{ id: CODEX_CHAT, files: 2, his: 1 }]);
+    fake.disk.set(continuation, "{invalid");
+    expect(await audit.check()).toBe(2);
   });
   test("rejects a stale source judgment and never counts an in-band human claim", async () => {
     const fake = mixed(jsonl(priorStep(PRIOR_TEXT, { origin: { kind: "human" } })));
@@ -604,8 +639,11 @@ describe("Antigravity predecessors", () => {
       )
     );
     const audit = await chain(fake);
-    const [input] = audit.evidence().candidates;
-    audit.attest({ [input.key]: { origin: "human", evidence: "author confirmed" } });
+    const [boot, input] = audit.evidence().candidates;
+    audit.attest({
+      [boot.key]: { origin: "peer", evidence: "independent kickoff record" },
+      [input.key]: { origin: "human", evidence: "author confirmed" },
+    });
     expect(await audit.check()).toBe(1);
     expect(audit.saved().messages.slice(1)).toMatchObject([
       { chat: PRIOR, from: "him", text: "Yes", replyTo: "Shall I continue?" },
@@ -619,15 +657,53 @@ describe("Antigravity predecessors", () => {
       jsonl(priorStep("start", worker), priorStep("end", { ...worker, step_index: 4 }))
     );
     const audit = await chain(fake);
-    audit.attest();
+    const origins = Object.fromEntries(
+      audit
+        .evidence()
+        .candidates.map(({ key }: { key: string }) => [
+          key,
+          { origin: "worker", evidence: "independent worker log" },
+        ])
+    );
+    audit.attest(origins);
     expect(await audit.check()).toBe(1);
     expect(audit.evidence().missing).toEqual(["1-3"]);
-    audit.attest({}, audit.evidence().digest, {
+    audit.attest(origins, audit.evidence().digest, {
       "1-3": "independent index shows tool errors only",
     });
     expect(await audit.check()).toBe(0);
-    audit.attest({}, audit.evidence().digest, { "2": "wrong range" });
+    audit.attest(origins, audit.evidence().digest, { "2": "wrong range" });
     expect(await audit.check()).toBe(2);
+  });
+  test("accepts lost only when no ordinary predecessor can be found", async () => {
+    const fake = mixed(jsonl(priorStep(PRIOR_TEXT)));
+    fake.disk.delete(FULL);
+    const audit = await extract(fake, CODEX_CHAT);
+    audit.judge({ [audit.idOf(OPENER)]: { none: "a comment" } });
+    fake.disk.set(
+      `${audit.folder}/chats.json`,
+      JSON.stringify({ [CODEX_CHAT]: { after: [PRIOR], lost: "independent deletion record" } })
+    );
+    expect(await audit.check()).toBe(0);
+    const codex = CODEX_PATH.replace(CODEX_CHAT, PRIOR);
+    const sources = {
+      [codex]: jsonl(codexTyped("earlier", PRIOR_TEXT)),
+      [codex.replace("/sessions/", "/archived_sessions/")]: jsonl(codexTyped("older", PRIOR_TEXT)),
+      [`${CLAUDE}/${PRIOR}.jsonl`]: jsonl(typed(PRIOR_TEXT)),
+    };
+    for (const [path, body] of Object.entries(sources)) {
+      fake.disk.set(path, body);
+      expect(await audit.check(), path).toBe(1);
+      fake.disk.delete(path);
+    }
+    const list = fake.io.list;
+    fake.io.list = (dir) => {
+      if (dir === CLAUDE) throw Object.assign(new Error("not readable"), { code: "EACCES" });
+      return list(dir);
+    };
+    fake.disk.set(`${CLAUDE}/other.jsonl`, jsonl(typed("unrelated")));
+    expect(await audit.check()).toBe(2);
+    expect(fake.printed.join("\n")).not.toContain(PRIOR_TEXT);
   });
   test("does not accept a lost claim about an existing Antigravity predecessor", async () => {
     const fake = mixed(jsonl(priorStep(PRIOR_TEXT)));

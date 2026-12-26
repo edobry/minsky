@@ -135,7 +135,10 @@ function codexFiles(id: string, io: AuditIo): string[] {
     .sort((a, b) => (basename(a) < basename(b) ? -1 : 1));
 }
 
-function findChat(source: string, io: AuditIo): { id: string; files: string[]; full?: StepSource } {
+function findChat(
+  source: string,
+  io: AuditIo
+): { id: string; files: string[]; full?: StepSource } | undefined {
   if (isTranscript(source)) {
     const full = antigravitySource(source, io, false);
     if (full) return { id: full.id, files: [full.path], full };
@@ -146,8 +149,7 @@ function findChat(source: string, io: AuditIo): { id: string; files: string[]; f
   const files = [...claudeChatFiles(source, io), ...codexFiles(source, io)];
   const full = antigravitySource(source, io, files.length > 0);
   if (full) return { id: full.id, files: [full.path], full };
-  if (files.length === 0) throw new AuditInputError(`No transcript found for chat ${source}.`);
-  return { id: source, files };
+  return files.length ? { id: source, files } : undefined;
 }
 
 // A renamed full or short step log must never be interpreted as a silent
@@ -175,19 +177,20 @@ function* openChats(
         throw new AuditInputError(
           "Unbound Antigravity transcript. Supply the canonical full export."
         );
-      if (
-        !rows.some(
-          (row) =>
-            row?.type === "user" ||
-            row?.type === "assistant" ||
-            (row?.type === "response_item" && readField(row.payload, "type") === "message")
-        ) ||
-        rows.includes(null)
-      ) {
-        throw new AuditInputError(`Unreadable or unsupported transcript for ${id}.`);
-      }
+      if (rows.includes(null)) throw new AuditInputError(`Unreadable transcript for ${id}.`);
       return rows;
     });
+    // A continued Codex chat can include a rollout with only metadata. Check
+    // for real messages across that chat, never across different chats.
+    if (
+      !lines.some(
+        (row) =>
+          row?.type === "user" ||
+          row?.type === "assistant" ||
+          (row?.type === "response_item" && readField(row.payload, "type") === "message")
+      )
+    )
+      throw new AuditInputError(`Unsupported transcript for ${id}.`);
     yield { id, lines, files: files.length };
   }
 }
@@ -200,7 +203,9 @@ function readMessages(
   const ordinary: { id: string; files: string[] }[] = [];
   const complete = new Map<string, StepSource>();
   for (const source of sources) {
-    const { id, files, full } = findChat(source, io);
+    const chat = findChat(source, io);
+    if (!chat) throw new AuditInputError(`No transcript found for chat ${source}.`);
+    const { id, files, full } = chat;
     if (complete.has(id) || (full && ordinary.some((entry) => entry.id === id))) {
       throw new AuditInputError("Ambiguous repeated Antigravity conversation.");
     }
@@ -331,10 +336,7 @@ async function check(
     answers,
     facts,
     briefs: briefs ?? null,
-    chain: [
-      ...checkChain(found.chats, origins, (id) => !!antigravitySource(id, io, false)),
-      ...objections,
-    ],
+    chain: [...checkChain(found.chats, origins, (id) => !!findChat(id, io)), ...objections],
   });
   io.writePrivate(join(folder, DIRECTIONS), renderDirections(report));
   io.print(renderReport(report));
@@ -356,6 +358,11 @@ export async function runRequestAudit(argv: readonly string[], io: AuditIo): Pro
       return await check(folder, briefs, io);
     }
   } catch (err) {
+    const code = readField(err, "code");
+    if (code === "EACCES" || code === "EPERM") {
+      io.print("Permission denied while accessing request audit files.");
+      return 2;
+    }
     if (!(err instanceof AuditInputError) && !(err instanceof AntigravityInputError)) throw err;
     io.print(err.message);
     return 2;
@@ -375,8 +382,12 @@ const realIo: AuditIo = {
   list(dir) {
     try {
       return readdirSync(dir);
-    } catch {
-      return []; // intentional-swallow: a file or a missing folder holds no names
+    } catch (err) {
+      const code = readField(err, "code");
+      // Searching recursively also visits ordinary files. A directory we
+      // cannot inspect, however, is never evidence that a chat is lost.
+      if (code === "ENOENT" || code === "ENOTDIR") return [];
+      throw err;
     }
   },
   writePrivate(path, text) {

@@ -59,15 +59,14 @@ function userText(content: unknown): string {
   return match[1].trim();
 }
 
-// Only explicit non-operator sources may stand alone. An embedded mark on
-// USER_EXPLICIT cannot prove authorship or silently hide a candidate.
+// A caller can supply any of the origin labels. Require independent evidence
+// even to exclude a message. Conflicts have to be resolved outside the audit.
 function author(step: AntigravityStep, review?: Attribution): Origin {
   const source = step.source;
   if (source === "PEER" || source === "WORKER" || source === "HOOK") {
     const origin = source === "PEER" ? "peer" : source === "WORKER" ? "worker" : "hook";
     if (review && review.origin !== origin)
       throw new AntigravityInputError("Conflicting Antigravity origin evidence.");
-    if (step.origin === origin) return origin;
   }
   return review?.origin ?? "unknown";
 }
@@ -152,7 +151,7 @@ export function auditAntigravity(id: string, path: string, lines: string[], deci
     const text = userText(step.content);
     const origin = author(step, review?.origins[step.key]);
     remaining.delete(step.key);
-    if (author(step) === "unknown") candidates.push({ index, key: step.key, at, text, origin });
+    candidates.push({ index, key: step.key, at, text, origin });
     if (origin !== "human") {
       leftOut[origin] = (leftOut[origin] ?? 0) + 1;
       continue;
