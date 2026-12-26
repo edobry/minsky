@@ -36,7 +36,7 @@
 import { execWithPath, readHostCap, readInput, writeOutput, CANARY_MODE_ENV } from "./types";
 import type { ClaudeHookInput, SpawnSyncCallOptions, SpawnSyncResultLike } from "./types";
 import { getMinskyStateDirWithOverride } from "../../packages/shared/src/paths";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, normalize } from "node:path";
 import { emitBraintrustEvent } from "../../packages/domain/src/observability/braintrust";
 import {
   appendFileSync,
@@ -543,6 +543,7 @@ const PRIVATE_DIR = 0o700;
 const PRIVATE_FILE = 0o600;
 
 interface LogStat {
+  mode: number;
   size: number;
   uid: number;
   nlink: number;
@@ -551,7 +552,7 @@ interface LogStat {
 }
 
 export interface LogFsDeps {
-  mkdirSync: (path: string, options: { recursive: true; mode: number }) => void;
+  mkdirSync: (path: string, options: { mode: number }) => void;
   lstatSync: (path: string) => LogStat | undefined;
   userId: () => number | undefined;
   chmodSync: (path: string, mode: number) => void;
@@ -569,6 +570,45 @@ const REAL_FS_DEPS: LogFsDeps = {
   appendFileSync,
   unlinkSync,
 };
+
+/**
+ * Check from the root down so an untrusted ancestor cannot redirect a later pathname
+ * operation. Create missing components one at a time, only under a checked parent.
+ * As in local-cli-selection, a sticky root-owned directory can contain an owned entry
+ * because other users cannot replace it. Only the dedicated leaf may need tightening.
+ */
+function secureLogDirectory(path: string, fs: LogFsDeps): boolean {
+  const user = fs.userId();
+  const dir = dirname(path);
+  if (user === undefined || !isAbsolute(path) || normalize(path) !== path || dir === dirname(dir)) {
+    return false;
+  }
+
+  const chain = [dir];
+  for (let parent = dirname(dir); ; parent = dirname(parent)) {
+    chain.push(parent);
+    if (parent === dirname(parent)) break;
+  }
+
+  for (const component of chain.reverse()) {
+    let info = fs.lstatSync(component);
+    if (!info) {
+      fs.mkdirSync(component, { mode: PRIVATE_DIR });
+      info = fs.lstatSync(component);
+    }
+    // lstat reports a directory symlink as a link, even if its target is owned by this user.
+    if (!info?.isDirectory()) return false;
+    if (component === dir) {
+      if (info.uid !== user) return false;
+      fs.chmodSync(dir, PRIVATE_DIR);
+      return true;
+    }
+    if (info.uid !== user && info.uid !== 0) return false;
+    const stickyRoot = info.uid === 0 && (info.mode & 0o1000) !== 0;
+    if ((info.mode & 0o022) !== 0 && !stickyRoot) return false;
+  }
+  return false;
+}
 
 /** Never follow a link or change another user's file. Secure both generations before reuse. */
 function secureLogFile(path: string, fs: LogFsDeps): LogStat | undefined {
@@ -592,11 +632,7 @@ export function rotateLogIfNeeded(
   fs: LogFsDeps = REAL_FS_DEPS
 ): boolean {
   try {
-    const dir = dirname(path);
-    fs.mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR });
-    const directory = fs.lstatSync(dir);
-    if (!directory?.isDirectory() || directory.uid !== fs.userId()) return false;
-    fs.chmodSync(dir, PRIVATE_DIR);
+    if (!secureLogDirectory(path, fs)) return false;
 
     const current = secureLogFile(path, fs);
     const priorPath = `${path}.1`;

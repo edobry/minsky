@@ -51,6 +51,7 @@ interface MockFs extends LogFsDeps {
   files: Map<string, string>;
   modes: Map<string, number>;
   links: Set<string>;
+  owners: Map<string, number>;
   renameCalls: Array<{ from: string; to: string }>;
 }
 
@@ -58,11 +59,14 @@ function makeMockFs(initial: Record<string, string> = {}): MockFs {
   const files = new Map<string, string>(Object.entries(initial));
   const renameCalls: Array<{ from: string; to: string }> = [];
   const modes = new Map(Object.keys(initial).map((path) => [path, 0o644]));
+  modes.set("/", 0o755);
+  const owners = new Map([["/", 0]]);
   const links = new Set<string>();
   return {
     files,
     modes,
     links,
+    owners,
     renameCalls,
     mkdirSync: (path, options) => {
       if (!modes.has(path)) modes.set(path, options.mode);
@@ -73,7 +77,8 @@ function makeMockFs(initial: Record<string, string> = {}): MockFs {
         isDirectory: () => !files.has(path) && !links.has(path),
         isFile: () => files.has(path) && !links.has(path),
         nlink: 1,
-        uid: 42,
+        uid: owners.get(path) ?? 42,
+        mode: modes.get(path) ?? 0,
         size: files.get(path)?.length ?? 0,
       };
     },
@@ -831,6 +836,53 @@ describe("writeLog", () => {
     expect(fs.modes.get(priorPath)).toBe(0o600);
     expect(fs.modes.get(privatePath)).toBe(0o600);
     expect(JSON.parse(fs.files.get(privatePath) ?? "{}")).toMatchObject(entry);
+  });
+
+  it("rejects writable parents before creating or securing a directory below them", () => {
+    for (const mode of [0o775, 0o757, 0o1777]) {
+      const fs = makeMockFs({ [privatePath]: "preserved" });
+      fs.modes.set("/mock", mode);
+      fs.modes.set("/mock/memory", 0o755);
+      writeLog(entry, privatePath, fs);
+      expect(fs.modes.get("/mock/memory")).toBe(0o755);
+      expect(fs.modes.get(privatePath)).toBe(0o644);
+      expect(fs.files.get(privatePath)).toBe("preserved");
+      writeLog(entry, "/mock/new/log", fs);
+      expect(fs.modes.has("/mock/new")).toBe(false);
+    }
+  });
+
+  it("rejects a linked or foreign ancestor even above an owned state directory", () => {
+    const nested = "/mock/state/memory/log";
+    for (const foreign of [true, false]) {
+      const fs = makeMockFs();
+      fs.modes.set("/mock", 0o755);
+      fs.modes.set("/mock/state", 0o700);
+      if (foreign) fs.owners.set("/mock", 43);
+      else fs.links.add("/mock");
+      writeLog(entry, nested, fs);
+      expect(fs.files.has(nested)).toBe(false);
+      expect(fs.modes.has("/mock/state/memory")).toBe(false);
+    }
+  });
+
+  it("does not mutate relative or ambiguous paths or write without a known user", () => {
+    const fs = makeMockFs();
+    writeLog(entry, "state/memory/file", fs);
+    writeLog(entry, "/mock/../state/memory/file", fs);
+    fs.userId = () => undefined;
+    writeLog(entry, privatePath, fs);
+    expect(fs.files.size).toBe(0);
+    expect([...fs.modes]).toEqual([["/", 0o755]]);
+  });
+
+  it("allows an owned entry under a root-owned sticky temporary directory", () => {
+    const fs = makeMockFs();
+    fs.modes.set("/mock", 0o1777);
+    fs.owners.set("/mock", 0);
+    writeLog(entry, privatePath, fs);
+    expect(fs.modes.get("/mock")).toBe(0o1777);
+    expect(fs.modes.get(privatePath)).toBe(0o600);
   });
 
   it("rejects foreign ownership and hard links before changing file permissions", () => {
