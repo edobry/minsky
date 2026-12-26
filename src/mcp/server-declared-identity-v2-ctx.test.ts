@@ -32,6 +32,7 @@
  * `useEmptyCommandRegistry` takes them out again, so the next file in the process can register
  * its own.
  */
+import { _resetDefaultLoggerForTests } from "@minsky/shared/logger";
 import { codexCallDiagnostic } from "./codex-call-diagnostic";
 import { describe, expect, test } from "bun:test";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
@@ -173,29 +174,67 @@ describe("Codex chat correlation", () => {
     }
   });
 
-  test("the server emits only the registered tool and digest, without reusing the prior hint", async () => {
-    const { client, diagnostics, connectAnother, close } = await connectedServer(
-      RECORDING_TOOL,
-      clientName
-    );
-    const call = (c: Client, id?: string) =>
-      c.callTool({
-        name: RECORDING_TOOL,
-        arguments: { task: "private" },
-        _meta: { threadId: id, sessionId: threadId, other: "private" },
-      });
-    try {
-      await call(client, threadId);
-      await call(client);
-      await call(client, worker);
-      await call(await connectAnother(), threadId);
-      const expected = (id: string) =>
-        codexCallDiagnostic(clientName, { _meta: { threadId: id } }, RECORDING_TOOL);
-      expect(diagnostics).toEqual([expected(threadId), expected(worker), expected(threadId)]);
-    } finally {
-      await close();
-    }
-  });
+  function withLogLevel(level: "debug" | "info", run: () => Promise<void>) {
+    return async () => {
+      const { LOGLEVEL, MINSKY_LOG_MODE } = process.env;
+      try {
+        process.env.LOGLEVEL = level;
+        process.env.MINSKY_LOG_MODE = "STRUCTURED";
+        _resetDefaultLoggerForTests();
+        await run();
+      } finally {
+        if (LOGLEVEL === undefined) delete process.env.LOGLEVEL;
+        else process.env.LOGLEVEL = LOGLEVEL;
+        if (MINSKY_LOG_MODE === undefined) delete process.env.MINSKY_LOG_MODE;
+        else process.env.MINSKY_LOG_MODE = MINSKY_LOG_MODE;
+        _resetDefaultLoggerForTests();
+      }
+    };
+  }
+
+  test(
+    "an observer receives no chat fingerprint at info",
+    withLogLevel("info", async () => {
+      const { client, diagnostics, seenActorIds, close } = await connectedServer(
+        RECORDING_TOOL,
+        clientName
+      );
+      try {
+        await client.callTool({ name: RECORDING_TOOL, arguments: {}, _meta: { threadId } });
+        expect(seenActorIds).toHaveLength(1);
+        expect(diagnostics).toEqual([]);
+      } finally {
+        await close();
+      }
+    })
+  );
+
+  test(
+    "the server emits only the registered tool and digest, without reusing the prior hint",
+    withLogLevel("debug", async () => {
+      const { client, diagnostics, connectAnother, close } = await connectedServer(
+        RECORDING_TOOL,
+        clientName
+      );
+      const call = (c: Client, id?: string) =>
+        c.callTool({
+          name: RECORDING_TOOL,
+          arguments: { task: "private" },
+          _meta: { threadId: id, sessionId: threadId, other: "private" },
+        });
+      try {
+        await call(client, threadId);
+        await call(client);
+        await call(client, worker);
+        await call(await connectAnother(), threadId);
+        const expected = (id: string) =>
+          codexCallDiagnostic(clientName, { _meta: { threadId: id } }, RECORDING_TOOL);
+        expect(diagnostics).toEqual([expected(threadId), expected(worker), expected(threadId)]);
+      } finally {
+        await close();
+      }
+    })
+  );
 
   test("concurrent, repeated and reconnected claims never become conversation actors", async () => {
     const { client, connectAnother, seenActorIds, close } = await connectedServer(
@@ -221,26 +260,32 @@ describe("Codex chat correlation", () => {
     }
   });
 
-  test("a broken diagnostic sink cannot prevent normal actor checks or tool execution", async () => {
-    const { client, seenActorIds, close } = await connectedServer(
-      RECORDING_TOOL,
-      clientName,
-      () => {
-        throw new Error("diagnostic unavailable");
+  test(
+    "a broken diagnostic sink cannot prevent normal actor checks or tool execution",
+    withLogLevel("debug", async () => {
+      let attempted = false;
+      const { client, seenActorIds, close } = await connectedServer(
+        RECORDING_TOOL,
+        clientName,
+        () => {
+          attempted = true;
+          throw new Error("diagnostic unavailable");
+        }
+      );
+      try {
+        await client.callTool({
+          name: RECORDING_TOOL,
+          arguments: { callerActorId: "operator" },
+          _meta: { threadId },
+        });
+        expect(attempted).toBe(true);
+        expect(seenActorIds).toHaveLength(1);
+        expect(seenActorIds[0]).toMatch(/:(hash|proc):[0-9a-f]{16}$/);
+      } finally {
+        await close();
       }
-    );
-    try {
-      await client.callTool({
-        name: RECORDING_TOOL,
-        arguments: { callerActorId: "operator" },
-        _meta: { threadId },
-      });
-      expect(seenActorIds).toHaveLength(1);
-      expect(seenActorIds[0]).toMatch(/:(hash|proc):[0-9a-f]{16}$/);
-    } finally {
-      await close();
-    }
-  });
+    })
+  );
 
   test("a conflicting hint cannot replace the declared caller", async () => {
     const { client, seenActorIds, close } = await connectedServer(RECORDING_TOOL, clientName);

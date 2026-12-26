@@ -50,6 +50,12 @@ export function reportCodexCall(
   observe: CodexCallObserver = logDiagnostic
 ): void {
   try {
+    // Gate before computing the digest, including when a replacement sink is present.
+    // The agent logger honors runtime level changes. The stderr sink uses its startup level.
+    if (log.diagnosticSink === "discard") return;
+    const level =
+      log.diagnosticSink === "agent" ? log._internal.agentLogger.level : log.config.level;
+    if (level !== "debug") return;
     const detail = codexCallDiagnostic(server.getClientVersion()?.name, extras, tool);
     if (detail) observe(detail);
   } catch {
