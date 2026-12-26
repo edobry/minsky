@@ -19,6 +19,8 @@ import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import { ValidationError } from "@minsky/domain/errors";
 import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
+import type { SubagentDispatchTracker } from "../../../../mcp/subagent-dispatch-tracker";
+import { createPartialMock } from "../../../../utils/test-utils/mocking";
 import { captureWorkspaceEvents } from "../../../../utils/test-utils/workspace-events.ts";
 import { peerActivityFor, peerSourcesFrom } from "./peer-activity";
 import { FakePersistenceProvider } from "@minsky/domain/persistence/fake-persistence-provider";
@@ -502,6 +504,73 @@ describe("getTrackerForDispatch", () => {
       throw new Error("tracker factory rejected");
     }, 50);
     expect(result).toBeNull();
+  });
+
+  describe("lookup deadlines", () => {
+    const DEFAULT_TIMEOUT_MS = 1500;
+
+    beforeEach(() => clock.useFakeTimers());
+    afterEach(() => clock.useRealTimers());
+
+    test("an absent lookup arms no deadline", async () => {
+      const result = getTrackerForDispatch(undefined);
+      expect(clock.getTimerCount()).toBe(0);
+      expect(await result).toBeNull();
+      expect(clock.getTimerCount()).toBe(0);
+    });
+
+    test.each(["tracker", "null", "rejection", "synchronous throw"])(
+      "an early %s releases only the lookup deadline",
+      async (outcome) => {
+        const tracker = createPartialMock<SubagentDispatchTracker>();
+        let unrelatedFired = false;
+        setTimeout(() => {
+          unrelatedFired = true;
+        }, 1);
+        let timersAtLookup = 0;
+
+        const result = await getTrackerForDispatch(() => {
+          timersAtLookup = clock.getTimerCount();
+          if (outcome === "synchronous throw") throw new Error("lookup threw");
+          if (outcome === "rejection") return Promise.reject(new Error("lookup rejected"));
+          return Promise.resolve(outcome === "tracker" ? tracker : null);
+        });
+
+        expect(result).toBe(outcome === "tracker" ? tracker : null);
+        expect(timersAtLookup).toBe(2);
+        expect(clock.getTimerCount()).toBe(1);
+        await pass(1);
+        expect(unrelatedFired).toBe(true);
+        expect(clock.getTimerCount()).toBe(0);
+      }
+    );
+
+    test.each(["resolution", "rejection"])(
+      "the default deadline wins once and tolerates a late %s",
+      async (outcome) => {
+        const lookup = Promise.withResolvers<SubagentDispatchTracker>();
+        const results: Array<SubagentDispatchTracker | null> = [];
+        let calls = 0;
+        void getTrackerForDispatch(() => {
+          calls++;
+          return lookup.promise;
+        }).then((value) => results.push(value));
+
+        await pass(DEFAULT_TIMEOUT_MS - 1, { stepMs: DEFAULT_TIMEOUT_MS });
+        expect(results).toEqual([]);
+        await pass(1);
+        expect(results).toEqual([null]);
+        expect(clock.getTimerCount()).toBe(0);
+
+        // The race must still observe a late rejection without help from a test-side catch.
+        if (outcome === "rejection") lookup.reject(new Error("late rejection"));
+        else lookup.resolve(createPartialMock<SubagentDispatchTracker>());
+        await pass(0);
+        expect(results).toEqual([null]);
+        expect(calls).toBe(1);
+        expect(clock.getTimerCount()).toBe(0);
+      }
+    );
   });
 });
 
