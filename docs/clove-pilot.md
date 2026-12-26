@@ -1,11 +1,75 @@
 # Test private Clove workspace images on macOS
 
-This opt-in experiment gives each worker a fresh copy-on-write volume with its own
-Git repository and installed dependencies. It leaves ordinary workspace creation,
-hooks, services and backup settings unchanged. The smoke test checks
-isolation. It does not measure CPU savings.
+Each worker gets a fresh copy-on-write volume with its own Git repository. A
+prepared image supplies the dependency tree. Workers never inherit another
+worker's checkout. Ordinary starts remain the default. Neither fixture measures
+CPU savings.
 
-## Run the fixture
+## Try one local start
+
+Use Apple silicon, APFS and Bun 1.5.0. Run the local CLI from a trusted Minsky
+installation outside any worker checkout. Keep the pinned Clove executable in
+a private directory outside the workspace and image roots. The release and
+checksum are below. The pilot accepts the HTTPS origin for `edobry/minsky` on
+GitHub. It needs an owned, full reference clone and noninteractive Git access.
+Check that your local `main` matches the published tip.
+
+Use the ID of a task that is ready for work. This example creates a real
+workspace and follows the normal task workflow.
+
+```sh
+minsky session start --task "$task" --clove-binary /absolute/path/to/clove --json
+```
+
+The same flag is available on the local `tasks dispatch` and
+`tasks prepare-claude-handoff` commands. It applies to one invocation.
+Omit the flag to use the ordinary start path. A remote request cannot opt in.
+Existing managed workspaces keep their own volumes when the flag is omitted.
+
+For a direct start, inspect `session.setup` in the JSON result. It reports
+`source` (`ordinary` or `clove`), `ready` and `reason`. A missing tool or
+unsupported installation can lead to an ordinary clone before allocation.
+A failed target check stops the start. If allocation might have occurred,
+keep the returned workspace ID and follow the recovery checks below. A failed
+setup blocks worker dispatch even if the directory already exists.
+
+## What changes when main advances
+
+An ordinary source commit can reuse the same image. Minsky checks the install
+inputs and pins the requested revision. The private clone restores Git history,
+checks out the published main tip or the existing task branch, and verifies the
+origin, branch and commit again. Only trusted main can supply a new image.
+A changed install input can trigger a new image on demand or an ordinary
+checkout. There is no timer or image build on every push.
+
+Each new copy still needs local work. Minsky reinstalls the native packages
+whose install scripts the image build skipped, checks their entry points,
+installs nested dependencies and compiles generated files. A completion record
+identifies the verified installation. Updating a workspace uses the same volume
+and the usual stash and restore flow. An update marks the installation in
+progress before changing it. If the update stops partway through, preserve
+the checkout and inspect the setup, stash and owner before reusing it.
+Do not edit the completion record to force a retry.
+
+## Check start, dispatch and update offline
+
+Preview the plan first. Add `--execute` to create a disposable Git origin,
+ordinary control and private copies. Both commands take the same executable.
+
+```sh
+bun --no-install --no-env-file scripts/verify-clove-start.ts --clove /absolute/path/to/clove
+bun --no-install --no-env-file scripts/verify-clove-start.ts --clove /absolute/path/to/clove --execute
+```
+
+The fixture uses local workspace packages and injected task services. It stops
+at the worker prompt. It checks the mounted device and both path spellings, a
+newer main, branch recovery, source and lockfile updates, a local commit and its
+hook, and release. Require exit zero and every JSON check marked `passed`.
+The printed directory retains the ordinary control, a detached base image and
+the evidence. A failure identifies the first unconfirmed step. Inspect the
+directory before attempting cleanup.
+
+## Check isolation, remount and release
 
 Use an unprivileged account on Apple silicon with APFS, Bun 1.5.0 and the
 [Clove 0.1.67 Darwin arm64 release](https://github.com/pierre-borckmans/clove/releases/tag/v0.1.67).
@@ -77,9 +141,9 @@ the visible history.
 The install-input comparator must accept the target against the trusted pin. The
 adapter also checks any reusable pin against main's ancestry and install inputs.
 The returned `repoPath` still points at `sourceCommit`. Normal Git history belongs
-in the private worker. During activation the caller must set up its remote, fetch
-the required history, check out the target, install hooks and run any nested
-installs. This experiment has no startup integration.
+in the private worker. During activation the startup adapter sets up the remote,
+restores the required history, checks out the pinned target and verifies the
+installation. The seed stays detached between uses.
 
 A private carrier holds only the seed identity, ignore rule and pinned configuration.
 Clove's [configuration](https://github.com/pierre-borckmans/clove/blob/v0.1.67/docs/configuration.md)

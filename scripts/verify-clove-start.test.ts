@@ -1,0 +1,46 @@
+import { describe, expect, test } from "bun:test";
+import { checks, options, result } from "./verify-clove-start";
+
+const binary = "/opt/bin/clove";
+const execute = "--execute";
+const flag = "--clove";
+
+describe("isolated Clove start verification", () => {
+  test("previews without a binary and with an explicit binary", () => {
+    expect(options([]).execute).toBe(false);
+    expect(options([flag, binary])).toEqual({ execute: false, clove: binary });
+    expect(options([execute, flag, binary])).toEqual({ execute: true, clove: binary });
+  });
+
+  test("refuses ambiguous inputs before allocating a fixture", () => {
+    for (const args of [
+      [execute],
+      [flag, "./clove"],
+      [execute, execute, flag, binary],
+      [flag, binary, flag, binary],
+      ["--apply"],
+      ["untrusted"],
+    ]) {
+      expect(() => options(args)).toThrow();
+    }
+  });
+
+  test("requires every check in order and a clean exit", () => {
+    expect(result(checks, 0).status).toBe("passed");
+    expect(result(checks, 1).status).toBe("failed");
+    expect(result(checks.slice(1), 0).status).toBe("failed");
+    expect(result([...checks, checks[0]], 0).status).toBe("failed");
+    const interrupted = result(checks.slice(0, 2), 0);
+    expect(interrupted.status).toBe("failed");
+    expect(interrupted.failedCheck).toBe(checks[2]);
+    expect(interrupted.checks[checks[0]]).toBe("passed");
+    expect(interrupted.checks[checks[3]]).toBe("pending");
+  });
+
+  test("never repeats unexpected child output as evidence", () => {
+    const unexpected = "private error";
+    const failure = result([checks[0], unexpected], 1);
+    expect(failure.failedCheck).toBe(checks[1]);
+    expect(JSON.stringify(failure)).not.toContain(unexpected);
+  });
+});
