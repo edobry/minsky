@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createCachedVersionReader } from "./conductor-claude-version";
+import { claudeExecutableStamp, createCachedVersionReader } from "./conductor-claude-version";
 
 const CLAUDE_PATH = "/bin/claude";
 const ORIGINAL_VERSION = "2.1.353";
@@ -33,6 +33,22 @@ test("re-reads the version when the executable's identity changes", async () => 
   state.version = REPLACEMENT_VERSION;
   expect(await read()).toBe(REPLACEMENT_VERSION);
   expect(state.reads).toBe(2);
+});
+
+test("a same-size edit with the original modification time invalidates the cached version", async () => {
+  const file = { dev: 1, ino: 7, size: 64, mtimeMs: 100, ctimeMs: 100 };
+  let version = ORIGINAL_VERSION;
+  const read = createCachedVersionReader({
+    locate: () => CLAUDE_PATH,
+    identify: (path) => claudeExecutableStamp(path, () => file),
+    readVersion: async () => version,
+  });
+  expect(await read()).toBe(ORIGINAL_VERSION);
+
+  file.ctimeMs += 1;
+  version = REPLACEMENT_VERSION;
+
+  expect(await read()).toBe(REPLACEMENT_VERSION);
 });
 
 test("re-reads when the executable moves to another path", async () => {

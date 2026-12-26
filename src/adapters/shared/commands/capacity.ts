@@ -36,11 +36,13 @@ import type { ResetOfferLookup } from "@minsky/domain/capacity/reset-offer-readi
 import { refreshLedgerSchema } from "@minsky/domain/capacity/refresh-ledger";
 import type { RefreshPolicyState } from "@minsky/domain/capacity/refresh-eligibility";
 import { diagnosisOf, parseDiagnosticLog } from "@minsky/domain/capacity/refresh-diagnostic";
+import { statSync } from "node:fs";
+import { readMarkerOutcome, type MarkerRead } from "../../../commands/ops/conductor-marker";
 import {
-  enrollment,
-  readMarkerOutcome,
-  type MarkerRead,
-} from "../../../commands/ops/conductor-marker";
+  pinsMatch,
+  verifiedClaudeVersion,
+  type ClaudeVersionEvidence,
+} from "./claude-version-evidence";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
 
 export const CAPACITY_ASSESS_COMMAND_ID = "capacity.assess";
@@ -110,21 +112,6 @@ export function parseRefreshPolicy(
   } catch {
     // intentional-swallow: an unparseable ledger is reported as unreadable, never as fresh budget
     return "unreadable";
-  }
-}
-
-function pinsMatch(ops: MarkerRead, pin: readonly string[]): boolean {
-  if (ops.kind !== "ok") return false;
-  try {
-    const parsed = enrollment.safeParse(JSON.parse(ops.raw));
-    return (
-      parsed.success &&
-      "pin" in parsed.data &&
-      JSON.stringify(parsed.data.pin) === JSON.stringify(pin)
-    );
-  } catch {
-    // intentional-swallow: an unparseable enrollment is unverified, never enrolled.
-    return false;
   }
 }
 
@@ -250,9 +237,24 @@ const runClaudeVersion = createVersionRunner(() =>
   })
 );
 
+const liveVersionEvidence: ClaudeVersionEvidence = {
+  executable: () => Bun.which("claude"),
+  stat: (path) => statSync(path),
+  uid: () => process.getuid?.(),
+  marker: readMarkerOutcome,
+  now: () => Date.now(),
+};
+
 export async function readClaudeVersion(
-  run: VersionCommandRunner = runClaudeVersion
+  run: VersionCommandRunner = runClaudeVersion,
+  // An injected runner has its own environment and must not consult this Mac's files.
+  evidence: ClaudeVersionEvidence | undefined = run === runClaudeVersion
+    ? liveVersionEvidence
+    : undefined
 ): Promise<string | null> {
+  const verified = evidence ? verifiedClaudeVersion(evidence) : null;
+  if (verified !== null) return verified;
+
   let output: VersionOutput;
   try {
     output = await run();

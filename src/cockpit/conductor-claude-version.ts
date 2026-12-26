@@ -15,7 +15,7 @@
  * executable share its probe. Each request still verifies the account and
  * reads the source independently.
  */
-import { statSync } from "fs";
+import { statSync, type Stats } from "fs";
 import { ClaudeVersionProbeError } from "@minsky/domain/capacity/provider-assessment";
 
 export interface CachedVersionDeps {
@@ -23,7 +23,7 @@ export interface CachedVersionDeps {
   locate: () => string | null;
   /** A string that changes whenever the file at `path` is replaced, or null. */
   identify: (path: string) => string | null;
-  /** The uncached read (`claude --version`). */
+  /** Read verified installation evidence or run the bounded version command. */
   readVersion: () => Promise<string | null>;
 }
 
@@ -64,10 +64,15 @@ export function createCachedVersionReader(deps: CachedVersionDeps): () => Promis
   };
 }
 
-export function claudeExecutableStamp(path: string): string | null {
+type ExecutableIdentity = Pick<Stats, "dev" | "ino" | "size" | "mtimeMs" | "ctimeMs">;
+
+export function claudeExecutableStamp(
+  path: string,
+  identify: (path: string) => ExecutableIdentity = statSync
+): string | null {
   try {
-    const stat = statSync(path);
-    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+    const stat = identify(path);
+    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
   } catch {
     // intentional-swallow: an unreadable executable is "no evidence", reported as unknown
     return null;

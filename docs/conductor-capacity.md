@@ -28,8 +28,11 @@ arguments.
   (`300` is the session window, `10080` the weekly one). `null` says the demand is unknown; an
   allowance left out counts as missing demand.
 
-The command takes no account, path, credential or time argument. For Claude Code it uses
-the version reported by `claude --version` and the signed-in account in its local config.
+The command takes no account, path, credential or time argument. It checks the signed-in
+Claude account separately from the version of the installed program. When Ops and the active
+usage checker agree about that exact executable, Conductor can reuse the supported version
+recorded when the program changed. The record must still match the file on `PATH` and
+postdate its last change. Otherwise Conductor runs the bounded `claude --version` check.
 
 The CLI and MCP return `kind: "unknown"` when the Claude version check cannot establish
 which client to use. Check the `reason` before suggesting that someone sign in.
@@ -612,8 +615,9 @@ possible check is not a scheduled update.
   can retain its dated last reading. Loss of access clears it.
   Run `bun --no-env-file scripts/check-conductor-codex.ts` locally to check
   the binding and display parser without printing balances or identifiers.
-- **Version evidence.** Simultaneous owner reads share one `claude --version`
-  check for the same executable. Each read checks the signed-in account independently.
+- **Version evidence.** Simultaneous owner reads share the same version lookup.
+  A matching local record can avoid starting `claude --version` on a cold read.
+  Each read checks the signed-in account independently.
   Cockpit reuses a successful result while the resolved path and file stamp match.
   If the two-second deadline expires, the executable changes during a check, or
   its identity cannot be read, Cockpit cannot confirm current Claude limits.
