@@ -762,6 +762,18 @@ export async function adoptionSweeperTick(
   const lookupUnavailableEvent = "adoption_sweeper.follow_up_lookup_unavailable";
   const errors: string[] = [];
 
+  // Share the first lookup, including a rejection, across all batches in this
+  // tick. Skip the unfiltered task list when no follow-up needs checking.
+  type FollowUpTitles = Map<string, string | null>;
+  let titleIndex: Promise<FollowUpTitles> | undefined;
+  async function readFollowUpTitles(): Promise<FollowUpTitles> {
+    const titles: FollowUpTitles = new Map();
+    for (const { title, id } of await taskService.listTasks()) {
+      if (typeof title === "string") titles.set(title.toLowerCase(), id);
+    }
+    return titles;
+  }
+
   // Step 2–5: Process each task (cap concurrency at 3).
   const CONCURRENCY = 3;
   for (let i = 0; i < recentTasks.length; i += CONCURRENCY) {
@@ -825,21 +837,12 @@ export async function adoptionSweeperTick(
 
               if (checkResult.status === "found") continue; // Already adopted.
 
-              // checkResult.status === "zero" — genuinely no callsites found.
-              // Check for existing adoption task before filing.
-              // We can't search by title via TaskListOptions (no `search` field),
-              // so we list all tasks and filter client-side. Adoption tasks are
-              // rare enough that this is acceptable on a 24h cadence.
               const targetTitle = `${taskId} adoption: ${signal.name}`;
-              let existingId: string | null;
+              const titleKey = targetTitle.toLowerCase();
+              let titles: FollowUpTitles;
               try {
-                const allTasks = await taskService.listTasks();
-                const found = allTasks.find(
-                  (t) =>
-                    typeof t.title === "string" &&
-                    t.title.toLowerCase() === targetTitle.toLowerCase()
-                );
-                existingId = found?.id ?? null;
+                titleIndex ??= readFollowUpTitles();
+                titles = await titleIndex;
               } catch {
                 // A previous attempt may already have committed this follow-up.
                 followUpLookupUnavailableCount++;
@@ -852,6 +855,8 @@ export async function adoptionSweeperTick(
                 continue;
               }
 
+              const existingId = titles.get(titleKey);
+              if (existingId === null) continue;
               if (existingId) {
                 log.info("adoption_sweeper.gap_already_tracked", {
                   event: "adoption_sweeper.gap_already_tracked",
@@ -873,6 +878,9 @@ export async function adoptionSweeperTick(
                 continue;
               }
 
+              // Reserve before awaiting the write. A lost reply may hide a committed
+              // task, so keep its reservation until the next tick can check again.
+              titles.set(titleKey, null);
               try {
                 const newTask = await taskService.createTaskFromTitleAndSpec(
                   targetTitle,
@@ -880,6 +888,7 @@ export async function adoptionSweeperTick(
                   // mt#5136: an ops loop filing a follow-up is an automated channel.
                   { status: "TODO", origin: "automated" }
                 );
+                titles.set(titleKey, newTask.id);
                 totalGapsFiled++;
                 log.info("adoption_sweeper.gap_filed", {
                   event: "adoption_sweeper.gap_filed",

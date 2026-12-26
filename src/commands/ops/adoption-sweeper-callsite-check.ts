@@ -362,6 +362,17 @@ function referencesSymbol(path: string, content: string, name: string): boolean 
   if (parseDiagnostics.length) throw new Error("Incomplete syntax tree");
 
   function visit(parent: TS.Node): true | undefined {
+    // A recursive call or a self-constructing factory belongs to the definition.
+    // Skip only that subtree so a separate caller in this file still counts.
+    if (
+      (ts.isFunctionDeclaration(parent) ||
+        ts.isFunctionExpression(parent) ||
+        ts.isClassDeclaration(parent) ||
+        ts.isClassExpression(parent)) &&
+      parent.name?.text === name
+    ) {
+      return undefined;
+    }
     return ts.forEachChild<true>(parent, (node) => {
       if (!ts.isIdentifier(node)) return visit(node);
       if (node.text !== name) return undefined;

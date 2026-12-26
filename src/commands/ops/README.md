@@ -120,11 +120,18 @@ items are skipped. An unavailable search cannot establish zero consumers, so it 
 justifies a proposal or filing. Check the relevant failure event and the next sweep's
 coverage before treating the results as complete.
 
+The first signal with zero consumers triggers one lookup of existing follow-up titles
+for the sweep. If it fails, `followUpLookupUnavailableCount` counts every affected
+signal. The next sweep checks again. When filing is enabled, Ops reserves each title
+before writing and records the new task ID on success. A lost reply leaves the title
+reserved for the rest of that sweep.
+
 For functions and classes, the search counts imports and identifier references in
 production TypeScript and TSX under `src/` and `packages/*/src/`. It skips declaration
-names and literal text. It cannot distinguish shadowed names or follow dynamic lookups.
-Other signal kinds and the positive control search raw text in all `.ts` files under
-`src/`, including tests.
+names, literal text and references inside the matching definition. A separate caller
+in the same file counts. The search cannot distinguish shadowed names or follow
+dynamic lookups. Other signal kinds and the positive control search raw text in all
+`.ts` files under `src/`, including tests.
 
 ## The `table-writes` job
 
