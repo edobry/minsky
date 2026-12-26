@@ -36,9 +36,21 @@ tracker receives the host's network address. It receives no account or usage fie
   explicit limits on coverage. Its build time can differ from observation time.
   These are useful for comparisons. Counting copies would exaggerate confidence.
 
-The public contracts permit reads. This integration does not republish post bodies or
-assume a delivery guarantee. The primary feed advertises a one-minute shared cache and
-five minutes of stale revalidation. Reset Beacon can cache status for a minute.
+Direct retrieval of the original X post bodies was unavailable during verification on
+December 25, 2026. Attribution rests on tracker metadata and the text supplied by Codex
+Resets. Agreement checks two interpretations of one post. A fresh disagreement suspends
+the schedule. A withdrawal or timing mismatch can clear only on a newer coherent primary
+reading with agreement. An explicit cancellation cannot be reversed by replaying the post.
+
+[Codex Resets documents read-only access](https://codex-resets.com/api/openapi.json)
+and [Reset Beacon documents anonymous public GETs](https://resetbeacon.com/api/docs/).
+Both reads worked without an account. I could not verify separate terms for sustained
+polling, redistribution rights or a numeric request allowance on either route. Conductor
+does not republish post bodies. Cache headers describe freshness, not a service guarantee
+or a polling entitlement. The primary feed advertises a one-minute shared cache and five
+minutes of stale revalidation. Reset Beacon can cache status for a minute. Agreement ends
+at the earliest of the primary freshness limit, the second feed's expiry and the deadline.
+Replaying a cached primary reading cannot renew agreement.
 Ops checks the due time each minute, normally fetching after five minutes and as often
 as once a minute near a deadline. Network requests run together with an eight-second
 budget each, a 64 KiB response limit and no redirects. The child has fifteen seconds.

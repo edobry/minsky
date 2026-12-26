@@ -8,7 +8,7 @@ const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 export const RESET_NOTICE_MAX_BACKOFF_MS = HOUR_MS;
 // Shared cache max-age and stale-while-revalidate, respectively.
-const CADENCE = 5 * MINUTE_MS;
+export const RESET_NOTICE_FRESH_MS = 5 * MINUTE_MS;
 const HISTORY_LIMIT = 64; // Even with the longest IDs, well under the 64 KiB marker limit.
 const SOURCE = "https://x.com/thsottiaux/status/";
 const id = z.string().regex(/^[1-9]\d{0,19}$/);
@@ -17,7 +17,11 @@ const instant = z.iso.datetime({ offset: true }).transform(Date.parse).pipe(epoc
 const zone = z.enum(["PT", "PST", "PDT", "Pacific"]);
 const errors = ["network", "http", "too-large", "invalid", "rate-limit"] as const;
 
+const recoverable = ["withdrawn", "ambiguous-time", "time-mismatch", "tracker-dispute"] as const;
+const recoverableCause = z.enum(recoverable);
+
 const evidence = {
+  suspendedFor: recoverableCause.optional(),
   id,
   sourceUrl: z.string(),
   announcedAt: epoch,
@@ -37,7 +41,14 @@ const notice = z.strictObject(promise).refine(validSource);
 const otherKinds = ["hint", "banked", "personal", "promotion"] as const;
 const sourceReasons = ["source-stale", "no-schedule", "observed"] as const;
 const timeReasons = ["ambiguous-time", "time-mismatch", "elapsed"] as const;
-const changes = ["withdrawn", "conflict", "cancelled", "confirmed"] as const;
+const changes = [
+  "withdrawn",
+  "conflict",
+  "cancelled",
+  "confirmed",
+  "tracker-dispute",
+  "needs-agreement",
+] as const;
 const archived = z
   .strictObject({
     ...evidence,
@@ -242,7 +253,13 @@ function reconcileLatest(state: ResetNoticeState, latest: Post | null, scheduled
 function uncertain(state: ResetNoticeState, reason: ResetNoticeState["reason"]) {
   const current = state.notice;
   if (current?.status === "scheduled") {
-    state.notice = { ...current, status: "uncertain", updatedAt: state.checkedAt };
+    const cause = recoverableCause.safeParse(reason);
+    state.notice = {
+      ...current,
+      status: "uncertain",
+      updatedAt: state.checkedAt,
+      ...(cause.success ? { suspendedFor: cause.data } : {}),
+    };
   }
   state.health = reason === "conflict" || reason === "time-mismatch" ? "conflict" : "unknown";
   state.reason = reason;
@@ -290,6 +307,11 @@ function reconcileSchedule(state: ResetNoticeState, item: z.infer<typeof schedul
   }
   const sameId = current !== null && current.id === row.id;
   const unchanged = sameId && current.deadline === when.deadline;
+  if (unchanged && current.status === "uncertain" && current.suspendedFor && now < when.deadline) {
+    // The primary is coherent again. Only a new reading with a matching second
+    // interpretation can restore it. Replays and terminal notices cannot qualify.
+    return uncertain(state, "needs-agreement");
+  }
   if (sameId && (terminal(current) || (unchanged && current.status === "uncertain"))) {
     return uncertain(state, unchanged && now >= current.deadline ? "elapsed" : "conflict");
   }
@@ -312,12 +334,12 @@ function reconcileSchedule(state: ResetNoticeState, item: z.infer<typeof schedul
     state.notice = { ...row, ...when, kind: "promise", status: "scheduled" };
   }
   if (when.deadline <= now) return uncertain(state, "elapsed");
-  if (when.deadline - now <= CADENCE) state.nextCheckAt = now + MINUTE_MS;
+  if (when.deadline - now <= RESET_NOTICE_FRESH_MS) state.nextCheckAt = now + MINUTE_MS;
 }
 
 export function retryResetRead(now: number, failures: number, hint?: number) {
   const retry = typeof hint === "number" && Number.isFinite(hint) ? Math.ceil(hint) : 0;
-  const delay = CADENCE * 2 ** Math.min(failures, 4);
+  const delay = RESET_NOTICE_FRESH_MS * 2 ** Math.min(failures, 4);
   return Math.min(now + RESET_NOTICE_MAX_BACKOFF_MS, Math.max(now + delay, retry));
 }
 
@@ -343,7 +365,7 @@ export function updateResetNotice(
     reason: null,
     checkedAt: now,
     lastSuccessAt: previous?.lastSuccessAt ?? null,
-    nextCheckAt: now + CADENCE,
+    nextCheckAt: now + RESET_NOTICE_FRESH_MS,
     failures: previous?.failures ?? 0,
     cursor: previous?.cursor ?? null,
     notice: previous?.notice ?? null,
@@ -357,7 +379,7 @@ export function updateResetNotice(
   const { meta, data } = parsed.data;
   const generated = meta.generated_at;
   const older = state.cursor !== null && generated < state.cursor;
-  if (generated > now || now - generated > CADENCE || older) {
+  if (generated > now || now - generated > RESET_NOTICE_FRESH_MS || older) {
     return failed(state, "source-stale");
   }
   const { scheduled_reset: pending, latest_reset: latest } = data;

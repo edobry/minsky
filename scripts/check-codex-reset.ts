@@ -2,6 +2,7 @@
 /** Public notice delivery only. A public report never confirms a private account refill. */
 import { z } from "zod";
 import {
+  RESET_NOTICE_FRESH_MS,
   retryResetRead,
   updateResetNotice,
   type ResetNoticeState,
@@ -44,10 +45,17 @@ const beaconReport = z.object({
 });
 
 /** Compare two interpretations of the same post. This is still one source. */
-function crossCheck(state: ResetNoticeState, response: ResetTransportResult) {
+function crossCheck(
+  state: ResetNoticeState,
+  response: ResetTransportResult,
+  previous: ResetNoticeState | null
+): Partial<ResetNoticeState> {
   const unavailable = { corroboration: "unavailable" } as const;
   const post = state.notice;
-  if (state.health !== "ok" || post?.status !== "scheduled" || response.kind !== "ok") {
+  const valid =
+    (state.health === "ok" && post?.status === "scheduled") ||
+    (state.reason === "needs-agreement" && post?.status === "uncertain" && post.suspendedFor);
+  if (!post || !valid || response.kind !== "ok" || state.cursor === null) {
     return unavailable;
   }
   const parsed = beaconReport.safeParse(response.payload);
@@ -71,9 +79,24 @@ function crossCheck(state: ResetNoticeState, response: ResetTransportResult) {
     source.sourceUrl !== post.sourceUrl ||
     source.publishedAt !== post.announcedAt
   ) {
-    return { corroboration: "disagreed" } as const;
+    return {
+      health: "conflict",
+      reason: "tracker-dispute",
+      corroboration: "disagreed",
+      notice: {
+        ...post,
+        status: "uncertain",
+        suspendedFor: "tracker-dispute",
+        updatedAt: state.checkedAt,
+      },
+    };
   }
-  return { corroboration: "agreed", corroboratedUntil: validUntil } as const;
+  const until = Math.min(post.deadline, state.cursor + RESET_NOTICE_FRESH_MS, validUntil);
+  if (previous?.cursor === state.cursor || until <= state.checkedAt) return unavailable;
+  const notice = { ...post, status: "scheduled" as const };
+  if (post.status !== "scheduled") notice.updatedAt = state.checkedAt;
+  delete notice.suspendedFor;
+  return { health: "ok", reason: null, notice, corroboration: "agreed", corroboratedUntil: until };
 }
 
 /** Only the enrolled Ops loop persists results. No catch-up burst after sleep. */
@@ -93,7 +116,7 @@ export async function runResetCheck(io: ResetCheckIo, mode: "tick" | "preview" =
   const reading = updateResetNotice(previous, response, received);
   const state: ResetNoticeState = {
     ...reading,
-    ...(beacon ? crossCheck(reading, beacon) : { corroboration: "unavailable" as const }),
+    ...(beacon ? crossCheck(reading, beacon, previous) : { corroboration: "unavailable" as const }),
   };
   if (beacon?.kind === "error") {
     const failures = backoff?.failures ?? 0;

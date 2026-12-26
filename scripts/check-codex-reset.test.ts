@@ -138,7 +138,8 @@ describe("public reset check", () => {
     );
     expect(result.state.corroboration).toBe("agreed");
     expect(result.state.confidence).toBe("single-source");
-    expect(result.state.corroboratedUntil).toBe(Date.parse(forecast(START).validUntil));
+    // Cap the mirror's longer validity to the lifetime of the primary reading.
+    expect(result.state.corroboratedUntil).toBe(START + 5 * 60_000);
     expect(result.state.notice?.deadline).toBe(Date.parse(DUE));
     expect(writes).toHaveLength(0);
     expect(calls).toEqual([START]);
@@ -162,9 +163,96 @@ describe("public reset check", () => {
       beacon: async () => ({ kind: "ok", payload: { ...forecast(next), ...change } }),
     });
     expect(state.corroboration).toBe(expected);
+    if (expected === "disagreed") {
+      expect(state.health).toBe("conflict");
+      expect(state.reason).toBe("tracker-dispute");
+      expect(state.notice?.status).toBe("uncertain");
+      expect(state.notice?.deadline).toBe(Date.parse(DUE));
+    } else {
+      expect(state.health).toBe("ok");
+      expect(state.notice?.status).toBe("scheduled");
+    }
     expect(state.corroboratedUntil).toBeUndefined();
     expect(state.notice?.firstSeenAt).toBe(START);
   });
+
+  test("a dispute needs a fresh primary and renewed agreement even after a restart", async () => {
+    const { io, advance } = example();
+    const { state: disputed } = await runResetCheck({
+      ...io,
+      beacon: async (at) => ({
+        kind: "ok",
+        payload: { ...forecast(at), publicationState: "withdrawn" },
+      }),
+    });
+    expect(disputed.notice?.status).toBe("uncertain");
+    advance(disputed.nextCheckAt);
+    const { state: repeated } = await runResetCheck({ ...io, fetch: async () => feed(START) });
+    expect(repeated.notice?.status).toBe("uncertain");
+    expect(repeated.corroboratedUntil).toBeUndefined();
+    advance(repeated.nextCheckAt);
+    const { state: missing } = await runResetCheck({
+      ...io,
+      beacon: async () => ({ kind: "error", reason: "network" }),
+    });
+    expect(missing.notice?.status).toBe("uncertain");
+    advance(missing.nextCheckAt);
+    const { state: restored } = await runResetCheck(io);
+    expect(restored).toMatchObject({
+      health: "ok",
+      reason: null,
+      corroboration: "agreed",
+      notice: { status: "scheduled", firstSeenAt: START, id: POST },
+    });
+  });
+
+  test("a cached schedule cannot extend agreement beyond primary freshness or the deadline", async () => {
+    const { io, advance } = example();
+    advance(Date.parse(DUE) - 2 * 60_000);
+    const { state: near } = await runResetCheck(io);
+    expect(near.corroboratedUntil).toBe(Date.parse(DUE));
+    advance(near.nextCheckAt);
+    const { state: repeated } = await runResetCheck({
+      ...io,
+      fetch: async () => feed(near.checkedAt),
+    });
+    expect(repeated.corroboration).not.toBe("agreed");
+    expect(repeated.corroboratedUntil).toBeUndefined();
+    expect(repeated.lastSuccessAt).toBe(near.checkedAt);
+  });
+
+  test.each(["empty", "wrong-time"])(
+    "a newer corroborated schedule recovers from %s",
+    async (kind) => {
+      const { io, advance } = example();
+      const { state: first } = await runResetCheck(io);
+      advance(first.nextCheckAt);
+      const { state: lost } = await runResetCheck({
+        ...io,
+        fetch: async (at) => {
+          const result = feed(at);
+          if (result.kind !== "ok") throw new Error("missing fixture");
+          const value = result.payload as {
+            data: { scheduled_reset: { scheduled_for: string } | null };
+          };
+          if (kind === "empty") value.data.scheduled_reset = null;
+          else if (value.data.scheduled_reset)
+            value.data.scheduled_reset.scheduled_for = new Date(
+              Date.parse(DUE) + 60_000
+            ).toISOString();
+          return result;
+        },
+      });
+      expect(lost.notice?.status).toBe("uncertain");
+      advance(lost.nextCheckAt);
+      const { state } = await runResetCheck(io);
+      expect(state).toMatchObject({
+        health: "ok",
+        corroboration: "agreed",
+        notice: { status: "scheduled", deadline: Date.parse(DUE), firstSeenAt: START },
+      });
+    }
+  );
 
   test("a failed secondary never removes primary evidence or leaves agreement behind", async () => {
     const { io, advance } = example();
