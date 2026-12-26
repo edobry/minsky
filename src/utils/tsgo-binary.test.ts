@@ -21,6 +21,7 @@ import {
   parsePinnedTsgoVersion,
   readPinnedTsgoVersion,
   resolveTsgoBinary,
+  tsgoCheckArgs,
   TSGO_BIN_RELATIVE,
   TSGO_PACKAGE,
 } from "./tsgo-binary";
@@ -157,6 +158,23 @@ describe("repo invariant: the checker that runs is the checker that is pinned", 
   });
 });
 
+describe("tsgoCheckArgs", () => {
+  const checker = join(FAKE_ROOT, TSGO_BIN_RELATIVE);
+  const project = "a project/tsconfig.json";
+
+  test("limits local workers and preserves a project name as one argument", () => {
+    const local = ["--noEmit", "--checkers", "2"];
+    expect(tsgoCheckArgs(checker, undefined, {})).toEqual(local);
+    expect(tsgoCheckArgs(checker, project, { CI: "false" })).toEqual([...local, "-p", project]);
+  });
+
+  test("keeps compiler defaults on CI and for other tools", () => {
+    expect(tsgoCheckArgs(checker, undefined, { CI: "1" })).toEqual(["--noEmit"]);
+    expect(tsgoCheckArgs(checker, project, { CI: "true" })).toEqual(["--noEmit", "-p", project]);
+    expect(tsgoCheckArgs("/bin/tsc", project, {})).toEqual(["--noEmit", "-p", project]);
+  });
+});
+
 describe("repo invariant: no typecheck call site invokes bunx", () => {
   /**
    * The INVOCATION forms only — a quoted argv pair or a quoted command string. Prose and
@@ -195,12 +213,16 @@ describe("repo invariant: no typecheck call site invokes bunx", () => {
     const typecheckScripts = Object.entries(pkg.scripts).filter(([name]) =>
       name.startsWith("typecheck:")
     );
+    // CI executes these scripts directly. Coverage discovery also parses the literal
+    // tsgo --noEmit and -p forms, so these remain the default-checker baseline.
+    expect(pkg.scripts["typecheck:root"]).toBe("tsgo --noEmit");
     // Guard the guard: if the scripts are ever renamed away, this test must not silently
     // pass over an empty set.
     expect(typecheckScripts.length).toBeGreaterThanOrEqual(4);
     for (const [name, command] of typecheckScripts) {
       expect(`${name}: ${command}`).toContain("tsgo");
       expect(`${name}: ${command}`).not.toContain("bunx");
+      expect(`${name}: ${command}`).not.toContain("--checkers");
     }
   });
 });

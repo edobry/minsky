@@ -162,6 +162,28 @@ describe("selectTypecheckTargets", () => {
 describe("runTypecheckTargets", () => {
   const targets = ["a", "b", "c", "d", "e"].map((label) => ({ label, tsconfig: `${label}.json` }));
 
+  test.each([
+    ["false", "tsgo --noEmit --checkers 2"],
+    ["true", "tsgo --noEmit"],
+  ])(
+    "uses the same checker policy for default and explicit projects with CI=%s",
+    async (CI, expected) => {
+      const ran: string[] = [];
+      const exec = (async (command: string) => {
+        ran.push(command);
+        return { stdout: "", stderr: "" };
+      }) as unknown as Exec;
+      const projects = [{ label: "root" }, { label: "web", tsconfig: WEB }];
+
+      const failures = await runTypecheckTargets(projects, "tsgo", "/repo", exec, undefined, {
+        CI,
+      });
+
+      expect(failures).toEqual([]);
+      expect(ran).toEqual([expected, `${expected} -p '${WEB}'`]);
+    }
+  );
+
   test("runs at most TYPECHECK_CONCURRENCY at once, and more than one", async () => {
     let running = 0;
     let peak = 0;
@@ -274,14 +296,22 @@ describe("runTypecheckTargets with the places of the whole machine", () => {
       const lines: string[] = [];
 
       try {
-        const failures = await runTypecheckTargets(one, "tsgo", dir, exec, {
-          places,
-          clock: fakeClock(),
-          report: (line) => lines.push(line),
-        });
+        const failures = await runTypecheckTargets(
+          one,
+          "tsgo",
+          dir,
+          exec,
+          {
+            places,
+            clock: fakeClock(),
+            report: (line) => lines.push(line),
+          },
+          {}
+        );
 
         expect(failures).toEqual([]);
-        expect(ran).toEqual(["tsgo --noEmit"]);
+        // The local worker limit still applies when the machine slot wait expires.
+        expect(ran).toEqual(["tsgo --noEmit --checkers 2"]);
         expect(lines).toEqual([
           "   root: no place after waiting 120.0s (at most 1 type checks run at once on this " +
             "machine), checking anyway",
