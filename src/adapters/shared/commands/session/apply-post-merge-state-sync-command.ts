@@ -11,6 +11,7 @@
  */
 import { z } from "zod";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { CommandCategory, type CommandDefinition } from "../../command-registry";
 import { type LazySessionDeps, withErrorLogging } from "./types";
 import type { SessionCommandDependencies } from "./types";
@@ -185,10 +186,19 @@ export function createApplyPostMergeStateSyncCommand(
         });
 
         const syncParams = buildPostMergeStateSyncParams(resolvedSessionId, params);
+        let persistenceProvider: PersistenceProvider | undefined;
+        try {
+          persistenceProvider = getPersistenceProvider?.();
+        } catch (error) {
+          log.warn("Could not resolve the optional event provider for post-merge sync", {
+            sessionId: resolvedSessionId,
+            error: getLoggableErrorSummary(error),
+          });
+        }
         const result = await applyPostMergeStateSync(syncParams, {
           sessionDB: deps.sessionProvider,
           taskService: deps.taskService,
-          persistenceProvider: getPersistenceProvider?.(),
+          persistenceProvider,
         });
 
         return buildPostMergeStateSyncReply(result);

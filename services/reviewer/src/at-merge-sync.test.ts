@@ -13,6 +13,7 @@ import type {
 } from "@minsky/domain/session/session-merge-operations";
 import { FakeEventProvider } from "@minsky/domain/events/fake-event-provider";
 import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
+import { TaskStatus } from "@minsky/domain/tasks/taskConstants";
 import { runAtMergeStateSync, type ApplyPostMergeSyncFn } from "./at-merge-sync";
 import { REVIEWER_CALLTIME_ENV_VAR_NAMES } from "./config";
 
@@ -205,13 +206,50 @@ describe("runAtMergeStateSync — default domain path", () => {
     else process.env.XDG_STATE_HOME = savedStateHome;
   });
 
+  test("keeps a conflicted workspace through the webhook retry and cleans up only after DONE", async () => {
+    const sessionProvider = new FakeSessionProvider({
+      initialSessions: [{ ...session(), status: SessionStatus.PR_OPEN }],
+    });
+    const taskService = new FakeTaskService({
+      initialTasks: [{ id: TASK_ID, title: "Competing sync", status: TaskStatus.IN_REVIEW }],
+    });
+    const persistenceProvider = new FakeEventProvider();
+    const write = taskService.setTaskStatusIfUnchanged.bind(taskService);
+    const beforeWrites: (string | undefined)[] = [];
+    taskService.setTaskStatusIfUnchanged = async (id, expected, status) => {
+      beforeWrites.push((await sessionProvider.getSession(SESSION_ID))?.status);
+      if (beforeWrites.length === 1) await taskService.setTaskStatus(id, TaskStatus.IN_PROGRESS);
+      return write(id, expected, status);
+    };
+
+    await runAtMergeStateSync(
+      { sessionProvider, taskService, persistenceProvider, env: {} },
+      INPUT
+    );
+
+    expect(beforeWrites).toEqual([SessionStatus.PR_OPEN, SessionStatus.PR_OPEN]);
+    expect(await taskService.getTaskStatus(TASK_ID)).toBe(TaskStatus.DONE);
+    expect(await sessionProvider.getSession(SESSION_ID)).toBeNull();
+    expect(persistenceProvider.rows).toEqual([
+      expect.objectContaining({
+        eventType: "task.status_changed",
+        relatedTaskId: TASK_ID,
+        payload: {
+          taskId: TASK_ID,
+          previousStatus: TaskStatus.IN_PROGRESS,
+          newStatus: TaskStatus.DONE,
+        },
+      }),
+    ]);
+  });
+
   test("moves the task to DONE and the session out of PR_OPEN through the injected services", async () => {
     const sessionId = crypto.randomUUID();
     const sessionProvider = new FakeSessionProvider({
       initialSessions: [{ ...session(), sessionId, status: SessionStatus.PR_OPEN }],
     });
     const taskService = new FakeTaskService({
-      initialTasks: [{ id: TASK_ID, title: "at-merge default path", status: "IN-REVIEW" }],
+      initialTasks: [{ id: TASK_ID, title: "at-merge default path", status: TaskStatus.IN_REVIEW }],
     });
 
     const persistenceProvider = new FakeEventProvider();
@@ -221,11 +259,15 @@ describe("runAtMergeStateSync — default domain path", () => {
       expect.objectContaining({
         eventType: "task.status_changed",
         relatedTaskId: TASK_ID,
-        payload: { taskId: TASK_ID, previousStatus: "IN-REVIEW", newStatus: "DONE" },
+        payload: {
+          taskId: TASK_ID,
+          previousStatus: TaskStatus.IN_REVIEW,
+          newStatus: TaskStatus.DONE,
+        },
       }),
     ]);
 
-    expect(await taskService.getTaskStatus(TASK_ID)).toBe("DONE");
+    expect(await taskService.getTaskStatus(TASK_ID)).toBe(TaskStatus.DONE);
     // Cleanup may delete the record after marking it MERGED; either way it
     // must no longer be PR_OPEN.
     const after = await sessionProvider.getSession(sessionId);

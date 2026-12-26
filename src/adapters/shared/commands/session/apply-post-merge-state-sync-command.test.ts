@@ -45,10 +45,9 @@ function makeDepsGetter(overrides: Partial<SessionCommandDependencies> = {}) {
     }) as SessionCommandDependencies;
 }
 
-it("records a completion for a command-triggered sync", async () => {
+function syncFixture() {
   const taskId = "mt#45";
   const sessionId = "command-triggered-sync";
-  const provider = new FakeEventProvider();
   const sessionProvider = new FakeSessionProvider({
     initialSessions: [
       {
@@ -63,10 +62,34 @@ it("records a completion for a command-triggered sync", async () => {
   const taskService = new FakeTaskService({
     initialTasks: [{ id: taskId, title: "Merged", status: "IN-REVIEW" }],
   });
-  const command = createApplyPostMergeStateSyncCommand(
-    makeDepsGetter({ sessionProvider, taskService }),
-    () => provider
-  );
+  return {
+    taskId,
+    sessionId,
+    taskService,
+    getDeps: makeDepsGetter({ sessionProvider, taskService }),
+  };
+}
+
+it("finishes the sync if the event provider cannot be resolved", async () => {
+  const { taskId, sessionId, taskService, getDeps } = syncFixture();
+  const command = createApplyPostMergeStateSyncCommand(getDeps, () => {
+    throw new Error("event provider unavailable");
+  });
+
+  const reply = await command.execute({ sessionId, cleanupSession: false }, {});
+
+  expect(reply).toMatchObject({
+    success: true,
+    taskStatusUpdated: true,
+    sessionStatusUpdated: true,
+  });
+  expect(await taskService.getTaskStatus(taskId)).toBe("DONE");
+});
+
+it("records a completion for a command-triggered sync", async () => {
+  const { taskId, sessionId, getDeps } = syncFixture();
+  const provider = new FakeEventProvider();
+  const command = createApplyPostMergeStateSyncCommand(getDeps, () => provider);
 
   const reply = await command.execute({ sessionId, cleanupSession: false }, {});
 

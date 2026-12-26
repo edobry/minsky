@@ -200,15 +200,17 @@ async function completeMergedTask(
   { taskService, persistenceProvider }: PostMergeStateSyncDeps
 ): Promise<boolean> {
   const target = TASK_STATUS.DONE;
-  let previousStatus: string | undefined;
+  let previousStatus: string | null | undefined;
   let recordsAffected: number;
   if (extractBackend(taskId) === "mt" && taskService.setTaskStatusIfUnchanged) {
-    const task = await taskService.getTask(taskId);
+    const task = taskService.getTaskStatusSnapshot
+      ? await taskService.getTaskStatusSnapshot(taskId)
+      : await taskService.getTask(taskId);
     if (!task) throw new Error(`Task ${taskId} was not found at merge`);
     previousStatus = task.status;
     if (previousStatus === target) return false;
     const kind = task.kind ?? DEFAULT_KIND;
-    if (!isValidTaskStatus(previousStatus) || !isKnownKind(kind)) {
+    if ((previousStatus !== null && !isValidTaskStatus(previousStatus)) || !isKnownKind(kind)) {
       throw new Error(`Task ${taskId} has an invalid status or kind at merge`);
     }
     const expected = { status: previousStatus, kind, projectId: task.projectId ?? null };
@@ -402,7 +404,6 @@ export async function applyPostMergeStateSync(
         trigger,
       });
     } catch (error) {
-      // Non-fatal: log and continue so remaining effects still apply.
       // mt#1841: surface the error to the caller via result.taskUpdateError so
       // partial failure is detectable; emit a structured log event for
       // Railway log searchability so operators can grep for the event name.
@@ -418,6 +419,15 @@ export async function applyPostMergeStateSync(
     }
   }
 
+  // A failed conditional update needs a fresh snapshot. Webhook retries resolve
+  // the task from this record, and the sweeper only considers PR_OPEN records.
+  // Preserve both the record and its original state until completion succeeds.
+  const pendingConditionalUpdate =
+    result.taskUpdateError !== undefined &&
+    taskId !== undefined &&
+    extractBackend(taskId) === "mt" &&
+    typeof taskService.setTaskStatusIfUnchanged === "function";
+
   // (b) + (c) Session.status → MERGED, Session.lastActivityAt → mergedAt
   // (d) Session.pullRequest record: reflect closed/merged state
   //
@@ -431,14 +441,14 @@ export async function applyPostMergeStateSync(
   try {
     const sessionUpdates: Partial<Omit<typeof sessionRecord, "sessionId">> = {};
 
-    if (sessionRecord.status !== SessionStatus.MERGED) {
+    if (!pendingConditionalUpdate && sessionRecord.status !== SessionStatus.MERGED) {
       sessionUpdates.status = SessionStatus.MERGED;
       sessionUpdates.lastActivityAt = mergedAt;
       intendSessionStatusUpdate = true;
     }
 
     // (d) Update pullRequest record to reflect merged state.
-    if (sessionRecord.pullRequest) {
+    if (!pendingConditionalUpdate && sessionRecord.pullRequest) {
       const existing = sessionRecord.pullRequest;
       sessionUpdates.pullRequest = {
         ...existing,
@@ -489,10 +499,10 @@ export async function applyPostMergeStateSync(
     });
   }
 
-  // (e) Session workspace cleanup. An explicit request wins; otherwise the
-  // persisted intent (mt#5650) decides; otherwise the historical default (clean).
+  // (e) Once the conditional update has settled, an explicit cleanup request
+  // wins over the persisted intent (mt#5650) and the historical default (clean).
   const persistedIntent = sessionRecord.preserveWorkspace;
-  const cleanupSession = requested ?? persistedIntent !== true;
+  const cleanupSession = !pendingConditionalUpdate && (requested ?? persistedIntent !== true);
   result.cleanupDecision = {
     trigger,
     requested,

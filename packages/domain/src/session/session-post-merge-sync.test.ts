@@ -182,7 +182,13 @@ describe("applyPostMergeStateSync completion events", () => {
     expect(result.taskStatusUpdated).toBe(false);
     expect(result.taskUpdateError).toContain(TASK_ID);
     expect(result.partialFailure).toBe(true);
-    expect(result.sessionStatusUpdated).toBe(true);
+    // The retry and the PR_OPEN sweeper both need the original record.
+    expect(result.sessionStatusUpdated).toBe(false);
+    expect(result.pullRequestRecordUpdated).toBe(false);
+    expect(await sessionDB.getSession(SESSION_ID)).toMatchObject({
+      status: SessionStatus.PR_OPEN,
+      pullRequest: { state: "open" },
+    });
     expect(persistenceProvider.rows).toEqual([]);
   });
 
