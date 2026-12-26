@@ -23,6 +23,7 @@ import {
 import {
   readPinnedTsgoVersion,
   resolveTsgoBinary,
+  tsgoCheckArgs,
   type TsgoBinaryResolution,
 } from "../../../utils/tsgo-binary";
 import {
@@ -345,10 +346,7 @@ async function runTypecheckTarget(
   binaryPath: string,
   projectPath?: string
 ): Promise<TypecheckError[]> {
-  const args = [binaryPath, "--noEmit"];
-  if (projectPath) {
-    args.push("-p", projectPath);
-  }
+  const args = [binaryPath, ...tsgoCheckArgs(binaryPath, projectPath)];
 
   const proc = Bun.spawn(args, {
     cwd,
