@@ -549,6 +549,109 @@ describe("Reviewer queue", () => {
     }
   });
 
+  test("a single PostgreSQL activity batch restores running and posted heads", async () => {
+    // mt#6653: Drizzle returns raw timestamptz text, including the cutoff on every older PR.
+    const active = key.pr + 1;
+    const createdAt = at(30 * 60);
+    const deps = sources([
+      { ...review(posted), createdAt },
+      { ...pull, number: active, headRefOid: old, createdAt },
+    ]);
+    const since = "2026-11-30 07:00:00-05";
+    const deliverySince = at(24 * 60);
+    let queries = 0;
+    deps.query = async () => async () => {
+      queries++;
+      return [
+        {
+          ...empty,
+          pr: active,
+          sha: old,
+          acquired: "2026-12-01 06:59:00.123456-05",
+          expires: "2026-12-01 07:01:00-05",
+          since,
+        },
+        {
+          ...empty,
+          delivery: "2026-12-01 06:55:00-05",
+          latest_delivery: "2026-12-01 06:55:00-05",
+          outcome: "review_submitted",
+          deliveries: 1,
+          iteration: 1,
+          since,
+        },
+      ];
+    };
+
+    const result = await queue(deps);
+
+    expect(queries).toBe(1);
+    expect(result.rows.find((row) => row.pr === active)).toMatchObject({
+      state: "running",
+      elapsedMs: minute - 123,
+      activityAt: "2026-12-01T11:59:00.123Z",
+      deliverySince,
+    });
+    expect(result.rows.find((row) => row.pr === key.pr)).toMatchObject({
+      state: "posted",
+      verdict: "approved",
+      deliverySince,
+      deliveries: 1,
+      iteration: 1,
+    });
+    expect(result.unavailable).toEqual(["earlier deliveries"]);
+  });
+
+  test("minute offsets and repeated local hours use the supplied zone", async () => {
+    const deps = sources([pull], {
+      failure: "2026-12-01 17:29:00.5+05:30",
+      failures: 1,
+    });
+    expect((await queue(deps)).rows[0]).toMatchObject({
+      state: "failed",
+      activityAt: "2026-12-01T11:59:00.500Z",
+    });
+
+    const repeated = sources(
+      [{ ...pull, createdAt: "2026-11-01T05:00:00Z", updatedAt: "2026-11-01T05:30:00Z" }],
+      { acquired: "2026-11-01 01:30:00-04", expires: "2026-11-01 01:30:00-05" }
+    );
+    const during = Date.parse("2026-11-01T06:15:00Z");
+    const result = await readQueue(selector, scope, repeated, during);
+    expect(result.rows[0]).toMatchObject({ state: "delayed", elapsedMs: 45 * minute });
+  });
+
+  test("invalid instants affect only their head, preserving Date and ISO activity", async () => {
+    const malformed = key.pr + 1;
+    const deps = sources([pull, { ...pull, number: malformed }]);
+    for (const failure of [
+      "2026-02-29 06:59:00-05",
+      "2026-12-01 06:59:00",
+      "2026-12-01 06:59:00-05:60",
+      "2026-12-01 06:59:00+16",
+      "2026-12-01T06:59:00+24:00",
+      "infinity",
+      new Date(NaN),
+    ]) {
+      deps.query = async () => async () => [
+        { ...empty, acquired: new Date(at(1)), expires: "2026-12-01T07:01:00-05:00" },
+        { ...empty, pr: malformed, failure },
+      ];
+
+      const result = await queue(deps);
+
+      expect(result.rows.find((row) => row.pr === key.pr)).toMatchObject({
+        state: "running",
+        elapsedMs: minute,
+      });
+      expect(result.rows.find((row) => row.pr === malformed)).toMatchObject({
+        state: "unknown",
+        reason: "Review activity unavailable",
+      });
+      expect(result.unavailable).toContain("activity records");
+    }
+  });
+
   test("limits old PR delivery reads and reports the missing earlier history", async () => {
     const since = at(24 * 60);
     const deps = sources([{ ...pull, createdAt: at(30 * 24 * 60) }]);
@@ -601,21 +704,33 @@ describe("Reviewer queue", () => {
     expect((await queue(deps)).rows[0]).toMatchObject({ iteration: null, findings: null });
   });
 
-  test("a failure callback, rejection or missing row does not turn an outage into a zero", async () => {
-    for (const rows of [
-      async (_sql: string, _params?: unknown[], failed?: () => void) => {
+  test("a failed activity source is distinct from a successful read with no matching head", async () => {
+    const diagnostic = "private query error";
+    const failedQueries: QueueSources["query"][] = [
+      async () => async (_sql, _params, failed) => {
         failed?.();
         return [];
       },
-      async () => {
-        throw new Error("private diagnostic");
+      async () => async () => {
+        throw new Error(diagnostic);
       },
-      async () => [],
-    ]) {
-      const result = await queue({ ...sources([pull]), query: async () => rows });
+      async () => {
+        throw new Error(diagnostic);
+      },
+    ];
+    for (const query of failedQueries) {
+      const result = await queue({ ...sources([pull]), query });
       expect(result.rows[0]?.state).toBe("unknown");
-      expect(result.unavailable).toContain("activity");
-      expect(JSON.stringify(result)).not.toContain("private diagnostic");
+      // Name the whole source only when the batch failed. A missing head alone cannot prove that.
+      expect(result.unavailable).toEqual(["activity query"]);
+      expect(JSON.stringify(result)).not.toContain(diagnostic);
+    }
+
+    for (const rows of [[], [{ ...empty, sha: old }], [{ ...empty, since: "invalid" }]]) {
+      const result = await queue({ ...sources([pull]), query: async () => async () => rows });
+      expect(result.rows[0]?.state).toBe("unknown");
+      expect(result.unavailable).toEqual(["activity records"]);
+      expect(JSON.stringify(result)).not.toContain(diagnostic);
     }
   });
 
