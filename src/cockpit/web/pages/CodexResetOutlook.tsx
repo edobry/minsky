@@ -67,7 +67,22 @@ export function CodexResetOutlook({
     deadline > now &&
     (lane.state === "available" || lane.state === "low") &&
     (lane.kind === "runs-out" || lane.kind === "on-pace");
-  const showPace = (current && view.confirmation === "pending") || view.confirmation === "observed";
+  // A disputed deadline can still have a live instruction. It cannot establish extra room.
+  const active =
+    view.status !== "cancelled" &&
+    view.status !== "expired" &&
+    (deadline === null || deadline > now) &&
+    (expiresAt === null || expiresAt > now);
+  const showPace =
+    (active && view.status === "uncertain") ||
+    (current && view.confirmation === "pending") ||
+    view.confirmation === "observed";
+  const applied =
+    view.appliedAt != null && (view.appliedAt < view.announcedAt || view.appliedAt > view.asOf)
+      ? null
+      : view.applied;
+  const issued = applied && view.appliedAt != null ? local.format(view.appliedAt) : null;
+  const minutes = active && applied === "reduced" && issued ? view.appliedMinutesPerHour : null;
   return (
     <section
       aria-label="Codex reset"
@@ -115,9 +130,10 @@ export function CodexResetOutlook({
           )}
         </p>
       )}
-      {!showPace && view.applied && (
+      {!showPace && applied && (
         <p className="mt-1">
-          Last confirmed pace · {pace[view.applied]} · {local.format(view.asOf)}
+          Last confirmed pace · {pace[applied]}
+          {issued && ` · ${issued}`}
         </p>
       )}
       {showPace && (
@@ -125,20 +141,37 @@ export function CodexResetOutlook({
           <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
             <strong>
               <span className="text-muted-foreground font-normal">In use </span>
-              {view.applied ? pace[view.applied] : "Unconfirmed"}
+              {active && applied ? pace[applied] : "Unconfirmed"}
             </strong>
             <span>
               <span className="text-muted-foreground">Recommended </span>
               {pace[view.recommended]}
             </span>
           </div>
+          {active && issued && (
+            <p className="mt-1">
+              {minutes != null && (
+                <strong className="block tabular-nums">
+                  {minutes} min/hour for background work
+                </strong>
+              )}
+              <span className="text-muted-foreground">Instruction issued {issued}</span>
+            </p>
+          )}
           <p className="mt-1 text-muted-foreground">{view.reason}</p>
         </>
       )}
       <details className="mt-1 text-muted-foreground">
         <summary className="cursor-pointer py-1">Reset details</summary>
         <div className="space-y-1 break-words">
-          <p>As of {local.format(view.asOf)}</p>
+          <p>Recommendation as of {local.format(view.asOf)}</p>
+          {showPace && (
+            <p>
+              In use shows the supervisor’s confirmed instruction. Recommended shows Conductor’s
+              advice, even when reset timing is uncertain. A dated slowdown can limit background
+              minutes each hour. This adds no quota and does not guarantee a start.
+            </p>
+          )}
           {!showPace && <p>{view.reason}</p>}
           {current && (
             <p>

@@ -21,6 +21,8 @@ export const resetSchema = z
     recentPointsPerHour: z.number().nonnegative().nullable(),
     recommended: pace,
     applied: pace.nullable(),
+    appliedAt: instant.nullish().catch(null),
+    appliedMinutesPerHour: z.int().min(0).max(60).nullish().catch(null),
     reason: z.string().trim().min(1).max(500),
   })
   .refine((v) => v.deadline === null || v.announcedAt === null || v.deadline >= v.announcedAt);
