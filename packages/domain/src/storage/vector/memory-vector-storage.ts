@@ -1,4 +1,4 @@
-import type { VectorStorage, SearchResult, SearchOptions } from "./types";
+import type { CosineScore, VectorStorage, SearchResult, SearchOptions } from "./types";
 import { elementAt } from "@minsky/shared/array-safety";
 
 /**
@@ -38,6 +38,32 @@ export class MemoryVectorStorage implements VectorStorage {
       );
     }
     this.storeMap.set(id, { vector, metadata });
+  }
+
+  async hasVector(id: string): Promise<boolean> {
+    const entry = this.storeMap.get(id);
+    const norm = entry ? Math.hypot(...entry.vector) : 0;
+    return norm > 0 && Number.isFinite(norm);
+  }
+
+  async cosineScores(
+    queryVector: number[],
+    candidateIds: readonly string[]
+  ): Promise<CosineScore[]> {
+    if (queryVector.length !== this.dimension) throw new Error("Vector dimension mismatch");
+    const queryNorm = Math.hypot(...queryVector);
+    const scores: CosineScore[] = [];
+    for (const id of new Set(candidateIds)) {
+      const entry = this.storeMap.get(id);
+      if (!entry) continue;
+      const dot = entry.vector.reduce(
+        (sum, value, i) => sum + value * elementAt(queryVector, i, "cosine query"),
+        0
+      );
+      const cosine = dot / (Math.hypot(...entry.vector) * queryNorm);
+      if (Number.isFinite(cosine)) scores.push({ id, cosine });
+    }
+    return scores;
   }
 
   async search(queryVector: number[], options: SearchOptions = {}): Promise<SearchResult[]> {

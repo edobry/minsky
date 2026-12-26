@@ -19,6 +19,7 @@
  * falls back to its own real `defaultGetDb`).
  */
 import { describe, test, expect } from "bun:test";
+import { createMemoriesDetailWidget } from "./memories-detail";
 import { createMemoriesListWidget, type MemoriesListPayload } from "./memories-list";
 import { createMemoriesSearchWidget, type MemoriesSearchPayload } from "./memories-search";
 import { createMemoriesStatsWidget, type MemoriesStatsPayload } from "./memories-stats";
@@ -168,6 +169,84 @@ describe("memories-list — project-scope wiring (mt#4727)", () => {
     const payload = data.payload as MemoriesListPayload;
     expect(payload.records.map((r) => r.id)).toEqual(["mem-a"]);
     expect(captured?.projectScope).toBe(PROJECT_A_ID);
+  });
+});
+
+describe("memory retrieval status", () => {
+  const service: MemoryServiceSurface = {
+    ...makeTwoProjectMemService(
+      () => {},
+      () => {}
+    ),
+    get: async () => MEM_A,
+    search: async () => ({
+      results: [{ record: MEM_A, score: 1 }],
+      backend: "embeddings",
+      degraded: false,
+      issue: "candidate-limit",
+    }),
+    similarWithStatus: async () => ({
+      results: [],
+      backend: "none",
+      degraded: true,
+      issue: "source-unindexed",
+    }),
+  };
+
+  test("returns usable search hits alongside an incomplete ranking", async () => {
+    const widget = createMemoriesSearchWidget(async () => service);
+    const data = await widget.fetch({ id: "memories-search", query: { q: "test" } });
+
+    expect(data).toMatchObject({
+      state: "ok",
+      payload: { results: [{ record: MEM_A, score: 1 }], issue: "candidate-limit" },
+    });
+  });
+
+  const detailQuery = { id: "memories-detail", query: { id: "mem#1" } };
+
+  test("keeps the detail record when its source vector is unavailable", async () => {
+    const widget = createMemoriesDetailWidget(async () => service);
+    const data = await widget.fetch(detailQuery);
+
+    expect(data).toMatchObject({
+      state: "ok",
+      payload: { record: MEM_A, similar: [], similarIssue: "source-unindexed" },
+    });
+  });
+
+  test("resolves a short ID before a legacy lookup and preserves its neighbors", async () => {
+    const legacy = makeTwoProjectMemService(
+      () => {},
+      () => {}
+    );
+    const similar = [{ record: MEM_B, score: 0.7 }];
+    const widget = createMemoriesDetailWidget(async () => ({
+      ...legacy,
+      get: async () => MEM_A,
+      similar: async (id) => (id === MEM_A.id ? similar : []),
+    }));
+
+    const data = await widget.fetch(detailQuery);
+
+    expect(data).toMatchObject({ state: "ok", payload: { record: MEM_A, similar } });
+  });
+
+  test("reports a failed neighbor lookup without hiding the record or echoing its error", async () => {
+    const widget = createMemoriesDetailWidget(async () => ({
+      ...service,
+      similarWithStatus: async () => {
+        throw new Error("private source text");
+      },
+    }));
+
+    const data = await widget.fetch(detailQuery);
+
+    expect(data).toMatchObject({
+      state: "ok",
+      payload: { record: MEM_A, similar: [], similarIssue: "storage-unavailable" },
+    });
+    expect(JSON.stringify(data)).not.toContain("private source text");
   });
 });
 
