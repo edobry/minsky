@@ -10,9 +10,14 @@ chat's last answer to it, the goal is one line on the list on the Cockpit's firs
 what the chat did since, until it moves. An open question below a goal is on that list at once.
 Nobody's phone rings.
 
-The Main goals card shows the hourly snapshot for the whole Cockpit instance. Selecting a
-project leaves the same goals, counts and notes on the card. The card shows an instance-scope
-cue while a project is selected.
+The Main goals card shows the whole Cockpit instance. Selecting a project leaves the same
+goals, counts and notes on the card. A label explains this while a project is selected.
+
+The time on the card is when the hourly check last assessed progress. The card checks open
+questions for those goals when you open Home, when you return to the tab and every minute
+while the page is active. Answered questions leave the list and new ones appear on the next
+successful read. If the questions cannot be checked, the card says so and keeps the
+progress report. Reading the card sends no messages.
 
 ## Marking a main goal
 
@@ -56,7 +61,9 @@ too. A step that is being worked on still moves.
 
 One look reads at most 250 tasks below all goals together, the smallest goals first. A goal
 that does not fit reads as "could not look", by itself, with the number of its tasks; the
-other goals are judged as usual.
+other goals are judged as usual. Between hourly checks, the card applies the same limit
+to open descendants when it reads questions. If a goal outgrows the limit, the card says
+it could not check that goal's questions and keeps the other goals' results.
 
 The exit code is 0 only if every marked goal was read. It is 1 if a look failed as a whole and
 2 if a look worked but a goal in it could not be read: too many tasks below it, or a task below

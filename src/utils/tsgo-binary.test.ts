@@ -15,6 +15,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
+import { version as apiVersion } from "typescript";
 
 import {
   decideTsgoBinary,
@@ -92,12 +93,12 @@ describe("decideTsgoBinary", () => {
     const result = decideTsgoBinary("/a/b/c", () => false);
     expect(result.kind).toBe("missing");
     if (result.kind !== "missing") throw new Error("unreachable");
-    expect(result.searchedPaths).toEqual([
-      "/a/b/c/node_modules/.bin/tsgo",
-      "/a/b/node_modules/.bin/tsgo",
-      "/a/node_modules/.bin/tsgo",
-      "/node_modules/.bin/tsgo",
-    ]);
+    // Validation runs the CLI from the isolated workspace, never the root API package.
+    expect(result.searchedPaths).toEqual(
+      ["/a/b/c", "/a/b", "/a", "/"].map((root) =>
+        join(root, "packages/tsgo/node_modules/typescript/bin/tsc")
+      )
+    );
   });
 
   test("never falls back to bunx — the missing branch offers no alternative command", () => {
@@ -134,27 +135,30 @@ describe("parseTsgoVersionOutput", () => {
 });
 
 describe("repo invariant: the checker that runs is the checker that is pinned", () => {
-  test("package.json pins a checker version", () => {
+  test("the stable native checker is isolated from the JavaScript API and tsc", () => {
     const pinned = readPinnedTsgoVersion(REPO_ROOT);
-    expect(pinned).not.toBeNull();
+    expect(pinned).toBe("7.1.2");
+    const js = Bun.spawnSync([join(REPO_ROOT, "node_modules/.bin/tsc"), "--version"]);
+    expect(js.exitCode).toBe(0);
+    expect(parseTsgoVersionOutput(js.stdout.toString())).toBe("5.8.3");
+    expect(apiVersion).toBe("5.8.3");
   });
 
   test("the resolved binary reports the pinned version", () => {
     const resolution = resolveTsgoBinary(REPO_ROOT);
-    if (resolution.kind === "missing") {
-      // A tree without `bun install` cannot answer this; say so rather than passing vacuously.
-      console.log(`SKIP: ${resolution.message}`);
-      expect(resolution.searchedPaths[0]).toContain("node_modules");
-      return;
-    }
+    if (resolution.kind === "missing") throw new Error(resolution.message);
 
     const proc = Bun.spawnSync([resolution.binaryPath, "--version"]);
+    expect(proc.exitCode).toBe(0);
     const reported = parseTsgoVersionOutput(proc.stdout.toString());
     const pinned = readPinnedTsgoVersion(REPO_ROOT);
 
     // THE invariant. `bunx @typescript/native-preview` failed it by three months of drift
     // while every gate reported clean, because nothing ever compared these two values.
     expect(reported).toBe(pinned);
+    const legacy = Bun.spawnSync([join(REPO_ROOT, "node_modules/.bin/tsgo"), "--version"]);
+    expect(legacy.exitCode).toBe(0);
+    expect(parseTsgoVersionOutput(legacy.stdout.toString())).toBe(pinned);
   });
 });
 
@@ -182,6 +186,9 @@ describe("repo invariant: no typecheck call site invokes bunx", () => {
    * of mt#3657) and must not trip this.
    */
   const INVOCATION_PATTERNS = [
+    '"bunx", "@typescript/native-preview"',
+    '"bunx @typescript/native-preview',
+    "'bunx @typescript/native-preview",
     `"bunx", "${TSGO_PACKAGE}"`,
     `"bunx ${TSGO_PACKAGE}`,
     `'bunx ${TSGO_PACKAGE}`,
@@ -215,12 +222,13 @@ describe("repo invariant: no typecheck call site invokes bunx", () => {
     );
     // CI executes these scripts directly. Coverage discovery also parses the literal
     // tsgo --noEmit and -p forms, so these remain the default-checker baseline.
-    expect(pkg.scripts["typecheck:root"]).toBe("tsgo --noEmit");
+    // Pin the path so a missing local install cannot fall through to a global tsgo.
+    expect(pkg.scripts["typecheck:root"]).toBe("./node_modules/.bin/tsgo --noEmit");
     // Guard the guard: if the scripts are ever renamed away, this test must not silently
     // pass over an empty set.
     expect(typecheckScripts.length).toBeGreaterThanOrEqual(4);
     for (const [name, command] of typecheckScripts) {
-      expect(`${name}: ${command}`).toContain("tsgo");
+      expect(`${name}: ${command}`).toContain("./node_modules/.bin/tsgo --noEmit");
       expect(`${name}: ${command}`).not.toContain("bunx");
       expect(`${name}: ${command}`).not.toContain("--checkers");
     }

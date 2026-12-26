@@ -23,6 +23,7 @@ import { MAX_WAKE_BODY_CHARS } from "../ask/wake-pending-repository";
 import { clock, MAX_NAMED_TASKS } from "./hourly-watch";
 import {
   DEFAULT_STANDING_GOALS_CONFIG,
+  type GoalQuestions,
   type GoalReading,
   type GoalVerdict,
   type OpenAsk,
@@ -326,9 +327,12 @@ function followedSince(
   };
 }
 
+/** The hourly look keeps just these fields for checking questions between looks. */
+export type QuestionGoal = Pick<GoalReading, "id" | "title" | "chat">;
+
 function line(
   kind: LineKind,
-  goal: GoalReading,
+  goal: QuestionGoal,
   text: string,
   extra: Partial<ListLine> = {}
 ): ListLine {
@@ -344,6 +348,49 @@ function line(
     askIds: [],
     ...extra,
   };
+}
+
+function questionLine(goal: QuestionGoal, asks: readonly OpenAsk[]): ListLine {
+  const named = asks.map(
+    (ask) => `${ask.id} on ${ask.taskId === goal.id ? "the goal itself" : ask.taskId}`
+  );
+  return line("waits-for-answer", goal, `Waits for an answer: ${named.join(", ")}.`, {
+    askIds: asks.map((ask) => ask.id),
+  });
+}
+
+/**
+ * Replace just the question lines. Keep them beside the goal's assessment, even when it had
+ * no question at the last look. A null reading means unknown, an empty map means none.
+ */
+export function withCurrentQuestions(
+  lines: readonly ListLine[],
+  goals: readonly QuestionGoal[],
+  questions: GoalQuestions | null
+): ListLine[] {
+  const pending = new Map<string, ListLine>();
+  for (const goal of goals) {
+    if (!questions) {
+      pending.set(goal.id, line("could-not-look", goal, "Could not check open questions."));
+      continue;
+    }
+    const asks = questions.get(goal.id);
+    if (asks === null) {
+      pending.set(goal.id, line("could-not-look", goal, "Too many tasks to check open questions."));
+    } else if (asks?.length) {
+      pending.set(goal.id, questionLine(goal, asks));
+    }
+  }
+  const current: ListLine[] = [];
+  for (const entry of lines) {
+    const question = pending.get(entry.goalId);
+    if (question) {
+      current.push(question);
+      pending.delete(entry.goalId);
+    }
+    if (entry.kind !== "waits-for-answer") current.push(entry);
+  }
+  return [...current, ...pending.values()];
 }
 
 /** The last time this chat was told of this goal, whatever the standstill, or null. */
@@ -382,16 +429,7 @@ export function planSpeak(
     // Every open question, at once and whatever else the goal does: a goal that moves or could
     // start elsewhere still has a step that waits for the principal.
     const asks = openAsksOf(goal);
-    if (asks.length > 0) {
-      const named = asks.map(
-        (ask) => `${ask.id} on ${ask.taskId === goal.id ? "the goal itself" : ask.taskId}`
-      );
-      plan.lines.push(
-        line("waits-for-answer", goal, `Waits for an answer: ${named.join(", ")}.`, {
-          askIds: asks.map((ask) => ask.id),
-        })
-      );
-    }
+    if (asks.length > 0) plan.lines.push(questionLine(goal, asks));
 
     const conversationId = goal.conversationId ? goal.conversationId : null;
     if (verdict.state === "moving") {

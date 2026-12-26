@@ -27,11 +27,7 @@
 // Cockpit makes every import that was not loaded yet fail (the reason given in
 // `wake-pending-retention-sweeper.ts`).
 import { log } from "@minsky/shared/logger";
-import {
-  lookAtStandingGoals,
-  type LookOutcome,
-  type StandingGoalsList,
-} from "@minsky/domain/watch/standing-goals-look";
+import { lookAtStandingGoals, type LookOutcome } from "@minsky/domain/watch/standing-goals-look";
 import { DEFAULT_SPEAK_CONFIG } from "@minsky/domain/watch/standing-goals-speak";
 import { realLookDeps } from "@minsky/domain/watch/standing-goals-store";
 import { createIntervalSweeper, type SweepTickResult } from "./sweepers";
@@ -39,24 +35,26 @@ import { createIntervalSweeper, type SweepTickResult } from "./sweepers";
 /** One look an hour: the interval the three-hour and two-hour waits were measured with. */
 export const STANDING_GOALS_SWEEP_INTERVAL_MS = DEFAULT_SPEAK_CONFIG.intervalMs;
 
-let lastList: StandingGoalsList | null = null;
+type Snapshot = Pick<LookOutcome, "list" | "questionGoals">;
 
-/** The list of the last look in this process, or null when it has not looked yet. */
-export function getStandingGoalsList(): StandingGoalsList | null {
-  return lastList;
+let lastSnapshot: Snapshot | null = null;
+
+/** Read the assessment and its goal identities together, even if a tick overlaps the request. */
+export function getStandingGoalsSnapshot(): Snapshot | null {
+  return lastSnapshot;
 }
 
 /** TEST-ONLY: forget the last look. */
 export function _resetStandingGoalsListForTest(): void {
-  lastList = null;
+  lastSnapshot = null;
 }
 
 /** One tick. Exported for tests, which pass their own look. */
 export async function runStandingGoalsTick(
   look: () => Promise<LookOutcome> = () => lookAtStandingGoals(realLookDeps())
 ): Promise<SweepTickResult> {
-  const { list, sent } = await look();
-  lastList = list;
+  const { list, sent, questionGoals } = await look();
+  lastSnapshot = { list, questionGoals };
   for (const message of sent)
     log.cli(`standing goals: told "${message.chat}" that ${message.goalId} stands still`);
   if (list.state === "could-not-look") {

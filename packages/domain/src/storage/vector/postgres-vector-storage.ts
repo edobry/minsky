@@ -2,7 +2,7 @@ import { injectable } from "tsyringe";
 import postgres from "postgres";
 import { sql as dsql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import type { VectorStorage, SearchResult, SearchOptions } from "./types";
+import type { CosineScore, VectorStorage, SearchResult, SearchOptions } from "./types";
 import { log } from "@minsky/shared/logger";
 import { withPgPoolRetry } from "../../persistence/postgres-retry";
 import type { GuardedRawSql } from "../../persistence/raw-sql-pooler-guard";
@@ -268,6 +268,19 @@ export class PostgresVectorStorage implements VectorStorage {
     await this.sql.unsafe(sql, values);
   }
 
+  async hasVector(id: string): Promise<boolean> {
+    const { tableName, idColumn, embeddingColumn } = this.config;
+    const rows = await withPgPoolRetry(
+      () =>
+        this.sql.unsafe(
+          `SELECT 1 FROM ${tableName} WHERE ${idColumn} = $1 AND vector_norm(${embeddingColumn}) > 0`,
+          [id]
+        ),
+      "postgres-vector-storage.hasVector"
+    );
+    return rows.length > 0;
+  }
+
   async getMetadata(id: string): Promise<Record<string, unknown> | null> {
     return withPgPoolRetry(
       () => this.getMetadataInternal(id),
@@ -290,6 +303,37 @@ export class PostgresVectorStorage implements VectorStorage {
     const out: Record<string, unknown> = {};
     for (const c of cols) out[c] = (row as Record<string, unknown>)[c];
     return out;
+  }
+
+  /**
+   * Score a caller-bounded set by primary key. This uses pgvector's exact cosine
+   * function on the selected rows. There is no nearest-neighbor ORDER BY here,
+   * so it doesn't depend on the operator class of the namespace's ANN index.
+   */
+  async cosineScores(
+    queryVector: number[],
+    candidateIds: readonly string[]
+  ): Promise<CosineScore[]> {
+    if (candidateIds.length === 0) return [];
+    const { tableName, idColumn, embeddingColumn } = this.config;
+    const keys = candidateIds.map((_, i) => `$${i + 2}`).join(", ");
+    const statement = `
+      SELECT ${idColumn} AS id, 1 - cosine_distance(${embeddingColumn}, $1::vector) AS cosine
+      FROM ${tableName}
+      WHERE ${idColumn} IN (${keys})
+    `;
+    const rows = await withPgPoolRetry(
+      () => this.sql.unsafe(statement, [`[${queryVector.join(",")}]`, ...candidateIds]),
+      "postgres-vector-storage.cosineScores"
+    );
+    const scores: CosineScore[] = [];
+    for (const row of rows as Record<string, unknown>[]) {
+      const cosine = Number(row.cosine);
+      if (row.cosine != null && Number.isFinite(cosine)) {
+        scores.push({ id: String(row.id), cosine });
+      }
+    }
+    return scores;
   }
 
   async search(queryVector: number[], options: SearchOptions = {}): Promise<SearchResult[]> {

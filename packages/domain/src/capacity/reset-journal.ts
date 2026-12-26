@@ -11,8 +11,21 @@ const stamp = z.int().positive().lt(8.64e15);
 const key = z.string().regex(/^[0-9a-f]{64}$/);
 const percent = z.number().min(0).max(100);
 const pace = z.enum(RESET_PACES);
+const minutesPerHour = z.int().min(0).max(60);
 const rate = z.number().nonnegative().nullable();
+const MAX_FRAMES = 5;
+const MAX_LIMITS = 16;
+const windowPoint = z.strictObject({
+  observedAt: stamp,
+  durationMinutes: z.int().positive().max(WEEK_MINUTES),
+  usedPercent: percent,
+  resetAt: stamp,
+});
 const observation = z.strictObject({
+  shorter: z
+    .array(windowPoint)
+    .max(MAX_LIMITS - 1)
+    .optional(),
   passiveAt: stamp,
   observedAt: stamp,
   receivedAt: stamp,
@@ -47,6 +60,8 @@ const outlook = z.strictObject({
   recentPointsPerHour: rate,
   recommended: pace,
   applied: pace.nullable(),
+  appliedAt: stamp.optional(),
+  appliedMinutesPerHour: minutesPerHour.optional(),
   reason: z.string().min(1).max(300),
   gains: z.null(),
 });
@@ -57,17 +72,12 @@ const schema = z.strictObject({
   noticeStatus: z.enum(["scheduled", "uncertain", "confirmed", "cancelled"]).nullable().optional(),
   deadline: stamp.nullable(),
   host: host.nullable(),
-  frames: z.array(observation).max(5),
-  windows: z
-    .array(
-      z.strictObject({
-        observedAt: stamp,
-        durationMinutes: z.int().positive().max(WEEK_MINUTES),
-        usedPercent: percent,
-        resetAt: stamp,
-      })
-    )
-    .max(16),
+  frames: z.array(observation).max(MAX_FRAMES),
+  reportConflicts: z
+    .array(windowPoint)
+    .max(MAX_FRAMES * MAX_LIMITS)
+    .optional(),
+  windows: z.array(windowPoint).max(MAX_LIMITS),
   decision: z.strictObject({
     version: z.literal(1),
     stage: z.enum(["prepare", "accelerate", "reduce", "verify", "ended"]),
@@ -101,6 +111,24 @@ export function parseResetJournal(raw: unknown): ResetJournal {
     expiresAt > asOf + MINUTE ||
     (end && (end.id !== post || end.by > asOf)) ||
     !!end !== (summary.confirmation === "observed") ||
+    (summary.appliedAt !== undefined &&
+      (!summary.applied ||
+        !summary.announcedAt ||
+        summary.appliedAt < summary.announcedAt ||
+        summary.appliedAt > asOf ||
+        !deadline ||
+        expiresAt > deadline ||
+        !!end ||
+        (summary.status !== "scheduled" && summary.status !== "uncertain"))) ||
+    (summary.appliedMinutesPerHour !== undefined &&
+      (summary.appliedAt === undefined || summary.applied !== "reduced")) ||
+    value.reportConflicts?.some(
+      (p) =>
+        p.observedAt > asOf ||
+        p.observedAt >= p.resetAt ||
+        !summary.announcedAt ||
+        p.observedAt < summary.announcedAt
+    ) ||
     value.windows.some(
       (w) => w.observedAt > asOf || w.observedAt !== value.windows[0]?.observedAt
     ) ||
@@ -116,6 +144,10 @@ export function parseResetJournal(raw: unknown): ResetJournal {
         end)) ||
     frames.some(
       (f, i) =>
+        f.shorter?.some(
+          (p) =>
+            p.durationMinutes >= WEEK_MINUTES || p.observedAt > asOf || p.observedAt >= p.resetAt
+        ) ||
         f.passiveAt > asOf ||
         f.passiveAt >= f.resetAt ||
         f.passiveAt <= (frames[i - 1]?.passiveAt ?? 0) ||
@@ -141,9 +173,11 @@ const supervisorPace = z
     confirmedAt: stamp,
     until: stamp,
     applied: pace,
+    minutesPerHour: minutesPerHour.optional(),
   })
   .refine(
     (r) =>
+      (r.minutesPerHour === undefined || r.applied === "reduced") &&
       r.announcedAt <= r.confirmedAt &&
       r.confirmedAt < r.until &&
       r.until <= r.deadline &&
@@ -184,7 +218,18 @@ export function withSupervisorPace(journal: ResetJournal, raw: unknown): ResetJo
     week.usedPercent !== frame.usedPercent
   )
     return journal;
-  return { ...journal, decision: { ...decision, outlook: { ...summary, applied: r.applied } } };
+  const outlook = {
+    ...clearInstruction(summary),
+    applied: r.applied,
+    appliedAt: r.confirmedAt,
+    ...(r.minutesPerHour === undefined ? {} : { appliedMinutesPerHour: r.minutesPerHour }),
+  };
+  return { ...journal, decision: { ...decision, outlook } };
+}
+
+function clearInstruction(summary: ResetJournal["decision"]["outlook"]) {
+  const { appliedAt: _at, appliedMinutesPerHour: _minutes, ...rest } = summary;
+  return { ...rest, applied: null };
 }
 
 interface ViewerWindow {
@@ -225,7 +270,7 @@ export function projectResetOutlook(
   )
     return undefined;
   // Local refill evidence survives the public post disappearing or being replaced.
-  if (journal.decision.end && outlook.status === "confirmed") return { ...outlook, applied: null };
+  if (journal.decision.end && outlook.status === "confirmed") return clearInstruction(outlook);
   // Every live recommendation, even a reduction without a receipt, needs the same notice.
   if (
     !offer ||
@@ -238,16 +283,16 @@ export function projectResetOutlook(
   )
     return undefined;
   if (outlook.status === "cancelled")
-    return offer.status === "cancelled" ? { ...outlook, applied: null } : undefined;
+    return offer.status === "cancelled" ? clearInstruction(outlook) : undefined;
   if (offer.status === "cancelled") return undefined;
   if (outlook.status === "expired")
-    return now >= offer.deadline ? { ...outlook, applied: null } : undefined;
+    return now >= offer.deadline ? clearInstruction(outlook) : undefined;
   if (now >= offer.deadline || journal.decision.stage === "ended") return undefined;
   if (outlook.status === "uncertain") {
     // A previously unverified schedule can become actionable before the next tick.
     if (offer.status === "scheduled" && offer.verifiedUntil !== null && offer.verifiedUntil > now)
       return undefined;
-    return offer.status === "confirmed" ? { ...outlook, applied: null } : outlook;
+    return offer.status === "confirmed" ? clearInstruction(outlook) : outlook;
   }
   if (
     outlook.status !== "scheduled" ||
