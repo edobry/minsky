@@ -132,6 +132,7 @@ export class DirectCognitionProvider implements CognitionProvider {
         { role: "system", content: task.systemPrompt },
         { role: "user", content: userContent },
       ],
+      operation: "cognition",
       schema: task.schema,
       provider: task.model?.provider,
       model: task.model?.model,

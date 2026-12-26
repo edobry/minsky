@@ -100,19 +100,11 @@ function makeNoOpWaitStrategy(defaultTimeoutMs: number): WaitStrategy {
 // the 5→10 bump was defending against (mt#4347).
 const MAX_CONNECTIONS = 10;
 
-// poolSize the shared helper sees. NOT by itself the number of connections a
-// test holds — the two groups differ, see `saturatingClients` in the shared
-// helper for why. AT-1/AT-2 hold POOL_SIZE and race POOL_SIZE+5 consumers, so
-// their combined demand (21) far exceeds this ceiling; AT-3/AT-4 hold POOL_SIZE+5
-// and open one, so the held connections are their entire saturation mechanism.
-//
-// This comment previously read "it will hold POOL_SIZE long-lived clients to
-// consume the ceiling" — which was false from the moment MAX_CONNECTIONS was
-// decoupled from it: 8 held against a ceiling of 10 leaves two slots free, so
-// the single-consumer tests never had to retry. AT-4 failed its own vacuity
-// guard for 119 days and AT-3 reported green throughout. Keep POOL_SIZE BELOW
-// MAX_CONNECTIONS deliberately — the over-provisioning is what guarantees
-// saturation now, so the two constants no longer have to agree (mt#4347).
+// AT-1 and AT-2 hold POOL_SIZE (8) long-lived clients, leaving two slots of
+// headroom for background work before 13 more clients race for the pool.
+// AT-3 and AT-4 have just one consumer. Holding only eight connections left
+// that consumer free to connect without retrying (mt#4347), so those tests
+// attempt to hold POOL_SIZE + 5 and verify saturation before the consumer runs.
 const POOL_SIZE = 8;
 
 // Image with pgvector pre-installed so the AT-4 vector-storage path can run.

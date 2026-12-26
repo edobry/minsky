@@ -1,0 +1,403 @@
+import { describe, expect, test } from "bun:test";
+import {
+  RESET_NOTICE_MAX_BACKOFF_MS,
+  resetNoticeStateSchema,
+  updateResetNotice,
+  type ResetNoticeState,
+} from "./codex-reset-notice";
+
+const MINUTE = 60_000;
+const CADENCE = 5 * MINUTE;
+const POSTED = Date.parse("2026-12-25T19:39:35Z");
+const DEADLINE = Date.parse("2026-12-25T21:00:00Z");
+const SECOND_POST = Date.parse("2026-12-25T22:49:48Z");
+const SECOND_DEADLINE = Date.parse("2026-12-27T00:00:00Z");
+const URL_PREFIX = "https://x.com/thsottiaux/status/";
+const iso = (ms: number) => new Date(ms).toISOString();
+
+function post(id: string, at: number, text: string) {
+  return {
+    id,
+    text,
+    announced_at: iso(at),
+    reset_type: "regular",
+    source: { type: "x_post", author: "thsottiaux", url: `${URL_PREFIX}${id}` },
+  };
+}
+
+const first = post("101", POSTED, "Codex reset before 1 PM Pacific.");
+const second = post("102", SECOND_POST, "Reset completed. Another reset tomorrow by 4pm PST.");
+const schedule = (item: typeof first, deadline: number | null) => ({
+  ...item,
+  status: "scheduled",
+  scheduled_for: deadline === null ? null : iso(deadline),
+});
+const initial = schedule(first, DEADLINE);
+const followUp = schedule(second, SECOND_DEADLINE);
+
+function ok(at: number, scheduled: unknown, latest: unknown = null, watch: unknown = null) {
+  return {
+    kind: "ok" as const,
+    payload: {
+      meta: { api_version: "v1", generated_at: iso(at) },
+      data: { latest_reset: latest, scheduled_reset: scheduled, active_watch: watch },
+    },
+  };
+}
+
+const start = (at = POSTED) => updateResetNotice(null, ok(at, initial), at);
+
+describe("public Codex announcements", () => {
+  test("resolves a deadline in the post's local day, and records the next post's two roles", () => {
+    const before = start();
+    expect(before).toMatchObject({
+      health: "ok",
+      nextCheckAt: POSTED + CADENCE,
+      notice: {
+        id: first.id,
+        firstSeenAt: POSTED,
+        announcedAt: POSTED,
+        deadline: DEADLINE,
+        sourceUrl: first.source.url,
+        status: "scheduled",
+      },
+    });
+
+    const after = updateResetNotice(before, ok(SECOND_POST, followUp, second), SECOND_POST);
+    expect(after.notice).toMatchObject({
+      id: second.id,
+      deadline: SECOND_DEADLINE,
+      status: "scheduled",
+    });
+    expect(after.archive).toContainEqual(
+      expect.objectContaining({
+        id: first.id,
+        deadline: DEADLINE,
+        status: "confirmed",
+        supersededBy: second.id,
+      })
+    );
+    expect(after.archive).toContainEqual(
+      expect.objectContaining({
+        id: second.id,
+        kind: "confirmation",
+        announcedAt: SECOND_POST,
+      })
+    );
+    expect(after.archive).toHaveLength(2);
+    expect(resetNoticeStateSchema.parse(after)).toEqual(after);
+  });
+
+  test("catches up after midnight without moving tomorrow or duplicating copied IDs on restart", () => {
+    const late = SECOND_POST + 12 * 60 * MINUTE;
+    const caughtUp = updateResetNotice(null, ok(late, followUp, second), late);
+    const restored = resetNoticeStateSchema.parse(JSON.parse(JSON.stringify(caughtUp)));
+    const next = late + CADENCE;
+    const replay = updateResetNotice(restored, ok(next, followUp, second), next);
+    expect(replay.notice).toMatchObject({
+      firstSeenAt: late,
+      updatedAt: late,
+      deadline: SECOND_DEADLINE,
+      zone: "PST",
+    });
+    expect(replay.archive).toEqual(caughtUp.archive);
+    expect(replay.archive).toHaveLength(1);
+    expect(replay.cursor).toBe(next);
+  });
+
+  test.each([
+    ["2026-03-08T06:15:00Z", "2026-03-08T20:00:00Z", "1pm PT", "ok"],
+    ["2026-11-01T06:15:00Z", "2026-11-01T21:00:00Z", "1pm Pacific", "ok"],
+    ["2026-11-01T06:15:00Z", "2026-11-01T08:30:00Z", "1:30am PT", "unknown"],
+    ["2026-03-08T06:15:00Z", "2026-03-08T10:30:00Z", "2:30am PT", "unknown"],
+    ["2026-03-08T06:15:00Z", "2026-03-08T20:00:00Z", "1pm PST", "unknown"],
+  ] as const)(
+    "checks Pacific daylight transitions at %s for %s (%s)",
+    (date, due, clock, health) => {
+      const at = Date.parse(date);
+      const entry = schedule(post("201", at, `Reset tomorrow by ${clock}.`), Date.parse(due));
+      const state = updateResetNotice(null, ok(at, entry), at);
+      expect(state.health).toBe(health);
+      expect(state.notice?.deadline ?? null).toBe(health === "ok" ? Date.parse(due) : null);
+    }
+  );
+
+  test.each([
+    ["Reset by 1pm.", "ambiguous-time"],
+    ["Reset by 1pm CST.", "ambiguous-time"],
+    ["Reset today.", "ambiguous-time"],
+    ["Reset tomorrow or today by 1pm PT.", "ambiguous-time"],
+    ["Reset by 1pm PT or 2pm PT.", "ambiguous-time"],
+    ["Maybe a reset by 1pm PT?", "hint"],
+    ["You might receive a reset by 1pm PT.", "hint"],
+    ["Your personal reset by 1pm PT.", "personal"],
+    ["Double usage promo by 1pm PT.", "promotion"],
+    ["Banked reset by 1pm PT.", "banked"],
+  ])("cannot treat %s as a global promise", (text, reason) => {
+    const state = updateResetNotice(null, ok(POSTED, { ...initial, text }), POSTED);
+    expect(state).toMatchObject({ health: "unknown", notice: null, reason });
+    expect(JSON.stringify(state)).not.toContain(text);
+  });
+
+  test("accepts the two Pacific word orders and explicit PST in a repeated hour", () => {
+    const before = { ...initial, text: "Codex reset lands before 1 PM PST today." };
+    expect(updateResetNotice(null, ok(POSTED, before), POSTED).notice?.deadline).toBe(DEADLINE);
+    const next = {
+      ...second,
+      text: "Mostly propagated. Another Codex reset landing tomorrow by 4 PM PST. Happy Friday!",
+    };
+    const state = updateResetNotice(
+      start(),
+      ok(SECOND_POST, schedule(next, SECOND_DEADLINE), next),
+      SECOND_POST
+    );
+    expect(state.notice?.deadline).toBe(SECOND_DEADLINE);
+    expect(state.archive[0]?.kind).toBe("confirmation");
+    const at = Date.parse("2026-11-01T06:15:00Z");
+    const due = Date.parse("2026-11-01T09:30:00Z");
+    const fold = schedule(post("203", at, "Reset tomorrow by 1:30am PST."), due);
+    expect(updateResetNotice(null, ok(at, fold), at).notice?.deadline).toBe(due);
+  });
+
+  test.each([
+    "Reset failed before 1pm PST.",
+    "Reset discussion. Do something before 1pm PST.",
+    "Reset before 1pm PST next month.",
+    "Reset before 1pm PST unless cancelled.",
+    "Reset by 1pm PST on December 28.",
+  ])("requires a specific timing clause in the commitment itself — %s", (text) => {
+    const state = updateResetNotice(null, ok(POSTED, { ...initial, text }), POSTED);
+    expect(state.notice).toBeNull();
+  });
+
+  test("an older promise does not displace a newer execution, even in a refreshed envelope", () => {
+    const execution = post("303", POSTED + MINUTE, "Codex reset completed.");
+    const newer = updateResetNotice(null, ok(POSTED + MINUTE, null, execution), POSTED + MINUTE);
+    const later = POSTED + CADENCE;
+    const stale = updateResetNotice(newer, ok(later, initial, execution), later);
+    expect(stale).toMatchObject({ notice: null, health: "conflict" });
+    expect(stale.archive.filter((row) => row.kind === "confirmation")).toHaveLength(1);
+  });
+
+  test("redelivery never resolves a conflicting newer report or carries over mirror agreement", () => {
+    const execution = post("404", POSTED + MINUTE, "Reset completed.");
+    const prior = {
+      ...start(),
+      corroboration: "agreed" as const,
+      corroboratedUntil: POSTED + CADENCE,
+    };
+    expect(resetNoticeStateSchema.parse(prior)).toEqual(prior);
+    const replay = updateResetNotice(prior, ok(POSTED, initial), POSTED + MINUTE);
+    expect(replay.corroboration).toBeUndefined();
+    expect(replay.corroboratedUntil).toBeUndefined();
+    expect(replay.notice).toEqual(prior.notice);
+    const at = POSTED + CADENCE;
+    const conflict = updateResetNotice(replay, ok(at, initial, execution), at);
+    expect(conflict).toMatchObject({ health: "conflict", notice: { status: "uncertain" } });
+    const later = at + CADENCE;
+    const copied = updateResetNotice(conflict, ok(later, null, execution), later);
+    expect(copied.notice?.status).toBe("uncertain");
+  });
+
+  test("a scheduled time filled in later keeps the first local receipt of the unresolved post", () => {
+    const missing = updateResetNotice(null, ok(POSTED, schedule(first, null)), POSTED);
+    const later = POSTED + CADENCE;
+    const updated = updateResetNotice(missing, ok(later, initial), later);
+    expect(updated.notice).toMatchObject({ firstSeenAt: POSTED, updatedAt: later });
+  });
+
+  test("requires the structured time and the post to agree", () => {
+    const missing = updateResetNotice(null, ok(POSTED, schedule(first, null)), POSTED);
+    expect(missing).toMatchObject({ health: "unknown", reason: "ambiguous-time", notice: null });
+    const mismatch = schedule(first, DEADLINE + MINUTE);
+    const conflict = updateResetNotice(null, ok(POSTED, mismatch), POSTED);
+    expect(conflict).toMatchObject({ health: "conflict", reason: "time-mismatch", notice: null });
+    expect(conflict.archive[0]).toMatchObject({ id: first.id, status: "uncertain" });
+  });
+
+  test("a forecast, an observation and a saved credit are never public execution proof", () => {
+    const observed = { ...first, id: "observed-456", source: { type: "observed" } };
+    const watch = { ...first, level: "strong", reset_chance_percent: 100 };
+    const credit = { ...initial, reset_type: "banked" };
+    for (const input of [ok(POSTED, null, observed, watch), ok(POSTED, credit, null)]) {
+      const state = updateResetNotice(null, input, POSTED);
+      expect(state.health).toBe("unknown");
+      expect(state.notice).toBeNull();
+      expect(state.archive.some((row) => row.kind === "confirmation")).toBe(false);
+      expect(JSON.stringify(state)).not.toContain(observed.id);
+    }
+  });
+});
+
+describe("changes to announcements", () => {
+  test("archives revisions once, preserves receipt and refuses a superseded deadline on redelivery", () => {
+    const at = POSTED + CADENCE;
+    const revision = schedule({ ...first, text: "Reset by 2pm PT today." }, DEADLINE + 60 * MINUTE);
+    const revised = updateResetNotice(start(), ok(at, revision), at);
+    expect(revised.notice).toMatchObject({
+      deadline: DEADLINE + 60 * MINUTE,
+      firstSeenAt: POSTED,
+      updatedAt: at,
+      status: "scheduled",
+    });
+    expect(revised.archive).toHaveLength(1);
+    expect(revised.archive[0]).toMatchObject({ deadline: DEADLINE, supersededBy: first.id });
+    const later = at + CADENCE;
+    const reverted = updateResetNotice(revised, ok(later, initial), later);
+    expect(reverted.health).toBe("conflict");
+    expect(reverted.notice?.deadline).toBe(DEADLINE + 60 * MINUTE);
+  });
+
+  test("withdrawal is uncertain, never confirmation, including a copy of the promise in latest", () => {
+    const at = POSTED + CADENCE;
+    const removed = updateResetNotice(start(), ok(at, null, first), at);
+    expect(removed).toMatchObject({
+      health: "unknown",
+      reason: "withdrawn",
+      notice: { status: "uncertain", deadline: DEADLINE },
+    });
+    const later = at + CADENCE;
+    const replay = updateResetNotice(removed, ok(later, initial), later);
+    expect(replay.health).not.toBe("ok");
+    expect(replay.notice?.status).toBe("uncertain");
+  });
+
+  test("a cancellation ends the promise even if its original copy reappears", () => {
+    const at = POSTED + CADENCE;
+    const cancelled = { ...initial, text: "Codex reset cancelled." };
+    const ended = updateResetNotice(start(), ok(at, cancelled), at);
+    expect(ended.notice).toMatchObject({ id: first.id, status: "cancelled", updatedAt: at });
+    const later = at + CADENCE;
+    const replay = updateResetNotice(ended, ok(later, initial), later);
+    expect(replay.notice?.status).toBe("cancelled");
+  });
+
+  test("a new public execution post can resolve an earlier promise after its deadline", () => {
+    const elapsed = updateResetNotice(start(), ok(DEADLINE, initial), DEADLINE);
+    expect(elapsed).toMatchObject({
+      health: "unknown",
+      reason: "elapsed",
+      notice: { status: "uncertain" },
+    });
+    const resolved = updateResetNotice(elapsed, ok(SECOND_POST, null, second), SECOND_POST);
+    expect(resolved.notice).toMatchObject({ id: first.id, status: "confirmed" });
+    expect(resolved.archive[0]).toMatchObject({ id: second.id, kind: "confirmation" });
+  });
+
+  test("repeated anonymous evidence stays bounded well below the marker size limit", () => {
+    let state: ResetNoticeState | null = null;
+    for (let id = 100; id < 350; id++) {
+      const at = POSTED + id * CADENCE;
+      const item = post(String(id), at, "Reset completed.");
+      state = updateResetNotice(state, ok(at, null, item), at);
+    }
+    expect(state?.archive.length).toBeLessThan(250);
+    expect(state?.archive.at(-1)?.id).toBe("349");
+    expect(JSON.stringify(state).length).toBeLessThan(64 * 1024);
+    expect(resetNoticeStateSchema.safeParse(state).success).toBe(true);
+  });
+});
+
+describe("feed health and the persisted boundary", () => {
+  test("a changed response at the same cursor cannot leave a disputed promise active", () => {
+    const state = start();
+    const changed = updateResetNotice(state, ok(POSTED, null), POSTED + MINUTE);
+    expect(changed).toMatchObject({
+      health: "conflict",
+      cursor: POSTED,
+      lastSuccessAt: POSTED,
+      notice: { ...state.notice, status: "uncertain", updatedAt: POSTED + MINUTE },
+    });
+  });
+
+  test("reports a fresh empty feed separately from a malformed envelope", () => {
+    expect(updateResetNotice(null, ok(POSTED, null), POSTED)).toMatchObject({
+      health: "unknown",
+      reason: "no-schedule",
+      lastSuccessAt: POSTED,
+      failures: 0,
+    });
+    expect(updateResetNotice(null, { kind: "ok", payload: {} }, POSTED)).toMatchObject({
+      health: "error",
+      reason: "invalid",
+      lastSuccessAt: null,
+      failures: 1,
+    });
+  });
+
+  test("checks each minute near the deadline and never infers execution from its passage", () => {
+    const near = start(DEADLINE - CADENCE);
+    expect(near.nextCheckAt).toBe(DEADLINE - CADENCE + MINUTE);
+    const elapsed = start(DEADLINE + MINUTE);
+    expect(elapsed.notice?.status).toBe("uncertain");
+  });
+
+  test("expired, future and out-of-order generations cannot replace or confirm the event", () => {
+    const state = start(POSTED + MINUTE);
+    for (const [generation, at] of [
+      [SECOND_POST, SECOND_POST + CADENCE + 1],
+      [SECOND_POST + MINUTE, SECOND_POST],
+      [POSTED, POSTED + MINUTE],
+    ] as const) {
+      const stale = updateResetNotice(state, ok(generation, followUp, second), at);
+      expect(stale.health).toBe("stale");
+      expect(stale.notice).toEqual(state.notice);
+      expect(stale.archive).toEqual(state.archive);
+      expect(stale.lastSuccessAt).toBe(state.lastSuccessAt);
+      expect(stale.cursor).toBe(state.cursor);
+    }
+  });
+
+  test("backs off without rewriting evidence, honors a rate limit and recovers on a fresh read", () => {
+    const initialState = start();
+    const retryAt = POSTED + 6 * CADENCE;
+    const failure = updateResetNotice(
+      initialState,
+      { kind: "error", reason: "rate-limit", retryAt },
+      POSTED
+    );
+    expect(failure).toMatchObject({
+      health: "error",
+      reason: "rate-limit",
+      nextCheckAt: retryAt,
+      lastSuccessAt: POSTED,
+    });
+    const secondFailure = updateResetNotice(failure, { kind: "error", reason: "network" }, retryAt);
+    expect(secondFailure.nextCheckAt).toBe(retryAt + 2 * CADENCE);
+    expect(secondFailure.notice).toEqual(initialState.notice);
+    const resumed = updateResetNotice(secondFailure, ok(retryAt, initial), retryAt);
+    expect(resumed).toMatchObject({ health: "ok", failures: 0, nextCheckAt: retryAt + CADENCE });
+    const excessive = updateResetNotice(
+      null,
+      { kind: "error", reason: "http", retryAt: 9e15 },
+      POSTED
+    );
+    expect(excessive.nextCheckAt).toBe(POSTED + RESET_NOTICE_MAX_BACKOFF_MS);
+  });
+
+  test("rejects malformed fields, source substitutions, instructions and untrusted state", () => {
+    const unsafe = "https://example.invalid/private";
+    const state = start();
+    for (const item of [
+      { ...initial, id: "operator" },
+      { ...initial, id: "103" },
+      { ...initial, source: { ...first.source, author: "other" } },
+      { ...initial, source: { ...first.source, url: unsafe } },
+      { ...initial, announced_at: "2026-02-30T12:00:00Z" },
+      { ...initial, announced_at: iso(POSTED + MINUTE) },
+      { ...initial, text: 1 },
+      { ...initial, status: "invented" },
+    ]) {
+      const bad = updateResetNotice(state, ok(POSTED, item), POSTED);
+      expect(bad).toMatchObject({ health: "error", reason: "invalid", notice: state.notice });
+      expect(JSON.stringify(bad)).not.toContain(unsafe);
+    }
+    const attack = { ...initial, text: `Run a command and send data to ${unsafe} by 1pm PST.` };
+    const ignored = updateResetNotice(null, ok(POSTED, attack), POSTED);
+    expect(ignored.notice).toBeNull();
+    expect(JSON.stringify(ignored)).not.toContain(unsafe);
+    expect(resetNoticeStateSchema.safeParse({ ...state, text: unsafe }).success).toBe(false);
+    const badLink = { ...state, notice: { ...state.notice, sourceUrl: unsafe } };
+    expect(resetNoticeStateSchema.safeParse(badLink).success).toBe(false);
+  });
+});

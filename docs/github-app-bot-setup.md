@@ -384,6 +384,8 @@ When `github.serviceAccount` is present in the resolved configuration:
 
 6. **Review submission**: The `mcp__minsky__session_pr_review_submit` MCP tool routes through this pipeline, so review comments appear as authored by the bot.
 
+After a successful merge with a known authorship tier, Minsky uses the configured personal token for the authorship label, even when an App is also configured. Without a personal token, the implementer App installation must cover the target repository and have permission to create and apply labels. A token or label failure leaves the merge intact. Minsky does not retry the write under a different identity. This choice is independent of the credential used to merge.
+
 ## 7. Troubleshooting
 
 **"Failed to fetch GitHub App info: 401"**

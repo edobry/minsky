@@ -23,13 +23,31 @@
  */
 
 import { existsSync, readFileSync } from "fs";
-import { dirname, join } from "path";
+import { basename, dirname, join } from "path";
 
 /** The npm package that provides the checker. Its bin is `tsgo`, NOT the package name. */
 export const TSGO_PACKAGE = "@typescript/native-preview";
 
 /** Where a `bun install` puts the checker's bin, relative to the directory it ran in. */
 export const TSGO_BIN_RELATIVE = join("node_modules", ".bin", "tsgo");
+
+/**
+ * Limit workers inside each local tsgo process, independently of machine-wide process slots.
+ * CI and the raw typecheck:* package scripts retain the compiler defaults. The standalone
+ * hooks mirror this policy in .minsky/hooks/typecheck-proof.ts.
+ */
+export function tsgoCheckArgs(
+  checker: string,
+  projectPath?: string,
+  env: Record<string, string | undefined> = process.env
+): string[] {
+  const args = ["--noEmit"];
+  if (basename(checker) === "tsgo" && env.CI !== "true" && env.CI !== "1") {
+    args.push("--checkers", "2");
+  }
+  if (projectPath) args.push("-p", projectPath);
+  return args;
+}
 
 export type TsgoBinaryResolution =
   | {

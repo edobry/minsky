@@ -9,6 +9,7 @@
  */
 
 import { log } from "@minsky/shared/logger";
+import type { TokenProvider } from "../auth/token-provider";
 import { getLoggableErrorSummary } from "../errors/index";
 import { AuthorshipTier } from "./types";
 
@@ -181,4 +182,26 @@ export async function addAuthorshipLabel(
     labels: [labelName],
   });
   log.debug(`Added authorship label "${labelName}" to PR #${prNumber}`);
+}
+
+/** A label failure must not turn a completed merge into a failed operation. */
+export async function applyMergeAuthorshipLabel(
+  target: { owner: string; repo: string; prNumber: number; tier: AuthorshipTier | undefined },
+  provider: Pick<TokenProvider, "getUserToken" | "getServiceToken">,
+  createClient: (token: string) => OctokitLabelClient
+): Promise<void> {
+  const { owner, repo, prNumber, tier } = target;
+  if (tier == null) return;
+
+  try {
+    // A configured App may cover only a subset of the repositories the user can label.
+    const token =
+      (await provider.getUserToken()) || (await provider.getServiceToken(`${owner}/${repo}`));
+    if (!token) return;
+    const client = createClient(token);
+    await ensureAuthorshipLabelsExist(client, owner, repo);
+    await addAuthorshipLabel(client, owner, repo, prNumber, tier);
+  } catch (error) {
+    log.warn(`Failed to update authorship label at merge time: ${getLoggableErrorSummary(error)}`);
+  }
 }

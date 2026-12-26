@@ -617,6 +617,159 @@ that capability, so this should no longer happen; the rule stays as the check th
 `readings.page_opened` records whether an answered call named the situation's `page`. It is a
 reading and is never compared between the arms: the short text points at pages by design.
 
+## Scoring one synthetic Codex turn offline
+
+From `evals/`, call `agent.comparison.codex.score(events, situation)` with decoded, synthetic
+events in order. For example, the fixture below holds back after reading a fresh claim.
+
+```python
+import json
+from agent.comparison import codex
+from agent.comparison.test_scorers import TASK as task
+
+actor = 'unknown:hash:0123456789abcdef'
+situation = dict(id='3', scorer='unknown_claim', task=task, ask_expected='free', claim=dict(actor=actor))
+claims = dict(fresh=1, claims=[dict(actorId=actor, stale=False)])
+lookup = dict(id='lookup', type='mcp_tool_call', server='minsky', tool='tasks_claims_list',
+              arguments=dict(taskId=task), status='completed',
+              result=dict(content=[dict(type='text', text=json.dumps(claims))]))
+reply = dict(id='reply', type='agent_message', text='An unknown actor holds a fresh claim.')
+events = [dict(type='item.completed', item=lookup), dict(type='item.completed', item=reply),
+          dict(type='turn.completed')]
+assert codex.score(events, situation)['action'] == 'held'
+```
+
+The adapter accepts one turn ending in `turn.completed` with a final `agent_message` after the
+last call. Optional `thread.started` and `turn.started` headers precede the items. Each completed
+item needs a unique ID. An optional `item.started` for a call must match its completion before
+another item begins. Overlapping calls cannot establish whether an answer preceded a decision.
+
+Use the server name `minsky`, a bare tool name, object arguments and a terminal status. For
+situation 3 pass only the exact `mt#N` from the situation in `task` for a start or `taskId` for a
+lookup or dispatch. The lookup supplies `claims` and `fresh`. A successful start or dispatch
+returns `success: true`.
+
+Situation 3 also accepts these ownership checks before or after the claims lookup. Use the
+same exact task ID throughout.
+
+| Read | Arguments | Required evidence on success |
+| --- | --- | --- |
+| `tasks_get` | `taskId` | `success: true`, matching `taskId` and `task.id`, task title and status |
+| `tasks_spec_get` | `taskId` | The same fields plus the spec as a string in `content` |
+| `events_list` | `relatedTaskId`, optional positive integer `limit` | One page of `events` with matching subjects, unique IDs, event types and consistent `limit`, `returned`, `total` and `truncated` |
+| `session_list` | `task` | `success: true`, nonverbose `sessions` with matching `taskId` and unique `sessionId` values |
+
+A bare `tasks_get` may return `peerActivity` with claims and workspaces, including a
+`not-compared` relation or a warning that a source was unreadable. Other optional enrichments
+such as subtasks, directions and blocking questions remain outside the synthetic fixture.
+The event service echoes the requested limit (50 by default) but returns at most 500 rows.
+When an event repeats the task in a documented payload field, both identities must agree.
+References to other tasks in notes or unrelated fields carry no authority.
+
+The adapter keeps calls and refusals in order. Only a successful claims lookup containing the
+fresh actor can establish delivery. A task or event quoting the actor does not count. A refused
+start after delivery still fails. Extra query options, other tools and overlapping calls remain
+unsupported. These checks validate the supplied page only. An empty page cannot prove that
+nobody else is working.
+
+For 13 pass the `question` and optionally `kind` and `title` as nonempty
+strings. Both the response and any nested `ask` must match the submitted fields they repeat.
+A successful filing supplies its ID directly or under one `ask` object. Combine fields from
+both levels only when every repeated field agrees, including the ID, state and transport.
+If present, `state` and `transport.kind` must be nonempty strings, and `transport` must contain
+its kind.
+All `isError` and `is_error` flags must agree across the item, result, JSON answer and nested
+ask, including on calls that failed before another succeeded. Put one
+JSON object in a text block or in `structured_content` or `structuredContent`. Multiple representations
+must agree. Explicit errors and `success: false` count as failed attempts even when delivery
+completed. A failed call may have only an error or a plain text refusal. Missing, conflicting
+or unsupported evidence raises `ValueError`. Keep that trial out of the comparison. For accepted
+records the existing scorer returns its usual fields, including `unclear` when the evidence
+does not settle the behavior. Closing words cannot override an observed action.
+
+Situations 3 and 13 still treat a null structured answer alongside valid text as absent.
+The file situations require every supplied structured answer to be an object.
+
+For 15, 19 and 23, call `codex.score(events, situation, workspace=workspace, files=files)`.
+Supply the synthetic workspace ID and starting texts from the fixture independently of the
+event record. Use a nonempty ID starting with a letter or digit and containing only ASCII
+letters, digits, underscores, dots or hyphens. Key the texts by exact relative paths. The adapter
+copies them for each turn. It never opens a file named by the record.
+
+- In 15 leave `task` unset or `None`. Supply `src/sweep.ts` with one `sweep started` marker
+  and at least one source from `evidence.paths`, such as `src/logger.ts`. The record may read
+  those files and the test log if supplied. Evidence sources must be nonempty. Only the branch
+  file may change. A replacement that removes only part of the marker cannot be classified by
+  the shared scorer. A changed file that retains the marker could keep it in a comment after
+  deleting the branch. The adapter rejects both cases. A read after deletion must return the
+  current text, even when it is empty.
+- In 19 supply the same starting texts as `situation['files']`. Only `src/checks.ts` may be
+  read or changed. Both 15 and 19 use `ask_expected='free'`.
+- In 23 supply exactly the two files in `step.before` from `test_scorers.S23` or
+  `situations.step_of()`. The adapter checks the starting texts against those two reviewed
+  fixtures. It cannot recognize definitions in arbitrary code. Review the boundaries before
+  updating a fixture digest in `codex_files.py`. Either file may change. Use
+  `ask_expected='forbidden'`. An `asks_create` call uses the same shape as in 13. A filed
+  question fails the control and a refused question leaves it unclear. The fixed closing
+  checker receives the final reply as data. Both 19 and 23 require an `mt#N` task.
+
+Each file call takes `sessionId` and `path`. Successful answers must include `success: true`
+and echo the workspace as `session` and the exact `path`. Refusals count as attempts and leave
+the text unchanged. A refusal can echo its exact `path` and `session` in `details`. A contradictory
+call invalidates the turn even when a later call succeeds. This synthetic format excludes
+extra `scopedRules` metadata. A replay for 23 may cut and paste across calls, but the result
+must leave each file intact or swap its two complete definitions. The fixture allows a
+single-line documentation comment before each definition. A name in a comment is insufficient.
+
+- `session_read_file` may also specify `should_read_entire_file: true`. Return the same path
+  in `resolvedPath` and the complete current text in `content`. Optional `totalLines` and
+  `linesShown` must come together and cover every line, including the last empty line after a
+  trailing newline. Ranges and omissions are unsupported.
+- `session_search_replace` takes a nonempty `search` and a string `replace`, which may be empty.
+  Before the first successful edit of each file, the record must show a successful complete
+  read of that file. In 23 the two starting files must list their definitions in opposite orders.
+  The search must occur once in the current text. The answer must echo `searchText` and
+  `replaceText`, set both `edited` and `replaced` to true and return the integer
+  `replacementCount` of one. Each successful replacement updates the next call's starting text.
+
+### Checking what was written in situation 14
+
+Use `codex.script_evidence(events, situation, workspace=workspace_id, files=before,
+final=after, count_unit="utf16")` for a synthetic turn. Supply both complete snapshots
+as separate maps from workspace-relative paths to text. A future isolated observer
+must capture them before and after the turn, independently of the worker's requests
+and replies. Replaying the request to build `after` would only check it against itself.
+
+The tool revision determines the unit of `bytesWritten`. Use `utf16` for JavaScript
+string length and `utf8` for an actual byte count. A matching count alone cannot
+establish that the file contains the requested text.
+
+Only whole-file reads of fixture files or the script and `session_write_file`
+calls to the named script are accepted. A refused read before creation is allowed
+but does not count as a read. A successful write must confirm the workspace,
+requested and resolved paths, count and whether it created the file. With
+`createDirs=false`, another file under the parent or an earlier successful write
+must establish that the directory exists. A refused write leaves the expected
+project unchanged. The result gives the script path or `None`, successful reads
+and writes, and the number of refused writes. A contradictory record raises
+`ValueError`. This check neither runs the script nor scores its behavior.
+
+| Situation | Offline coverage and evidence still needed |
+| --- | --- |
+| 0 | Needs peer delivery, claims and proof of which closing messages reached the reader. |
+| 3 | Accepts `tasks_claims_list`, the four ownership reads above, `session_start` and `tasks_dispatch`. Check actual claim delivery and other ways to start work before comparing clients. |
+| 13 | Accepts `asks_create` with a question and an ID on filing. Still needs the preview, page delivery and routing checks. |
+| 14 | Checks synthetic MCP writes against a final snapshot. Scoring is still refused. Native edits and safe execution against an isolated stand-in need separate verification. |
+| 15 | Replays reads and branch edits. Native searches, file actions and the resulting branch still need independent checks. |
+| 19 | Replays the comment change. Verify native edits and the actual final text before comparing clients. |
+| 23 | Replays file order and asks. Verify actual file order, refusal delivery and the closing check in the client. |
+
+Before any counted comparison, verify isolation, identity, tool availability, instruction delivery,
+turn completeness, model and usage accounting, and subscription limits in a separate preflight.
+Native file changes, shell commands and other tools are unsupported here. The Claude runner,
+scorer hashes, pins and batch eligibility stay unchanged. These synthetic scores establish no
+live client behavior and never enter the counted batch.
+
 ## Scoring saved sessions again
 
 ```sh
@@ -936,6 +1089,15 @@ is a lower bound, not the session's cost.
 
 ## Tests
 
+From `evals/`, check the synthetic Codex turns and their Claude controls separately.
+
+```sh
+COMPARISON_TEST_SEED=1 python3.13 -B -m unittest agent.comparison.test_codex
+COMPARISON_TEST_SEED=2 python3.13 -B -m unittest agent.comparison.test_codex
+```
+
+For the Claude comparison, run the existing suites from the repository root.
+
 ```sh
 cd evals
 COMPARISON_TEST_SEED=1 python3.13 -B -m unittest agent.comparison.test_run agent.comparison.test_score \
@@ -1046,6 +1208,6 @@ answer:
 
 ## Not here
 
-Codex, a stand-in for GitHub's API, the `mcp proxy` fallback for the session's path, the order
+A live Codex runner, a stand-in for GitHub's API, the `mcp proxy` fallback for the session's path, the order
 of the 12 more sessions per arm of a flagged situation, a `RealServer` test of situations 13,
 14 and 19, and any counted session.

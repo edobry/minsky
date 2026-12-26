@@ -41,8 +41,9 @@ import {
 import type { ParsedAgentId } from "@minsky/domain/agent-identity/format";
 import { buildDeclaredIdentityKeys } from "@minsky/domain/agent-identity/declared";
 import { identityFallbackLogDetail, type IdentityFallbackLogDetail } from "./identity-fallback-log";
+import { reportCodexCall, type CodexCallObserver } from "./codex-call-diagnostic";
 import {
-  connectorCaller,
+  injectCaller,
   listedSchema,
   SCOPED_RULE_TOOL_NAMES,
   type ConnectorListing,
@@ -123,6 +124,9 @@ export interface MCPHttpTransportConfig {
  * Configuration options for the Minsky MCP server
  */
 export interface MinskyMCPServerOptions {
+  /** Optional structured sink in place of the debug log. Never receives actor credentials. */
+  onCodexCallDiagnostic?: CodexCallObserver;
+
   /**
    * The name of the server
    * @default "Minsky MCP Server"
@@ -1593,11 +1597,8 @@ export class MinskyMCPServer {
       const endActivity = this.activity.begin(request.params.name);
 
       // Resolve agentId once per tool call — used for last-touched-by semantics
-      const callerIdentity = this.resolveCallerIdentity(
-        server,
-        ctx as RequestExtras | undefined,
-        sessionKey
-      );
+      const extras = ctx as RequestExtras | undefined;
+      const callerIdentity = this.resolveCallerIdentity(server, extras, sessionKey);
       let agentId = callerIdentity.agentId;
 
       // mt#1884: per-tool dispatch latency instrumentation (flat Braintrust event).
@@ -1616,6 +1617,8 @@ export class MinskyMCPServer {
         if (!tool) {
           throw new Error(`Tool '${request.params.name}' not found`);
         }
+
+        reportCodexCall(server, extras, tool.name, this.options.onCodexCallDiagnostic);
 
         try {
           // Drift gate: refuse mutating tools when the server is stale.
@@ -1698,7 +1701,7 @@ export class MinskyMCPServer {
             // mt#5989: on the claude.ai connector, throws unless a Code chat's hook vouches.
             const clientName = server.getClientVersion()?.name;
             const caller = { clientName, tool: tool.name, args: injectedArgs, agentId };
-            ({ agentId, callerActorId: injectedArgs.callerActorId } = connectorCaller(caller));
+            agentId = injectCaller(caller);
             request.params.arguments = injectedArgs;
           }
 

@@ -18,17 +18,23 @@
  * supplies no evidence of progress, eligibility, or receiver status.
  *
  * Feed the previous output array unchanged, plus fresh observations each time. If history
- * conflicts, reconcile it from primary evidence before resuming. See schemas
+ * conflicts, reconcile it from primary evidence before resuming. The output
+ * marker orderedProgress identifies this ordering rule. Do not add it by hand.
+ * Recheck contacts from older results against the transcript before acting.
+ * A missing receipt cannot be recovered from the snapshot alone. See schemas
  * below for exact enums. Copy holder, app and since from the active register. For an unlisted
  * coordinator add top-level coordinator (current thread ID) and an observation with that
  * holder, area "@coordinator" and no since. Use opaque identifiers only.
  *
  * fresh attests to rechecking the receiver and work now, under this ownership. ordinary is
  * the last completed non-automation turn ID. List ALL subsequent completed automations in
- * order with id and effect. progress means verified work on this step since the boundary,
- * never merely a send receipt or tool call. Scope waiting and executor to the specific step.
- * contacts lists all send turn IDs since this step stalled, including duplicate IDs and
- * ordinary replies without progress. Append new sends even when using previous. Keep a
+ * order with id and effect on the selected step. Set progress only for newly verified
+ * work on this step since the boundary and on or after its latest contact, including
+ * receipts in previous. A send receipt or tool call alone is insufficient. If timing
+ * is unclear leave progress false. Scope waiting and executor to this step.
+ * contacts lists all send turn IDs in chronological order since this step stalled,
+ * including duplicates and ordinary replies without progress. Append new sends to
+ * the receipts in previous. Conflicting order requires reconciliation. Keep a
  * stable step ID across checks. pending retains unresolved contacts on other steps for
  * this tenure. Verified progress releases them on switching away. Older results cannot
  * restore omitted history: reconcile receipts against the transcript before use.
@@ -82,18 +88,26 @@ const pendingContact = z.strictObject({
   failed: z.boolean(),
 });
 const receipt = z.object({ ...identity, contacts: z.array(id).min(1) });
-const prior = z.object({
-  ...identity,
-  pending: z.array(pendingContact).default([]),
-  ordinary: id.optional(),
-  contacts: z.array(id),
-  step: id.optional(),
-  contradictory: z.boolean().optional(),
-  seenIdle: z.boolean().optional(),
-  followed: z.boolean(),
-  progressed: z.boolean(),
-  failed: z.boolean(),
-});
+const prior = z
+  .object({
+    ...identity,
+    pending: z.array(pendingContact).default([]),
+    ordinary: id.optional(),
+    contacts: z.array(id),
+    step: id.optional(),
+    contradictory: z.boolean().optional(),
+    seenIdle: z.boolean().optional(),
+    followed: z.boolean(),
+    progressed: z.boolean(),
+    orderedProgress: z.literal(true).optional(),
+    failed: z.boolean(),
+  })
+  .transform((row) => ({
+    ...row,
+    // Old snapshots accepted work before the last contact. Invalidate that
+    // evidence before any step switch or rejected observation can propagate it.
+    progressed: row.progressed && (!row.contacts.length || row.orderedProgress === true),
+  }));
 const snapshot = z.strictObject({
   coordinator: id.optional(),
   observations: z.array(z.unknown()),
@@ -108,6 +122,32 @@ type Decision =
   | typeof INVESTIGATE
   | "check-in"
   | "follow-up";
+
+function contactsOutOfOrder(contacts: string[], positions: ReadonlyMap<string, number>) {
+  let last = -1;
+  for (const contact of contacts) {
+    const position = positions.get(contact);
+    // An unplaced receipt cannot establish order or hide a conflict between
+    // known turns. Equal positions are separate sends on the same turn.
+    if (position === undefined) continue;
+    if (position < last) return true;
+    last = position;
+  }
+  return false;
+}
+
+function confirmedProgress(row: z.infer<typeof observation>, contacts: string[]) {
+  if (row.progress) return true;
+  // A wake can resolve its own contact. A receipt outside these ordered turns
+  // stays unresolved unless the caller separately verified subsequent work.
+  const unseen = new Set(contacts);
+  unseen.delete(row.ordinary);
+  for (const turn of row.automations) {
+    unseen.delete(turn.id);
+    if (turn.effect === PROGRESS && unseen.size === 0) return true;
+  }
+  return false;
+}
 
 function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean) {
   const { holder, app, since } = owner;
@@ -129,6 +169,7 @@ function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean)
     step: old?.step,
     contacts: old?.contacts ?? [],
     followed: old?.followed ?? false,
+    orderedProgress: true as const,
     progressed: old?.progressed ?? false,
     failed: old?.failed ?? false,
     pending,
@@ -161,13 +202,13 @@ function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean)
   const row = parsed.data;
   const { ordinary, automations, contacts, step, receiver, eligibility, executor } = row;
   const turns = [ordinary, ...automations.map((turn) => turn.id)];
-  if (new Set(turns).size !== turns.length) return reject("conflicting turn IDs");
+  const positions = new Map(turns.map((turn, index) => [turn, index]));
+  if (positions.size !== turns.length) return reject("conflicting turn IDs");
 
   if (receiver === UNKNOWN || automations.some((turn) => turn.effect === UNKNOWN)) {
     return reject("unverified receiver or automation");
   }
-  const progress = row.progress || automations.some((turn) => turn.effect === PROGRESS);
-  if (!step && (progress || contacts.length)) {
+  if (!step && (contacts.length || confirmedProgress(row, []))) {
     return reject("unattributed progress or contact");
   }
 
@@ -191,12 +232,25 @@ function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean)
   state.seenIdle = (sameBoundary && state.seenIdle) || receiver === "idle";
   state.ordinary = ordinary;
   state.step = step ?? (retain ? old?.step : undefined);
-  state.progressed = progress || (sameBoundary && sameStep && !!old?.progressed);
   if (contacts.length && state.contacts.some((value, index) => value !== contacts[index])) {
     state.contradictory = true;
     return result(UNCERTAIN, "conflicting contact history");
   }
   if (contacts.length) state.contacts = contacts;
+  if (contactsOutOfOrder(state.contacts, positions)) {
+    state.contradictory = true;
+    state.progressed = false;
+    return result(UNCERTAIN, "conflicting contact order");
+  }
+
+  // Compare the effective receipts after restoring this step's pending history.
+  // Replaying a resolution cannot settle an appended contact, even on the same turn.
+  const sameContacts =
+    old?.contacts.length === state.contacts.length &&
+    state.contacts.every((value, index) => value === old.contacts[index]);
+  state.progressed =
+    confirmedProgress(row, state.contacts) ||
+    (sameStep && !!old?.progressed && sameContacts && (sameBoundary || state.contacts.length > 0));
   if (state.progressed) return result(QUIET, "confirmed progress");
   if (receiver === "running" || executor === "active") return result(QUIET, "work active");
   if (eligibility === UNKNOWN) return result(REVIEW, "verify available work");

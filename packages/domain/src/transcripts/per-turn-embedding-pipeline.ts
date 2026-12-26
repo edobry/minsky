@@ -232,7 +232,10 @@ export class PerTurnEmbeddingPipeline {
 
       let embeddings: (number[] | null)[];
       try {
-        embeddings = await this.embeddingService.generateEmbeddings(batch.map((c) => c.text));
+        embeddings = await this.embeddingService.generateEmbeddings(
+          batch.map((c) => c.text),
+          "transcript-turns"
+        );
         // One provider invocation per batch (not per turn).
         result.embeddingCallsMade += 1;
       } catch (err) {

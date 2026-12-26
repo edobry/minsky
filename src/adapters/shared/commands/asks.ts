@@ -39,7 +39,11 @@ import {
 import { ValidationError, getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { log } from "@minsky/shared/logger";
 import { APPROVAL_TOKEN_EXAMPLES, isApproveShapedToken } from "@minsky/shared/ask-approval";
-import { emitAnsweredAskWakeBestEffort } from "./asks-answered-wake";
+import {
+  createAnsweredAskSinks,
+  notifyAnsweredAskBestEffort,
+  type AnsweredAskSinks,
+} from "./asks-answered-wake";
 import {
   DOWNSIDE_PARAM_DESCRIPTION,
   validatePermissionQuestionNamesDownside,
@@ -113,9 +117,7 @@ import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/t
 import { resolveCurrentProjectScope, resolveNewAskProjectId } from "./asks-project-resolution";
 import type { ClientCapabilityRegistry } from "../../../mcp/client-capabilities";
 import { makeProductionGithubReviewClient } from "./asks-github-client";
-import { emitSystemEventBestEffort } from "./system-event-emit";
 import {
-  OPERATOR,
   TYPED_WORDS_HELP,
   describeAgentAnswer,
   machineTypedAnswerDeps,
@@ -1985,8 +1987,11 @@ export { PACKAGING_REMINDER };
  */
 export function registerAsksCommands(
   container?: AppContainerInterface,
-  workflow?: Pick<BlockingWaitDependencies, "repo" | "now" | "sleep">
+  workflow?: Pick<BlockingWaitDependencies, "repo" | "now" | "sleep"> & {
+    answerSinks?: AnsweredAskSinks;
+  }
 ): void {
+  const answerSinks = workflow?.answerSinks ?? createAnsweredAskSinks(async () => container);
   sharedCommandRegistry.registerCommand(
     defineCommand({
       id: "asks.list",
@@ -2193,42 +2198,7 @@ export function registerAsksCommands(
         return answered.then(async (result) => {
           // Nothing recorded: no event, no wake, and the ask is still open (mt#6084).
           if (result.recorded === false) return result;
-          const recordedAs = typed ? { responder: OPERATOR, answeredVia: "chat" as const } : source;
-          // Best-effort system event for the plant-board activity stream (mt#2489).
-          // mt#2696 R1 (reviewer finding 3): `askId` is the RESOLVED full uuid
-          // (`id`, not the raw `params.id` prefix a caller may have passed).
-          // Verified this is the correct/expected form for every current
-          // consumer of `ask.answered`'s `askId` payload field — no consumer
-          // parses or compares against a short-prefix form:
-          //   - `system-events-schema.ts` documents the payload shape as
-          //     `{ askId: string; ... }` with no length/format constraint
-          //     tied to the short-prefix convention.
-          //   - `plant-gestures.ts`'s `ask.answered` case triggers a visual
-          //     pulse from the event TYPE alone; it does not read
-          //     `payload.askId` at all.
-          //   - `ActivityPage.tsx`'s `eventSummary()` switch has no
-          //     `ask.answered` case (falls through), so no reader there
-          //     dereferences `payload.askId` today either.
-          //   - The one place askId IS compared for equality against a live
-          //     record, `AskPage.tsx:54` (`asks.find((a) => a.id === askId)`),
-          //     compares against `Ask.id` — a full uuid — so a full-uuid
-          //     `askId` is the format every existing/plausible-future
-          //     consumer expects; a short prefix would be the wrong choice.
-          await emitSystemEventBestEffort(container, {
-            eventType: "ask.answered",
-            payload: {
-              askId: id,
-              ...recordedAs,
-            },
-          });
-          // mt#4476: the same event, addressed to the conversation that filed the ask
-          // rather than to the activity stream. Until this existed, `asks.respond`
-          // emitted the line above and nothing else — an agent mid-turn learned of its
-          // own answer only when its turn ended and a new prompt fired mt#3564's hook.
-          await emitAnsweredAskWakeBestEffort(
-            () => buildCompositeWakeSink(container, "asks.reconcile"),
-            result.ask
-          );
+          await notifyAnsweredAskBestEffort(result.ask, answerSinks);
           if (typed) return result;
           const notice = describeAgentAnswer(result.ask, source);
           return notice ? { ...result, notice } : result;

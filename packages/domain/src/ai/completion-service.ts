@@ -32,7 +32,13 @@ import {
 import { DefaultAIConfigurationService, type AnyConfigService } from "./config-service";
 import { DefaultModelCacheService } from "./model-cache";
 import { createModelCacheServiceWithFetchers } from "./service-factory";
-import { resolveLanguageModel, withCallerTemperatureOnly } from "./provider-model-factory";
+import {
+  resolveLanguageModel,
+  resolveModelAndProvider,
+  withCallerTemperatureOnly,
+} from "./provider-model-factory";
+import { generateMeasuredObject } from "@minsky/domain/ai/object-usage";
+import { InternalUsageMeter } from "@minsky/domain/ai/internal-usage";
 import {
   getPrimaryModels,
   getFallbackModels,
@@ -59,6 +65,8 @@ export interface AICompletionServiceDeps {
   logger?: Pick<typeof log, "debug" | "error" | "warn"> & {
     systemDebug(message: string, fields: ReturnType<typeof getAIErrorLogContext>): void;
   };
+  usageMeter?: InternalUsageMeter;
+  resolveModel?: typeof resolveModelAndProvider;
   generateText: typeof generateText;
   streamText: typeof streamText;
   generateObject: typeof generateObject;
@@ -72,6 +80,8 @@ const defaultAICompletionServiceDeps: Required<AICompletionServiceDeps> = {
     // systemDebug takes one string and reaches stderr even on an interactive terminal.
     systemDebug: (message, fields) => log.systemDebug(`${message} ${JSON.stringify(fields)}`),
   },
+  usageMeter: new InternalUsageMeter(),
+  resolveModel: resolveModelAndProvider,
   generateText,
   streamText,
   generateObject,
@@ -124,15 +134,18 @@ export class DefaultAICompletionService implements AICompletionService {
     provider?: string;
     model?: string;
     temperature?: number;
-  }): Promise<LanguageModel> {
-    const model = await resolveLanguageModel(
+  }) {
+    const resolved = await this.deps.resolveModel(
       this.configService,
       this.providerModels,
       request.provider,
       request.model
     );
 
-    return withCallerTemperatureOnly(model, request.temperature);
+    return {
+      ...resolved,
+      model: withCallerTemperatureOnly(resolved.model, request.temperature),
+    };
   }
 
   /**
@@ -140,7 +153,7 @@ export class DefaultAICompletionService implements AICompletionService {
    */
   async complete(request: AICompletionRequest): Promise<AICompletionResponse> {
     try {
-      const model = await this.resolveModelForRequest(request);
+      const { model } = await this.resolveModelForRequest(request);
       const startTime = Date.now();
 
       this.deps.logger.debug("Starting AI completion", {
@@ -245,7 +258,7 @@ export class DefaultAICompletionService implements AICompletionService {
     const providerErrors: unknown[] = [];
     let receivedText = false;
     try {
-      const model = await this.resolveModelForRequest(request);
+      const { model } = await this.resolveModelForRequest(request);
 
       this.deps.logger.debug("Starting AI streaming completion", {
         provider: getLoggableProvider(request.provider),
@@ -336,7 +349,7 @@ export class DefaultAICompletionService implements AICompletionService {
    */
   async generateObject(request: AIObjectGenerationRequest): Promise<unknown> {
     try {
-      const model = await this.resolveModelForRequest(request);
+      const resolved = await this.resolveModelForRequest(request);
 
       this.deps.logger.debug("Starting AI object generation", {
         provider: getLoggableProvider(request.provider),
@@ -352,34 +365,30 @@ export class DefaultAICompletionService implements AICompletionService {
       // (draft-04 compat) while AI SDK's `JSONSchema7Definition` restricts it to
       // `number`. The runtime shape is fine either way.
       const schemaJson = z.toJSONSchema(request.schema, { target: "draft-07" });
-      const result = await this.deps.generateObject({
-        model,
-        messages: request.messages as import("ai").CoreMessage[],
-        schema: jsonSchema(schemaJson as Record<string, unknown>),
-        ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
-        // mt#4314: this line was missing. `maxTokens` is declared on
-        // `AIObjectGenerationRequest` and forwarded by `generateText` and `streamText`
-        // above — only this path dropped it, so a caller's cap typechecked, looked
-        // honored, and never reached the provider. Two production callers had been
-        // passing one since they were written.
-        //
-        // Conditional-spread rather than the siblings' unconditional `maxTokens:
-        // request.maxTokens`, matching the `temperature` treatment one line up: mt#2733
-        // is this file's record of an unset field forwarded as `undefined` being read
-        // downstream as a value. Omitting the key when unset cannot reproduce that class.
-        ...(request.maxTokens !== undefined ? { maxTokens: request.maxTokens } : {}),
-        // mt#4317: the structured-output strategy. Conditional for the same reason as the two
-        // fields above — omitted means the SDK's own default ("auto"), which is what every
-        // caller got before this existed, so adding the field changes nothing for a caller
-        // that does not set it.
-        ...(request.mode !== undefined ? { mode: request.mode } : {}),
-      });
-
-      // Post-parse validation: the AI may return a shape the JSON Schema
-      // tolerates but the original Zod schema rejects (e.g. out-of-range
-      // values constrained via .refine()). Validate against the original
-      // Zod schema so callers get a type-safe, shape-verified value.
-      return request.schema.parse(result.object);
+      return await generateMeasuredObject(resolved, request, this.deps.usageMeter, (model) =>
+        this.deps.generateObject({
+          model,
+          messages: request.messages as import("ai").CoreMessage[],
+          schema: jsonSchema(schemaJson as Record<string, unknown>),
+          ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+          // mt#4314: this line was missing. `maxTokens` is declared on
+          // `AIObjectGenerationRequest` and forwarded by `generateText` and `streamText`
+          // above — only this path dropped it, so a caller's cap typechecked, looked
+          // honored, and never reached the provider. Two production callers had been
+          // passing one since they were written.
+          //
+          // Conditional-spread rather than the siblings' unconditional `maxTokens:
+          // request.maxTokens`, matching the `temperature` treatment one line up: mt#2733
+          // is this file's record of an unset field forwarded as `undefined` being read
+          // downstream as a value. Omitting the key when unset cannot reproduce that class.
+          ...(request.maxTokens !== undefined ? { maxTokens: request.maxTokens } : {}),
+          // mt#4317: the structured-output strategy. Conditional for the same reason as the two
+          // fields above — omitted means the SDK's own default ("auto"), which is what every
+          // caller got before this existed, so adding the field changes nothing for a caller
+          // that does not set it.
+          ...(request.mode !== undefined ? { mode: request.mode } : {}),
+        })
+      );
     } catch (error) {
       this.deps.logger.debug(
         "AI object generation failed",

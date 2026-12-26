@@ -4,6 +4,7 @@
  * Lazy initialization to avoid circular dependencies.
  */
 import { TaskCommandRegistry } from "./base-task-command";
+import { sizingFrom } from "./task-sizing";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { DrizzleAskRepository } from "@minsky/domain/ask/repository";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
@@ -351,7 +352,11 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
     createTasksSuperviseStopCommand(getPersistenceProvider),
     // Context commands (decompose, estimate, analyze)
     createTasksDecomposeCommand(getTaskGraphService, getTaskService),
-    createTasksEstimateCommand(getTaskGraphService, getTaskService),
+    createTasksEstimateCommand(
+      getTaskGraphService,
+      getTaskService,
+      sizingFrom(getPersistenceProvider)
+    ),
     createTasksAnalyzeCommand(getTaskGraphService, getTaskService),
     // Presence/claim commands (mt#2562; release mt#4568)
     createTasksClaimsListCommand(getPersistenceProvider),

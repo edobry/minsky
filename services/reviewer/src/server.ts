@@ -1230,6 +1230,7 @@ export function createApp(
         ? {
             sessionProvider: domainServices.sessionProvider,
             taskService: domainServices.taskService,
+            persistenceProvider: domainServices.persistenceProvider,
           }
         : undefined);
     if (!syncDeps) {
@@ -2149,6 +2150,7 @@ if (import.meta.main) {
       ? {
           sessionProvider: domainServices.sessionProvider,
           taskService: domainServices.taskService,
+          persistenceProvider: domainServices.persistenceProvider,
         }
       : undefined
   );

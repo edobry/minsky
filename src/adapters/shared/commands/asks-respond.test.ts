@@ -3,7 +3,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { waitForBlockingAsk } from "@minsky/domain/ask/blocking-wait";
 import { FakeAskRepository } from "@minsky/domain/ask/repository";
 import { evaluateAskRows } from "../../../../.minsky/hooks/ask-verification";
-import { createAskWithFormLint } from "./asks";
+import { createAskWithFormLint, registerAsksCommands } from "./asks";
+import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import { sharedCommandRegistry } from "../command-registry";
+import type { AnsweredAskSinks } from "./asks-answered-wake";
+import type { WakeSignalPayload } from "@minsky/domain/ask/wake-on-respond";
+import type { SystemEventInput } from "@minsky/domain/events/emitter";
 import {
   agentOfThisShell,
   describeAgentAnswer,
@@ -16,6 +21,83 @@ import {
 const AGENT = "com.anthropic.claude-code:conv:1b2c3d4e-0000-4000-8000-00000000abcd";
 const ordinaryTerminal = () => null;
 const agentShell = () => AGENT;
+
+test("asks.respond notifies once with the recorded actor and canonical ID", async () => {
+  const repo = new FakeAskRepository();
+  const owner = "com.openai.codex:conv:owner";
+  const ASK_UUID = "483dbcb0-0000-0000-0000-000000000099";
+  const ask = {
+    id: ASK_UUID,
+    shortId: "ask#7",
+    filedByAgentId: owner,
+    kind: "direction.decide",
+    classifierVersion: "v1",
+    requestor: AGENT,
+    routingTarget: "operator",
+    title: "Choose A or B",
+    question: "Which approach should we ship?",
+    state: "suspended",
+    createdAt: "2026-07-13T18:00:00.000Z",
+    metadata: {},
+  } as const;
+  const database = {
+    select: () => ({ from: () => ({ where: async () => [{ id: ask.id }] }) }),
+  };
+  const container = {
+    has: (key: string) => key === "persistence",
+    get: () => ({ getDatabaseConnection: async () => database }),
+  } as unknown as AppContainerInterface;
+  repo.seed(ask);
+  const events: SystemEventInput[] = [];
+  const wakes: WakeSignalPayload[] = [];
+  const answerSinks: AnsweredAskSinks = {
+    emitEvent: async (event) => {
+      events.push(event);
+    },
+    buildWakeSink: async () => ({
+      emit(signal) {
+        wakes.push(signal);
+      },
+    }),
+  };
+  const registered = () =>
+    sharedCommandRegistry.getAllCommands().filter(({ id }) => id.startsWith("asks."));
+  const saved = registered();
+  for (const { id } of saved) sharedCommandRegistry.unregisterCommand(id);
+  try {
+    registerAsksCommands(container, { repo, answerSinks });
+    const command = sharedCommandRegistry.getCommand("asks.respond");
+    if (!command) throw new Error("asks.respond was not registered");
+    const answer = (callerActorId: string) =>
+      command.execute(
+        { id: ask.shortId, message: "Pick B", callerActorId, responder: "operator" },
+        { interface: "mcp" }
+      );
+
+    expect(await answer(owner)).toMatchObject({ recorded: false, ask: { state: "suspended" } });
+    expect(events).toEqual([]);
+    expect(wakes).toEqual([]);
+
+    const source = { responder: AGENT, answeredVia: "mcp" };
+    expect(await answer(source.responder)).toMatchObject({
+      ask: { id: ASK_UUID, state: "closed", response: source },
+      notice: expect.stringContaining(source.responder),
+    });
+    expect(events).toEqual([
+      { eventType: "ask.answered", payload: { askId: ASK_UUID, ...source } },
+    ]);
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]).toMatchObject({
+      askId: ASK_UUID,
+      kind: "ask.answered",
+      agentId: owner,
+      reviewAuthor: source.responder,
+    });
+  } finally {
+    for (const { id } of registered()) sharedCommandRegistry.unregisterCommand(id);
+    for (const command of saved) sharedCommandRegistry.registerCommand(command);
+  }
+});
 
 describe("resolveAnswerSource", () => {
   test.each([undefined, OPERATOR, "Eugene (principal)", "system:agent-cancelled"])(

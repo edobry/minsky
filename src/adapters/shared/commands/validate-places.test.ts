@@ -124,6 +124,15 @@ describe("runChecksInPlaces", () => {
     }
   });
 
+  test("checks and reports projects when the machine folder is unavailable", async () => {
+    const result = await runChecksInPlaces([{ label: "a", check: async () => [error("a")] }], {
+      places: { dir: undefined, defaultLimit: 2 },
+      clock: fakeClock(),
+    });
+
+    expect(result).toEqual({ errors: [error("a")], waitedForPlaceMs: 0, ranWithoutPlace: ["a"] });
+  });
+
   test("without places nothing is limited, as on CI", async () => {
     const result = await runChecksInPlaces([{ label: "a", check: async () => [error("a")] }], {});
 
@@ -150,7 +159,12 @@ test("validate.lint waits for a place and returns the runner's findings with the
         calls.push(cwd);
         return {
           stdout: JSON.stringify([
-            { errorCount: 1, warningCount: 0, messages: [{ ruleId: "no-alert" }] },
+            {
+              filePath: "consumer.ts",
+              errorCount: 1,
+              warningCount: 0,
+              messages: [{ ruleId: "no-alert", severity: 2, message: "unexpected alert" }],
+            },
           ]),
           stderr: "",
           exitCode: 1,

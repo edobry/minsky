@@ -27,6 +27,30 @@ describe("emitSystemEventBestEffort (mt#2489)", () => {
     await expect(emitSystemEventBestEffort(container, event)).resolves.toBeUndefined();
   });
 
+  test.each(["missing", "rejected", "insert"])(
+    "reports a database failure (%s) once even when its reporter throws",
+    async (mode) => {
+      const fail = () => {
+        throw new Error("unavailable");
+      };
+      const report = mock(fail);
+      const container = {
+        has: () => true,
+        get: () => ({
+          capabilities: { sql: true },
+          getDatabaseConnection: async () => {
+            if (mode === "missing") return null;
+            if (mode === "rejected") return fail();
+            return { insert: fail };
+          },
+        }),
+      };
+
+      await expect(emitSystemEventBestEffort(container, event, report)).resolves.toBeUndefined();
+      expect(report).toHaveBeenCalledTimes(1);
+    }
+  );
+
   test("a throwing container.get is swallowed (best-effort contract)", async () => {
     const container = {
       has: () => true,
