@@ -130,6 +130,14 @@ describe("texts of parameters in the tool list (mt#6191)", () => {
     expect(textOf(local, "session.pr.merge", "bypassReason")).toBeTruthy();
   });
 
+  test("the spec section accepts a bare name or a Markdown heading", () => {
+    for (const tools of [local, connector]) {
+      const description = textOf(tools, "tasks.spec.get", "section");
+      expect(description).toContain('"Summary"');
+      expect(description).toContain('"## Summary"');
+    }
+  });
+
   test("a hidden parameter does not appear for either client", () => {
     for (const tools of [local, connector]) {
       const found = [...tools.values()].filter(
