@@ -36,7 +36,7 @@
  */
 
 import { describe, test, expect, afterAll, beforeEach } from "bun:test";
-import { GenericContainer, type WaitStrategy } from "testcontainers";
+import { startPostgresContainer } from "./postgres-container";
 import postgres from "postgres";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { buildInsertBatch } from "../../packages/domain/src/guard-events/ingest-runtime";
@@ -46,34 +46,6 @@ import {
 } from "../../packages/domain/src/guard-events/aggregates";
 import { rebuildFireLogLifetimeRollup } from "../../packages/domain/src/guard-events/fire-log-rollup";
 import type { GuardEventInsertRow } from "../../packages/domain/src/guard-events/ingest-service";
-
-/**
- * No-op wait strategy — every built-in testcontainers strategy hangs under Bun
- * (docker-socket/child_process polling incompatibility). Readiness is the SQL
- * probe below. Copied from the sibling harnesses deliberately rather than
- * shared, for the reason stated in `sweeper-abandoned-tick`: coupling the
- * suites through a shared export makes either one's bring-up changes break the
- * other.
- */
-function makeNoOpWaitStrategy(defaultTimeoutMs: number): WaitStrategy {
-  let storedTimeoutMs: number | undefined;
-  const strategy: WaitStrategy = {
-    async waitUntilReady() {
-      // Intentionally empty — readiness is the SQL probe below.
-    },
-    withStartupTimeout(timeoutMs: number) {
-      storedTimeoutMs = timeoutMs;
-      return strategy;
-    },
-    isStartupTimeoutSet() {
-      return storedTimeoutMs !== undefined;
-    },
-    getStartupTimeout() {
-      return storedTimeoutMs ?? defaultTimeoutMs;
-    },
-  };
-  return strategy;
-}
 
 const POSTGRES_IMAGE = "postgres:16-alpine";
 
@@ -148,16 +120,14 @@ function row(dedupeKey: string, over: Partial<GuardEventInsertRow> = {}): GuardE
 if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
   process.stdout.write(`[mt4294/testcontainer] starting ${POSTGRES_IMAGE}\n`);
 
-  const container = await new GenericContainer(POSTGRES_IMAGE)
-    .withEnvironment({
+  const container = await startPostgresContainer({
+    image: POSTGRES_IMAGE,
+    environment: {
       POSTGRES_PASSWORD: "postgres",
       POSTGRES_USER: "postgres",
       POSTGRES_DB: "postgres",
-    })
-    .withExposedPorts(5432)
-    .withWaitStrategy(makeNoOpWaitStrategy(120_000))
-    .withStartupTimeout(120_000)
-    .start();
+    },
+  });
 
   const host = container.getHost();
   const port = container.getMappedPort(5432);
