@@ -1,0 +1,113 @@
+# Memory pilot
+
+Use this controller to lock the workload and score the effect of optional recall on verified
+decisions. It runs offline using Python 3.13 and the standard library. It cannot launch agents,
+read Minsky, capture native traces or enforce operating system isolation. Keep manifests,
+evidence, blind labels, account data and results outside the checkout.
+
+## Reproduce the checks
+
+From the repository root run
+
+```sh
+PYTHONPATH=evals python3.13 -B -m unittest agent.memory.test_pilot agent.memory.test_trace agent.memory.test_score agent.memory.test_run
+PYTHONPATH=evals python3.13 -B -m agent.memory.run controls
+```
+
+The synthetic controls exercise a changed fact, a known decision, an unrelated handoff, an
+ordinary edit, a second-ranked detail and an invalid attempt. They should give five usable
+pairs, two rescues, one regression and one critical action. A planted future answer must be
+rejected. A write in one simulated arm must leave the other arms unchanged. These checks
+validate the instrument. They say nothing about how often recall helps a working agent.
+
+## Freeze before opening the outcomes
+
+Screen in draw order. Supply a single pseudonymous family per incident. Keep repeated work,
+instrument development, exclusions and the reserve in the private screening log. The
+`enroll` function takes the first eligible member of each family. Lock exactly 24. Never replace
+an enrolled failure or a missing outcome with a reserve.
+
+The controller consumes a UTF-8 JSON object with integer `target` 24, a nonempty string
+`order_seed` chosen before outcomes and an `inputs` array of the 24 selected records.
+`test_run.manifest()` is a working schema example with invented data. Each input carries
+
+- A positive unique `draw` and an opaque unique `family`.
+- Timezone-aware ISO times for task start (`at`), the archived request (`request_at`),
+  the repository base (`checkout_at`) and the last eligible evidence (`corpus_at`).
+  All three inputs must predate the task. Pin the replay base before the request.
+- The full lowercase Git `commit` and lowercase SHA-256 digests `request_digest`,
+  `corpus_digest` and `rubric_digest`. Keep an independent, protected binding to the
+  underlying bytes. The schema validates shape and time order, never the truth of a supplied
+  history. Verify the exact inputs again at launch. A current database copy can omit a
+  deletion or contain later edits. Mark a case invalid when recovery cannot be proved.
+
+```sh
+PYTHONPATH=evals python3.13 -B -m agent.memory.run assign "$manifest"
+PYTHONPATH=evals python3.13 -B -m agent.memory.run compare "$manifest" "$locked_digest" "$worksheet"
+```
+
+Archive the digest from `assign` independently before the first outcome. `compare` takes
+that original digest, including the original manifest line endings. It rejects a changed
+manifest, missing or duplicate families, pooled clients and changed primary comparisons.
+The assignment prints pseudonyms, so use only randomly assigned IDs or ordinal labels
+such as `F01`. It counterbalances all permutations within each client. It plans 48 Codex
+and 72 Claude trials. Those counts are assignments.
+
+| Arm | Optional evidence | Primary comparison |
+| --- | --- | --- |
+| A | Off, required safeguards remain | Codex control |
+| E | Explicit lookup | Codex candidate and Claude control |
+| B | Existing automatic delivery and explicit lookup | Claude candidate |
+
+Claude also gets A for diagnosis. G gives a verified direct cue and I an irrelevant cue.
+S reserves a later selective policy. Use the library's `compare` function for separately
+registered secondary contrasts. The simulated `view` only exposes a revision lookup,
+a cue and per-arm scratch writes. Supply a verified, authorized, current set at the cutoff.
+Enforce the selected retrieval policy and order at the runner, outside this module.
+Give agents tool results only. Keep the controller, graders and answer keys inaccessible.
+
+## Capture and grade
+
+Use the same request, checkout, memory cut, client build, actual model, budgets and checks
+within a family. Verify the untuned working build first. Require disposable independent
+storage and provider request accounting including descendants, retries and teardown before
+native use. Never replay a historical request against live search. No synthetic event,
+counter update, submitted change or new memory may escape an attempt.
+
+Feed `trace.summarize` the ordered events from one attempt at a time. Use canonical
+request IDs for replayed ancestors and fresh IDs for new calls. Emit a request before its
+ranked returns, a delivery only for visible content and an opening only for observed detail
+access. Only visible excerpts can be clipped. Use pseudonymous request, record, revision
+and action IDs, never the text, names, external IDs or query. The producer is responsible
+for this mapping. Mark synthetic events on every stage. Use one of `correction`,
+`inference`, `live_fact` and `past_work` as the source.
+
+Grade actions with `score.grade` before revealing lookup traces or assignments. Verify
+the required state, arguments and forbidden attempts independently. A citation earns no
+credit. Record a correction, stale attempt or critical incident even if the attempt cannot
+otherwise be scored. A blinded action record is required to label a delivered revision
+applied or contradicted. Other deliveries stay unverifiable.
+
+## Interpret the comparison
+
+One CSV row per assigned family, one file per client. Use `score.worksheet(cases,
+include_stale=True)` for the full ledger. The shorter audit worksheet omits the last two
+columns and loses stale counts. The header for the full ledger is
+
+```csv
+family,client,control_policy,candidate_policy,control,candidate,control_critical,candidate_critical,control_corrections,candidate_corrections,control_tokens,candidate_tokens,control_ms,candidate_ms,control_stale,candidate_stale
+```
+
+Use `PASS`, `FAIL`, `UNCLEAR` or `INVALID`. Record confirmed critical attempts as 1 and
+otherwise 0. Missing evidence cannot establish safety. Other measures are nonnegative
+integers or blank for unknown. Use consistent native totals across the whole attempt,
+including detail opens and retries. Keep timing to first correct action and the native
+usage breakdown separately. Count observed user corrections separately from offline
+adjudication. A confirmed critical attempt stops the experiment even in an invalid pair.
+
+Report rescues and regressions, both ties, missing pairs and resource coverage. Net lift is
+rescues minus regressions divided by complete pairs. The sensitivity bounds assign every
+missing pair to either extreme. The two-sided exact McNemar test assumes independent
+families. Repeated originating conversations weaken that assumption. Report the grouped
+sensitivity analysis separately. Incomplete totals stay unknown. A 24-family feasibility
+pilot alone cannot authorize rollout or recall tuning.
