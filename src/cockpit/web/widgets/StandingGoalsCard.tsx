@@ -3,9 +3,8 @@
  *
  * One line per goal that needs the principal's eye: a goal whose chat was told and did not
  * react, a step that waits for an answer, a goal whose chat cannot be reached, a goal that
- * could not be read. Lines come and go with the hourly look
- * (`src/cockpit/standing-goals-sweeper.ts`); nothing here can be dismissed, a line leaves
- * when the goal moves.
+ * could not be read. The server checks questions on each read. The rest comes from the
+ * hourly look in `src/cockpit/standing-goals-sweeper.ts`.
  *
  * It never shows an empty list for a look that did not happen: "has not looked yet", "could
  * not look" and "nobody has looked since" are states of their own. Lines wrap instead of
@@ -117,10 +116,12 @@ function GoalLine({ line }: { line: ListLine }) {
 
 function StandingGoalsContent() {
   const query = useQuery<StandingGoalsResponse, Error>({
-    // One hourly snapshot for the whole instance, including its counts and notes.
+    // The hourly assessment and current questions both cover the whole instance.
     queryKey: ["standing-goals"],
     queryFn: fetchStandingGoals,
-    staleTime: 30_000,
+    // An answer may have landed on the detail page or another device since the last visit.
+    staleTime: 0,
+    refetchOnWindowFocus: true,
     refetchInterval: 60_000,
   });
 
