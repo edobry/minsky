@@ -18,7 +18,10 @@
  * supplies no evidence of progress, eligibility, or receiver status.
  *
  * Feed the previous output array unchanged, plus fresh observations each time. If history
- * conflicts, reconcile it from primary evidence before resuming. See schemas
+ * conflicts, reconcile it from primary evidence before resuming. The output
+ * marker orderedProgress identifies this ordering rule. Do not add it by hand.
+ * Recheck contacts from older results against the transcript before acting.
+ * A missing receipt cannot be recovered from the snapshot alone. See schemas
  * below for exact enums. Copy holder, app and since from the active register. For an unlisted
  * coordinator add top-level coordinator (current thread ID) and an observation with that
  * holder, area "@coordinator" and no since. Use opaque identifiers only.
@@ -85,18 +88,26 @@ const pendingContact = z.strictObject({
   failed: z.boolean(),
 });
 const receipt = z.object({ ...identity, contacts: z.array(id).min(1) });
-const prior = z.object({
-  ...identity,
-  pending: z.array(pendingContact).default([]),
-  ordinary: id.optional(),
-  contacts: z.array(id),
-  step: id.optional(),
-  contradictory: z.boolean().optional(),
-  seenIdle: z.boolean().optional(),
-  followed: z.boolean(),
-  progressed: z.boolean(),
-  failed: z.boolean(),
-});
+const prior = z
+  .object({
+    ...identity,
+    pending: z.array(pendingContact).default([]),
+    ordinary: id.optional(),
+    contacts: z.array(id),
+    step: id.optional(),
+    contradictory: z.boolean().optional(),
+    seenIdle: z.boolean().optional(),
+    followed: z.boolean(),
+    progressed: z.boolean(),
+    orderedProgress: z.literal(true).optional(),
+    failed: z.boolean(),
+  })
+  .transform((row) => ({
+    ...row,
+    // Old snapshots accepted work before the last contact. Invalidate that
+    // evidence before any step switch or rejected observation can propagate it.
+    progressed: row.progressed && (!row.contacts.length || row.orderedProgress === true),
+  }));
 const snapshot = z.strictObject({
   coordinator: id.optional(),
   observations: z.array(z.unknown()),
@@ -158,6 +169,7 @@ function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean)
     step: old?.step,
     contacts: old?.contacts ?? [],
     followed: old?.followed ?? false,
+    orderedProgress: true as const,
     progressed: old?.progressed ?? false,
     failed: old?.failed ?? false,
     pending,

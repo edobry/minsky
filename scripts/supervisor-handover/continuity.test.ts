@@ -235,6 +235,50 @@ describe("progress relative to a contact", () => {
   const followUp = "follow-up";
   const review = "review";
 
+  // Earlier readers marked any automation progress as resolving every contact.
+  const legacy = [
+    {
+      area: AREA,
+      holder: HOLDER,
+      app: APP,
+      since: SINCE,
+      ordinary: TURN,
+      step: current.step,
+      contacts: [WAKE],
+      followed: false,
+      failed: false,
+      progressed: true,
+    },
+  ];
+
+  test("reassesses a legacy resolution against the order of the current evidence", () => {
+    const replay = check(laterContact, legacy);
+    const away = check(otherStep, replay);
+
+    expect(replay).toMatchObject([{ decision: followUp, progressed: false }]);
+    expect(away[0]?.pending).toEqual([unresolved]);
+  });
+
+  test("switching steps immediately after upgrade preserves the unresolved contact", () => {
+    const away = check(otherStep, legacy);
+
+    expect(away[0]?.pending).toEqual([{ ...unresolved, followed: false }]);
+    expect(check(laterContact, away)[0]?.decision).toBe(followUp);
+  });
+
+  test("a rejected observation cannot upgrade a legacy resolution", () => {
+    const stale = check({ fresh: false }, legacy);
+
+    expect(stale[0]?.decision).toBe(UNCERTAIN);
+    expect(check(laterContact, stale)[0]?.decision).toBe(followUp);
+  });
+
+  test("fresh evidence can resolve a legacy contact and survive a replay", () => {
+    const resolved = check({ ...absorbed, progress: true }, legacy);
+
+    expect(check(laterContact, resolved)).toMatchObject([{ decision: QUIET, progressed: true }]);
+  });
+
   // mt#6603: work before a status-only wake used to erase its receipt on the next step.
   test("retains a later status contact and consumes its follow-up only once", () => {
     const prior = check({ automations: [work] });
