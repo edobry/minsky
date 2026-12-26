@@ -6,7 +6,9 @@ import type {
   CreateTaskOptions,
   DeleteTaskOptions,
   StatusWriteOutcome,
+  TaskStatusSnapshot,
 } from "./types";
+import type { TaskStatus } from "./taskConstants";
 export type { TaskBackend } from "./types";
 
 /**
@@ -21,7 +23,11 @@ export class TaskTextNotSavedError extends Error {
 }
 import type { TaskServiceInterface, TaskSpecContentResult } from "../tasks";
 import { log } from "@minsky/shared/logger";
-import { MultiBackendError, TaskBackendUnavailableError } from "./multi-backend-errors";
+import {
+  MultiBackendError,
+  TaskBackendUnavailableError,
+  TaskRoutingError,
+} from "./multi-backend-errors";
 
 /**
  * Why no task backend could be registered (mt#3636).
@@ -599,6 +605,29 @@ export class TaskServiceImpl implements TaskService {
       // intentional-swallow: cache-refresh nudge; the write's effect is in `outcome`
     }
     return outcome;
+  }
+
+  /** Conditional writes require the named backend. Falling back could update another task. */
+  async setTaskStatusIfUnchanged(
+    taskId: string,
+    expected: TaskStatusSnapshot,
+    status: TaskStatus
+  ): Promise<StatusWriteOutcome> {
+    this.assertBackendAvailable(`change the status of task ${taskId}`);
+    const backend = this.getBackendByPrefix(this.parsePrefixFromId(taskId));
+    if (!backend) {
+      throw new TaskRoutingError(
+        taskId,
+        "Backend not found. Use a qualified task ID from minsky tasks list."
+      );
+    }
+    if (typeof backend.setTaskStatusIfUnchanged !== "function") {
+      throw new TaskRoutingError(
+        taskId,
+        `Backend ${backend.name} does not support conditional status changes. Nothing was written.`
+      );
+    }
+    return backend.setTaskStatusIfUnchanged(taskId, expected, status);
   }
 
   getWorkspacePath(): string {

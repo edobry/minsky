@@ -159,13 +159,16 @@ async function main(): Promise<void> {
   const embeddings = deps.embeddingService;
 
   // One batched embed of the exemplar set, reused for every window.
-  const exemplarVectors = await embeddings.generateEmbeddings([...BASIS_EXEMPLARS]);
+  const exemplarVectors = await embeddings.generateEmbeddings(
+    [...BASIS_EXEMPLARS],
+    "basis-calibration"
+  );
 
   /** Best cosine of any segment of `w` against any exemplar. */
   async function scoreWindow(w: Window): Promise<number> {
     const segments = splitCandidateSegments(w.text);
     if (segments.length === 0) return 0;
-    const vectors = await embeddings.generateEmbeddings(segments);
+    const vectors = await embeddings.generateEmbeddings(segments, "basis-calibration");
     let best = 0;
     for (const sv of vectors) {
       for (const ev of exemplarVectors) {

@@ -94,6 +94,7 @@ export class DefaultRuleSuggestionService {
     try {
       // Use AI service to analyze query and suggest rules
       const response = await this.aiService.generateObject({
+        operation: "rule-suggestion",
         messages: [{ role: "user", content: prompt }],
         schema: z.object({
           suggestions: z.array(

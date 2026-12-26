@@ -28,7 +28,14 @@ import { FULL_SUITE_PER_TEST_TIMEOUT_MS } from "./spawn-with-watchdog";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readTextFileSync } from "@minsky/shared/fs";
-import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import type * as DomainErrors from "@minsky/domain/errors/index";
+
+// Both the analyzer and sharded runner parse reports in short-lived processes.
+// Load the domain error schemas only for an actual diagnostic.
+export function getLoggableErrorSummary(error: unknown): string {
+  const errors = require("@minsky/domain/errors/index") as typeof DomainErrors;
+  return errors.getLoggableErrorSummary(error);
+}
 
 // Exported (mt#2990): the sharded runner (scripts/run-tests-main-sharded.ts)
 // reuses this parser to derive per-file durations from each shard's own

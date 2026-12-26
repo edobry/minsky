@@ -54,8 +54,8 @@
  *
  * @see mt#4289 — this file
  * @see .minsky/hooks/transcript.ts `isRealUserPrompt` — the hook-layer sibling,
- *   deliberately duplicated rather than imported (separate bundling context,
- *   the same precedent `RETAINED_TYPES` and `SYNTHETIC_INTERRUPT_MARKERS` set)
+ *   duplicated because the hook has a separate bundling context, as with
+ *   `SYNTHETIC_INTERRUPT_MARKERS` in the turn extractor.
  */
 
 import { hasSessionPromptMarker } from "@minsky/shared/dispatch-stamp";

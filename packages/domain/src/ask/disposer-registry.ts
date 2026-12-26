@@ -116,10 +116,14 @@ export interface DisposerEventStream {
  * disposer whose population mixes machine-filed and agent-authored rows produces a rate that
  * describes neither, which is the reporting half of the defect this registry exists to catch.
  */
-export interface DisposerPopulationQuery {
+export type DisposerPopulationQuery = {
   readonly sql: string;
   readonly separates: readonly string[];
-}
+} & (
+  | { readonly isolable: true }
+  // A diagnostic can describe stored fields even when no field identifies the writer.
+  | { readonly isolable: false; readonly reason: string; readonly context: string }
+);
 
 /**
  * How often the population is read.
@@ -155,8 +159,11 @@ export interface DisposerRegistration {
   readonly reviewCadence: DisposerReviewCadence;
 }
 
-/** Base of every population query — the ask-level filter each entry narrows. */
-const POLICY_CLOSED_BASE = `select case when ${MACHINE_FILED_SQL_PREDICATE} then 'machine' else 'agent' end as population, count(*) from asks`;
+const POPULATIONS = ["machine-filed commit authorization", "agent-authored decisions"] as const;
+const POPULATION_SQL = `case when ${MACHINE_FILED_SQL_PREDICATE} then 'machine' else 'agent' end`;
+const DIAGNOSTIC_BASE = `select ${POPULATION_SQL} as population, count(*) as records,
+       null::bigint as distinct_citations
+  from asks`;
 
 /**
  * The enrolled disposers.
@@ -178,29 +185,20 @@ export const DISPOSER_REGISTRY: readonly DisposerRegistration[] = [
     eventStream: {
       eventType: "ask.policy_closed",
       gap:
-        "Emitted from ONE call site only (src/adapters/shared/commands/asks.ts:2461, the " +
-        "asks.create command path), and that block sits behind a persistence-container check, " +
-        "a DB-connection check and a swallowing catch. Measured 2026-09-10: 10 events against " +
-        "1,723 closes, and all 10 sit on the 10 agent-authored asks. The 1,713 machine-filed " +
-        "rows carry no ask.created event either, so they never reach that block at all. " +
-        "Coverage of the block overall is 3.4% (317 of 9,244 asks since the event shipped " +
-        "2026-06-04). Enumerating the creation paths is this task's SC5.",
+        "The policy routing phase has been retired. Historical events cover only part of " +
+        "the stored population. On 2026-09-10 the review found 10 events for 1,723 closes.",
     },
     populationQuery: {
-      // Renders the CITATION DISTRIBUTION, not just a count: the defect is that the router
-      // closes an operator-bound ask citing text that does not grant the action, so the count
-      // alone cannot show it. Verified against production 2026-09-10 — this exact query
-      // reproduces mem#1378's headline figure without a bespoke rewrite: 45 distinct quotes
-      // across 1,724 closes, 6 of them in the 10-row agent-authored population.
-      //
-      // What it deliberately does NOT compute is whether a citation GRANTS. A word-level
-      // vocabulary regex over the quotes returns 111 of 1,724 — every one a quote that
-      // DISCUSSES authorization rather than conferring it, which is prose-about-the-thing
-      // matching a matcher for the thing (the mt#5056 shape). That judgement belongs to the
-      // review step, and keeping it out of the query is the evaluation-loop RFC's own posture:
-      // early-phase metrics are deliberately judgment-free.
-      sql: `with pc as (select case when ${MACHINE_FILED_SQL_PREDICATE} then 'machine' else 'agent' end as population, response->'payload'->'citation'->>'quote' as quote from asks where kind = 'authorization.approve' and routing_target = 'policy' and state = 'closed') select population, count(*) as closes, count(distinct quote) as distinct_citations from pc group by 1`,
-      separates: ["machine-filed commit authorization", "agent-authored decisions"],
+      // Count the distinct quotes without returning their contents. Whether they grant
+      // the action remains a review decision.
+      isolable: true,
+      sql: `select ${POPULATION_SQL} as population, count(*) as records,
+       count(distinct response->'payload'->'citation'->>'quote') as distinct_citations
+  from asks
+ where kind = 'authorization.approve' and routing_target = 'policy'
+   and state = 'closed' and response->>'responder' = 'policy'
+ group by 1`,
+      separates: POPULATIONS,
     },
     reviewCadence: "per-calibration-review",
   },
@@ -212,13 +210,19 @@ export const DISPOSER_REGISTRY: readonly DisposerRegistration[] = [
     eventStream: {
       eventType: null,
       gap:
-        "This module contains no event emission of any kind (verified by grep, 2026-09-10). It " +
-        "runs the same policyFirstRoute as the command path and writes the outcome through " +
-        "persistRouteOutcome, so its disposals are invisible to every event consumer.",
+        "The advancement sweep records its outcome with persistRouteOutcome without " +
+        "an event identifying the sweep.",
     },
     populationQuery: {
-      sql: `${POLICY_CLOSED_BASE} where state in ('closed','expired') and responder is distinct from 'operator' group by 1`,
-      separates: ["machine-filed commit authorization", "agent-authored decisions"],
+      isolable: false,
+      reason:
+        "Advancement writes expired without a sweep marker. Historical policy closes share " +
+        "the same response as creation-time routing.",
+      context: "All expired asks with no recorded responder, regardless of writer",
+      sql: `${DIAGNOSTIC_BASE}
+ where state = 'expired' and response->>'responder' is null
+ group by 1`,
+      separates: POPULATIONS,
     },
     reviewCadence: "per-calibration-review",
   },
@@ -239,8 +243,18 @@ export const DISPOSER_REGISTRY: readonly DisposerRegistration[] = [
       gap: "No emission traced as of 2026-09-10; enrolled so the gap is declared rather than absent.",
     },
     populationQuery: {
-      sql: `${POLICY_CLOSED_BASE} where state in ('closed','cancelled') and responder is distinct from 'operator' group by 1`,
-      separates: ["machine-filed commit authorization", "agent-authored decisions"],
+      isolable: false,
+      reason:
+        "Closures can preserve a prior answer and cancellation metadata is best-effort. " +
+        "Historical stale-suspended-close expiries are not isolable: all 2,783 expired asks " +
+        "checked on 2026-09-11 had a null responder.",
+      context: "Only closed quality reviews tagged stale-suspended-close by the current sweep",
+      sql: `${DIAGNOSTIC_BASE}
+ where kind = 'quality.review' and state = 'closed'
+   and response->>'responder' = 'system:parent-task-terminal'
+   and response->'payload'->>'sweep' = 'stale-suspended-close'
+ group by 1`,
+      separates: POPULATIONS,
     },
     reviewCadence: "per-calibration-review",
   },
@@ -354,10 +368,14 @@ export function hasReviewTriple(entry: DisposerRegistration): boolean {
   const streamDeclared =
     entry.eventStream.eventType !== null ||
     (entry.eventStream.gap !== undefined && entry.eventStream.gap.trim().length > 0);
+  const query = entry.populationQuery;
+  const scopeDeclared =
+    query.isolable || (query.reason?.trim().length > 0 && query.context?.trim().length > 0);
   return (
     streamDeclared &&
-    entry.populationQuery.sql.trim().length > 0 &&
-    entry.populationQuery.separates.length > 0 &&
+    scopeDeclared &&
+    query.sql.trim().length > 0 &&
+    query.separates.length > 0 &&
     entry.reviewCadence === "per-calibration-review"
   );
 }
