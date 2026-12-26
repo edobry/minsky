@@ -34,7 +34,9 @@
  */
 
 import { describe, it, expect, mock } from "bun:test";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import {
+  APICallError,
   TypeValidationError,
   simulateReadableStream,
   streamText,
@@ -42,6 +44,7 @@ import {
 } from "ai";
 import { MockLanguageModelV1 } from "ai/test";
 import { z } from "zod";
+import { InternalUsageMeter, type InternalUsageEvent } from "@minsky/domain/ai/internal-usage";
 import { DefaultAICompletionService, type AICompletionServiceDeps } from "./completion-service";
 import type { AnyConfigService } from "./config-service";
 import { AICompletionError } from "./types";
@@ -244,6 +247,157 @@ function fakeGenerateObject(returnedObject: unknown) {
     mock: { calls: unknown[][] };
   };
 }
+
+describe("structured usage", () => {
+  const secret = "sensitive-prompt-and-result";
+  const request = {
+    provider: "anthropic",
+    model: "claude-sonnet-5",
+    operation: "rule-suggestion" as const,
+    messages: [{ role: "user", content: secret }],
+    schema: z.object({ value: z.string() }),
+  };
+
+  it("keeps the parsed object and separates missing usage from reported zero", async () => {
+    const events: InternalUsageEvent[] = [];
+    const usageMeter = new InternalUsageMeter(
+      (event) => events.push(event),
+      () => 123
+    );
+    const object = { value: secret };
+    const generateObject = (async () => ({
+      object,
+      usage: { promptTokens: 3, completionTokens: 0 },
+      providerMetadata: {
+        anthropic: { cacheReadInputTokens: 8, cacheCreationInputTokens: 2, extra: secret },
+      },
+    })) as unknown as AICompletionServiceDeps["generateObject"];
+    const withUsage = makeService({ usageMeter, generateObject });
+    const withoutUsage = makeService({ usageMeter, generateObject: fakeGenerateObject(object) });
+
+    expect(await withUsage.generateObject(request)).toEqual(object);
+    expect(await withoutUsage.generateObject(request)).toEqual(object);
+
+    expect(events).toMatchObject([
+      {
+        operation: request.operation,
+        provider: request.provider,
+        model: request.model,
+        successful: true,
+        retry: false,
+        inputTokens: 3,
+        outputTokens: 0,
+        cacheReadTokens: 8,
+        cacheWriteTokens: 2,
+      },
+      { successful: true, retry: false, inputTokens: null, outputTokens: null },
+    ]);
+    expect(JSON.stringify(events)).not.toContain(secret);
+  });
+
+  it("counts each SDK attempt once, including a retry before a successful parse", async () => {
+    const events: InternalUsageEvent[] = [];
+    let calls = 0;
+    const model = new MockLanguageModelV1({
+      modelId: "gpt-4o",
+      defaultObjectGenerationMode: "json",
+      doGenerate: async () => {
+        if (++calls === 1) {
+          throw new APICallError({
+            message: secret,
+            url: "https://example.invalid",
+            requestBodyValues: { secret },
+            statusCode: 503,
+            isRetryable: true,
+          });
+        }
+        return {
+          text: JSON.stringify({ value: secret }),
+          finishReason: "stop",
+          rawCall: { rawPrompt: secret, rawSettings: {} },
+          usage: { promptTokens: 11, completionTokens: 2 },
+          providerMetadata: { openai: { cachedPromptTokens: 7 } },
+        };
+      },
+    });
+    const service = makeService({
+      usageMeter: new InternalUsageMeter(
+        (event) => events.push(event),
+        () => 123
+      ),
+      resolveModel: async () => ({ provider: "openai", model, route: "loopback-api" }),
+    });
+
+    clock.useFakeTimers();
+    try {
+      const result = service.generateObject({ ...request, provider: undefined, model: undefined });
+      await pass(3_000, { stepMs: 100 });
+      expect(await result).toEqual({ value: secret });
+    } finally {
+      clock.useRealTimers();
+    }
+    expect(calls).toBe(2);
+    expect(events).toMatchObject([
+      {
+        provider: "openai",
+        route: "loopback-api",
+        model: "gpt-4o",
+        successful: false,
+        retry: false,
+        inputTokens: null,
+      },
+      { successful: true, retry: true, inputTokens: 11, outputTokens: 2, cacheReadTokens: 7 },
+    ]);
+    expect(JSON.stringify(events)).not.toContain(secret);
+  });
+
+  it("records a failed SDK parse with the usage already returned by the model", async () => {
+    const events: InternalUsageEvent[] = [];
+    const model = new MockLanguageModelV1({
+      modelId: request.model,
+      defaultObjectGenerationMode: "json",
+      doGenerate: async () => ({
+        text: secret,
+        finishReason: "stop",
+        rawCall: { rawPrompt: secret, rawSettings: {} },
+        usage: { promptTokens: 13, completionTokens: 4 },
+        providerMetadata: { anthropic: { cacheReadInputTokens: 0 } },
+      }),
+    });
+    const service = makeService({
+      resolveModel: async () => ({ provider: request.provider, model, route: "default-api" }),
+      usageMeter: new InternalUsageMeter(
+        (event) => events.push(event),
+        () => 123
+      ),
+    });
+
+    await expect(service.generateObject(request)).rejects.toBeInstanceOf(AICompletionError);
+
+    expect(events).toMatchObject([
+      { successful: false, retry: false, inputTokens: 13, outputTokens: 4, cacheReadTokens: 0 },
+    ]);
+    expect(JSON.stringify(events)).not.toContain(secret);
+  });
+
+  it("retains known counts when validation rejects the returned object", async () => {
+    const events: InternalUsageEvent[] = [];
+    const generateObject = (async () => ({
+      object: { value: 123 },
+      usage: { promptTokens: 7, completionTokens: 1 },
+    })) as unknown as AICompletionServiceDeps["generateObject"];
+    const service = makeService({
+      usageMeter: new InternalUsageMeter(
+        (event) => events.push(event),
+        () => 123
+      ),
+      generateObject,
+    });
+
+    await expect(service.generateObject(request)).rejects.toBeInstanceOf(AICompletionError);
+    expect(events).toMatchObject([{ successful: false, inputTokens: 7, outputTokens: 1 }]);
+  });
+});
 
 function fakeStreamText() {
   return mock(() => ({
