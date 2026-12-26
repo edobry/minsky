@@ -84,8 +84,13 @@
 
 import { writeOutput } from "./types";
 import { TERMINAL_TASK_STATUSES } from "./task-statuses";
-import type { ToolHookInput } from "./types";
+import type { HookOutput, ToolHookInput } from "./types";
 import { recordGuardError, recordGuardCheckSkip } from "./guard-health";
+import {
+  consumeDuplicateSkip,
+  recordDuplicateSkip,
+  type DuplicateSkip,
+} from "../../packages/shared/src/connector-call-record";
 // mt#3892 — the clean-run half. See the recordFireLogEntry call in
 // runStandaloneDuplicateGuardInner for why this guard needs it explicitly.
 import { recordFireLogEntry } from "./fire-log";
@@ -173,6 +178,114 @@ export const STANDALONE_DUP_SPEC_MAX_CHARS = 6_000;
 
 /** This guard's name in the hook-health tracker (mt#2812). */
 export const STANDALONE_DUPLICATE_GUARD_NAME = "standalone-duplicate-matcher";
+
+const CREATE_TOOL = "mcp__minsky__tasks_create";
+const SKIPPED_WARNING =
+  "Duplicate check skipped. Search for an existing task before relying on this one.";
+
+/** The harness identifies one invocation. Calls with the same title or even
+ * identical arguments are independent. Never fall back to a partial match. */
+function skipFor(input: ToolHookInput, client: DuplicateSkip["client"]): DuplicateSkip | undefined {
+  if (
+    input.tool_name !== CREATE_TOOL ||
+    input.tool_input?.parent ||
+    typeof input.session_id !== "string" ||
+    !input.session_id.trim() ||
+    typeof input.tool_use_id !== "string" ||
+    !input.tool_use_id.trim()
+  )
+    return;
+  return { client, sessionId: input.session_id, callId: input.tool_use_id, args: input.tool_input };
+}
+
+/** No harness needs a permission decision or replacement arguments. Codex
+ * 0.179.0 sends the pre-tool IDs in MCP metadata. Claude echoes them after the call. */
+export function duplicateSkipAdvisory(
+  input: ToolHookInput,
+  reason: string,
+  hookDirectory: string,
+  remember: (call: DuplicateSkip) => boolean = recordDuplicateSkip
+): HookOutput {
+  if (input.hook_event_name === "PreToolUse") {
+    const client =
+      hookDirectory.endsWith("/.codex/hooks") &&
+      "turn_id" in input &&
+      typeof input.turn_id === "string" &&
+      input.turn_id.trim()
+        ? "codex"
+        : hookDirectory.endsWith("/.claude/hooks") && !("turn_id" in input)
+          ? "claude"
+          : undefined;
+    const skip = client && skipFor(input, client);
+    if (skip) {
+      try {
+        remember(skip);
+      } catch {
+        // intentional-swallow: the normal reminder survives a failed handoff.
+      }
+    }
+  }
+  return {
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      additionalContext:
+        `⚠️ [${STANDALONE_DUPLICATE_GUARD_NAME}] Duplicate check SKIPPED for this ` +
+        `tasks_create — it was NOT checked against existing tasks. Reason: ` +
+        `${reason}\nSearch for an existing task covering this before relying on the new one.`,
+    },
+  };
+}
+
+export function duplicateSkipPostOutput(
+  input: ToolHookInput,
+  take: (call: DuplicateSkip) => boolean = consumeDuplicateSkip
+): HookOutput | undefined {
+  const updatedToolOutput = createResultAfterDuplicateSkip(input, take);
+  if (updatedToolOutput)
+    return {
+      hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput },
+    };
+}
+
+/** Preserve the MCP content envelope. Only a successful task result can be annotated.
+ * Never relay the probe's error text, the subject, or any other log contents. */
+export function createResultAfterDuplicateSkip(
+  input: ToolHookInput,
+  take: (call: DuplicateSkip) => boolean
+): [{ type: "text"; text: string }, ...unknown[]] | undefined {
+  if (
+    input.hook_event_name !== "PostToolUse" ||
+    input.tool_input?.parent ||
+    !Array.isArray(input.tool_response)
+  )
+    return;
+  const skip = skipFor(input, "claude");
+  if (!skip) return;
+
+  const [first, ...rest] = input.tool_response;
+  if (first?.type !== "text" || typeof first.text !== "string") return;
+  let result;
+  try {
+    result = JSON.parse(first.text);
+  } catch {
+    // An unrecognized response must reach the caller as received.
+    return;
+  }
+  if (
+    result?.success !== true ||
+    typeof result.taskId !== "string" ||
+    typeof result.message !== "string" ||
+    "duplicateCheck" in result ||
+    !take(skip)
+  )
+    return;
+  const text = JSON.stringify({
+    ...result,
+    message: `${result.message}\n${SKIPPED_WARNING}`,
+    duplicateCheck: "skipped",
+  });
+  return [{ ...first, text }, ...rest];
+}
 
 /**
  * Build the similarity-search query from a `tasks_create` call's `title` +
@@ -478,16 +591,7 @@ export async function runStandaloneDuplicateGuardInner(
         // That is deliberately preferred over emitting a positive "check ran" line
         // on every create, which would put a notification on the common path and
         // get tuned out.
-        writeOutput({
-          hookSpecificOutput: {
-            hookEventName: "PreToolUse",
-            additionalContext:
-              `⚠️ [${STANDALONE_DUPLICATE_GUARD_NAME}] Duplicate check SKIPPED for this ` +
-              `tasks_create — it was NOT checked against existing tasks. Reason: ` +
-              `${decision.reason}\nSearch for an existing task covering this before ` +
-              `relying on the new one.`,
-          },
-        });
+        writeOutput(duplicateSkipAdvisory(input, decision.reason, import.meta.dir));
       } else {
         process.stderr.write(
           `[parallel-work-guard] standalone-duplicate probe skipped — ${decision.reason}\n`

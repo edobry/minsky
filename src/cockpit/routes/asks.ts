@@ -13,11 +13,16 @@ import { respondAndCloseAsk } from "@minsky/domain/ask/repository";
 import { getServerAskRepository, describeServerPersistenceUnavailability } from "../db-providers";
 import { resolveCockpitProjectScope } from "../project-scope";
 import { respondIfDatabaseUnavailable } from "../db-unavailable-response";
+import {
+  notifyAnsweredAskBestEffort,
+  type AnsweredAskSinks,
+} from "../../adapters/shared/commands/asks-answered-wake";
 
 /** Options accepted by {@link mountAskRoutes}. */
 export interface AskRoutesOptions {
   /** Override the AskRepository used by every endpoint (used in tests). */
   askRepoOverride: AskRepository | null;
+  answerSinks?: AnsweredAskSinks;
   /** Which way an answering request came in. The server knows; the request does not say. */
   answeredVia: (req: express.Request) => AnswerPath;
 }
@@ -634,13 +639,16 @@ export function mountAskRoutes(app: express.Express, opts: AskRoutesOptions): vo
       const body = req.body as { payload?: unknown };
 
       const { ask } = await respondAndCloseAsk(repo, {
-        id: askId,
+        id: existing.id,
         responder: "operator",
         answeredVia: answeredVia(req),
         payload: body.payload ?? {},
         attentionCost: { transport: "inbox", resolvedIn: "inbox" },
       });
 
+      // The saved answer determines the HTTP result. Delivery can outlive
+      // this request and reports each failure through its own sink.
+      if (opts.answerSinks) void notifyAnsweredAskBestEffort(ask, opts.answerSinks);
       res.json({ ok: true, id: ask.id, state: ask.state });
     } catch (err) {
       if (await respondIfDatabaseUnavailable(res, err, "asks")) return;
