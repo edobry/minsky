@@ -122,12 +122,8 @@ describe("SingleFileTranscriptSource", () => {
   });
 
   test("EVERY declared sidecar type is actually retained by the source (mt#3836 R1)", async () => {
-    // The invariant the reviewer asked for. `isSidecarLineType` and each
-    // source's `RETAINED_TYPES` are separate lists, so a type could be declared
-    // sidecar — and therefore skipped for `lineIndex` — while the source still
-    // drops it, silently starving whatever reader wanted it. That is exactly
-    // the mt#3836 defect in miniature. Iterating the declared set means adding
-    // a sidecar type without retaining it fails here rather than in production.
+    // Sidecars must reach readers even though they never advance `lineIndex`.
+    // Exercise the file reader for every sidecar declared in the shared policy.
     for (const type of SIDECAR_LINE_TYPES) {
       await writeFile(file, `${USER_LINE}\n${JSON.stringify({ type })}\n${ASSISTANT_LINE}\n`);
       const src = new SingleFileTranscriptSource(file);
