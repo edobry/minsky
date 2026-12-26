@@ -209,12 +209,12 @@ export function parseEntityBridgeHref(
   const entity = parseMinskyUri(uri);
   if (!entity || entityToMinskyUri(entity.type, entity.id) !== uri) return null;
 
-  // Keep opaque IDs intact. A conversation can name a drive whose local ID
-  // already contains percent escapes. Decoding it again would change the key.
+  // Encoded delimiters in opaque keys are data. In particular a drive ID
+  // can itself contain percent escapes. Never decode the key a second time.
   const { type, id } = entity;
-  if (/[\\?\s\p{Cc}]/u.test(id) || /(?:^|\/)\.{1,2}(?:\/|#|$)/.test(id)) return null;
-  if (id.includes("#") && type !== "task" && type !== "changeset") return null;
-  if (/%(?![\da-f]{2})/i.test(id)) return null;
+  if (/\p{Cc}/u.test(id) || /(?:^|[\\/])\.{1,2}(?:[\\/]|#|$)/.test(id)) return null;
+  // The changeset validator normally trims whitespace around a number.
+  if (type === "changeset" && id !== id.trim()) return null;
 
   // As in the web link reader, a short label is not a UUID-backed target.
   if ((type === "ask" || type === "session" || type === "memory") && !UUID_RE.test(id)) return null;

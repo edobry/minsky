@@ -12,6 +12,9 @@ import { describe, test, expect, afterEach } from "bun:test";
 import { render, cleanup, fireEvent } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { QueryClientProvider } from "@tanstack/react-query";
+import { buildEntityLink } from "../../../adapters/shared/entity-link-build";
+import { entityToMinskyUri } from "../lib/entity-codec";
+import { decodePeekPanes } from "../lib/peek-codec";
 import { Prose } from "./Prose";
 import { buildEntityIndex } from "../lib/entity-linkifier";
 import { rememberPeekOpener } from "../lib/peek";
@@ -176,6 +179,38 @@ describe("Prose — HTTPS entity bridge", () => {
     expect(link.textContent).toBe("mt#2865");
     fireEvent.click(link, { button: 0 });
     expect(container.querySelector("output")?.textContent).toBe("/?peek=task%3Amt%25232865");
+  });
+
+  // An escaped delimiter belongs to the opaque key. Only a raw URL delimiter
+  // can introduce a query, a fragment, or another path component.
+  test.each([
+    "drive#review",
+    "drive?review",
+    "drive%review",
+    "drive review",
+    "drive/review",
+    "drive\\review",
+  ])("peeks the same conversation as a native link for %s", (id) => {
+    const href = buildEntityLink("conversation", id, { bridgeUrl: origin });
+    if (!href) throw new Error("Expected a conversation bridge link");
+    const native = entityToMinskyUri("conversation", id);
+    const { container, getByRole } = renderProse(
+      <>
+        <Prose>{`[bridge](${href}) [native](${native})`}</Prose>
+        <LocationProbe />
+      </>
+    );
+
+    const link = getByRole("link", { name: "bridge" });
+    const nativeLink = getByRole("link", { name: "native" });
+    expect(link.getAttribute("href")).toBe(nativeLink.getAttribute("href"));
+    fireEvent.click(link, { button: 0 });
+
+    const location = container.querySelector("output")?.textContent ?? "";
+    const [path, query] = location.split("?");
+    expect(path).toBe("/");
+    const peek = new URLSearchParams(query).get("peek");
+    expect(decodePeekPanes(peek)).toEqual([{ type: "conversation", id, held: false }]);
   });
 
   test("keeps the authored label and the repository of a qualified changeset", () => {

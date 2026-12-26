@@ -210,7 +210,14 @@ describe("parseEntityBridgeHref", () => {
     });
   }
 
+  // The builder percent-encodes these characters as data. Earlier tests treated
+  // the decoded keys as malformed URL syntax and incorrectly expected null.
   test.each([
+    ["conversation", "first?detail"],
+    ["conversation", "first#section"],
+    ["conversation", "first\\second"],
+    ["conversation", "%"],
+    ["interceptor", "guard%2"],
     ["conversation", "entity-thread:task:mt%232865"],
     ["conversation", "agent-a0123456789abcdef"],
     ["interceptor", "example/guard"],
@@ -251,8 +258,8 @@ describe("parseEntityBridgeHref", () => {
     "task/mt#2865",
     "task/mt%25232865",
     "task/mt%2",
-    "interceptor/guard%252",
-    "conversation/%25",
+    "interceptor/guard%2",
+    "conversation/%",
     "task/%C3",
     "task/mt%232865%2Fmore",
     "task/mt%232865%3Fdetail",
@@ -265,9 +272,12 @@ describe("parseEntityBridgeHref", () => {
     "changeset/42%20",
     "changeset/..%2Fmaps%2342",
     "interceptor/guard%2F..%2Fother",
-    "conversation/first%3Fdetail",
-    "conversation/first%23section",
-    "conversation/first%5Csecond",
+    "conversation/first?detail",
+    "conversation/first#section",
+    "conversation/first\\second",
+    "conversation/first second",
+    "conversation/first/second",
+    "conversation/one%5C..%5Ctwo",
     "conversation/first%00second",
     "changeset/42!",
     "changeset/42%3A",
