@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
-import { GenericContainer, Wait } from "testcontainers";
+import { Wait } from "testcontainers";
+import { startPostgresContainer } from "./postgres-container";
 import { FakeTaskService } from "../../packages/domain/src/tasks/fake-task-service";
 import { TaskStatus } from "../../packages/domain/src/tasks/taskConstants";
 import { MinskyTaskBackend } from "../../packages/domain/src/tasks/minskyTaskBackend";
@@ -39,11 +40,11 @@ if (process.env.RUN_INTEGRATION_TESTS === "1" && process.env.RUN_TESTCONTAINER_T
     const port = 5432;
     const user = "postgres";
     const password = "fixture-only";
-    const container = await new GenericContainer("postgres:16-alpine")
-      .withEnvironment({ POSTGRES_PASSWORD: password })
-      .withExposedPorts(port)
-      .withWaitStrategy(Wait.forLogMessage("database system is ready to accept connections", 2))
-      .start();
+    const container = await startPostgresContainer({
+      image: "postgres:16-alpine",
+      environment: { POSTGRES_PASSWORD: password },
+      waitStrategy: Wait.forLogMessage("database system is ready to accept connections", 2),
+    });
     try {
       const sql = postgres({
         host: container.getHost(),

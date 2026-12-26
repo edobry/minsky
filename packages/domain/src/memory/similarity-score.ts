@@ -20,11 +20,10 @@
  * correct distance semantics. The two consumers that read it as a similarity
  * were the ones that were wrong.
  *
- * The memory path is unaffected by that change and still converts here:
- * `MemoryService` reads `VectorStorage` DIRECTLY rather than through the
- * similarity-backend abstraction, so there is no double conversion. This file
- * stays so that `memory-service.ts`, `memory/index.ts` and the mt#4787 test
- * suite keep importing from where they always did.
+ * Memory search and related memories now call `VectorStorage.cosineScores`
+ * directly because stored embeddings need not have unit length. The public
+ * re-exports here preserve existing callers that convert unit-vector distances
+ * and the tests that document that conversion.
  *
  * The measured unit-vector precondition, the pgvector cross-check, and the
  * per-namespace norm table live with the implementation.

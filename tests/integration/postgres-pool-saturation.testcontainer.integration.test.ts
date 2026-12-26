@@ -52,40 +52,9 @@
  */
 
 import { afterAll, describe } from "bun:test";
-import { GenericContainer, type WaitStrategy } from "testcontainers";
+import { startPostgresContainer } from "./postgres-container";
 import postgres from "postgres";
 import { runSaturationSuite } from "./postgres-pool-saturation.shared";
-
-// No-op wait strategy: resolves immediately when testcontainers reports the
-// container as started. We bypass all testcontainers readiness machinery and
-// do our own SQL-level probe after start() returns. This is necessary because
-// every built-in wait strategy (forListeningPorts, the default log-based
-// strategy, etc.) hangs indefinitely under Bun due to Bun-specific
-// incompatibilities in testcontainers' docker socket / child_process polling.
-//
-// The strategy still implements the full WaitStrategy contract (storing the
-// timeout passed to withStartupTimeout, reflecting it via isStartupTimeoutSet
-// and getStartupTimeout) so testcontainers' internal diagnostics see a
-// consistent state — even though waitUntilReady itself is a no-op.
-function makeNoOpWaitStrategy(defaultTimeoutMs: number): WaitStrategy {
-  let storedTimeoutMs: number | undefined;
-  const strategy: WaitStrategy = {
-    async waitUntilReady() {
-      // Intentionally empty — readiness is determined by the SQL probe below.
-    },
-    withStartupTimeout(timeoutMs: number) {
-      storedTimeoutMs = timeoutMs;
-      return strategy;
-    },
-    isStartupTimeoutSet() {
-      return storedTimeoutMs !== undefined;
-    },
-    getStartupTimeout() {
-      return storedTimeoutMs ?? defaultTimeoutMs;
-    },
-  };
-  return strategy;
-}
 
 // Server-side max_connections. Bumped above the strict minimum so that Postgres
 // background workers don't squeeze the effective ceiling below what the test
@@ -118,11 +87,8 @@ const POSTGRES_IMAGE = "pgvector/pgvector:pg16";
 if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
   // Top-level await: start the container BEFORE registering tests so the
   // connection string is real by the time runSaturationSuite destructures
-  // it. Container startup happens outside Bun's per-test timeout. With the
-  // no-op wait strategy, testcontainers' withStartupTimeout effectively
-  // bounds only the docker exec/socket calls (the wait strategy itself
-  // returns immediately) — the real readiness deadline is the 60s SQL
-  // probe loop below. The `test:integration:docker` script uses
+  // it. SQL readiness has its own 60s deadline outside Bun's per-test timeout.
+  // The `test:integration:docker` script uses
   // --timeout=180000 to give bun:test enough headroom after startup for
   // the test bodies themselves to run.
   process.stdout.write(
@@ -131,24 +97,15 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
 
   let container;
   try {
-    container = await new GenericContainer(POSTGRES_IMAGE)
-      .withEnvironment({
+    container = await startPostgresContainer({
+      image: POSTGRES_IMAGE,
+      environment: {
         POSTGRES_PASSWORD: "postgres",
         POSTGRES_USER: "postgres",
         POSTGRES_DB: "postgres",
-      })
-      // -c max_connections=N caps the server-side connection ceiling.
-      .withCommand(["postgres", "-c", `max_connections=${MAX_CONNECTIONS}`])
-      .withExposedPorts(5432)
-      // noOpWaitStrategy replaces the default Wait.forListeningPorts() which
-      // hangs indefinitely under Bun. Every built-in testcontainers wait
-      // strategy (port-listen, log-scan) uses docker socket polling that has
-      // a Bun-specific incompatibility. The no-op resolves immediately so
-      // start() returns as soon as the container process is up; our SQL probe
-      // loop below then takes over as the actual readiness gate.
-      .withWaitStrategy(makeNoOpWaitStrategy(120_000))
-      .withStartupTimeout(120_000)
-      .start();
+      },
+      command: ["postgres", "-c", `max_connections=${MAX_CONNECTIONS}`],
+    });
   } catch (err) {
     process.stdout.write(
       `[saturation/testcontainer] container start FAILED: ${err instanceof Error ? err.message : String(err)}\n`
@@ -208,8 +165,7 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
   //
   // Resource-leak guard: if `describe` registration itself throws (extremely
   // rare, but possible if a transitive import fails inside the suite body),
-  // do a best-effort stop synchronously so the container isn't orphaned on
-  // Ryuk-disabled CI.
+  // stop here because the suite might never reach afterAll.
   try {
     describe("Postgres pool saturation [testcontainer wrapper]", () => {
       afterAll(async () => {

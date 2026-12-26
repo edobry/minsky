@@ -544,6 +544,7 @@ function createMemoryFakeDb(
           return {
             where(cond: any) {
               return {
+                orderBy: () => ({ limit: (n: number) => queryRows(cond).slice(0, n) }),
                 then(resolve: (v: MemoryRow[]) => void, reject?: (err: unknown) => void) {
                   Promise.resolve(queryRows(cond)).then(resolve, reject);
                 },
@@ -632,66 +633,23 @@ function createMemoryFakeDb(
   return fakeDb;
 }
 
-// MemoryService.similar() requires vectorStorage.getMetadata() as its
-// "does this record even have an embedding" precondition check.
-// MemoryVectorStorage (the in-memory VectorStorage impl reused above for the
-// task-similarity suites) does not implement the optional getMetadata()
-// method, so a dedicated minimal fake is used here instead.
-function makeVectorStorageWithMetadata(dimension: number): VectorStorage {
-  const storeMap = new Map<string, { vector: number[]; metadata?: Record<string, unknown> }>();
-
-  function l2(a: number[], b: number[]): number {
-    const n = Math.min(a.length, b.length);
-    let s = 0;
-    for (let i = 0; i < n; i++) {
-      const d = (a[i] ?? 0) - (b[i] ?? 0);
-      s += d * d;
-    }
-    return Math.sqrt(s);
-  }
-
-  return {
-    async store(id: string, vector: number[], metadata?: Record<string, unknown>): Promise<void> {
-      if (vector.length !== dimension) {
-        throw new Error(`Vector dimension mismatch: expected ${dimension}, got ${vector.length}`);
-      }
-      storeMap.set(id, { vector, metadata });
-    },
-    async search(queryVector, options = {}) {
-      const { limit = 10, threshold = Number.POSITIVE_INFINITY } = options;
-      const results = Array.from(storeMap.entries()).map(([id, { vector, metadata }]) => ({
-        id,
-        score: l2(queryVector, vector),
-        metadata,
-      }));
-      results.sort((a, b) => a.score - b.score);
-      return results.filter((r) => r.score <= threshold).slice(0, limit);
-    },
-    async delete(id: string): Promise<void> {
-      storeMap.delete(id);
-    },
-    async getMetadata(id: string): Promise<Record<string, unknown> | null> {
-      const entry = storeMap.get(id);
-      return entry ? (entry.metadata ?? {}) : null;
-    },
-  };
-}
-
 describe("MemoryService.similar() project scoping (ADR-021, mt#2939)", () => {
   let db: ReturnType<typeof createMemoryFakeDb>;
   let vectorStorage: VectorStorage;
   let service: MemoryService;
 
+  // The task fixture's zero origin has no cosine. Keep this source nonzero.
+  const memoryVector = (text: string) =>
+    text.includes("source memory") ? [0, 0, 0, 2] : embedDeterministic(text);
   const embeddingService = {
-    generateEmbedding: async (text: string): Promise<number[]> => embedDeterministic(text),
-    generateEmbeddings: async (texts: string[]): Promise<number[][]> =>
-      Promise.all(texts.map((t) => embedDeterministic(t))),
+    generateEmbedding: async (text: string) => memoryVector(text),
+    generateEmbeddings: async (texts: string[]) => texts.map(memoryVector),
   };
 
   beforeEach(async () => {
     memIdCounter = 1;
     db = createMemoryFakeDb();
-    vectorStorage = makeVectorStorageWithMetadata(4);
+    vectorStorage = new MemoryVectorStorage(4);
     service = new MemoryService({ db, vectorStorage, embeddingService: embeddingService as any });
 
     // Seed: source memory (project A), a near-duplicate in project B (the

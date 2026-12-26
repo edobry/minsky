@@ -51,11 +51,6 @@
  * this test has not yet executed anywhere (Docker was also unavailable in the authoring session's
  * sandbox) — its first real run will be the next nightly `docker-suite` firing after merge.
  *
- * If the container fails to start with a "Log message ... Started ... not received" error,
- * that is testcontainers' own Ryuk reaper sidecar failing to come up in time — see the sibling
- * short-id-conflict-inference test's header comment for the workaround
- * (TESTCONTAINERS_RYUK_DISABLED=true).
- *
  * @see mt#4668 — this file's originating task
  * @see mem#1314 — the USING-clause hand-add precedent this migration follows
  * @see packages/domain/src/storage/migrations/pg/0112_marvelous_expediter.sql
@@ -63,35 +58,12 @@
  */
 
 import { afterAll, describe, test, expect } from "bun:test";
-import { GenericContainer, type WaitStrategy } from "testcontainers";
+import { startPostgresContainer } from "./postgres-container";
 import postgres from "postgres";
 import { join } from "path";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- reads the real committed migration file, mirroring production's own bootstrap path (postgres-bootstrap.ts), not test-state faking
 import { readFileSync } from "fs";
 import { resolvePgMigrationsFolder } from "@minsky/domain/persistence/postgres-migration-operations";
-
-// No-op wait strategy — see postgres-pool-saturation.testcontainer.integration.test.ts for the
-// full rationale (every built-in testcontainers wait strategy hangs under Bun; readiness is
-// determined by our own SQL probe instead).
-function makeNoOpWaitStrategy(defaultTimeoutMs: number): WaitStrategy {
-  let storedTimeoutMs: number | undefined;
-  const strategy: WaitStrategy = {
-    async waitUntilReady() {
-      // Intentionally empty — readiness is determined by the SQL probe below.
-    },
-    withStartupTimeout(timeoutMs: number) {
-      storedTimeoutMs = timeoutMs;
-      return strategy;
-    },
-    isStartupTimeoutSet() {
-      return storedTimeoutMs !== undefined;
-    },
-    getStartupTimeout() {
-      return storedTimeoutMs ?? defaultTimeoutMs;
-    },
-  };
-  return strategy;
-}
 
 // Reuse the pgvector image the sibling testcontainer tests already pull — this file has no
 // vector-column need of its own, but sharing the image keeps local/CI Docker caching warm
@@ -132,16 +104,14 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
 
   let container;
   try {
-    container = await new GenericContainer(POSTGRES_IMAGE)
-      .withEnvironment({
+    container = await startPostgresContainer({
+      image: POSTGRES_IMAGE,
+      environment: {
         POSTGRES_PASSWORD: "postgres",
         POSTGRES_USER: "postgres",
         POSTGRES_DB: "postgres",
-      })
-      .withExposedPorts(5432)
-      .withWaitStrategy(makeNoOpWaitStrategy(120_000))
-      .withStartupTimeout(120_000)
-      .start();
+      },
+    });
   } catch (err) {
     process.stdout.write(
       `[memories-project-id-uuid/testcontainer] container start FAILED: ${err instanceof Error ? err.message : String(err)}\n`
