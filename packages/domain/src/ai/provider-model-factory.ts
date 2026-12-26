@@ -13,6 +13,7 @@ import { AIProviderConfig, AIProviderError } from "./types";
 import type { DefaultAIConfigurationService } from "./config-service";
 import { normalizeAnthropicBaseURL } from "./normalize-anthropic-base-url";
 import { resolveMorphBaseURL } from "./provider-connection";
+import { apiRoute } from "@minsky/domain/ai/internal-usage";
 
 /**
  * Default model IDs keyed by provider name.
@@ -167,6 +168,26 @@ export async function resolveLanguageModel(
   provider?: string,
   modelName?: string
 ): Promise<LanguageModel> {
+  const { model } = await resolveModelAndProvider(
+    configService,
+    providerModels,
+    provider,
+    modelName
+  );
+  return model;
+}
+
+// The client retains the endpoint chosen at creation even if the config changes. Keep only
+// the route label for its lifetime without changing the caller's model cache or cache keys.
+const modelRoutes = new WeakMap<LanguageModel, ReturnType<typeof apiRoute>>();
+
+/** Preserve the configured provider name even for a shared SDK transport (Morph uses OpenAI). */
+export async function resolveModelAndProvider(
+  configService: DefaultAIConfigurationService,
+  providerModels: Map<string, LanguageModel>,
+  provider?: string,
+  modelName?: string
+): Promise<{ model: LanguageModel; provider: string; route: ReturnType<typeof apiRoute> }> {
   const defaultProvider = await configService.getDefaultProvider();
   const resolvedProvider = provider || defaultProvider;
   const providerConfig = await configService.getProviderConfig(resolvedProvider);
@@ -183,12 +204,12 @@ export async function resolveLanguageModel(
     modelName || providerConfig.defaultModel || getDefaultModel(resolvedProvider);
   const cacheKey = `${resolvedProvider}:${resolvedModel}`;
 
-  if (providerModels.has(cacheKey)) {
-    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-    return providerModels.get(cacheKey)!;
+  let model = providerModels.get(cacheKey);
+  if (!model) {
+    model = createLanguageModel(resolvedProvider, resolvedModel, providerConfig);
+    modelRoutes.set(model, apiRoute(providerConfig.baseURL));
+    providerModels.set(cacheKey, model);
   }
-
-  const model = createLanguageModel(resolvedProvider, resolvedModel, providerConfig);
-  providerModels.set(cacheKey, model);
-  return model;
+  // A caller can supply a model we did not create, whose endpoint we cannot infer.
+  return { model, provider: resolvedProvider, route: modelRoutes.get(model) ?? "unknown" };
 }

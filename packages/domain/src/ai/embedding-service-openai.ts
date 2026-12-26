@@ -4,11 +4,13 @@ import {
   describeCodes,
   readEmbeddingBody,
   refusalCodes,
-  sendEmbeddingRequest,
+  createEmbeddingRequestDeps,
+  type EmbeddingRequestDeps,
   statusLine,
 } from "./embedding-request";
 import { resolveProviderKey } from "./provider-connection";
 import type { EmbeddingService } from "./embeddings/types";
+import { apiRoute, type UsageOperation } from "@minsky/domain/ai/internal-usage";
 import { truncateEmbeddingInput, truncateEmbeddingInputs } from "./embeddings/truncate-input";
 import { ProviderInputError, RateLimitError } from "./enhanced-error-types";
 import { IntelligentRetryService } from "./intelligent-retry-service";
@@ -24,6 +26,7 @@ import {
 // import from another provider's module (PR #2481 review).
 
 interface OpenAIEmbeddingResponse {
+  usage?: { prompt_tokens?: number; total_tokens?: number };
   data: Array<{ embedding: number[] }>;
 }
 
@@ -35,6 +38,7 @@ const sharedRetryService = new IntelligentRetryService({
 @injectable()
 export class OpenAIEmbeddingService implements EmbeddingService {
   private readonly apiKey: string;
+  private readonly route: ReturnType<typeof apiRoute>;
   private readonly baseURL: string;
   private readonly model: string;
   private readonly retryService: IntelligentRetryService;
@@ -71,9 +75,11 @@ export class OpenAIEmbeddingService implements EmbeddingService {
     baseURL?: string,
     model?: string,
     retryService?: IntelligentRetryService,
-    requestTimeoutMs?: number
+    requestTimeoutMs?: number,
+    private readonly io: EmbeddingRequestDeps = createEmbeddingRequestDeps()
   ) {
     this.apiKey = apiKey;
+    this.route = apiRoute(baseURL);
     this.baseURL = baseURL || "https://api.openai.com/v1";
     this.model = model || "text-embedding-3-small";
     this.retryService = retryService ?? sharedRetryService;
@@ -98,28 +104,47 @@ export class OpenAIEmbeddingService implements EmbeddingService {
     return new OpenAIEmbeddingService(apiKey, baseURL, model);
   }
 
-  async generateEmbedding(content: string): Promise<number[]> {
+  async generateEmbedding(content: string, operation?: UsageOperation): Promise<number[]> {
     const bounded = await truncateEmbeddingInput(content, this.model, "openai");
-    const resp = await this.requestWithRetry([bounded]);
-    if (!resp.data?.[0]?.embedding) throw new Error("Invalid embedding response");
-    return resp.data[0].embedding;
+    return this.requestWithRetry([bounded], operation, (resp) => {
+      if (!resp.data?.[0]?.embedding) throw new Error("Invalid embedding response");
+      return resp.data[0].embedding;
+    });
   }
 
-  async generateEmbeddings(contents: string[]): Promise<number[][]> {
+  async generateEmbeddings(contents: string[], operation?: UsageOperation): Promise<number[][]> {
     const bounded = await truncateEmbeddingInputs(contents, this.model, "openai");
-    const resp = await this.requestWithRetry(bounded);
-    return resp.data.map((d) => d.embedding);
+    return this.requestWithRetry(bounded, operation, (resp) => resp.data.map((d) => d.embedding));
   }
 
-  private async requestWithRetry(inputs: string[]) {
+  private async requestWithRetry<T>(
+    inputs: string[],
+    operation: UsageOperation | undefined,
+    mapResult: (response: OpenAIEmbeddingResponse) => T
+  ): Promise<T> {
+    const finish = this.io.meter.recorder({
+      operation,
+      kind: "embedding",
+      provider: "openai",
+      route: this.route,
+      model: this.model,
+      inputs: inputs.length,
+    });
+    let response: OpenAIEmbeddingResponse;
     try {
-      const result = await this.retryService.execute(
-        async () => this.request(inputs),
+      response = await this.retryService.execute(
+        async () => {
+          try {
+            return await this.request(inputs);
+          } catch (error) {
+            finish(false);
+            throw error;
+          }
+        },
         isRetryableAIError,
         "openai-embeddings"
       );
       EmbeddingsHealthTracker.getInstance().recordRecovery();
-      return result;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       // `timeout` is checked FIRST and by error name: a stalled request is a
@@ -138,12 +163,26 @@ export class OpenAIEmbeddingService implements EmbeddingService {
       await EmbeddingsHealthTracker.getInstance().recordError("openai", errorCode, msg);
       throw err;
     }
+
+    // Mapping stays outside retries and health tracking. A batch returns whatever vectors
+    // arrived, while a single call rejects a missing first vector.
+    let successful = false;
+    try {
+      const result = mapResult(response);
+      successful = true;
+      return result;
+    } finally {
+      finish(successful, {
+        inputTokens: response?.usage?.prompt_tokens,
+        totalTokens: response?.usage?.total_tokens,
+      });
+    }
   }
 
   private async request(inputs: string[]): Promise<OpenAIEmbeddingResponse> {
     const url = `${this.baseURL.replace(/\/$/, "")}/embeddings`;
     const label = "Embedding request failed";
-    const res = await sendEmbeddingRequest(label, this.apiKey, url, {
+    const res = await this.io.send(label, this.apiKey, url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

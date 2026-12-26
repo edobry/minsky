@@ -146,13 +146,38 @@ export interface TranscriptSource {
  * `scripts/backfill-agent-transcript-attachments.ts` — and mt#3836 exists
  * because a change to the yielded set was made without them agreeing. Adding a
  * type here is therefore a decision about BOTH, made in one place.
- *
- * A function rather than an exported `Set`: the retained-type sets are
- * deliberately per-source module constants (`custom/no-domain-singleton`), and
- * this stays consistent with that by exporting behavior, not mutable state.
  */
 export const SIDECAR_LINE_TYPES = ["last-prompt"] as const;
 
 export function isSidecarLineType(line: RawTurnLine): boolean {
   return SIDECAR_LINE_TYPES.includes(line.type as (typeof SIDECAR_LINE_TYPES)[number]);
+}
+
+/** Authorship scores messages only. A metadata line must never interrupt a correction pair. */
+const AUTHORSHIP_TYPES = ["user", "assistant"] as const;
+export type AuthorshipMessageType = (typeof AUTHORSHIP_TYPES)[number];
+
+export function isAuthorshipLine(
+  line: Record<string, unknown>
+): line is Record<string, unknown> & { type: AuthorshipMessageType } {
+  return AUTHORSHIP_TYPES.some((type) => type === line.type);
+}
+
+/**
+ * Both Claude Code sources yield the same superset of the authorship messages.
+ * Readers can observe queue-operation events even when they carry no message.
+ * Ingestion routes attachment and system lines separately and observes sidecars
+ * without advancing the attachment index.
+ * Keep the set private so consumers can share the predicate without mutating it.
+ */
+const RETAINED_TYPES: ReadonlySet<string> = new Set([
+  ...AUTHORSHIP_TYPES,
+  "attachment",
+  "system",
+  "queue-operation",
+  ...SIDECAR_LINE_TYPES,
+]);
+
+export function isRetainedClaudeLine(line: RawTurnLine): boolean {
+  return typeof line.type === "string" && RETAINED_TYPES.has(line.type);
 }

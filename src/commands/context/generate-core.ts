@@ -6,7 +6,7 @@
 
 import { log } from "@minsky/shared/logger";
 import { getContextComponentRegistry } from "@minsky/domain/context/components/index";
-import { DefaultTokenizationService } from "@minsky/domain/ai/tokenization/index";
+import type { DefaultTokenizationService } from "@minsky/domain/ai/tokenization/index";
 import type { GenerateRequest, GenerateResult } from "./generate-types";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
@@ -58,14 +58,22 @@ export function getDefaultComponents(): string[] {
   ];
 }
 
+// Root help registers the context commands too. Load the tokenizer tables only when
+// generating or analyzing content, with a fresh service and cache for each operation.
+export async function createContextTokenizer(): Promise<DefaultTokenizationService> {
+  const { createTokenizationService } = await import("@minsky/domain/ai/tokenization/index");
+  return createTokenizationService();
+}
+
 /**
  * Generate context using the modular component system
  */
 export async function generateContext(
   request: GenerateRequest,
   /** Test seam; production callers omit it and get the real tokenizer registry. */
-  tokenCounter: TokenCounter = new DefaultTokenizationService()
+  counter?: TokenCounter
 ): Promise<GenerateResult> {
+  const tokenCounter = counter ?? (await createContextTokenizer());
   const startTime = Date.now();
   const registry = getContextComponentRegistry();
   const components = registry.getWithDependencies(request.components);

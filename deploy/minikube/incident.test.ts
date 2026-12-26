@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { clock, pass } from "../../packages/shared/src/test-support/fake-clock";
-import { captureIncident, DEADLINE_MS, type Run } from "./incident";
+import { captureIncident, incidentCommand, DEADLINE_MS, type Run } from "./incident";
 
 const NOW = Date.UTC(2026, 9, 12, 9);
 const MINUTE = 60_000;
@@ -64,6 +64,221 @@ function fixture(changes: Sample = {}) {
 }
 
 const capture = (sample: Sample = {}) => captureIncident(HOME, fixture(sample).run, NOW);
+
+const CONFLICT = "resolve-conflict";
+const INVALID = "Invalid incident evidence";
+const OWNER = "12345678-aaaa-bbbb-cccc-111111111111";
+const ATTEMPT = "2026-12-25T19:57:47.000Z";
+const START = Date.parse(ATTEMPT);
+const DUE = START + 5 * MINUTE;
+const SEND_NOW = SEND.replace(REQUESTED, ATTEMPT);
+const OFFLINE = {
+  previous: SEND_NOW,
+  monitor: "missing",
+  status: JSON.stringify({ ...WATCH, at: START, counts: { database: 1 } }),
+};
+
+async function observe(at: number, changes: Sample = OFFLINE, owner = OWNER) {
+  return incidentCommand(
+    ["--observe", owner, ...(at === START ? [ATTEMPT] : [])],
+    fixture(changes).run,
+    HOME,
+    at,
+    async () => ""
+  );
+}
+
+async function replay(first: unknown, later: unknown, now = DUE, owner = OWNER) {
+  const live = fixture();
+  const result = await incidentCommand(
+    ["--compare", "first", "later", owner],
+    live.run,
+    HOME,
+    now,
+    async (path) => JSON.stringify(path === "first" ? first : later)
+  );
+  expect(live.calls).toEqual([]);
+  return result;
+}
+
+describe("offline incident handover", () => {
+  test("retains the decision clock and safe point when the later log and backup vanish", async () => {
+    const first = await observe(START);
+    const later = await observe(DUE, { previous: "", monitor: "", status: "" });
+    expect(await replay(first, later)).toMatchObject({
+      decision: "reconcile-now",
+      elapsedMs: 300000,
+      deadline: iso(DUE),
+      first: { firstAt: ATTEMPT, protectedThrough: 42, unmatched: 1 },
+      later: { firstAt: null, protectedThrough: null, unmatched: 0 },
+    });
+    expect(await replay(first, later, Date.parse("2026-12-25T21:15:38Z"))).toMatchObject({
+      decision: "reconcile-now",
+      elapsedMs: 4671000,
+      deadline: iso(DUE),
+    });
+    const before = await observe(DUE - 1);
+    expect(await replay(first, before, DUE - 1)).toMatchObject({ decision: "check-progress" });
+  });
+
+  test("a reply including a late 502 does not establish recovery", async () => {
+    const later = await observe(DUE, {
+      ...OFFLINE,
+      monitor: `${REPLY.replace(REPLIED, iso(DUE))} 502`,
+    });
+    expect(await replay(await observe(START), later)).toMatchObject({
+      decision: "reconcile-now",
+      later: { lastReplyAt: iso(DUE) },
+    });
+  });
+
+  test("only a consistent running node can use a new start as recovery evidence", async () => {
+    const first = await observe(START);
+    for (const [listed, observed, state] of [
+      ["exited", "exited", "exited"],
+      ["running", "dead", "inconclusive"],
+      ["dead", "dead", "dead"],
+      ["running", "running", "recent-start"],
+    ]) {
+      const later = await observe(DUE, {
+        ...OFFLINE,
+        list: `${ID} ${listed}`,
+        inspect: `${observed} ${iso(DUE)}`,
+      });
+      expect(await replay(first, later)).toMatchObject({
+        decision: state === "recent-start" ? "verify-recovery" : "reconcile-now",
+        later: { lifecycle: state },
+      });
+    }
+    await expect(replay(first, { ...(await observe(DUE)), lifecycle: PRIVATE })).rejects.toThrow(
+      INVALID
+    );
+  });
+
+  test("retains each source failure separately from an empty or partial read", async () => {
+    const first = await observe(START, {
+      ...OFFLINE,
+      monitor: new Error(PRIVATE),
+      vm: new Error(PRIVATE),
+    });
+    const later = await observe(DUE, {
+      ...OFFLINE,
+      monitor: "",
+      previous: new Error(PRIVATE),
+      vm: "",
+    });
+    const result = await replay(first, later);
+    expect(result).toMatchObject({
+      first: {
+        coverage: {
+          init: { status: "failed" },
+          console: { status: "failed" },
+          current: { status: "failed" },
+          rotations: "ok",
+          previous: [{ status: "ok", firstAt: ATTEMPT }],
+        },
+      },
+      later: {
+        coverage: {
+          init: { status: "invalid" },
+          console: { status: "invalid" },
+          current: { status: "invalid" },
+          rotations: "ok",
+          previous: [{ status: "failed" }],
+        },
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain(PRIVATE);
+    await expect(
+      replay(first, { ...later, coverage: { current: { status: PRIVATE } } })
+    ).rejects.toThrow(INVALID);
+  });
+
+  test("new readiness evidence switches to verification", async () => {
+    const later = await observe(DUE, {
+      ...OFFLINE,
+      status: JSON.stringify({ ...WATCH, at: DUE, safe: { since: DUE, end: 90 } }),
+    });
+    expect(await replay(await observe(START), later)).toMatchObject({
+      decision: "verify-recovery",
+    });
+  });
+
+  test("keeps the original node exit cleanup warning after VM rotation", async () => {
+    const warning = (time: string, container: string, component: string) =>
+      JSON.stringify({
+        time,
+        component,
+        container,
+        error: PRIVATE,
+        msg: "failed to delete container from containerd",
+      });
+    const vm = [
+      warning(ATTEMPT, ID, "command"),
+      warning(OLD, ID, "command"),
+      warning(iso(DUE), ID, "unrelated"),
+      warning(iso(DUE), "b".repeat(64), "command"),
+    ].join("\n");
+    const first = await observe(START, { ...OFFLINE, vm });
+    const later = await observe(DUE, { ...OFFLINE, vm: "" });
+    expect(await replay(first, later)).toMatchObject({
+      first: { nodeExitCleanupErrorAt: ATTEMPT, vmFirstAt: OLD, vmLastAt: iso(DUE) },
+      later: { nodeExitCleanupErrorAt: null, vmFirstAt: null, vmLastAt: null },
+    });
+    expect(await observe(START, { ...OFFLINE, vm, list: "" })).toMatchObject({
+      nodeExitCleanupErrorAt: null,
+    });
+    expect(JSON.stringify(first)).not.toContain(PRIVATE);
+    expect(JSON.stringify(first)).not.toContain(ID);
+    expect(await capture({ vm })).not.toHaveProperty("nodeExitCleanupErrorAt");
+  });
+
+  test("an old recovery signal cannot hide a later overdue decision", async () => {
+    const later = await observe(DUE, { ...OFFLINE, status: JSON.stringify({ ...WATCH, at: DUE }) });
+    expect(await replay(await observe(START), later, DUE + 5 * MINUTE)).toMatchObject({
+      decision: "reconcile-now",
+    });
+  });
+
+  test("keeps the clock with no monitor and flags a different database or scope", async () => {
+    const first = await observe(START, { ...OFFLINE, previous: "" });
+    const later = await observe(DUE, { ...OFFLINE, previous: "" });
+    expect(await replay(first, later)).toMatchObject({
+      decision: "reconcile-now",
+      deadline: iso(DUE),
+    });
+    const changed = await observe(DUE, {
+      ...OFFLINE,
+      status: JSON.stringify({ ...WATCH, system: "other", at: DUE }),
+    });
+    expect(await replay(first, changed)).toMatchObject({ decision: CONFLICT });
+    await expect(replay(first, { ...later, scope: "other" })).rejects.toThrow(INVALID);
+  });
+
+  test("stops on changed node, conflicting holder or overlapping attempts", async () => {
+    const first = await observe(START);
+    const other = OWNER.replace("aaaa", "ffff");
+    for (const later of [
+      await observe(DUE, { ...OFFLINE, list: `${"b".repeat(64)} running` }),
+      await observe(DUE, OFFLINE, other),
+      await observe(DUE, { ...OFFLINE, monitor: SEND_NOW.replace(ATTEMPT, iso(DUE)) }),
+    ])
+      expect(await replay(first, later)).toMatchObject({ decision: CONFLICT });
+    expect(await replay(first, await observe(DUE), DUE, other)).toMatchObject({
+      decision: CONFLICT,
+    });
+  });
+
+  test("excludes arbitrary payloads from saved and replayed output and rejects malformed evidence", async () => {
+    const first = await observe(START);
+    const later = await observe(DUE);
+    const result = await replay({ ...first, extra: PRIVATE }, later);
+    for (const value of [PRIVATE, HOME, ID, OWNER, SEND_NOW])
+      expect(JSON.stringify({ first, later, result })).not.toContain(value);
+    await expect(replay({ ...first, capturedAt: PRIVATE }, later)).rejects.toThrow(INVALID);
+    await expect(replay(later, first)).rejects.toThrow(INVALID);
+  });
+});
 
 describe("one manual incident capture", () => {
   test("joins a request and reply across log rotation and reports the protected point", async () => {
