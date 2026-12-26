@@ -41,15 +41,17 @@ import {
 import { execSync } from "../.minsky/hooks/types";
 import { createInputReader } from "../src/utils/typecheck-inputs";
 import { localTypecheckStore, type ProofStore } from "../src/utils/typecheck-proof";
-import { TSGO_BIN_RELATIVE } from "../src/utils/tsgo-binary";
+import {
+  TSGO_BIN_RELATIVE,
+  TSGO_COMPILER as compiler,
+  TSGO_EXECUTABLE as nativePath,
+  TSGO_PLATFORM as platformPackage,
+} from "../src/utils/tsgo-binary";
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), "typecheck-proof-")));
 const root = join(base, "checkout with spaces");
 const checker = join(root, TSGO_BIN_RELATIVE);
 const targets = [{ label: "root" }];
-const compiler = "node_modules/@typescript/native-preview";
-const platformPackage = `${compiler}-${process.platform}-${process.arch}`;
-const nativePath = join(platformPackage, "lib/tsgo");
 const consumer = "src/consumer.ts";
 const source = [
   'import { value } from "local-dep";',
@@ -154,12 +156,13 @@ async function smokeEditAdmission() {
     assert.equal(freePlaces(), free);
     let launches = 0;
     const start = performance.now();
-    const result = checkEditedRoot(root, checker, {
+    const nativeChecker = join(root, nativePath);
+    const result = checkEditedRoot(root, nativeChecker, {
       places,
       env,
       sleep: () => assert.fail("Edit must not queue behind a busy pool"),
       exec(cmd, options) {
-        if (cmd[0] === checker) {
+        if (cmd[0] === nativeChecker) {
           launches++;
           assert.equal(freePlaces(), 0, "any available place must be held at compiler launch");
         }
@@ -201,8 +204,7 @@ async function smoke() {
   for (const name of [compiler, platformPackage]) {
     cpSync(name, join(root, name), { recursive: true });
   }
-  mkdirSync(dirname(checker), { recursive: true });
-  symlinkSync(join(root, compiler, "bin/tsgo.js"), checker);
+  assert.equal(realpathSync(checker), join(root, compiler, "bin/tsc"));
   const account = () => ({ homedir: join(base, "home"), uid: userInfo().uid });
   const openStore = () => localTypecheckStore(root, checker, process.env, account);
   const store = openStore();
@@ -266,11 +268,30 @@ async function smoke() {
   assert.deepEqual(await native(), []);
   console.log("PASS direct and shell invocations agree with spaces in the checkout path");
 
+  // An unchanged wrapper and unchanged package versions do not prove the executable is intact.
+  const binary = join(root, nativePath);
+  const saved = `${binary}.saved`;
+  renameSync(binary, saved);
+  try {
+    assert.equal(openStore(), undefined);
+    assert.equal((await check()).length, 1, "a missing binary must fail despite a saved pass");
+    writeFileSync(binary, "#!/bin/sh\nexit 49\n", { mode: 0o755 });
+    assert.equal((await check()).length, 1, "a changed binary must not reuse a pass");
+  } finally {
+    renameSync(saved, binary);
+  }
+  assert.equal(calls, 3);
+  const shadowPackage = join(compiler, platformPackage);
+  put(join(shadowPackage, "package.json"), "{}");
+  assert.equal(openStore(), undefined, "the resolver would select a nearer platform package");
+  rmSync(join(root, shadowPackage), { recursive: true });
+  console.log("PASS absent, replaced and shadowed native executable");
+
   const manifest = `${compiler}/package.json`;
   const pin = await Bun.file(join(root, manifest)).json();
   put(manifest, JSON.stringify({ ...pin, version: "0.0.1-test" }));
   assert.deepEqual(await check(), []);
-  assert.equal(calls, 2, "an installed compiler change must recheck");
+  assert.equal(calls, 4, "the package change must run after the two executable failures");
   console.log("PASS compiler package change and CI exclusion");
 
   // A commit arriving during validation must reuse its success after the lock.

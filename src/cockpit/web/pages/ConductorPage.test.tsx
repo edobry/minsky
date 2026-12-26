@@ -291,7 +291,9 @@ test.each([
 ] as const)("withholds the calculator and says why (%s)", async (reason, copy) => {
   renderPage(<ConductorPage loadClaude={async () => ({ status: "unavailable", reason })} />);
   expect(await screen.findByText("No automatic readings available")).toBeDefined();
-  expect(screen.getByText(copy)).toBeDefined();
+  const explanation = screen.getByText(copy);
+  expect(explanation.closest("tr")?.getAttribute("aria-label")).toBe("Claude");
+  expect(explanation.closest("details")).toBeNull();
 });
 
 test("a failed request says why instead of staying on loading", async () => {
@@ -832,7 +834,15 @@ test("stopped checks leave dated balances visible without suggesting an automati
   renderPage(
     <ConductorPage loadClaude={async () => stopped(CLAUDE_NOW - 141_000)} now={() => CLAUDE_NOW} />
   );
-  await screen.findByText(stoppedNotice);
+  const notice = await screen.findByText(stoppedNotice);
+  const row = within(screen.getByRole("region", { name: "Work outlook" })).getByRole("row", {
+    name: "Claude",
+  });
+  expect(row.contains(notice)).toBe(true);
+  expect(notice.closest("details")).toBeNull();
+  expect(row.textContent).toContain("Last 60%");
+  expect(row.textContent).toContain("Dec");
+  expect(row.textContent).not.toContain("Updating");
   expect(screen.queryByText(/Comparisons resume with the next reading/)).toBeNull();
   expect(screen.getByText(AGED_COMPARISON)).toBeDefined();
   expect(screen.getAllByText(/60% last seen/).length).toBeGreaterThan(0);
@@ -1514,6 +1524,10 @@ test("the last automatic check advances without redating an unchanged reading", 
   const activity = await screen.findByRole("group", { name: activityName });
   const checkedAt = () => activity.querySelector("time")?.getAttribute("datetime");
   await waitFor(() => expect(checkedAt()).toBe(new Date(now).toISOString()));
+  // The compact 24-hour clock uses the same convention as each window on the phone.
+  expect(activity.querySelector("time")?.textContent).toBe(
+    new Date(now).toLocaleTimeString(undefined, { hourCycle: "h23" })
+  );
   const observed = screen.getByText(/Claude: last observed/).textContent?.split(" · ")[0] ?? "";
   expect(observed).toContain("last observed");
   now += liveInterval;

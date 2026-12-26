@@ -81,13 +81,8 @@ async function main(): Promise<void> {
     console.log("SKIP: services/reviewer/tsconfig.json not found (not the minsky repo root?)");
     process.exit(0);
   }
-  // Gate on exactly what the runner resolves. This used to gate on the PACKAGE directory,
-  // deliberately, because the runner invoked `bunx @typescript/native-preview` and a layout
-  // where bunx resolved the package without a preinstalled `.bin/tsgo` would have falsely
-  // SKIPped. mt#3657 inverted that: the runner now spawns `node_modules/.bin/tsgo` and never
-  // consults bunx, so gating on the package directory is the shape that would falsely
-  // proceed — the smoke would fail on a missing binary instead of skipping on a missing
-  // install. Sharing the runner's own resolver keeps the two from drifting apart again.
+  // Share the runner's workspace lookup so the root TypeScript API package
+  // cannot satisfy the native compiler precondition.
   const checker = resolveTsgoBinary(ROOT);
   if (checker.kind === "missing") {
     console.log(`SKIP: ${checker.message}`);

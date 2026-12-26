@@ -158,7 +158,25 @@ Use the parser from `packages/domain/src/capacity/reset-journal.ts`. Include the
 owner binding, plan, weekly renewal, announcement ID, announcement time,
 deadline, confirmation time, the applied pace and the end of the instruction.
 Use the actual start of the instruction. Keep the end within the announced time.
-Replace the receipt when the instruction changes.
+Replace the receipt when the instruction changes. If the supervisor issued a
+reduced schedule with an explicit allowance, record its whole minutes per hour
+(0 through 60) in `minutesPerHour`. The confirmed time and allowance belong to
+that instruction. A reduced pace without a number leaves the allowance unknown.
+Do not infer minutes from a recommendation.
+
+In Cockpit, **In use** shows the current instruction that the Conductor
+supervisor confirmed. **Recommended** shows what the Conductor service advises
+now. A 25-minute allowance means background work may run for 25 minutes each
+hour. It does not measure actual activity. The supervisor can raise that
+allowance while keeping the pace below normal. Both instructions still read
+**Slower**. An uncertain announcement can withhold extra work while those two
+pace labels remain useful.
+
+The optional `appliedAt` is the issue time in epoch milliseconds, between
+`announcedAt` and the reading's `asOf`, inclusive. Only a matching, unexpired
+reduced instruction with that time can supply `appliedMinutesPerHour`.
+**Last confirmed pace** describes an earlier reading. Its timestamp does not
+renew the instruction. A missing allowance means the number is unknown.
 
 The service reads this record alongside the current account readings. A receipt
 describes a decision the supervisor already communicated. It cannot grant extra
@@ -174,3 +192,41 @@ pace remains unconfirmed.
 For any suggestion to take on extra work the command also checks the latest
 passive limits against the local account. If they disagree or any limit is
 exhausted, the command omits the suggestion.
+
+## Checking a completed reset push
+
+Run `bun --no-env-file scripts/read-codex-reset-report.ts` on the enrolled Mac.
+It checks the signed-in account before and after the local read. It prints the
+latest aggregate without chat text, account identifiers, response IDs or task
+labels. An unavailable result means there is no matching readable report.
+
+After work stops, the supervisor records a complete local snapshot using
+`writePrivateReset("receipt", snapshot, parseSupervisorReceipt)`. The schema
+in `packages/domain/src/capacity/reset-receipts.ts` checks the owner binding,
+announcement ID, announcement time and deadline. Include only measured work,
+observations with known provenance. For each accelerated reading set `period`
+to the window duration in minutes, a colon and its renewal in epoch milliseconds.
+Both endpoints must match retained local samples for that account, including
+the passive observation time and used percentage. Otherwise the comparison
+stays unknown. The private history retains only the samples needed to check
+these values. The printed report omits the period keys.
+
+Use the original start and the end of the push for its interval. Workers that
+finish later still count toward the result if they started during the push.
+Usage stops at the earlier of that cutoff and the first observed refill.
+Supply a later complete snapshot
+to correct missing evidence. Keep it within the private file limit. The service
+checks for it after each local assessment, including after a restart.
+
+Only the supervisor's measured receipts establish what actually ran. Missing
+receipts mean the activity is unknown. A recorded decision to make no extra
+starts is a separate control. An announcement by itself proves neither. If the
+account later confirms a refill, the service updates the same report. It keeps
+the newest complete reports within the private file size limit.
+
+Weekly plan value allocates the known monthly fee across the year by multiplying
+it by 12 and dividing by 52. The incremental value range uses observed work
+above the two comparison rates, bounded by the room that was usable at the
+start. Shorter limits stay separate. API-equivalent prices model what those
+responses would cost at the recorded rates. Only an actual bill change or
+documented displaced cost can establish a cash saving.
