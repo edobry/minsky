@@ -21,10 +21,7 @@
  * existing pattern for `createConfiguredServer`/`triggerStaleSignal`/etc. The dynamic import is
  * the REAL module (not mocked) — constructing a `ProdStateTouchRefresher` does no I/O itself
  * (only calling `.touch()` on it would), so this is safe and faithful without needing to fake
- * the import. One consequence of using the real import, confirmed empirically while writing
- * these tests: it resolves over several event-loop turns, not within a single microtask — so
- * every test below drives calls in a bounded loop with a real timer flush between attempts,
- * rather than assuming resolution within one `await`.
+ * the import. Await the real import promise before checking how persistence is retried.
  */
 import { describe, test, expect } from "bun:test";
 import { createTestServer } from "./test-support/create-test-server";
@@ -53,14 +50,20 @@ describe("getProdStateTouchRefresher (mt#4938 PR #3615 R3)", () => {
     ).getProdStateTouchRefresher();
   }
 
-  function getModulePromise(server: Awaited<ReturnType<typeof makeServer>>): unknown {
-    return (server as unknown as { prodStateBootRefreshModule: unknown })
+  function getModulePromise(server: Awaited<ReturnType<typeof makeServer>>): Promise<unknown> {
+    const loading = (server as unknown as { prodStateBootRefreshModule?: Promise<unknown> })
       .prodStateBootRefreshModule;
+    if (!loading) throw new Error("Missing prod-state refresher import");
+    return loading;
   }
 
-  /** One microtask/timer turn — enough for the real dynamic import to make progress. */
-  function flush(): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, 0));
+  async function loadRefresher(server: Awaited<ReturnType<typeof makeServer>>) {
+    // The first call starts the import. The server has already registered the
+    // callback which stores the resolved module when this await resumes.
+    expect(getRefresher(server)).toBeNull();
+    const loading = getModulePromise(server);
+    expect(loading).toBeDefined();
+    await loading;
   }
 
   test("persistence unavailable for the first two has() checks, available on the third: constructed exactly once, then cached", async () => {
@@ -68,19 +71,14 @@ describe("getProdStateTouchRefresher (mt#4938 PR #3615 R3)", () => {
     let hasCalls = 0;
     server.setContainer(fakeContainer(() => (hasCalls += 1) > 2));
 
-    // Drive calls until the refresher is built. Calls made before the dynamic import has
-    // resolved return null WITHOUT reaching has() at all (mod is checked first) — bounded at
-    // 20 iterations with a flush between each so the import gets real turns to settle.
-    let refresher: RefresherHandle | null = null;
-    let hasCallsAtConstruction = -1;
-    for (let i = 0; i < 20 && !refresher; i++) {
-      refresher = getRefresher(server);
-      if (refresher) {
-        hasCallsAtConstruction = hasCalls;
-      } else {
-        await flush();
-      }
-    }
+    await loadRefresher(server);
+    expect(hasCalls).toBe(0);
+    expect(getRefresher(server)).toBeNull();
+    expect(hasCalls).toBe(1);
+    expect(getRefresher(server)).toBeNull();
+    expect(hasCalls).toBe(2);
+    const refresher = getRefresher(server);
+    const hasCallsAtConstruction = hasCalls;
 
     expect(refresher).not.toBeNull();
     expect(typeof refresher?.touch).toBe("function");
@@ -106,11 +104,9 @@ describe("getProdStateTouchRefresher (mt#4938 PR #3615 R3)", () => {
       })
     );
 
-    let refresher: RefresherHandle | null = null;
-    for (let i = 0; i < 20 && !refresher; i++) {
-      refresher = getRefresher(server);
-      if (!refresher) await flush();
-    }
+    await loadRefresher(server);
+    expect(hasCalls).toBe(0);
+    const refresher = getRefresher(server);
 
     expect(refresher).not.toBeNull();
     // Exactly one has() check — true immediately, so the first call that reaches it (once
@@ -131,9 +127,9 @@ describe("getProdStateTouchRefresher (mt#4938 PR #3615 R3)", () => {
     getRefresher(server);
     expect(getModulePromise(server)).toBe(promiseAfterFirstCall);
 
-    await flush();
+    await promiseAfterFirstCall;
     // …and a call AFTER it has resolved (and the refresher is cached) must not either.
-    getRefresher(server);
+    expect(getRefresher(server)).not.toBeNull();
     expect(getModulePromise(server)).toBe(promiseAfterFirstCall);
   });
 });
