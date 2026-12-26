@@ -26,6 +26,7 @@ const ROW = {
   description: "d",
   content: "c",
   scope: "project",
+  project_id: "d6c30161-2495-43a2-8589-542013e7e7de",
   tags: [],
   associations: {},
   access_count: 0,
@@ -71,7 +72,8 @@ function recordingDb(opts: { deleteReturns?: Record<string, unknown>[] } = {}): 
       from: () => ({
         where: (c: unknown) => {
           track(c);
-          return Promise.resolve([ROW]);
+          const rows = Promise.resolve([ROW]);
+          return Object.assign(rows, { for: () => rows });
         },
       }),
     }),
@@ -215,10 +217,9 @@ describe("write paths refuse a malformed id without querying (mt#3108)", () => {
   test("supersede() names the problem when the old row does not exist", async () => {
     // A well-formed id that matches nothing previously fell through to
     // rowToRecord(undefined) — an error about reading properties of undefined,
-    // saying nothing about the actual cause (PR #2348 R1). The transaction
-    // rolls back, so the already-inserted replacement is not left behind.
+    // saying nothing about the actual cause (PR #2348 R1).
     const emptySelectDb = {
-      select: () => ({ from: () => ({ where: () => Promise.resolve([]) }) }),
+      select: () => ({ from: () => ({ where: () => ({ for: () => Promise.resolve([]) }) }) }),
       insert: () => ({
         values: () => ({
           returning: () => Promise.resolve([ROW]),
