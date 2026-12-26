@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { INTERVAL, MINUTE, SECOND } from "./backup-alarm";
+import { INTERVAL, MINUTE, SECOND, deliver as tryDelivery } from "./backup-alarm";
 import { DEADLINE_MS } from "./incident";
 import {
   HISTORY_BYTES,
@@ -91,6 +91,22 @@ describe("offline node history", () => {
     expect(recovered.lastMeasured?.sample.max).toBe(0);
     expect(recovered.previousLifetime?.sample.max).toBe(100);
     expect(recovered.rows.at(-1)?.delta).toBeNull();
+  });
+
+  test("retains the last complete and unscoped samples when both rotate out before reboot", () => {
+    const misses = Array.from({ length: WINDOW }, (_, i) => ({ atMs: START + (i + 2) * TICK }));
+    const before = sample(0);
+    const history = replay([
+      before,
+      sample(1, { controller: undefined, max: 8 }),
+      ...misses,
+      sample(WINDOW + 2, { boot: REPLACEMENT, max: 0 }),
+    ]);
+
+    expect(history.previousLifetime?.sample).toMatchObject({ atMs: START + TICK, max: 8 });
+    expect(history.previousGood).toEqual(replay([before]).lastGood);
+    expect(history.lastGood?.sample.max).toBe(0);
+    expect(history.rows.at(-1)?.delta).toBeNull();
   });
 
   test("rotation keeps good evidence and a partial exit through a prolonged outage", () => {
@@ -215,7 +231,8 @@ describe("offline node history", () => {
 });
 
 describe("optional recording after the alarm", () => {
-  const deliver = async () => {};
+  const deliver = async () => "sent" as const;
+  const emptyStore = { load: () => null, replace: () => {} };
 
   test("delivery finishes first, a hung read times out and a late answer cannot publish", async () => {
     const clock = new AbortController();
@@ -223,7 +240,7 @@ describe("optional recording after the alarm", () => {
     const writes: string[] = [];
     const events: string[] = [];
     const recorder = createRecorder(
-      (body) => writes.push(body),
+      { load: () => writes.at(-1) ?? null, replace: (body) => writes.push(body) },
       (ms) => {
         expect(ms).toBe(DEADLINE_MS);
         return clock.signal;
@@ -231,6 +248,7 @@ describe("optional recording after the alarm", () => {
     );
     const alarm = async () => {
       events.push("delivered");
+      return "sent" as const;
     };
     const first = await recorder.afterAlarm(alarm, START, async () => sample(0));
     expect(await first.completion).toBe("saved");
@@ -256,9 +274,12 @@ describe("optional recording after the alarm", () => {
   test("failed reads and interrupted replacement leave an intact prior reading", async () => {
     let interrupted = false;
     let committed = "";
-    const recorder = createRecorder((body) => {
-      if (interrupted) throw new Error(SECRET);
-      committed = body;
+    const recorder = createRecorder({
+      load: () => committed || null,
+      replace: (body) => {
+        if (interrupted) throw new Error(SECRET);
+        committed = body;
+      },
     });
     const run = async (i: number, read: () => Promise<unknown>) =>
       (await recorder.afterAlarm(deliver, START + i * TICK, read)).completion;
@@ -280,9 +301,100 @@ describe("optional recording after the alarm", () => {
     expect(JSON.parse(committed).rows[2].delta).toBeNull();
   });
 
+  test("a normal unsuccessful send returns its retry state and skips optional work", async () => {
+    const outbox = [{ title: "warning", message: "disk" }];
+    let reads = 0;
+    const recorder = createRecorder(emptyStore);
+    const alarm = async () => {
+      const state = await tryDelivery(
+        { outbox, tries: 0, triedAt: 0 },
+        START,
+        async () => false,
+        async () => true
+      );
+      expect(state).toEqual({ outbox, tries: 1, triedAt: START });
+      return "failed" as const;
+    };
+
+    const result = await recorder.afterAlarm(alarm, START, async () => ++reads);
+    expect(reads).toBe(0);
+    expect(await result.completion).toBe("alarm-failed");
+  });
+
+  test("fresh invocations restore committed history before a missed read or a reboot", async () => {
+    let committed: string | null = null;
+    const replace = (body: string) => {
+      committed = body;
+    };
+    const once = async (tick: number, read: () => Promise<unknown>) => {
+      const fresh = createRecorder({ load: () => committed, replace });
+      const result = await fresh.afterAlarm(
+        async () => "not-due" as const,
+        START + tick * TICK,
+        read
+      );
+      expect(await result.completion).toBe("saved");
+      return JSON.parse(String(committed));
+    };
+
+    const before = await once(0, async () => sample(0));
+    const steady = await once(1, async () => sample(1, { max: 9 }));
+    expect(steady.rows).toHaveLength(2);
+    expect(steady.rows[1].delta.max).toBe(2);
+    expect(steady.lastGood.sample.node).toBe(before.lastGood.sample.node);
+    const missed = await once(2, async () => {
+      throw new Error(SECRET);
+    });
+    expect(missed.lastGood).toEqual(steady.lastGood);
+    expect(missed.rows.at(-1).reason).toBe("unavailable");
+    const recovered = await once(3, async () => sample(3, { boot: REPLACEMENT, max: 0 }));
+    expect(recovered.previousGood).toEqual(steady.lastGood);
+    expect(recovered.rows).toHaveLength(4);
+    expect(recovered.rows.at(-1).delta).toBeNull();
+  });
+
+  test("a rotated checkpoint rebuilds both old measurements and rejects a damaged boundary", async () => {
+    const readings = [sample(0), sample(1, { controller: undefined, max: 8 })];
+    const misses = Array.from({ length: WINDOW }, (_, i) => ({ atMs: START + (i + 2) * TICK }));
+    const checkpoint = replay([...readings, ...misses]);
+    const after = sample(WINDOW + 2, { boot: REPLACEMENT, max: 0 });
+    const writes: string[] = [];
+    const once = async (body: string) => {
+      const recorder = createRecorder({ load: () => body, replace: (next) => writes.push(next) });
+      return (await recorder.afterAlarm(deliver, after.atMs, async () => after)).completion;
+    };
+
+    expect(await once(JSON.stringify(checkpoint))).toBe("saved");
+    expect(JSON.parse(writes[0])).toEqual(replay([...readings, ...misses, after]));
+    const changed = { ...checkpoint.beforeWindow, extra: SECRET };
+    expect(await once(JSON.stringify({ ...checkpoint, beforeWindow: changed }))).toBe(
+      "checkpoint-failed"
+    );
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).not.toContain(SECRET);
+  });
+
+  test("a corrupt checkpoint cannot be replaced or copied into output", async () => {
+    const checkpoint = replay([sample(0)]);
+    const writes: string[] = [];
+    for (const broken of [
+      "",
+      SECRET,
+      " ".repeat(HISTORY_BYTES + 1),
+      JSON.stringify({ ...checkpoint, extra: SECRET }),
+      JSON.stringify({ ...checkpoint, lastGood: null }),
+      JSON.stringify({ ...checkpoint, rows: [{ ...checkpoint.rows[0], reason: SECRET }] }),
+    ]) {
+      const recorder = createRecorder({ load: () => broken, replace: (body) => writes.push(body) });
+      const result = await recorder.afterAlarm(deliver, START + TICK, async () => sample(1));
+      expect(await result.completion).toBe("checkpoint-failed");
+    }
+    expect(writes).toEqual([]);
+  });
+
   test("failed delivery propagates its error and never starts the optional work", async () => {
     let reads = 0;
-    const recorder = createRecorder(() => {});
+    const recorder = createRecorder(emptyStore);
     const failed = async () => {
       throw new Error("delivery");
     };

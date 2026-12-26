@@ -241,9 +241,12 @@ new boot. All three deltas are null. No controller lifetime was supplied.
   and runtime may be unknown even on a complete controller reading.
 - `lastMeasured` preserves numeric readings with node and boot identity.
   `lastGood` also requires a controller lifetime. Without it, preserve
-  measurements but leave deltas unknown. Keep the prior measured lifetime
-  and latest observed exit separately from rolling attempts. Match node
-  fingerprints and times before associating an exit with an incident.
+  measurements but leave deltas unknown. After a change of lifetime,
+  `previousLifetime` keeps the latest previous measurement. `previousGood`
+  keeps the prior complete reading even if a later measurement lacked a
+  controller identity. A change of boot between two such measurements
+  cannot establish that they share a controller. Match node fingerprints
+  and times before associating the separately retained exit with an incident.
   Never use a limit contact alone to infer a kill.
 
 ### What an optional Mac capture would require
@@ -259,8 +262,11 @@ The prior exit status and controller readings remain unknown.
    Disk logging runs when the five-minute temporary-file scan is due or an
    error changes. A separately enabled observer would start only after the
    ordinary state save and alarm delivery return, independently of disk logging.
-   Leave the alarm result, retry handling and exit intact. Skip on delivery
-   failure. No database or Kubernetes dependency.
+   Leave the alarm result, retry handling and exit intact. A failed send
+   normally returns a retry state. The replay requires an explicit outcome
+   from the caller. Only a confirmed send or no send due allows capture.
+   A rejected delivery, unsuccessful send or failed state save must skip it.
+   No database or Kubernetes dependency.
 2. Test isolation before enabling anything. The replay models an injectable
    reader and atomic replacement. A real worker would need a single-owner lock,
    bounded output and cancellation of the whole read within the manual capture's
@@ -283,11 +289,18 @@ The prior exit status and controller readings remain unknown.
    same filesystem. Preserve the old file on interruption and reconcile a
    leftover candidate before another write. A corrupt file needs separate
    handling. Never replace it with an empty history.
+   The rehearsal opens the last committed document on each call. Only an
+   explicitly absent file starts a new history. `beforeWindow` holds the
+   measurements, exit, clock and continuity at the start of the retained
+   rows. The reader validates those fields and replays the rows. A mismatch
+   with the exact saved encoding returns `checkpoint-failed` and leaves the
+   saved document alone. Validation cannot authenticate the writer. The real
+   worker would have to enforce ownership and hold the lock through replacement.
 5. Keep 179 attempts for 178 one-minute intervals, twice the observed outage.
-   The projected document is capped at 184 KiB including the separate records.
-   Two files need at most 368 KiB of contents against the 193 GiB of free space
+   The projected document is capped at 188 KiB including both sets of measurements.
+   Two files need at most 376 KiB of contents against the 193 GiB of free space
    observed during the incident. Replacing a full document every minute would
-   write up to 258.75 MiB daily before filesystem overhead. Measure CPU, launch
+   write up to 264.375 MiB daily before filesystem overhead. Measure CPU, launch
    time and actual write volume in isolation before activation. To roll back,
    disable the optional call, verify the ordinary alarm still runs and retain
    the last private file for the owner. No new job or settings change is needed
