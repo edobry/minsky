@@ -227,6 +227,155 @@ describe("idle work", () => {
   });
 });
 
+describe("progress relative to a contact", () => {
+  const work = { id: "work", effect: "progress" };
+  const laterContact = { ...absorbed, automations: [work, STATUS] };
+  const otherStep = { step: OTHER };
+  const unresolved = { step: current.step, contacts: [WAKE], followed: true, failed: false };
+  const followUp = "follow-up";
+  const review = "review";
+
+  // mt#6603: work before a status-only wake used to erase its receipt on the next step.
+  test("retains a later status contact and consumes its follow-up only once", () => {
+    const prior = check({ automations: [work] });
+    const sent = check(laterContact, prior);
+    const away = check(otherStep, sent);
+    const back = check({ automations: laterContact.automations }, away);
+
+    expect(sent).toMatchObject([{ decision: followUp, progressed: false }]);
+    expect(away[0]?.pending).toEqual([unresolved]);
+    expect(back).toMatchObject([{ decision: review, ...unresolved, progressed: false }]);
+  });
+
+  test.each([
+    { automations: [STATUS, work] },
+    { automations: [{ ...work, id: WAKE }] },
+    { ...laterContact, progress: true },
+  ])("retires the contact with verified work on or after it %j", (patch) => {
+    const resolved = check({ ...absorbed, ...patch });
+    const replay = check({ contacts: [WAKE] }, resolved);
+    const away = check(otherStep, replay);
+
+    expect(resolved).toMatchObject([{ decision: QUIET, progressed: true }]);
+    expect(replay).toMatchObject([{ decision: QUIET, progressed: true }]);
+    expect(away[0]?.pending).toEqual([]);
+    expect(check({}, away)).toMatchObject([{ decision: CHECK, contacts: [] }]);
+  });
+
+  test("keeps a contact outside the observed turns for review", () => {
+    const sent = check({ contacts: [WAKE] });
+    const ambiguous = check({ automations: [work] }, sent);
+    const away = check(otherStep, ambiguous);
+
+    expect(ambiguous).toMatchObject([{ decision: review, progressed: false }]);
+    expect(check({}, away)).toMatchObject([{ decision: review, contacts: [WAKE] }]);
+  });
+
+  test.each([{ receiver: "running" }, { executor: "active" }])(
+    "stays quiet while busy but rechecks the later receipt when idle %j",
+    (busy) => {
+      const active = check({ ...laterContact, ...busy });
+
+      expect(active).toMatchObject([{ decision: QUIET, progressed: false, followed: false }]);
+      expect(check(laterContact, active)[0]?.decision).toBe(followUp);
+    }
+  );
+
+  test("does not carry a resolution forward when a second contact is appended", () => {
+    const prior = check({ contacts: [work.id], automations: [work] });
+    const contacts = [work.id, WAKE];
+    const again = check({ ...laterContact, contacts }, prior);
+    const away = check(otherStep, again);
+
+    expect(again).toMatchObject([{ decision: INVESTIGATE, failed: true, progressed: false }]);
+    expect(check({}, away)).toMatchObject([{ decision: INVESTIGATE, contacts, failed: true }]);
+  });
+
+  test("keeps the resolution of an exact receipt replay across an ordinary reply", () => {
+    const resolved = check({ ...absorbed, progress: true });
+    const replay = check({ ordinary: OTHER, contacts: [WAKE] }, resolved);
+
+    expect(replay).toMatchObject([{ decision: QUIET, progressed: true, contacts: [WAKE] }]);
+    expect(check({ ordinary: OTHER }, resolved)[0]?.decision).toBe(CHECK);
+  });
+
+  test("keeps multiple receipts when one cannot be placed before the work", () => {
+    const contacts = [OTHER, WAKE];
+    const unknown = check({ contacts, automations: [STATUS, work] });
+    const away = check(otherStep, unknown);
+
+    expect(unknown).toMatchObject([{ decision: INVESTIGATE, progressed: false }]);
+    expect(check({}, away)).toMatchObject([{ decision: INVESTIGATE, failed: true, contacts }]);
+  });
+
+  test.each([
+    { contacts: [work.id, WAKE] },
+    { contacts: [WAKE, TURN] },
+    { contacts: [WAKE, OTHER, TURN] },
+    { contacts: [WAKE, TURN], progress: true },
+  ])("rejects conflicting order among known contact turns %j", (patch) => {
+    const conflict = check({ ...patch, automations: [STATUS, work] });
+
+    expect(conflict).toMatchObject([
+      { decision: UNCERTAIN, contradictory: true, progressed: false, contacts: patch.contacts },
+    ]);
+    expect(check(otherStep, conflict)[0]?.decision).toBe(UNCERTAIN);
+  });
+
+  test("checks restored failed receipts before accepting reordered work", async () => {
+    const contacts = [work.id, WAKE];
+    const failed = check({ ...laterContact, contacts });
+    const away = check(otherStep, failed);
+    const input = { observations: [{ ...current, automations: [STATUS, work] }], previous: away };
+
+    const back = await runContinuity(JSON.stringify(register), JSON.stringify(input));
+
+    expect(failed[0]?.decision).toBe(INVESTIGATE);
+    expect(back).toMatchObject([
+      { decision: UNCERTAIN, contradictory: true, failed: true, progressed: false, contacts },
+    ]);
+    expect(check({}, back)[0]?.decision).toBe(UNCERTAIN);
+  });
+
+  test("does not reuse a prior resolution when the known contact order conflicts", () => {
+    const contacts = [work.id, WAKE];
+    const resolved = check({ ...laterContact, contacts, progress: true });
+    const replay = check({ automations: [STATUS, work] }, resolved);
+
+    expect(resolved[0]?.progressed).toBe(true);
+    expect(replay).toMatchObject([{ decision: UNCERTAIN, progressed: false, contacts }]);
+  });
+
+  test("allows repeated sends on a single turn in chronological order", () => {
+    const contacts = [TURN, WAKE, WAKE];
+    const failed = check({ contacts, automations: [STATUS] });
+    const resolved = check({ automations: [STATUS, work] }, failed);
+
+    expect(failed).toMatchObject([{ decision: INVESTIGATE, contacts }]);
+    expect(resolved).toMatchObject([{ decision: QUIET, progressed: true, contacts }]);
+  });
+
+  test("accepts later work for contacts on the ordinary turn and a status wake", () => {
+    const sent = check({ contacts: [TURN, WAKE], automations: [STATUS] });
+    const resolved = check({ automations: [STATUS, work] }, sent);
+
+    expect(sent[0]?.decision).toBe(INVESTIGATE);
+    expect(resolved).toMatchObject([{ decision: QUIET, progressed: true }]);
+    expect(check(otherStep, resolved)[0]?.pending).toEqual([]);
+  });
+
+  test("keeps outstanding contact history scoped to its holder", () => {
+    const previous = check(otherStep, check(laterContact));
+    const next = checkContinuity(
+      { [AREA]: { ...owner, holder: OTHER } },
+      { observations: [{ ...current, holder: OTHER }], previous }
+    );
+
+    expect(previous[0]?.pending).toEqual([unresolved]);
+    expect(next).toMatchObject([{ decision: CHECK, pending: [], contacts: [] }]);
+  });
+});
+
 describe("ownership and freshness", () => {
   test.each([
     { fresh: false },
