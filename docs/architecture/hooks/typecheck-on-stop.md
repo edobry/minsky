@@ -89,6 +89,13 @@ own lock has passed (its check limit plus 15 seconds for the fingerprints around
 when its own wait limit is reached: 20 seconds, and less or nothing when several roots still
 have to be checked within the hook's 60 seconds. It then takes the lock or checks without it.
 
+The waiter checks the fingerprint again before accepting a result that arrived during
+the wait. Only a caller that still needs the compiler asks for one of the machine's
+[two shared places](../../development-workflow.md#type-checks-share-the-machine).
+The stop hook shares one deadline between the proof and machine waits. The checker
+still gets its 15 seconds after admission. If the wait budget runs out or the folder
+is unavailable, the hook runs the full check and records why it ran without a place.
+
 The lock only saves work. Nothing passes because of it. When two processes replace a dead
 holder in the same instant, both may check; the result is still right.
 
@@ -102,8 +109,9 @@ Each root of each run writes one line to `<state dir>/typecheck-runs.jsonl`:
 
 `outcome` is `proof` (reused at once), `proof-after-wait` (another process checked),
 `checked-pass`, `checked-fail` or `checked-timeout`. `waitedMs` is the time spent waiting
-for another process and is 0 when nothing was waited for; `durationMs` is the whole root,
-fingerprint included. `note` says why no proof was used or stored when one could have been. Starts of the checker are the `checked-*` lines:
+for another proof. A local compiler launch adds `waitedForPlaceMs` for machine admission
+and `ranWithoutPlace` when applicable (`wait-limit`, `no-folder` or `not-limited`).
+`durationMs` covers the whole root, fingerprint included. `note` says why no proof was used or stored when one could have been. Starts of the checker are the `checked-*` lines:
 
 ```
 grep -c '"outcome":"checked-' ~/.local/state/minsky/typecheck-runs.jsonl
@@ -112,5 +120,5 @@ grep -c '"outcome":"proof' ~/.local/state/minsky/typecheck-runs.jsonl
 
 The file is moved to `typecheck-runs.jsonl.1` when it passes 5 MB.
 
-`typecheck-on-edit` uses the same library without waiting. A pass after the last edit of a
-turn is therefore already proven when the turn ends, and the stop does not check again.
+`typecheck-on-edit` can wait for a machine place within its 30-second hook budget.
+It never waits for a proof. A pass after the last edit of a turn lets Stop reuse it.

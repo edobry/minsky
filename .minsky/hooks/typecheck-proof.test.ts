@@ -7,6 +7,7 @@
 // starts it, not what a compiler reports (typecheck-on-stop.test.ts runs the real one).
 /* eslint-disable custom/no-real-fs-in-tests -- see file-header note above */
 import { afterAll, describe, expect, test } from "bun:test";
+import { POLL_MS, takeMachineSlot, takeMachineSlotSync } from "../../src/utils/machine-slots";
 import { randomUUID } from "node:crypto";
 import {
   appendFileSync,
@@ -175,6 +176,35 @@ async function until(condition: () => boolean): Promise<void> {
 // ---------------------------------------------------------------------------
 
 describe("typecheck-on-stop reuses a pass for an unchanged tree", () => {
+  test("Stop reuses an edit check, then reports diagnostics if the input changes", async () => {
+    const p = makeProject();
+    const file = join(p.root, "a.ts");
+    const edit = Bun.spawn(["bun", join(import.meta.dir, "typecheck-on-edit.ts")], {
+      stdin: new Blob([
+        JSON.stringify({
+          session_id: p.sessionId,
+          cwd: p.root,
+          tool_name: "Edit",
+          tool_input: { file_path: file },
+        }),
+      ]),
+      env: { ...p.env, CLAUDE_PROJECT_DIR: p.root },
+    });
+
+    expect(await edit.exited).toBe(0);
+    expect((await stop(p)).exitCode).toBe(0);
+    expect(outcomes(p)).toEqual(["checked-pass", "proof"]);
+    expect(starts(p)).toBe(1);
+
+    writeFileSync(file, "const bad: number = 'wrong';");
+    writeFileSync(join(p.control, "fail"), "");
+    const changed = await stop(p);
+    expect(changed.exitCode).toBe(2);
+    expect(changed.stderr).toContain("TS2322");
+    expect(outcomes(p)).toEqual(["checked-pass", "proof", "checked-fail"]);
+    expect(starts(p)).toBe(2);
+  });
+
   test("two stops in a row without a change start the checker once, and the log says which", async () => {
     const p = makeProject();
     expect((await stop(p)).exitCode).toBe(0);
@@ -330,6 +360,161 @@ function countingExec(p: Project, opts: { gitTimesOut?: boolean; exitCode?: numb
 }
 
 describe("checkRootWithProof", () => {
+  test("waits for an async compiler and holds a place only during a real launch", async () => {
+    const p = makeProject();
+    const places = { dir: p.control, defaultLimit: 1 };
+    const holder = await takeMachineSlot({ ...places, waitUntil: 0 });
+    const { calls, exec } = countingExec(p);
+    let at = 0;
+    let heldDuringLaunch = false;
+    const run = () =>
+      checkRootWithProof({
+        root: p.root,
+        checker: p.checker,
+        waitDeadlineMs: 1000,
+        timeoutMs: 15_000,
+        deps: {
+          places,
+          env: { ...p.env, CI: undefined },
+          now: () => at,
+          sleep(ms) {
+            at += ms;
+            holder.release();
+          },
+          exec(cmd, options) {
+            if (cmd[0] === p.checker) {
+              const next = takeMachineSlotSync({ ...places, waitUntil: 0 });
+              heldDuringLaunch = next.without === "wait-limit";
+              next.release();
+              expect(options?.timeout).toBe(15_000);
+            }
+            return exec(cmd, options);
+          },
+        },
+      });
+    try {
+      const result = run();
+      expect(result).toMatchObject({ kind: "pass", via: "check", waitedForPlaceMs: POLL_MS });
+      expect(heldDuringLaunch).toBe(true);
+      const next = await takeMachineSlot({ ...places, waitUntil: 0 });
+      try {
+        expect(next.held).toBe(true);
+        expect(run().via).toBe("proof");
+        expect(at).toBe(POLL_MS);
+        expect(calls.checker).toBe(1);
+      } finally {
+        next.release();
+      }
+    } finally {
+      holder.release();
+    }
+  });
+
+  test("does not reuse a late proof for an input that changed in the queue", () => {
+    const p = makeProject();
+    const { proof, lock } = proofPaths(p.root, p.env);
+    const fp = fingerprintRoot(p.root, p.checker);
+    if (!fp.ok) throw new Error(fp.reason);
+    mkdirSync(dirname(lock), { recursive: true });
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, token: "holder", expiresAt: 30_000 }));
+    const { exec, calls } = countingExec(p, { exitCode: 2 });
+    let at = 0;
+
+    const result = checkRootWithProof({
+      root: p.root,
+      checker: p.checker,
+      waitDeadlineMs: 1000,
+      deps: {
+        env: p.env,
+        places: { dir: p.control, defaultLimit: 1 },
+        now: () => at,
+        sleep(ms) {
+          at += ms;
+          writeFileSync(join(p.root, "a.ts"), "const bad: number = 'wrong';");
+          writeFileSync(proof, JSON.stringify({ v: 1, fingerprint: fp.value }));
+          rmSync(lock);
+        },
+        exec,
+      },
+    });
+
+    expect(result).toMatchObject({ kind: "fail", via: "check", proofWritten: false });
+    expect(calls.checker).toBe(1);
+  });
+
+  test("proof and admission waits share one deadline and a fallback reports the error", async () => {
+    const p = makeProject();
+    const places = { dir: p.control, defaultLimit: 1 };
+    const { lock } = proofPaths(p.root, p.env);
+    mkdirSync(dirname(lock), { recursive: true });
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, token: "holder", expiresAt: 30_000 }));
+    const holder = await takeMachineSlot({ ...places, waitUntil: 0 });
+    const diagnostic = "a.ts(1,7): error TS2322: wrong type";
+    let at = 0;
+    const deadline = 313;
+    try {
+      const result = checkRootWithProof({
+        root: p.root,
+        checker: p.checker,
+        waitDeadlineMs: deadline,
+        deps: {
+          env: p.env,
+          places,
+          now: () => at,
+          sleep(ms) {
+            at += ms;
+            rmSync(lock, { force: true });
+          },
+          exec: (cmd, options) =>
+            cmd[0] === "git"
+              ? execSync(cmd, options)
+              : { exitCode: 1, stdout: diagnostic, stderr: "" },
+        },
+      });
+
+      expect(at).toBe(deadline);
+      expect(result).toMatchObject({
+        kind: "fail",
+        output: diagnostic,
+        via: "check",
+        ranWithoutPlace: "wait-limit",
+        proofWritten: false,
+      });
+      expect(result.waitedMs).toBeGreaterThan(0);
+      expect(result.waitedForPlaceMs).toBe(deadline - result.waitedMs);
+    } finally {
+      holder.release();
+    }
+  });
+
+  test.each(["fail", "timeout", "throw"])("releases the place and proof lock on %s", (kind) => {
+    const p = makeProject();
+    const places = { dir: p.control, defaultLimit: 1 };
+    const run = () =>
+      checkRootWithProof({
+        root: p.root,
+        checker: p.checker,
+        waitDeadlineMs: 0,
+        deps: {
+          env: p.env,
+          places,
+          exec(cmd, options) {
+            if (cmd[0] === "git") return execSync(cmd, options);
+            if (kind === "throw") throw new Error("spawn failed");
+            return { exitCode: 1, stdout: "", stderr: "invalid", timedOut: kind === "timeout" };
+          },
+        },
+      });
+    if (kind === "throw") expect(run).toThrow("spawn failed");
+    else expect(run()).toMatchObject({ kind, via: "check", proofWritten: false });
+    const { proof, lock } = proofPaths(p.root, p.env);
+    expect(readProof(proof)).toBeNull();
+    expect(existsSync(lock)).toBe(false);
+    const next = takeMachineSlotSync({ ...places, waitUntil: 0 });
+    next.release();
+    expect(next.held).toBe(true);
+  });
+
   test("shares a pass only when the actual checker options match", () => {
     const p = makeProject();
     const commands: string[][] = [];

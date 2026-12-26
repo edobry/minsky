@@ -39,6 +39,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import {
+  machineTypecheckPlaces,
+  takeMachineSlotSync,
+  type MachinePlaces,
+  type WithoutPlace,
+} from "../../src/utils/machine-slots";
 import { execSync } from "./types";
 import type { ExecOptions, ExecResult } from "./types";
 import { getFireLogStateDir } from "./fire-log";
@@ -48,6 +54,9 @@ export const FINGERPRINT_VERSION = 1;
 
 /** Each of the two git commands gets this long; slower means "no fingerprint". */
 const GIT_TIMEOUT_MS = 3_000;
+/** Two git calls per fingerprint. Reserve the full checker time after waiting. */
+export const FINGERPRINT_BUDGET_MS = 2 * GIT_TIMEOUT_MS;
+export const STOP_CHECK_TIMEOUT_MS = 15_000;
 /** Changed files up to this size are hashed; larger ones are identified by their stat. */
 const MAX_HASH_BYTES = 4 * 1024 * 1024;
 /** More changed files than this and no fingerprint is made (the check runs as before). */
@@ -59,7 +68,7 @@ const POLL_MS = 200;
 /** Immediate re-tries of the lock after finding it gone or stale. */
 const MAX_LOCK_RETRIES = 5;
 /** Added to a holder's check limit: two fingerprints (two git commands each) and slack. */
-const LOCK_MARGIN_MS = 4 * GIT_TIMEOUT_MS + 3_000;
+const LOCK_MARGIN_MS = 2 * FINGERPRINT_BUDGET_MS + 3_000;
 /** What a holder without a check limit (typecheck-on-edit) may hold the lock for. */
 const UNLIMITED_CHECK_HOLD_MS = 30_000;
 /** The run log is moved aside once it reaches this size. */
@@ -255,7 +264,7 @@ function reachable(reach: Reach | null, dir: string): boolean {
   });
 }
 
-/** Hooks run independently of src/. Mirror tsgoCheckArgs in src/utils/tsgo-binary.ts. */
+/** Mirror tsgoCheckArgs without pulling application dependencies into the hook. */
 function checkArgs(checker: string, env: NodeJS.ProcessEnv = process.env): string[] {
   const args = ["--noEmit"];
   if (basename(checker) === "tsgo" && env.CI !== "true" && env.CI !== "1") {
@@ -545,6 +554,7 @@ function processIsAlive(pid: number): boolean {
 
 /** Test seams. Production passes none. */
 export interface ProofDeps {
+  places?: MachinePlaces;
   exec?: Exec;
   now?: () => number;
   sleep?: (ms: number) => void;
@@ -560,6 +570,8 @@ export interface ProofCheckParams {
   timeoutMs?: number;
   /** Until this moment (ms since epoch) the caller may wait for another process's proof. */
   waitDeadlineMs: number;
+  /** Absolute deadline for machine admission. Stop shares its existing proof wait budget. */
+  placeDeadlineMs?: number;
   deps?: ProofDeps;
 }
 
@@ -574,6 +586,9 @@ export interface ProofCheckResult {
   /** Why no proof was used or stored, when one could have been. */
   note?: string;
   waitedMs: number;
+  /** Absent on proof hits and CI, which request no machine place. */
+  waitedForPlaceMs?: number;
+  ranWithoutPlace?: WithoutPlace;
 }
 
 /**
@@ -596,6 +611,7 @@ export function checkRootWithProof(params: ProofCheckParams): ProofCheckResult {
   const token = randomUUID();
   // How long this process may hold the lock: its check, the fingerprints around it, a margin.
   const holdMs = (params.timeoutMs ?? UNLIMITED_CHECK_HOLD_MS) + LOCK_MARGIN_MS;
+  const placeDeadline = params.placeDeadlineMs ?? params.waitDeadlineMs;
 
   // Resolve once so the proof always describes the command that ran, even after a wait.
   const args = checkArgs(params.checker, deps.env);
@@ -614,7 +630,11 @@ export function checkRootWithProof(params: ProofCheckParams): ProofCheckResult {
   let waited = false;
   let retries = 0;
   for (;;) {
-    const got = acquireLock(lock, { pid: process.pid, token, expiresAt: now() + holdMs });
+    const got = acquireLock(lock, {
+      pid: process.pid,
+      token,
+      expiresAt: Math.max(now(), placeDeadline) + holdMs,
+    });
     if (got === "held") {
       held = true;
       break;
@@ -635,21 +655,16 @@ export function checkRootWithProof(params: ProofCheckParams): ProofCheckResult {
       if (other !== "gone") removeLockIf(lock, other === "damaged" ? "damaged" : other.token);
       continue;
     }
-    if (now() >= params.waitDeadlineMs) {
+    const remaining = params.waitDeadlineMs - now();
+    if (remaining <= 0) {
       note ??= "another check held the lock past the wait limit; checked without it";
       break;
     }
-    sleep(POLL_MS);
+    sleep(Math.min(POLL_MS, remaining));
     waited = true;
-    if (before.ok && readProof(proof) === before.value) {
-      return {
-        kind: "pass",
-        via: "proof-after-wait",
-        output: "",
-        proofWritten: false,
-        waitedMs: now() - waitStartedAt,
-      };
-    }
+    // A matching proof ends the wait, but its inputs may have changed while we slept.
+    // Revalidate against the current tree below, before accepting it.
+    if (before.ok && readProof(proof) === before.value) break;
   }
 
   const waitedMs = waited ? now() - waitStartedAt : 0;
@@ -660,7 +675,7 @@ export function checkRootWithProof(params: ProofCheckParams): ProofCheckResult {
       if (!before.ok) note = `no fingerprint: ${before.reason}`;
     }
     // The previous holder may have stored its proof between our look and our taking the lock.
-    if (before.ok && held && readProof(proof) === before.value) {
+    if (before.ok && (held || waited) && readProof(proof) === before.value) {
       return {
         kind: "pass",
         via: waited ? "proof-after-wait" : "proof",
@@ -670,11 +685,28 @@ export function checkRootWithProof(params: ProofCheckParams): ProofCheckResult {
       };
     }
 
-    const result = exec([params.checker, ...args], {
-      cwd: params.root,
-      timeout: params.timeoutMs,
-    });
-    const base = { via: "check" as const, proofWritten: false, waitedMs, note };
+    // Never spend a machine place on a proof hit, another holder's lock or publication.
+    // As in validation and commit, exhausted admission still runs the full check.
+    const places = deps.places ?? machineTypecheckPlaces(deps.env);
+    const hold = places
+      ? takeMachineSlotSync({ ...places, waitUntil: placeDeadline, clock: { now, sleep } })
+      : undefined;
+    let result: ExecResult;
+    try {
+      result = exec([params.checker, ...args], {
+        cwd: params.root,
+        timeout: params.timeoutMs,
+      });
+    } finally {
+      hold?.release();
+    }
+    const base = {
+      via: "check" as const,
+      proofWritten: false,
+      waitedMs,
+      note,
+      ...(hold && { waitedForPlaceMs: hold.waitedMs, ranWithoutPlace: hold.without }),
+    };
     if (result.timedOut) return { ...base, kind: "timeout", output: "" };
     if (result.exitCode !== 0) {
       return { ...base, kind: "fail", output: result.stdout || result.stderr };
@@ -743,6 +775,8 @@ export function recordTypecheckRun(
       proofWritten: result.proofWritten,
       ...(result.note ? { note: result.note } : {}),
       waitedMs: result.waitedMs,
+      waitedForPlaceMs: result.waitedForPlaceMs,
+      ranWithoutPlace: result.ranWithoutPlace,
       durationMs: entry.durationMs,
     };
     appendFileSync(path, `${JSON.stringify(line)}\n`);

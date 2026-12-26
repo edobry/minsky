@@ -3,7 +3,7 @@
 //
 // Two responsibilities:
 //   1. Track which project root(s) were edited (state file for Stop/SubagentStop hooks)
-//   2. Run incremental tsgo once per edited root, show smart-filtered errors as context
+//   2. Run tsgo once per edited root, show smart-filtered errors as context
 //
 // Does NOT block — Stop/SubagentStop hooks enforce correctness at turn end.
 //
@@ -16,7 +16,12 @@ import os from "os";
 import { appendFileSync } from "fs";
 import { readInput, writeOutput, resolveTsgoBinary, typecheckRootsStateFile } from "./types";
 import type { ToolHookInput } from "./types";
-import { checkRootWithProof, recordTypecheckRun } from "./typecheck-proof";
+import {
+  checkRootWithProof,
+  FINGERPRINT_BUDGET_MS,
+  recordTypecheckRun,
+  STOP_CHECK_TIMEOUT_MS,
+} from "./typecheck-proof";
 import {
   extractEditedFilePaths,
   groupByProjectRoot,
@@ -24,6 +29,11 @@ import {
   projectRootFor,
   summarizeTypecheckOutput,
 } from "./edited-file-paths";
+
+// Both harnesses give all roots 30s. Admission happens after the initial fingerprint.
+const EDIT_BUDGET_MS = 30_000;
+const ROOT_RESERVE_MS = STOP_CHECK_TIMEOUT_MS + FINGERPRINT_BUDGET_MS;
+const deadline = Date.now() + EDIT_BUDGET_MS;
 
 let input: ToolHookInput;
 try {
@@ -78,7 +88,10 @@ for (const projectRoot of roots.keys()) {
 // and announcing the skip are separable, and this task's whole subject is that a checker which
 // did not run must say so.
 const messages: string[] = [];
+let rootsLeft = roots.size;
 for (const [projectRoot, editedFiles] of roots) {
+  const placeDeadlineMs = deadline - rootsLeft * ROOT_RESERVE_MS;
+  rootsLeft--;
   const tsgo = resolveTsgoBinary(projectRoot);
   if (!tsgo) {
     messages.push(
@@ -88,11 +101,16 @@ for (const [projectRoot, editedFiles] of roots) {
     );
     continue;
   }
-  // mt#6165: through the proof library, without waiting for anybody (`waitDeadlineMs: 0`).
+  // Edit can wait for a machine place but never for another caller's proof.
   // A pass here is stored, so the Stop that follows the last edit of a turn does not run
   // the same check a second time.
   const startMs = Date.now();
-  const result = checkRootWithProof({ root: projectRoot, checker: tsgo, waitDeadlineMs: 0 });
+  const result = checkRootWithProof({
+    root: projectRoot,
+    checker: tsgo,
+    waitDeadlineMs: 0,
+    placeDeadlineMs,
+  });
   recordTypecheckRun({
     hook: "typecheck-on-edit",
     sessionId: input.session_id,
