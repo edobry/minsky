@@ -29,38 +29,9 @@
  */
 
 import { describe, test, expect, afterAll } from "bun:test";
-import { GenericContainer, type WaitStrategy } from "testcontainers";
+import { startPostgresContainer } from "./postgres-container";
 import postgres from "postgres";
 import { createIntervalSweeper, getSweepLivenessSnapshot } from "../../src/cockpit/sweepers";
-
-/**
- * No-op wait strategy — every built-in testcontainers strategy hangs under Bun
- * (docker-socket/child_process polling incompatibility). Readiness is instead
- * established by the SQL probe below. Copied deliberately from
- * `postgres-pool-saturation.testcontainer.integration.test.ts` rather than
- * shared: that file's copy is load-bearing for a different suite, and coupling
- * the two through a new export would make either one's bring-up changes break
- * the other.
- */
-function makeNoOpWaitStrategy(defaultTimeoutMs: number): WaitStrategy {
-  let storedTimeoutMs: number | undefined;
-  const strategy: WaitStrategy = {
-    async waitUntilReady() {
-      // Intentionally empty — readiness is the SQL probe below.
-    },
-    withStartupTimeout(timeoutMs: number) {
-      storedTimeoutMs = timeoutMs;
-      return strategy;
-    },
-    isStartupTimeoutSet() {
-      return storedTimeoutMs !== undefined;
-    },
-    getStartupTimeout() {
-      return storedTimeoutMs ?? defaultTimeoutMs;
-    },
-  };
-  return strategy;
-}
 
 const POSTGRES_IMAGE = "postgres:16-alpine";
 
@@ -85,16 +56,14 @@ const MIN_ABANDONMENTS = 5;
 if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
   process.stdout.write(`[mt4335/testcontainer] starting ${POSTGRES_IMAGE}\n`);
 
-  const container = await new GenericContainer(POSTGRES_IMAGE)
-    .withEnvironment({
+  const container = await startPostgresContainer({
+    image: POSTGRES_IMAGE,
+    environment: {
       POSTGRES_PASSWORD: "postgres",
       POSTGRES_USER: "postgres",
       POSTGRES_DB: "postgres",
-    })
-    .withExposedPorts(5432)
-    .withWaitStrategy(makeNoOpWaitStrategy(120_000))
-    .withStartupTimeout(120_000)
-    .start();
+    },
+  });
 
   const host = container.getHost();
   const port = container.getMappedPort(5432);

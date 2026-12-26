@@ -9,7 +9,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
-import { GenericContainer, type StartedTestContainer, type WaitStrategy } from "testcontainers";
+import { startPostgresContainer, type StartedPostgres } from "./postgres-container";
 import {
   readHolder,
   withDatabaseLock,
@@ -19,18 +19,10 @@ import { MergeRefusedError, systemClock } from "@minsky/domain/session/merge-tur
 
 const NAME = "edobry/minsky#main";
 
-/** Testcontainers' own strategies never return under Bun. The queries below wait instead. */
-const noWait: WaitStrategy = {
-  waitUntilReady: async () => {},
-  withStartupTimeout: () => noWait,
-  isStartupTimeoutSet: () => true,
-  getStartupTimeout: () => 120_000,
-};
-
 const isWanted = Boolean(process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS);
 
 describe.if(isWanted)("the merge lock on PostgreSQL", () => {
-  let container: StartedTestContainer | undefined;
+  let container: StartedPostgres | undefined;
   let clients: ReturnType<typeof postgres>[];
 
   const connect = () => {
@@ -50,11 +42,10 @@ describe.if(isWanted)("the merge lock on PostgreSQL", () => {
 
   beforeAll(async () => {
     clients = [];
-    container = await new GenericContainer("pgvector/pgvector:pg16")
-      .withEnvironment({ POSTGRES_PASSWORD: "postgres" })
-      .withExposedPorts(5432)
-      .withWaitStrategy(noWait)
-      .start();
+    container = await startPostgresContainer({
+      image: "pgvector/pgvector:pg16",
+      environment: { POSTGRES_PASSWORD: "postgres" },
+    });
     const probe = connect();
     for (let tries = 0; ; tries++) {
       try {

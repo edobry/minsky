@@ -34,6 +34,7 @@
  * Usage:
  *   bun scripts/rationalization-review.ts                  # human-readable report (read-only)
  *   bun scripts/rationalization-review.ts --json            # structured JSON report (read-only)
+ *   bun scripts/rationalization-review.ts --no-database     # skip task lookup and canary history writes
  *   bun scripts/rationalization-review.ts --execute          # ALSO appends this review's own
  *                                                             # fire-log execution record (see
  *                                                             # "Self-review fire-logging" below)
@@ -94,10 +95,12 @@
 // by resolveFamilyRecurrences below) — mirrors scripts/backfill-close-stale-asks.ts.
 import "reflect-metadata";
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { reinitializeDefaultLoggerFromEnv } from "@minsky/shared/logger";
+import { privateHomeEnvironment } from "../src/utils/test-utils/private-home";
 
 import {
   buildPanel,
@@ -120,14 +123,34 @@ const FAMILY_TAG_PREFIX = "family:";
  * `canary=MISSING`, an existing, already-handled panel state) rather than
  * crashing the whole review.
  */
-async function runCanarySuite(): Promise<CanaryStatusInput[]> {
+async function runCanarySuite(useDatabase: boolean): Promise<CanaryStatusInput[]> {
+  let home: string | undefined;
   try {
     const scriptPath = join(process.cwd(), "scripts", "run-guard-canaries.ts");
-    const proc = Bun.spawn([process.execPath, scriptPath, "--json"], {
-      cwd: process.cwd(),
+    const command = [process.execPath, scriptPath, "--json"];
+    if (!useDatabase) {
+      // --no-persist controls history only. Individual guards can also resolve
+      // the caller's database from their environment, home or local configuration.
+      command.push("--no-persist");
+      home = mkdtempSync(join(tmpdir(), "review-canaries-"));
+      // Stop project discovery here even when TMPDIR is inside another checkout.
+      writeFileSync(join(home, "package.json"), "{}");
+    }
+    const proc = Bun.spawn(command, {
+      cwd: home ?? process.cwd(),
       // Without `env` Bun passes the environment this process started with, so the child
       // would log to stdout and every guard would read as `canary=MISSING`.
-      env: process.env,
+      env: home
+        ? privateHomeEnvironment(home, {
+            PATH: process.env.PATH,
+            TMPDIR: process.env.TMPDIR,
+            XDG_CONFIG_HOME: join(home, "config"),
+            XDG_STATE_HOME: join(home, "state"),
+            BUN_OPTIONS: "--no-env-file",
+            MINSKY_LOG_MODE: "HUMAN",
+            LOGLEVEL: "error",
+          })
+        : process.env,
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -142,6 +165,8 @@ async function runCanarySuite(): Promise<CanaryStatusInput[]> {
   } catch (err) {
     if (process.env["MT2901_DEBUG"]) console.error("runCanarySuite failed:", err);
     return [];
+  } finally {
+    if (home) rmSync(home, { recursive: true, force: true });
   }
 }
 
@@ -296,6 +321,7 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const jsonMode = args.includes("--json");
   const execute = args.includes("--execute");
+  const useDatabase = !args.includes("--no-database");
   const reportOnly = args.includes("--report-only");
   const startedAt = Date.now();
   keepDiagnosticsOffStdout();
@@ -347,17 +373,20 @@ async function main(): Promise<void> {
   // 2. Family-recurrence resolution (best-effort; uses the de-duplicated
   //    records above).
   // -------------------------------------------------------------------------
-  const familyRecurrences = await resolveFamilyRecurrences(records);
-  const lookupCaveat =
-    familyRecurrences === null
-      ? "recurrencesSinceDone is n/a for every guard: the task database could not be read."
-      : null;
+  const familyRecurrences = useDatabase ? await resolveFamilyRecurrences(records) : null;
+  let lookupCaveat: string | null = null;
+  if (!useDatabase) {
+    lookupCaveat = "recurrencesSinceDone is n/a for every guard: database access was disabled.";
+  } else if (familyRecurrences === null) {
+    lookupCaveat =
+      "recurrencesSinceDone is n/a for every guard: the task database could not be read.";
+  }
 
   // -------------------------------------------------------------------------
   // 3. Canary suite — run as a separate subprocess (see module doc comment's
   //    "Isolation" section). No env mutation in THIS process at all.
   // -------------------------------------------------------------------------
-  const canaryStatuses = await runCanarySuite();
+  const canaryStatuses = await runCanarySuite(useDatabase);
 
   // -------------------------------------------------------------------------
   // 4. Attention-cost annotations — pulled from GUARD_REGISTRY.
