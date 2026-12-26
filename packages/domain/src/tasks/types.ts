@@ -9,6 +9,15 @@ import type { GitServiceInterface } from "../git/types";
 import type { FsLike } from "../interfaces/fs-like";
 import type { ProjectScope } from "../project/scope";
 import type { TaskOrigin } from "../provenance/types";
+import type { TaskStatus } from "./taskConstants";
+import type { TaskKind } from "./workflows";
+
+/** All three fields must still match the row at write time. Null means unscoped. */
+export interface TaskStatusSnapshot {
+  readonly status: TaskStatus;
+  readonly kind: TaskKind;
+  readonly projectId: string | null;
+}
 
 /**
  * What a status write actually did, as reported by the backend's own store (mt#4457).
@@ -152,6 +161,12 @@ export interface TaskBackend {
   getTask(id: string): Promise<Task | null>;
   getTaskStatus(id: string): Promise<string | undefined>;
   setTaskStatus(id: string, status: string): Promise<StatusWriteOutcome>;
+  /** An atomic write. Zero affected rows means the task was missing or changed. */
+  setTaskStatusIfUnchanged?(
+    taskId: string,
+    expected: TaskStatusSnapshot,
+    status: TaskStatus
+  ): Promise<StatusWriteOutcome>;
   createTaskFromTitleAndSpec(
     title: string,
     spec: string,
