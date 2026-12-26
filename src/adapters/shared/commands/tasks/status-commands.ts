@@ -4,6 +4,8 @@
  * Commands for getting and setting task status.
  * Extracted from tasks.ts as part of modularization effort.
  */
+import { sizingAtReady, type SizingReader } from "@minsky/domain/tasks/task-sizing";
+import { sizingFrom } from "./task-sizing";
 import type { ByHandOutcome } from "@minsky/domain/tasks/closing-gate";
 import { select, isCancel, cancel } from "@clack/prompts";
 import { type CommandExecutionContext, type InferParams } from "../../command-registry";
@@ -104,6 +106,8 @@ export class TasksStatusGetCommand extends BaseTaskCommand<typeof tasksStatusGet
   }
 }
 
+type StatusSetOptions = { now?: () => Date; readSizing?: SizingReader };
+
 /**
  * Task status set command implementation
  */
@@ -118,7 +122,7 @@ export class TasksStatusSetCommand extends BaseTaskCommand<typeof tasksStatusSet
     private readonly getTaskService?: () => TaskServiceInterface,
     private readonly getTaskGraphService?: () => TaskGraphService,
     /** `now` is the clock of the dates written at closing; tests set it. */
-    private readonly options?: { now?: () => Date }
+    private readonly options?: StatusSetOptions
   ) {
     super();
   }
@@ -205,10 +209,18 @@ export class TasksStatusSetCommand extends BaseTaskCommand<typeof tasksStatusSet
 
     // Best-effort informational event (mt#2340) — captured for the Phase 2
     // noticer; hidden from the activity feed's default actionable view.
-    await emitTaskStatusChangedEvent(this.getPersistenceProvider?.(), {
+    const change = {
       taskId: validatedTaskId,
       previousStatus: previousStatus ?? null,
       newStatus: status,
+    };
+    const event = await sizingAtReady(
+      { eventType: "task.status_changed", relatedTaskId: validatedTaskId, payload: change },
+      this.options?.readSizing ?? sizingFrom(this.getPersistenceProvider)
+    );
+    await emitTaskStatusChangedEvent(this.getPersistenceProvider?.(), {
+      ...change,
+      ...event.payload,
     });
 
     return this.formatResult(
@@ -286,6 +298,6 @@ export const createTasksStatusSetCommand = (
   getPersistenceProvider?: () => PersistenceProvider,
   getTaskService?: () => TaskServiceInterface,
   getTaskGraphService?: () => TaskGraphService,
-  options?: { now?: () => Date }
+  options?: StatusSetOptions
 ): TasksStatusSetCommand =>
   new TasksStatusSetCommand(getPersistenceProvider, getTaskService, getTaskGraphService, options);
