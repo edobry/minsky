@@ -9,8 +9,8 @@
  *   `capacity_accounts` and its `capacity_subscriptions` row inside the query; usage values and
  *   timestamps never identify an account. Only that subscription's rows come back.
  * - **Bounded.** One query, a row cap and a statement timeout. The default six-hour look-back
- *   extends only for outstanding exhaustion in an allowance projection. Overflow or malformed
- *   rows make the read unknown.
+ *   extends for outstanding exhaustion and one preceding plan instant in an allowance
+ *   projection. Overflow or malformed rows make the read unknown.
  * - **Backward-safe.** A row counts only if it was observed AND received by the assessment time.
  * - **No identity out.** Rows carry the allowance and the reading, never an account or
  *   subscription identifier.
@@ -21,7 +21,7 @@
 import postgres from "postgres";
 import { configuredUrl, localHistoryOptions } from "./local-history-store";
 import { RECENT_WINDOW_MS } from "./pace-measure";
-import { parsePlanType, type PlanType } from "./plan-evidence";
+import { parsePlanType, PLAN_TYPES_BY_PROVIDER, type PlanType } from "./plan-evidence";
 import type { Provider } from "./types";
 
 export { RECENT_WINDOW_MS };
@@ -36,8 +36,13 @@ export interface RecentReading {
   readonly receivedAt: number;
   readonly usedPercent: number | null;
   readonly resetAt: number | null;
-  /** Present only on rows requested for a subscription-wide pace projection. */
+}
+
+/** Subscription-wide projection. Reset history carries raw plan names on its own path. */
+export interface PaceReading extends RecentReading {
   readonly planType?: PlanType | null;
+  /** The preceding plan instant helps place unlabeled rows, but supplies no usage or age. */
+  readonly planContextOnly?: boolean;
 }
 
 /** The tagged-template query function of postgres.js, as far as this module uses it. */
@@ -71,31 +76,41 @@ function toReading(row: Record<string, unknown>): RecentReading | null {
 }
 
 /**
- * For the local forecast only, extend the read as far back as the earliest outstanding
- * exhaustion. Include ties and intervening plan evidence from all allowances. The classifier
- * still fits only six hours. An overlong history fails closed at the same row and time limits.
+ * For the local forecast only, include outstanding exhaustion and intervening readings.
+ * If the first reading has no plan label, the previous known plan may put it in the same
+ * run as today's readings. Keep all ties at that instant, including across allowances.
+ * No qualifying readings means no prior context. Both count against the same row cap.
  */
 function allowanceRows(sql: RecentSql, provider: Provider, nativeId: string, now: number) {
   const since = now - RECENT_WINDOW_MS;
+  const plans = PLAN_TYPES_BY_PROVIDER[provider].join(",");
   return sql`with owned as (
       select s.id, s.provider from public.capacity_accounts a
       join public.capacity_subscriptions s on s.account_id = a.id and s.provider = a.provider
       where a.provider = ${provider} and a.native_id = ${nativeId}::uuid
-    ), held as (
+    ), span as (
       select min(h.observed_at_ms) as oldest
       from owned s
       join public.capacity_quota_history h on h.subscription_id = s.id and h.provider = s.provider
-      where h.observed_at_ms < ${since} and h.received_at_ms <= ${now}
-        and h.used_percent = 100 and h.reset_at_ms > ${now}
+      where h.observed_at_ms <= ${now} and h.received_at_ms <= ${now}
+        and (h.observed_at_ms >= ${since} or (h.used_percent = 100 and h.reset_at_ms > ${now}))
+    ), prior_plan as (
+      select max(h.observed_at_ms) as at_ms
+      from owned s
+      join public.capacity_quota_history h on h.subscription_id = s.id and h.provider = s.provider
+      where h.observed_at_ms <= (select oldest from span) and h.received_at_ms <= ${now}
+        and h.plan_type = any(string_to_array(${plans}, ','))
     )
     select h.limit_id as "limitId", h.scope, h.plan_type as "planType",
+      h.observed_at_ms < (select oldest from span) as "planContextOnly",
       h.duration_minutes::float8 as "durationMinutes", h.observed_at_ms::float8 as "observedAt",
       h.received_at_ms::float8 as "receivedAt", h.used_percent as "usedPercent",
       h.reset_at_ms::float8 as "resetAt"
     from owned s
     join public.capacity_quota_history h on h.subscription_id = s.id and h.provider = s.provider
-    where h.observed_at_ms between coalesce((select oldest from held), ${since}) and ${now}
-      and h.received_at_ms <= ${now}
+    where h.received_at_ms <= ${now}
+      and (h.observed_at_ms between (select oldest from span) and ${now}
+        or (h.observed_at_ms = (select at_ms from prior_plan) and h.plan_type is not null))
     order by h.observed_at_ms desc
     limit ${MAX_RECENT_ROWS + 1}`;
 }
@@ -107,7 +122,7 @@ export async function readRecentReadings(
   nativeAccountId: string,
   now: number,
   purpose: "recent" | "allowance-pace" = "recent"
-): Promise<readonly RecentReading[] | null> {
+): Promise<readonly PaceReading[] | null> {
   const forecast = purpose === "allowance-pace";
   const rows = forecast
     ? await allowanceRows(sql, provider, nativeAccountId, now)
@@ -126,10 +141,13 @@ export async function readRecentReadings(
   const parsed = rows.map((raw) => {
     const row = toReading(raw);
     if (!row || !forecast) return row;
-    return { ...row, planType: parsePlanType(raw.planType, provider) };
+    const { planContextOnly } = raw;
+    if (planContextOnly !== undefined && typeof planContextOnly !== "boolean") return null;
+    const planType = parsePlanType(raw.planType, provider);
+    return planContextOnly ? { ...row, planType, planContextOnly } : { ...row, planType };
   });
   if (parsed.some((r) => r === null)) return null;
-  return (parsed as RecentReading[]).filter((r) => r.observedAt <= now && r.receivedAt <= now);
+  return (parsed as PaceReading[]).filter((r) => r.observedAt <= now && r.receivedAt <= now);
 }
 
 const WEEK_MINUTES = 10_080;

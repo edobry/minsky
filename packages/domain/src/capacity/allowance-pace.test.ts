@@ -73,6 +73,67 @@ describe("classifyAllowancePace", () => {
     });
   });
 
+  test("overlapping renewal dates cannot transfer exhaustion into a different period", () => {
+    const prior = point(2 * DAY, 100, { resetAt: NOW + HOUR });
+    const current = [point(HOUR, 12), point(0, 12)];
+    expect(classifyAllowancePace([prior, ...current], NOW)).toEqual({
+      ...TIMES,
+      kind: "unknown",
+      reason: CONFLICT,
+      resetAt: null,
+    });
+    const renewed = { ...prior, resetAt: NOW };
+    expect(classifyAllowancePace([renewed, ...current], NOW)).toEqual({
+      kind: "on-pace",
+      ...TIMES,
+    });
+  });
+
+  test("a later full reading cannot hide two outstanding renewals", () => {
+    // Both renewals are still ahead. Selecting just the last full reading hid the conflict.
+    const first = point(2 * DAY, 100, { resetAt: NOW + HOUR });
+    const second = point(0, 100);
+    expect(classifyAllowancePace([second, first], NOW)).toEqual({
+      ...TIMES,
+      kind: "unknown",
+      reason: CONFLICT,
+      resetAt: null,
+    });
+    expect(classifyAllowancePace([second, first], NOW + HOUR)).toEqual({
+      ...TIMES,
+      kind: "used-up",
+      ageMs: HOUR,
+    });
+  });
+
+  test("returning to the same renewal after a different one cannot revive exhaustion", () => {
+    const full = point(2 * DAY, 100);
+    const changed = point(2 * HOUR, 12, { resetAt: NOW + HOUR });
+    const current = [point(HOUR, 12), point(0, 12)];
+    expect(classifyAllowancePace([full, changed, ...current], NOW)).toEqual({
+      ...TIMES,
+      kind: "unknown",
+      reason: CONFLICT,
+      resetAt: null,
+    });
+  });
+
+  test("malformed observation or receipt times cannot disappear behind the visibility cutoff", () => {
+    const valid = [point(HOUR, 30), point(0, 30)];
+    for (const field of ["observedAt", "receivedAt"]) {
+      for (const time of [NaN, Infinity, -1, 1.25, Number.MAX_SAFE_INTEGER]) {
+        const malformed = point(MINUTE, 100, { [field]: time });
+        expect(classifyAllowancePace([...valid, malformed], NOW, WEEK)).toEqual({
+          kind: "unknown",
+          reason: "invalid-reading",
+          durationMinutes: WEEK.durationMinutes,
+          resetAt: null,
+          ageMs: null,
+        });
+      }
+    }
+  });
+
   test("does not fit a slope across a renewal, a reset, a short run or the six-hour bound", () => {
     const newest = point(0, 40);
     for (const first of [
@@ -120,12 +181,15 @@ describe("classifyAllowancePace", () => {
       kind: "unknown",
       reason: CONFLICT,
     });
-    expect(classifyAllowancePace([point(0, 100, { resetAt: NaN })], NOW)).toEqual({
-      ...TIMES,
-      kind: "unknown",
-      reason: "invalid-reading",
-      resetAt: null,
-    });
+    // A safe integer can still exceed the range of a JavaScript date.
+    for (const resetAt of [NaN, Number.MAX_SAFE_INTEGER]) {
+      expect(classifyAllowancePace([point(0, 100, { resetAt })], NOW)).toEqual({
+        ...TIMES,
+        kind: "unknown",
+        reason: "invalid-reading",
+        resetAt: null,
+      });
+    }
   });
 
   test("observations and receipts must both be available at the assessment time", () => {
@@ -149,6 +213,42 @@ describe("classifyAllowancePace", () => {
 
     expect(classifyAllowancePace(rows, NOW, WEEK)).toEqual({ kind: "on-pace", ...TIMES });
     expect(classifyAllowancePace(rows, NOW, FABLE)).toEqual({ kind: "used-up", ...TIMES });
+  });
+
+  test("older plan evidence can connect exhaustion without adding a second allowance", () => {
+    const rows = [
+      point(9 * HOUR, null, { ...FABLE, planType: "max", planContextOnly: true }),
+      point(8 * HOUR, 100),
+      point(HOUR, 23, { planType: "max" }),
+      point(0, 24, { planType: "max" }),
+    ];
+    expect(classifyAllowancePace(rows, NOW)).toEqual({ kind: "used-up", ...TIMES });
+    expect(classifyAllowancePace(rows, NOW, FABLE)).toEqual({
+      kind: "unknown",
+      reason: "no-readings",
+      ageMs: null,
+      durationMinutes: FABLE.durationMinutes,
+      resetAt: null,
+    });
+  });
+
+  test("the plan anchor cannot supply usage, change the age or create a forecast by itself", () => {
+    const context = { planType: "max", planContextOnly: true } as const;
+    const recent = [point(HOUR, 24), point(0, 24)];
+    for (const value of [null, 100]) {
+      const anchor = point(9 * HOUR, value, context);
+      expect(classifyAllowancePace([anchor, ...recent], NOW)).toEqual({
+        kind: "on-pace",
+        ...TIMES,
+      });
+      expect(classifyAllowancePace([anchor], NOW)).toEqual({
+        kind: "unknown",
+        reason: "no-readings",
+        durationMinutes: null,
+        ageMs: null,
+        resetAt: null,
+      });
+    }
   });
 
   test("a plan change on another allowance ends the old run even if the plan later returns", () => {
