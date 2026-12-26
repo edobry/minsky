@@ -813,16 +813,20 @@ The built-in port and log wait strategies have hung under Bun. The wrapper suppl
 no-op `WaitStrategy` and checks readiness itself after `start()` returns. It runs `SELECT 1`
 with a 500 ms pause between attempts and a 60-second deadline.
 
-If Testcontainers stalls during startup or you need an explicit loopback binding, run
-the same four tests through the URL-based wrapper. The Testcontainers wrapper leaves the
-host address to [Docker's bridge defaults](https://docs.docker.com/engine/network/drivers/bridge/#default-host-binding-address),
+If a Bun upgrade breaks the harness or Testcontainers stalls during startup, run the
+same four tests with a known-good local Bun and the URL-based wrapper. This path binds
+Postgres to loopback. The Testcontainers wrapper leaves the host address to
+[Docker's bridge defaults](https://docs.docker.com/engine/network/drivers/bridge/#default-host-binding-address),
 which can publish the database on all interfaces.
 
-The suite imports `bun:test`, so keep Bun as the runner. From the repository root with
-Docker running locally and `pgvector/pgvector:pg16` cached, run this command.
+The suite imports `bun:test`, so it needs a working Bun. This example was verified with
+Bun 1.5.0 at `$HOME/.bun/bin/bun`. Substitute the absolute path of your working copy if
+it lives elsewhere. The inner command uses `process.execPath` to run that same copy even
+when `bun` on `PATH` is broken or missing. Run from the repository root with Docker
+running locally and `pgvector/pgvector:pg16` already cached.
 
 ```bash
-bun -e '
+"$HOME/.bun/bin/bun" -e '
 import * as pg from "./scripts/lib/throwaway-postgres.ts";
 const handle = pg.newHandle("saturation");
 const run = args => pg.docker(args[0] === "create" ? [...args, "-c", "max_connections=10"] : args);
@@ -831,7 +835,7 @@ const { port } = await pg.startThrowawayPostgres(handle, "saturation", "postgres
 });
 try {
   const file = "tests/integration/postgres-pool-saturation.supabase.integration.test.ts";
-  await Bun.$`bun test --preload ./tests/setup.ts --timeout=180000 ${file}`.env({
+  await Bun.$`${process.execPath} test --preload ./tests/setup.ts --timeout=180000 ${file}`.env({
     ...Bun.env,
     RUN_INTEGRATION_TESTS: "1",
     SUPABASE_INTEGRATION_BRANCH_POOL_SIZE: "8",
