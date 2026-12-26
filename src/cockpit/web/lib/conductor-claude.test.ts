@@ -232,3 +232,27 @@ test("an impossible announcement chronology cannot replace the current balance",
     { status: "ok", text: "{}" }
   );
 });
+
+test("Codex accepts bounded instruction details without losing the reading on malformed values", async () => {
+  const now = 1800000000000;
+  const receipt = { ...resetExample(now), applied: "reduced", appliedAt: now } as const;
+  const read = async (appliedMinutesPerHour: unknown) =>
+    fetchCodexReading(
+      answer(200, {
+        status: "ok",
+        reading: {},
+        resetOutlook: { ...receipt, appliedMinutesPerHour },
+      })
+    );
+  for (const minutes of [0, 25, 60])
+    expect((await read(minutes)).resetOutlook).toEqual({
+      ...receipt,
+      appliedMinutesPerHour: minutes,
+    });
+  for (const invalid of [-1, 61, 0.5, "25"])
+    expect(await read(invalid)).toMatchObject({
+      status: "ok",
+      text: "{}",
+      resetOutlook: { ...receipt, appliedMinutesPerHour: null },
+    });
+});
