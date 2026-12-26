@@ -27,6 +27,13 @@ export interface HistoryRow {
   forecast: unknown;
   comparison: unknown;
   incomplete: boolean;
+  // Selected independently of the capped arrays, including a late webhook.
+  merge?: {
+    at: number;
+    number: number;
+    source: "webhook" | "project-event";
+    openedAt: number | null;
+  } | null;
   workspaces: WorkspaceLink[];
   launches: Launch[];
   events: { at: number; status?: string; createdPr?: number; mergedPr?: number }[];

@@ -46,6 +46,7 @@ export function sizingEvidence(start: "creation" | "forecast", archiveCap = ARCH
       FROM cohort c LEFT JOIN system_events s
         ON s.related_task_id = c.id AND s.event_type = 'session.started'
       GROUP BY c.id, c.ready`;
+  const cutoff = fromCreation ? sql`AND received_at <= (SELECT max(observed) FROM cohort)` : sql``;
   const receipts = sql`window_start AS MATERIALIZED (
       ${windowStart}
     ), archive AS MATERIALIZED (
@@ -53,11 +54,13 @@ export function sizingEvidence(start: "creation" | "forecast", archiveCap = ARCH
       -- boundary. Exclude all ties there instead of taking an arbitrary subset.
       SELECT received_at AS cutoff FROM reviewer_webhook_events
       WHERE received_at >= (SELECT min(since) FROM window_start)
+        ${cutoff}
       ORDER BY received_at DESC OFFSET ${archiveCap} LIMIT 1
     ), envelopes AS MATERIALIZED (
       SELECT received_at, delivery_id, event_type, outcome, body
       FROM reviewer_webhook_events
       WHERE received_at >= (SELECT min(since) FROM window_start)
+        ${cutoff}
         AND received_at > coalesce((SELECT cutoff FROM archive), '-infinity'::timestamptz)
       LIMIT ${archiveCap}
     ), branches AS MATERIALIZED (
@@ -74,7 +77,7 @@ export function sizingEvidence(start: "creation" | "forecast", archiveCap = ARCH
         w.branch, w.body#>>'{pull_request,head,sha}' AS head,
         (w.body#>>'{pull_request,number}')::int AS number, w.body#>'{pull_request,changed_files}' AS files,
         w.body#>'{pull_request,merged}' AS merged,
-        extract(epoch FROM (w.body#>>'{pull_request,merged_at}')::timestamptz)*1000 AS merged_at,
+        (w.body#>>'{pull_request,merged_at}')::timestamptz AS merged_at,
         extract(epoch FROM (w.body#>>'{pull_request,created_at}')::timestamptz) * 1000 AS opened
       FROM matched w
       WHERE w.body#>>'{repository,full_name}' = w.slug
@@ -103,13 +106,13 @@ function workerEvidenceColumns(fromCreation: boolean) {
         FROM system_events e LEFT JOIN minsky_session_links l
           ON l.minsky_session_id = e.payload->>'sessionId' AND l.link_type = 'session_creator'
         WHERE e.related_task_id = c.id AND e.event_type = 'session.started'
-        ${fromCreation ? sql`AND e.created_at >= c.ready` : sql``}
+        ${fromCreation ? sql`AND e.created_at BETWEEN c.ready AND c.through` : sql``}
         ORDER BY e.created_at, e.id LIMIT ${limit})) AS workspaces,
       to_jsonb(ARRAY(SELECT jsonb_build_object(
         'agent',i.agent_session_id,'parent',i.parent_agent_session_id,'workspace',i.subagent_session_id,
         'started',extract(epoch FROM i.started_at)*1000,'ended',extract(epoch FROM i.ended_at)*1000)
         FROM subagent_invocations i WHERE i.task_id = c.id AND i.agent_type = 'implementer'
-        ${fromCreation ? sql`AND i.started_at >= c.ready` : sql``}
+        ${fromCreation ? sql`AND i.started_at BETWEEN c.ready AND c.through` : sql``}
         ORDER BY i.started_at,i.id LIMIT ${limit})) AS launches`;
 }
 

@@ -248,7 +248,11 @@ so the two populations can differ.
 The reader checks the latest 500 tasks in the window. Narrow a truncated window before
 comparing groups. It checks up to 64 entries per evidence series and scans at most
 32,768 recent webhook envelopes on this explicit read (27,265 at initial replay).
-`incomplete` marks tasks crossing a bound, with partial evidence suppressed. Older
+Minsky resolves the first linked merge before counting the entries in each series.
+Only activity from creation through that merge (or the read time for open tasks) counts
+toward those limits. A delayed notification can still establish an earlier merge time.
+`incomplete` marks tasks crossing a bound. An independently recorded merge remains visible,
+but the report withholds partial event lists and excludes the task from scoring. Older
 events may have expired before collection. Even a complete read cannot recover them.
 Missing events can make a task look unreviewed or without PRs. Keep dated extracts of
 the aggregate output to distinguish later evidence from model changes.

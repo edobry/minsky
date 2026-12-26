@@ -7,20 +7,35 @@ const validPr = (number: unknown): number is number =>
 /** A task can have a closed attempt followed by another PR. Prefer the
  * forge's merge time for each PR, then stop at the first linked merge. */
 function firstMerge(row: HistoryRow, measuredAt: number) {
-  const merges = new Map<number, { at: number; number: number; source: string }>();
+  const saved = row.merge;
+  if (saved && validPr(saved.number) && saved.at >= row.created && saved.at <= measuredAt)
+    return saved;
+  const merges = new Map<number, NonNullable<HistoryRow["merge"]>>();
   for (const e of row.events) {
     if (!validPr(e.mergedPr) || e.at < row.created || e.at > measuredAt) continue;
     if ((merges.get(e.mergedPr)?.at ?? Infinity) > e.at) {
-      merges.set(e.mergedPr, { at: e.at, number: e.mergedPr, source: "project-event" });
+      merges.set(e.mergedPr, {
+        at: e.at,
+        number: e.mergedPr,
+        source: "project-event",
+        openedAt: null,
+      });
     }
   }
   for (const r of row.receipts) {
     const at = r.mergedAt;
-    if (!validPr(r.number) || at === null || at < row.created || at > measuredAt || at < r.at)
+    if (
+      !validPr(r.number) ||
+      at === null ||
+      r.at < row.created ||
+      r.changed < row.created ||
+      at > measuredAt ||
+      at < r.at
+    )
       continue;
     const prior = merges.get(r.number);
     if (prior?.source !== "webhook" || prior.at > at) {
-      merges.set(r.number, { at, number: r.number, source: "webhook" });
+      merges.set(r.number, { at, number: r.number, source: "webhook", openedAt: r.at });
     }
   }
   return [...merges.values()].sort((a, b) => a.at - b.at || a.number - b.number)[0];
@@ -38,7 +53,11 @@ function pull(row: HistoryRow, number: number, through: number, merged: boolean)
     });
   const opening = receipts.find((r) => r.action === "opened" && r.changed <= through);
   const linked = row.events.filter((e) => e.createdPr === number && e.at <= through);
-  const openedAt = earliest([...linked.map((e) => e.at), ...receipts.map((r) => r.at)]);
+  const openedAt = earliest([
+    ...linked.map((e) => e.at),
+    ...receipts.map((r) => r.at),
+    ...(merged && row.merge?.openedAt != null ? [row.merge.openedAt] : []),
+  ]);
   const reviews = row.reviews
     .filter((r) => r.number === number && r.at <= through && r.at >= (openedAt ?? row.created))
     .toSorted((a, b) => a.at - b.at);
@@ -80,28 +99,38 @@ function pull(row: HistoryRow, number: number, through: number, merged: boolean)
   };
 }
 
-/** Limit evidence only after applying this boundary, including in the SQL query. */
-export function fromTaskCreation(input: HistoryRow): HistoryRow {
+/** Apply both time bounds before checking for overflow. A forge delivery
+ * can change after merge and still supply the authoritative merge time.
+ * Resolve it first and carry it separately from the retained actions. */
+export function historyEvidence(input: HistoryRow, measuredAt: number): HistoryRow {
   const from = input.created;
+  const merge = firstMerge(input, measuredAt);
+  const through = merge?.at ?? measuredAt;
+  const inside = (t: number) => t >= from && t <= through;
   return {
     ...input,
-    events: input.events.filter((e) => e.at >= from),
-    workspaces: input.workspaces.filter((w) => w.started >= from),
-    launches: input.launches.filter((l) => l.started >= from),
-    receipts: input.receipts.filter((r) => r.at >= from && r.changed >= from),
-    reviews: input.reviews.filter((r) => r.at >= from),
+    merge,
+    ...(input.recorded !== null && input.recorded > through
+      ? { recorded: null, forecast: null, comparison: null }
+      : {}),
+    events: input.events.filter((e) => inside(e.at)),
+    workspaces: input.workspaces.filter((w) => inside(w.started)),
+    launches: input.launches.filter((l) => inside(l.started)),
+    receipts: input.receipts.filter((r) => inside(r.at) && inside(r.changed)),
+    reviews: input.reviews.filter((r) => inside(r.at)),
   };
 }
 
 export function taskTimeline(input: HistoryRow, measuredAt: number) {
-  const row = fromTaskCreation(input);
-  const accepted = firstMerge(row, measuredAt);
+  const row = historyEvidence(input, measuredAt);
+  const accepted = row.merge;
   const through = accepted?.at ?? measuredAt;
   const events = row.events.filter((e) => e.at <= through).toSorted((a, b) => a.at - b.at);
   const transitions = events.flatMap((e) => (e.status ? [{ at: e.at, status: e.status }] : []));
   const first = (status: string) => transitions.find((e) => e.status === status)?.at ?? null;
   const numbers = new Set(
     [
+      accepted?.number,
       ...events.flatMap((e) => [e.createdPr, e.mergedPr]),
       ...row.receipts.filter((r) => r.at <= through).map((r) => r.number),
     ].filter(validPr)

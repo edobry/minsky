@@ -74,10 +74,14 @@ export function feedbackFrom(
         ? sources.collect(tasks, workerRoots(caller.env))
         : { workers: [], issues: ["local-usage-unavailable"] };
     if (request.history) {
-      const history = await readHistoryTasks(scope.projectId, { since, until }, async (statement) =>
-        Array.from(await db.execute<HistoryRow & Record<string, unknown>>(statement))
-      );
       const measuredAt = nowMs();
+      const history = await readHistoryTasks(
+        scope.projectId,
+        { since, until },
+        async (statement) =>
+          Array.from(await db.execute<HistoryRow & Record<string, unknown>>(statement)),
+        measuredAt
+      );
       const usage = await measure(history.rows.map(measurementTarget));
       return buildSizingHistory({ ...history, ...usage, measuredAt, since, until });
     }
