@@ -306,6 +306,10 @@ function reconcileSchedule(state: ResetNoticeState, item: z.infer<typeof schedul
     remember(state, { ...row, ...when });
     return uncertain(state, "conflict");
   }
+  // Recheck a suspended announcement at the same cadence as an agreed one.
+  // Otherwise the next due time can fall past the stated deadline.
+  if (when.deadline > now && when.deadline - now <= RESET_NOTICE_FRESH_MS)
+    state.nextCheckAt = now + MINUTE_MS;
   const sameId = current !== null && current.id === row.id;
   const unchanged = sameId && current.deadline === when.deadline;
   if (unchanged && current.status === "uncertain" && current.suspendedFor && now < when.deadline) {
@@ -346,7 +350,6 @@ function reconcileSchedule(state: ResetNoticeState, item: z.infer<typeof schedul
     state.notice = { ...candidate, status: "scheduled" };
   }
   if (when.deadline <= now) return uncertain(state, "elapsed");
-  if (when.deadline - now <= RESET_NOTICE_FRESH_MS) state.nextCheckAt = now + MINUTE_MS;
 }
 
 export function retryResetRead(now: number, failures: number, hint?: number) {

@@ -96,7 +96,7 @@ function crossCheck(
         ...post,
         status: "uncertain",
         suspendedFor: "tracker-dispute",
-        disputedAt: Math.max(post.disputedAt ?? 0, calculatedAt),
+        disputedAt: Math.max(post.disputedAt ?? 0, calculatedAt, state.cursor),
         updatedAt: state.checkedAt,
       },
     };
@@ -106,7 +106,8 @@ function crossCheck(
     !valid ||
     previous?.cursor === state.cursor ||
     until <= state.checkedAt ||
-    (post.disputedAt !== undefined && calculatedAt <= post.disputedAt)
+    // An advancing cache can still describe the schedule before the withdrawal.
+    (post.disputedAt !== undefined && Math.min(state.cursor, calculatedAt) <= post.disputedAt)
   )
     return unavailable;
   const notice = { ...post, status: "scheduled" as const };

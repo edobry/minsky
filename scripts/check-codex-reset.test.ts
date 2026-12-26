@@ -351,6 +351,39 @@ describe("public reset check", () => {
     expect(state.corroboration).toBe("agreed");
   });
 
+  test("a cached primary older than or equal to a withdrawal cannot restore a disputed post", async () => {
+    const minute = 60_000;
+    const withdrawal = Date.parse(DUE) - 4 * minute;
+    const { io, advance } = example();
+    advance(withdrawal);
+    const { state: disputed } = await runResetCheck({
+      ...io,
+      fetch: async () => feed(withdrawal - 2 * minute),
+      beacon: async (at) => ({
+        kind: "ok",
+        payload: { ...forecast(at), publicationState: "withdrawn" },
+      }),
+    });
+    expect(disputed.notice).toMatchObject({ status: "uncertain", disputedAt: withdrawal });
+    let prior = disputed;
+    for (const generation of [withdrawal - minute, withdrawal]) {
+      advance(prior.nextCheckAt);
+      const { state } = await runResetCheck({
+        ...io,
+        read: async () => structuredClone(prior),
+        fetch: async () => feed(generation),
+      });
+      expect(state.cursor).toBe(generation);
+      expect(state.notice?.status).toBe("uncertain");
+      expect(state.corroboratedUntil).toBeUndefined();
+      prior = state;
+    }
+    advance(prior.nextCheckAt);
+    const { state: restored } = await runResetCheck(io);
+    expect(restored.notice?.status).toBe("scheduled");
+    expect(restored.corroboration).toBe("agreed");
+  });
+
   test("a failed secondary never removes primary evidence or leaves agreement behind", async () => {
     const { io, advance } = example();
     const first = await runResetCheck(io);
