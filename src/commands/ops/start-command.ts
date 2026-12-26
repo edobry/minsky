@@ -578,7 +578,7 @@ async function runPositiveControlCheck(
  * Functionally equivalent to `runAdoptionSweep` in
  * `services/reviewer/src/adoption-sweeper.ts`, but uses:
  *   - `taskService.listTasks()` instead of `callMcp("tasks_list", ...)`
- *   - `taskService.getTaskSpecContent()` instead of `callMcp("tasks_spec_get", ...)`
+ *   - `taskService.getTaskSpecTexts()` instead of `callMcp("tasks_spec_get", ...)`
  *   - `taskService.createTaskFromTitleAndSpec()` instead of `callMcp("tasks_create", ...)`
  *   - `taskService.listTasks()` with a title query for deduplication
  *   - `execAsync("git grep ...")` for repo_search (same approach as repo.search command)
@@ -624,6 +624,7 @@ async function runPositiveControlCheck(
 export async function adoptionSweeperTick(
   container: AppContainerInterface,
   deps?: {
+    nowMs?: number;
     execAsyncFn?: ExecAsyncFn;
     executeOverride?: boolean;
     /** Test seam: force the local-repo-present/absent routing decision (mt#3351). */
@@ -718,7 +719,7 @@ export async function adoptionSweeperTick(
   }
 
   // Step 1: List DONE tasks updated within the lookback window.
-  const sinceMs = Date.now() - lookbackDays * 24 * 60 * 60 * 1000;
+  const sinceMs = (deps?.nowMs ?? Date.now()) - lookbackDays * 24 * 60 * 60 * 1000;
   const sinceIso = new Date(sinceMs).toISOString();
 
   let tasks;
@@ -739,8 +740,8 @@ export async function adoptionSweeperTick(
   const recentTasks = tasks.filter((t) => {
     // Use updatedAt if available, otherwise include (conservative over-include).
     const ts = (t as Record<string, unknown>)["updatedAt"];
-    if (!ts || typeof ts !== "string") return true;
-    const parsed = Date.parse(ts);
+    if (!(ts instanceof Date) && typeof ts !== "string") return true;
+    const parsed = ts instanceof Date ? ts.getTime() : Date.parse(ts);
     if (Number.isNaN(parsed)) return true;
     return parsed >= sinceMs;
   });
@@ -771,91 +772,94 @@ export async function adoptionSweeperTick(
   };
   const candidates: Candidate[] = [];
 
-  // Step 2–5: Process each task (cap concurrency at 3).
+  // Bound resident spec bodies separately from concurrent source searches.
+  const SPEC_BATCH = 100;
   const CONCURRENCY = 3;
-  for (let i = 0; i < recentTasks.length; i += CONCURRENCY) {
-    const chunk = recentTasks.slice(i, i + CONCURRENCY);
-    await Promise.all(
-      chunk.map(async (task) => {
-        const taskId = task.id ?? (task as Record<string, unknown>)["taskId"];
-        if (!taskId || typeof taskId !== "string") {
-          specReadFailures++;
-          return;
-        }
-
-        try {
-          // Fetch spec via domain service.
-          let specText = "";
+  const parents: string[] = [];
+  for (const task of recentTasks) {
+    const id = task.id ?? (task as Record<string, unknown>)["taskId"];
+    if (typeof id === "string" && id) parents.push(id);
+    else specReadFailures++;
+  }
+  for (let i = 0; i < parents.length; i += SPEC_BATCH) {
+    const ids = parents.slice(i, i + SPEC_BATCH);
+    let texts: Record<string, string>;
+    try {
+      if (!taskService.getTaskSpecTexts) throw new Error("Bulk spec read unavailable");
+      texts = await taskService.getTaskSpecTexts(ids);
+    } catch (error) {
+      // A failed batch says nothing about whether any member has a spec.
+      specReadFailures += ids.length;
+      databaseReadFailed ||= databaseWasTheReason(error);
+      continue;
+    }
+    for (let offset = 0; offset < ids.length; offset += CONCURRENCY) {
+      const chunk = ids.slice(offset, offset + CONCURRENCY);
+      await Promise.all(
+        chunk.map(async (taskId) => {
           try {
-            const specResult = await taskService.getTaskSpecContent(taskId);
-            specText = specResult.content ?? "";
-          } catch (error) {
-            // Keep the retry decision even if the database recovers before the
-            // last batch. The original error and its cause can contain task data.
-            specReadFailures++;
-            databaseReadFailed ||= databaseWasTheReason(error);
-            return;
-          }
-          if (!specText.trim()) {
-            specsAbsent++;
-            return;
-          }
-          specsRead++;
-
-          // Extract adoption signals.
-          const signals = extractAdoptionSignals(specText);
-          if (signals.length === 0) return;
-          tasksWithSignals++;
-
-          for (const signal of signals) {
-            try {
-              // Count production callsites via whichever checker this tick
-              // resolved (local git grep or the mt#3351 GitHub-API tarball
-              // snapshot). Either way, checkCallsites/checkCallsitesInSnapshot
-              // distinguish found / zero / unavailable (mt#3328) — a check
-              // that could not run is hard-skipped, never treated as "zero
-              // callsites."
-              const pattern = buildGrepPattern(signal);
-              const checkResult = await callsiteChecker(
-                pattern,
-                signal.kind === "function" || signal.kind === "class" ? signal.kind : undefined
-              );
-
-              if (checkResult.status === "unavailable") {
-                callsiteCheckUnavailableCount++;
-                const unavailableEvent = classifyCallsiteCheckUnavailable(
-                  "per_task_signal",
-                  checkResult,
-                  { taskId, signalKind: signal.kind, signalName: signal.name }
-                );
-                emitEvent("error", unavailableEvent.event, unavailableEvent);
-                continue; // Hard-skip: never file a task on an unavailable check.
-              }
-
-              if (checkResult.status === "found") continue; // Already adopted.
-
-              candidates.push({
-                taskId,
-                signal,
-                targetTitle: `${taskId} adoption: ${signal.name}`,
-              });
-            } catch (signalErr) {
-              const msg = signalErr instanceof Error ? signalErr.message : String(signalErr);
-              errors.push(`Error processing signal ${signal.name} for ${taskId}: ${msg}`);
+            const specText = texts[taskId] ?? "";
+            if (!specText.trim()) {
+              specsAbsent++;
+              return;
             }
-          }
+            specsRead++;
 
-          log.info("adoption_sweeper.task_checked", {
-            event: "adoption_sweeper.task_checked",
-            taskId,
-            signalsFound: signals.length,
-          });
-        } catch (taskErr) {
-          const msg = taskErr instanceof Error ? taskErr.message : String(taskErr);
-          errors.push(`Error checking task ${taskId}: ${msg}`);
-        }
-      })
-    );
+            // Extract adoption signals.
+            const signals = extractAdoptionSignals(specText);
+            if (signals.length === 0) return;
+            tasksWithSignals++;
+
+            for (const signal of signals) {
+              try {
+                // Count production callsites via whichever checker this tick
+                // resolved (local git grep or the mt#3351 GitHub-API tarball
+                // snapshot). Either way, checkCallsites/checkCallsitesInSnapshot
+                // distinguish found / zero / unavailable (mt#3328) — a check
+                // that could not run is hard-skipped, never treated as "zero
+                // callsites."
+                const pattern = buildGrepPattern(signal);
+                const checkResult = await callsiteChecker(
+                  pattern,
+                  signal.kind === "function" || signal.kind === "class" ? signal.kind : undefined
+                );
+
+                if (checkResult.status === "unavailable") {
+                  callsiteCheckUnavailableCount++;
+                  const unavailableEvent = classifyCallsiteCheckUnavailable(
+                    "per_task_signal",
+                    checkResult,
+                    { taskId, signalKind: signal.kind, signalName: signal.name }
+                  );
+                  emitEvent("error", unavailableEvent.event, unavailableEvent);
+                  continue; // Hard-skip: never file a task on an unavailable check.
+                }
+
+                if (checkResult.status === "found") continue; // Already adopted.
+
+                candidates.push({
+                  taskId,
+                  signal,
+                  targetTitle: `${taskId} adoption: ${signal.name}`,
+                });
+              } catch (signalErr) {
+                const msg = signalErr instanceof Error ? signalErr.message : String(signalErr);
+                errors.push(`Error processing signal ${signal.name} for ${taskId}: ${msg}`);
+              }
+            }
+
+            log.info("adoption_sweeper.task_checked", {
+              event: "adoption_sweeper.task_checked",
+              taskId,
+              signalsFound: signals.length,
+            });
+          } catch (taskErr) {
+            const msg = taskErr instanceof Error ? taskErr.message : String(taskErr);
+            errors.push(`Error checking task ${taskId}: ${msg}`);
+          }
+        })
+      );
+    }
   }
 
   if (candidates.length) {

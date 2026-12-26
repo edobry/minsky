@@ -379,6 +379,22 @@ function makeListTasksRecordingDb(rows: unknown[] = []) {
   return { db, getCapturedWhere: () => capturedWhere };
 }
 
+test("reads several native parent specs with one query and omits absent IDs", async () => {
+  const ids = ["mt#11", "mt#12", "mt#13"];
+  const { db, getCapturedWhere } = makeListTasksRecordingDb([{ taskId: ids[0], content: "body" }]);
+  let reads = 0;
+  const counted = {
+    select() {
+      reads++;
+      return db.select();
+    },
+  };
+  const backend = new MinskyTaskBackend({ db: counted, workspacePath: "/tmp/ws" } as never);
+  expect(await backend.getTaskSpecTexts(ids)).toEqual({ "mt#11": "body" });
+  expect(reads).toBe(1);
+  expect(new PgDialect().sqlToQuery(getCapturedWhere() as never).params).toEqual(ids);
+});
+
 describe("MinskyTaskBackend.listTasks kind filter (mt#2762)", () => {
   const dialect = new PgDialect();
 

@@ -345,6 +345,10 @@ describe("ops start command", () => {
 // (mt#3328)
 // ---------------------------------------------------------------------------
 
+function specTexts(ids: string[], text: string) {
+  return Object.fromEntries(ids.map((id) => [id, text]));
+}
+
 /**
  * Build a minimal `AppContainerInterface` fake that resolves `"taskService"`
  * to the given fake object, regardless of key. `adoptionSweeperTick` only
@@ -370,19 +374,30 @@ const DRY_RUN_PROPOSED_FILING_EVENT = "adoption_sweeper.dry_run_proposed_filing"
 const POSITIVE_CONTROL_SOURCE = "positive_control";
 
 describe("adoptionSweeperTick spec coverage", () => {
-  function sweep(contents: Array<string | Error>) {
+  const nowMs = Date.UTC(2026, 11, 25);
+  function sweep(contents: Array<string | Error>, dates: Array<Date | string> = []) {
     const events: Parameters<typeof collectingEmitEvent>[0] = [];
-    const tasks = contents.map((_, index) => ({ id: `mt#${index + 1}`, status: "DONE" }));
+    const tasks = contents.map((_, index) => ({
+      id: `mt#${index + 1}`,
+      status: "DONE",
+      updatedAt: dates[index],
+    }));
+    const read = mock(async (ids: string[]) => {
+      const texts: Record<string, string> = {};
+      for (const id of ids) {
+        const content = contents[tasks.findIndex((task) => task.id === id)];
+        if (content instanceof Error) throw content;
+        if (content) texts[id] = content;
+      }
+      return texts;
+    });
     const container = makeFakeContainer({
       getWorkspacePath: () => REPO_ROOT,
       listTasks: () => tasks,
-      getTaskSpecContent: async (id: string) => {
-        const content = contents[tasks.findIndex((task) => task.id === id)];
-        if (content instanceof Error) throw content;
-        return { content };
-      },
+      getTaskSpecTexts: read,
     });
     const run = adoptionSweeperTick(container, {
+      nowMs,
       executeOverride: false,
       hasLocalRepoOverride: false,
       fetchRepoSourceSnapshotFn: async () => ({
@@ -395,20 +410,49 @@ describe("adoptionSweeperTick spec coverage", () => {
       }),
       emitEvent: collectingEmitEvent(events),
     });
-    return { run, events };
+    return { run, events, read };
   }
+
+  test("reads recent native and ISO parents together and skips historical parents", async () => {
+    const recent = new Date(nowMs);
+    const old = new Date(0);
+    const { run, read, events } = sweep(
+      ["", "", "", ""],
+      [recent, old, recent.toISOString(), old.toISOString()]
+    );
+    await run;
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith(["mt#1", "mt#3"]);
+    expect(events).toEqual([]);
+  });
+
+  test("counts only the final parent when a short last batch fails", async () => {
+    const { run, events } = sweep([...Array<string>(100).fill(""), new Error("private")]);
+    await expect(run).rejects.toThrow(/^adoption_sweeper: spec read failed for 1 task$/);
+    expect(events[0]?.payload).toMatchObject({
+      tasksFound: 101,
+      specsAbsent: 100,
+      specReadFailures: 1,
+    });
+  });
 
   test("reports aggregate partial coverage across batches without exposing task data", async () => {
     const failure = new Error("private read detail");
-    const { run, events } = sweep([failure, "", "private spec body", failure]);
-
-    await expect(run).rejects.toThrow(/^adoption_sweeper: spec read failed for 2 tasks$/);
+    // A failed bulk query leaves every member of that batch unverified.
+    const { run, events, read } = sweep([
+      failure,
+      ...Array<string>(99).fill(""),
+      "",
+      "private spec body",
+    ]);
+    await expect(run).rejects.toThrow(/^adoption_sweeper: spec read failed for 100 tasks$/);
+    expect(read).toHaveBeenCalledTimes(2);
     const event = "adoption_sweeper.spec_read_failed";
     expect(events).toEqual([
       {
         level: "error",
         event,
-        payload: { event, tasksFound: 4, specsRead: 1, specsAbsent: 1, specReadFailures: 2 },
+        payload: { event, tasksFound: 102, specsRead: 1, specsAbsent: 1, specReadFailures: 100 },
       },
     ]);
   });
@@ -422,18 +466,24 @@ describe("adoptionSweeperTick spec coverage", () => {
       const h = harness();
       const cause = Object.assign(new Error("private driver detail"), { code });
       const failure = new Error("private query text", { cause });
-      const { run, events } = sweep([failure, "", "", "later readable spec"]);
+      const { run, events } = sweep([
+        failure,
+        ...Array<string>(99).fill(""),
+        "",
+        "",
+        "later readable spec",
+      ]);
       const error = await run.catch((reason: unknown) => reason);
       if (!(error instanceof Error)) throw new Error("Expected a failed spec read");
-      expect(error.message).toBe("adoption_sweeper: spec read failed for 1 task");
+      expect(error.message).toBe("adoption_sweeper: spec read failed for 100 tasks");
       expect(error.cause).toBeUndefined();
       expect(events).toHaveLength(1);
       expect(events[0]?.payload).toEqual({
         event: "adoption_sweeper.spec_read_failed",
-        tasksFound: 4,
+        tasksFound: 103,
         specsRead: 1,
         specsAbsent: 2,
-        specReadFailures: 1,
+        specReadFailures: 100,
       });
 
       let attempts = 0;
@@ -504,9 +554,8 @@ describe("adoptionSweeperTick follow-up lookup", () => {
         if (opts?.status === "DONE") return doneIds.map((id) => ({ id, status: "DONE" }));
         return lookup(opts?.exactTitles);
       },
-      getTaskSpecContent: () => ({
-        content: signals.map((name) => `export function ${name}() {}`).join("\n"),
-      }),
+      getTaskSpecTexts: (ids: string[]) =>
+        specTexts(ids, signals.map((name) => `export function ${name}() {}`).join("\n")),
       createTaskFromTitleAndSpec: create,
     });
     return {
@@ -719,7 +768,7 @@ describe("adoptionSweeperTick", () => {
       // below.
       getWorkspacePath: () => REPO_ROOT,
       listTasks: mock(() => []),
-      getTaskSpecContent: mock(() => ({ content: "" })),
+      getTaskSpecTexts: mock((ids: string[]) => specTexts(ids, "")),
       createTaskFromTitleAndSpec: createTaskSpy,
     };
     const container = makeFakeContainer(taskService);
@@ -783,7 +832,7 @@ describe("adoptionSweeperTick", () => {
             ? [{ id: "mt#12345", title: "Fake done task", status: "DONE" }]
             : [] // No existing adoption follow-up task.
       ),
-      getTaskSpecContent: mock(() => ({ content: specText })),
+      getTaskSpecTexts: mock((ids: string[]) => specTexts(ids, specText)),
       createTaskFromTitleAndSpec: createTaskSpy,
     };
     const container = makeFakeContainer(taskService);
@@ -826,7 +875,7 @@ describe("adoptionSweeperTick", () => {
           ? [{ id: "mt#54321", title: "Fake done task 2", status: "DONE" }]
           : []
       ),
-      getTaskSpecContent: mock(() => ({ content: specText })),
+      getTaskSpecTexts: mock((ids: string[]) => specTexts(ids, specText)),
       createTaskFromTitleAndSpec: createTaskSpy,
     };
     const container = makeFakeContainer(taskService);
@@ -1390,7 +1439,7 @@ describe("adoptionSweeperTick — container path (mt#3351, no local .git)", () =
     const taskService = {
       getWorkspacePath: () => REPO_ROOT,
       listTasks: mock(() => []),
-      getTaskSpecContent: mock(() => ({ content: "" })),
+      getTaskSpecTexts: mock((ids: string[]) => specTexts(ids, "")),
       createTaskFromTitleAndSpec: createTaskSpy,
     };
     const container = makeFakeContainer(taskService);
@@ -1434,7 +1483,7 @@ describe("adoptionSweeperTick — container path (mt#3351, no local .git)", () =
           ? [{ id: "mt#67890", title: "Fake done task 3", status: "DONE" }]
           : []
       ),
-      getTaskSpecContent: mock(() => ({ content: specText })),
+      getTaskSpecTexts: mock((ids: string[]) => specTexts(ids, specText)),
       createTaskFromTitleAndSpec: createTaskSpy,
     };
     const container = makeFakeContainer(taskService);
