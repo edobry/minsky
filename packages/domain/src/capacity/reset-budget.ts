@@ -1,0 +1,220 @@
+/**
+ * One batch of additional work before a dated Codex reset. The caller supplies fresh, applicable
+ * readings and rechecks authorization, evidence and machine capacity before each start. Neither
+ * the announcement nor a future period supplies points. All times are epoch milliseconds.
+ */
+import { z } from "zod";
+import { FULL_PERCENT } from "./pace-forecast";
+import { HOUR_MS } from "./pace-measure";
+import { WEEK_MINUTES } from "./reset-use";
+
+const MINUTE_MS = HOUR_MS / 60;
+const instant = z.int().nonnegative().max(8_640_000_000_000_000);
+const points = z.number().min(0).max(FULL_PERCENT);
+const pace = z.number().min(0).max(Number.MAX_SAFE_INTEGER);
+const label = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9._-]*$/i)
+  .refine((s) => !/^unknown$/i.test(s));
+const operating = z.object({ model: label, effort: label, speed: label });
+const rates = operating.extend({
+  ordinaryLow: pace,
+  ordinaryHigh: pace,
+  attainableLow: pace,
+  attainableHigh: pace,
+  jobUpperPoints: points.positive(),
+});
+
+/** Total measured paces in this window's points/hour. The job cost is incremental. */
+export type ResetRates = Readonly<z.output<typeof rates>>;
+
+const limit = z.object({
+  durationMinutes: z.int().positive().max(WEEK_MINUTES),
+  resetAt: instant,
+  usedPercent: points,
+  pendingPoints: points,
+  interactivePoints: points,
+  // Additional need through natural renewal if the announced reset fails to arrive.
+  reservePoints: points,
+  rates: rates.nullable(),
+});
+export type ResetLimitBudget = Readonly<z.output<typeof limit>>;
+
+const request = z.object({
+  now: instant,
+  finishBy: instant,
+  windows: z.array(limit).min(1).readonly(),
+  ready: z.int().nonnegative(),
+  slots: z.int().nonnegative(),
+  perJobMs: z.int().positive(),
+  operating,
+});
+
+/** Ready counts eligible jobs only. Slots are currently available starts, without refills. */
+export type ResetBudgetInput = Readonly<z.output<typeof request>>;
+
+export interface ResetBudget {
+  /** Weekly points reserved at the upper cost for the jobs that can actually be started. */
+  readonly usablePoints: number | null;
+  readonly jobs: number;
+  /** Whether the whole weekly surplus fits the estimated batch, not a promise it will be used. */
+  readonly feasible: boolean | null;
+  readonly reason: string;
+  readonly validUntil: number | null;
+  readonly limitingWindowMinutes: number | null;
+  readonly weeklySurplusPoints: number | null;
+  /** Additional pace needed to use the surplus before the first deadline. */
+  readonly targetPointsPerHour: number | null;
+  readonly recentPointsPerHour: number | null;
+  /** All pace bounds below are weekly points/hour. */
+  readonly ordinaryLow: number | null;
+  readonly ordinaryHigh: number | null;
+  readonly attainableLow: number | null;
+  readonly attainableHigh: number | null;
+  readonly extraLow: number | null;
+  readonly extraHigh: number | null;
+}
+
+function unknown(reason: string): ResetBudget {
+  return {
+    jobs: 0,
+    usablePoints: null,
+    feasible: null,
+    reason,
+    validUntil: null,
+    limitingWindowMinutes: null,
+    weeklySurplusPoints: null,
+    targetPointsPerHour: null,
+    recentPointsPerHour: null,
+    ordinaryLow: null,
+    ordinaryHigh: null,
+    attainableLow: null,
+    attainableHigh: null,
+    extraLow: null,
+    extraHigh: null,
+  };
+}
+
+function bound(
+  window: ResetLimitBudget,
+  measured: ResetRates,
+  input: ResetBudgetInput,
+  hours: number
+) {
+  // Even if a shorter window renews early, protect ordinary weekly use to the original deadline.
+  const ordinaryHours = (Math.min(input.finishBy, window.resetAt) - input.now) / HOUR_MS;
+  const protectedPoints =
+    window.pendingPoints +
+    window.interactivePoints +
+    window.reservePoints +
+    measured.ordinaryHigh * ordinaryHours;
+  const surplus = Math.max(0, FULL_PERCENT - window.usedPercent - protectedPoints);
+  const extraLow = Math.max(0, measured.attainableLow - measured.ordinaryHigh);
+  const extraHigh = Math.max(0, measured.attainableHigh - measured.ordinaryLow);
+  const jobsAt = (rate: number) => {
+    const available = Math.min(surplus, rate * hours);
+    const count = Math.min(
+      Number.MAX_SAFE_INTEGER,
+      Math.floor(available / measured.jobUpperPoints)
+    );
+    // A quotient rounded up to an integer must not put the reserved amount over its ceiling.
+    return count * measured.jobUpperPoints > available ? count - 1 : count;
+  };
+  return {
+    durationMinutes: window.durationMinutes,
+    surplus,
+    extraLow,
+    extraHigh,
+    measured,
+    jobs: jobsAt(extraLow),
+    optimisticJobs: jobsAt(extraHigh),
+  };
+}
+
+function reasonFor(
+  input: ResetBudgetInput,
+  durationMs: number,
+  binding: ReturnType<typeof bound>,
+  feasible: boolean | null
+): string {
+  if (!input.ready) return "No eligible work is ready.";
+  if (!input.slots) return "No free slots.";
+  if (durationMs < input.perJobMs) return "No job fits before the first deadline.";
+  if (binding.surplus < binding.measured.jobUpperPoints) {
+    return "The remaining allowance cannot cover a job after protected demand.";
+  }
+  if (!binding.jobs) return "The measured extra pace cannot support a whole job in time.";
+  if (feasible) return "The full weekly surplus fits the current batch estimate.";
+  if (feasible === null) return "Using the full surplus depends on the measured pace.";
+  return "Only part of the weekly surplus fits the current batch.";
+}
+
+export function estimateResetBudget(input: ResetBudgetInput): ResetBudget {
+  const parsed = request.safeParse(input);
+  if (!parsed.success) return unknown("Invalid budget input.");
+  const data = parsed.data;
+  const { now, finishBy, windows, operating: mode } = data;
+  if (mode.speed !== "standard") return unknown("Only Standard speed is eligible.");
+  if (finishBy <= now) return unknown("The announced deadline has passed.");
+
+  const seen = new Set<number>();
+  let validUntil = finishBy;
+  for (const window of windows) {
+    if (seen.has(window.durationMinutes)) return unknown("Duplicate limit window.");
+    seen.add(window.durationMinutes);
+    const remainingMs = window.resetAt - now;
+    if (remainingMs <= 0 || remainingMs > window.durationMinutes * MINUTE_MS) {
+      return unknown("A limit has renewed or has an invalid renewal time.");
+    }
+    validUntil = Math.min(validUntil, window.resetAt);
+  }
+
+  const durationMs = validUntil - now;
+  const hours = durationMs / HOUR_MS;
+  const bounds: ReturnType<typeof bound>[] = [];
+  for (const window of windows) {
+    const r = window.rates;
+    if (!r) return unknown("Missing pace or job cost for a limit.");
+    if (r.model !== mode.model || r.effort !== mode.effort || r.speed !== mode.speed) {
+      return unknown("The observed model, effort or speed differs from the current settings.");
+    }
+    if (r.ordinaryHigh < r.ordinaryLow || r.attainableHigh < r.attainableLow) {
+      return unknown("Invalid pace bounds.");
+    }
+    bounds.push(bound(window, r, data, hours));
+  }
+  const week = bounds.find((w) => w.durationMinutes === WEEK_MINUTES);
+  if (!week) return unknown("Missing weekly limit.");
+
+  // Window percentages have different denominators. Only whole job counts are comparable.
+  const binding = bounds.reduce((a, b) =>
+    a.jobs < b.jobs || (a.jobs === b.jobs && a.durationMinutes < b.durationMinutes) ? a : b
+  );
+  const starts = durationMs < data.perJobMs ? 0 : Math.min(data.ready, data.slots);
+  const jobs = Math.min(starts, binding.jobs);
+  const optimistic = bounds.reduce((n, w) => Math.min(n, w.optimisticJobs), starts);
+  const { ordinaryLow, ordinaryHigh, attainableLow, attainableHigh, jobUpperPoints } =
+    week.measured;
+  const usablePoints = jobs * jobUpperPoints;
+  let feasible: boolean | null = usablePoints > 0 && usablePoints >= week.surplus;
+  if (!feasible && week.surplus > 0 && optimistic * jobUpperPoints >= week.surplus) {
+    feasible = null;
+  }
+  return {
+    jobs,
+    usablePoints,
+    feasible,
+    reason: reasonFor(data, durationMs, binding, feasible),
+    validUntil,
+    limitingWindowMinutes: binding.durationMinutes,
+    weeklySurplusPoints: week.surplus,
+    targetPointsPerHour: week.surplus / hours,
+    recentPointsPerHour: ordinaryHigh,
+    ordinaryLow,
+    ordinaryHigh,
+    attainableLow,
+    attainableHigh,
+    extraLow: week.extraLow,
+    extraHigh: week.extraHigh,
+  };
+}

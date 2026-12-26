@@ -2,6 +2,8 @@
  * One local Codex app-server exchange. Its caller supplies the deadline and must validate
  * and reduce the result in memory. Neither a thread nor a turn is needed to read limits.
  */
+import { delimiter, isAbsolute, normalize, sep } from "node:path";
+import { parsePlanType } from "./plan-evidence";
 import { CapacitySourceError } from "./collector";
 
 // Use the local rate-limit event's 256 KiB budget for the entire exchange, including notices.
@@ -19,15 +21,35 @@ interface Client {
   kill(signal: "SIGKILL"): void;
 }
 
+// Bun adds workspace .bin directories ahead of the user's installed tools. The
+// transitive Codex used by ACP can lack the ordinary-usage permission field.
+export function installedCodex(
+  search: string | undefined,
+  find: (path: string) => string | null
+): string | null {
+  const installed = (value: string) =>
+    isAbsolute(value) &&
+    !normalize(value)
+      .split(sep)
+      .some((part) => part.toLowerCase() === "node_modules");
+  const path = search?.split(delimiter).filter(installed).join(delimiter);
+  if (!path) return null;
+  const file = find(path);
+  return file && installed(file) ? file : null;
+}
+
 function startClient(): Client {
+  const executable = installedCodex(process.env.PATH, (path) => Bun.which("codex", { PATH: path }));
+  if (!executable) throw new CapacitySourceError("unavailable");
   // Discard diagnostics at the source. An unread pipe can fill and block the server.
-  return Bun.spawn(["codex", "app-server"], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+  return Bun.spawn([executable, "app-server"], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
 }
 
 async function exchange(
   input: Client["stdin"],
   reader: ReadableStreamDefaultReader<Uint8Array>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  planOnly: boolean
 ): Promise<unknown> {
   async function send(message: unknown) {
     signal.throwIfAborted();
@@ -69,15 +91,20 @@ async function exchange(
       if (expected === LIMITS_ID) return message.result;
       await send({ method: "initialized", params: {} });
       expected = LIMITS_ID;
-      await send({ id: expected, method: "account/rateLimits/read" });
+      await send(
+        planOnly
+          ? { id: expected, method: "account/read", params: { refreshToken: false } }
+          : { id: expected, method: "account/rateLimits/read" }
+      );
     }
   }
 }
 
 /** Never propagate a path, diagnostic, RPC payload or abort reason on failure. */
-export async function readCodexLimits(
+async function readAccountResponse(
   signal: AbortSignal,
-  spawn: () => Client = startClient
+  spawn: () => Client,
+  planOnly: boolean
 ): Promise<unknown> {
   try {
     signal.throwIfAborted();
@@ -88,7 +115,7 @@ export async function readCodexLimits(
     signal.addEventListener("abort", interrupt, { once: true });
     try {
       signal.throwIfAborted();
-      return await Promise.race([exchange(child.stdin, reader, signal), aborted.promise]);
+      return await Promise.race([exchange(child.stdin, reader, signal, planOnly), aborted.promise]);
     } finally {
       signal.removeEventListener("abort", interrupt);
       // A blocked flush or a pipe held by a descendant must not delay the caller's deadline.
@@ -98,4 +125,24 @@ export async function readCodexLimits(
   } catch {
     throw new CapacitySourceError("unavailable");
   }
+}
+
+export function readCodexLimits(signal: AbortSignal, spawn: () => Client = startClient) {
+  return readAccountResponse(signal, spawn, false);
+}
+
+/** The account response also carries personal details. Only the verified tier may leave here. */
+export async function readCodexPlan(signal: AbortSignal, spawn: () => Client = startClient) {
+  const result = await readAccountResponse(signal, spawn, true);
+  if (!result || typeof result !== "object" || !("account" in result)) return null;
+  const { account } = result;
+  if (
+    !account ||
+    typeof account !== "object" ||
+    !("type" in account) ||
+    account.type !== "chatgpt" ||
+    !("planType" in account)
+  )
+    return null;
+  return account.planType === "promax" ? "promax" : parsePlanType(account.planType, "openai");
 }

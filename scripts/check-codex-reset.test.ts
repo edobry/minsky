@@ -111,6 +111,43 @@ describe("public reset check", () => {
     expect(writes).toHaveLength(2);
   });
 
+  test("an enrolled check refreshes an agreed notice before the earlier evidence expires", async () => {
+    const { io, advance, calls } = example();
+    // Our first installed check completed 479 ms after the minute boundary.
+    // A tick immediately before the old five-minute due time had skipped it.
+    const tick = 60_000;
+    const startedAt = START - 479;
+    const first = await runResetCheck(io);
+    expect(first.state.corroboratedUntil).toBe(START + 5 * tick);
+    for (const index of [1, 2, 3]) {
+      advance(startedAt + index * tick);
+      expect((await runResetCheck(io)).checked).toBe(false);
+    }
+    const next = startedAt + 4 * tick;
+    advance(next);
+    const refreshed = await runResetCheck(io);
+    expect(refreshed.checked).toBe(true);
+    expect(calls).toEqual([START, next]);
+    expect(refreshed.state.corroboratedUntil).toBe(next + 5 * tick);
+    expect(refreshed.state.notice?.firstSeenAt).toBe(START);
+  });
+
+  test("an early refresh respects the shared cache and the mirror's shorter validity", async () => {
+    const { io, calls } = example();
+    const tick = 60_000;
+    const validUntil = START + 2 * tick;
+    const first = await runResetCheck({
+      ...io,
+      beacon: async (at) => ({
+        kind: "ok",
+        payload: { ...forecast(at), validUntil: new Date(validUntil).toISOString() },
+      }),
+    });
+    expect(first.state.corroboratedUntil).toBe(validUntil);
+    expect(first.state.nextCheckAt).toBe(START + tick);
+    expect(calls).toEqual([START]);
+  });
+
   test("an unavailable source keeps its failure through backoff and then recovers", async () => {
     const { io, advance, calls } = example();
     const failed = await runResetCheck({

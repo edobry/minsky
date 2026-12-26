@@ -1,3 +1,4 @@
+import { assessResetCycle } from "@minsky/domain/capacity/reset-cycle";
 import { expect, test } from "bun:test";
 import {
   readCodexReading,
@@ -135,4 +136,213 @@ test("rejects conflicting or invalid evidence and masks operational errors", asy
       now: () => now,
     })
   ).toEqual({ status: "unavailable", reason: "unavailable" });
+});
+
+const minute = 60_000;
+const offerId = "27";
+const binding = new Bun.CryptoHasher("sha256").update(`openai:${account}`).digest("hex");
+
+function schedule() {
+  const meter = { ...weekly, limitId: "codex", scope: "none", receivedAt: now };
+  return assessResetCycle(
+    {
+      now,
+      binding,
+      prior: null,
+      offer: {
+        id: offerId,
+        sourceUrl: `https://x.com/thsottiaux/status/${offerId}`,
+        announcedAt: now - minute,
+        deadline: now + 10 * minute,
+        status: "scheduled",
+        checkedAt: now,
+        verifiedUntil: now + minute,
+        forecast: null,
+      },
+      host: null,
+      rows: [],
+      policy: { approved: true, enabled: true, until: now + minute },
+      work: null,
+      meter: {
+        direct: [meter],
+        passive: [meter],
+        matched: true,
+        plan: "promax",
+        localPlan: "promax",
+        availableResetCredits: 0,
+      },
+      applied: null,
+    },
+    () => ({ status: "pending", reason: "No change." })
+  );
+}
+
+test("shows only the fresh signed-in week's reset outlook beside the original reading", async () => {
+  const journal = schedule();
+  const source = {
+    account: async () => account,
+    latest: async () => [weekly],
+    now: () => now,
+    resetJournal: async () => journal,
+  };
+  const shown = await readCodexReading(source);
+  const expected = { ...(await read([weekly])), resetOutlook: journal.decision.outlook };
+  expect(shown).toEqual(expected);
+  expect(JSON.stringify(shown)).not.toContain(binding);
+  expect(JSON.stringify(shown)).not.toContain(account);
+  let owner = account;
+  const changed = await readCodexReading({
+    ...source,
+    account: async () => owner,
+    resetJournal: async () => {
+      owner = "62c269e4-a95a-4002-96cd-25f18713ecfb";
+      return journal;
+    },
+  });
+  expect(changed).toEqual({ status: "unavailable", reason: "not-signed-in" });
+});
+
+test("an absent, unreadable, expired or unrelated decision leaves usable Codex limits alone", async () => {
+  const record = schedule();
+  const source = { account: async () => account, latest: async () => [weekly], now: () => now };
+  for (const resetJournal of [
+    async () => null,
+    async () => {
+      throw new Error(account);
+    },
+    async () => ({ ...record, binding: "b".repeat(64) }),
+    async () => ({
+      ...record,
+      frames: record.frames.map((f) => ({ ...f, resetAt: weekly.resetAt + minute })),
+    }),
+  ]) {
+    expect(await readCodexReading({ ...source, resetJournal })).toEqual(await read([weekly]));
+  }
+  const expired = { ...source, now: () => now + minute };
+  expect(await readCodexReading({ ...expired, resetJournal: async () => record })).toEqual(
+    await readCodexReading(expired)
+  );
+});
+
+const hour = 60 * minute;
+const currentWeek = {
+  ...weekly,
+  observedAt: now - 1000,
+  receivedAt: now,
+  usedPercent: 38,
+  resetAt: now + 6 * 24 * hour,
+};
+function passive(ago: number, usedPercent: number, window = currentWeek) {
+  const observedAt = window.observedAt - ago;
+  return {
+    limitId: "codex",
+    scope: "none",
+    durationMinutes: window.durationMinutes,
+    usedPercent,
+    observedAt,
+    receivedAt: observedAt + 1000,
+    resetAt: window.resetAt,
+  };
+}
+const currentPassive = passive(0, 38);
+const recent = [
+  passive(hour, 32),
+  passive(40 * minute, 36),
+  passive(30 * minute, 35),
+  passive(10 * minute, 37),
+  currentPassive,
+];
+const paceSource = {
+  account: async () => account,
+  latest: async () => [currentWeek],
+  now: () => now,
+  history: async () => recent,
+};
+test("answers when Codex would run out from the same hour even without an announcement", async () => {
+  const reply = await readCodexReading(paceSource);
+  const expected = {
+    ...(await read([currentWeek])),
+    outlook: {
+      route: "codex" as const,
+      assessedAt: now,
+      windows: [
+        {
+          durationMinutes: currentWeek.durationMinutes,
+          observedAt: currentWeek.observedAt,
+          resetAt: currentWeek.resetAt,
+          kind: "runs-out" as const,
+          runsOutAt: currentWeek.observedAt + (62 * hour) / 6,
+        },
+      ],
+    },
+  };
+  expect(reply).toEqual(expected);
+  expect(JSON.stringify(reply)).not.toContain(account);
+});
+test("a shorter shared limit is projected independently and missing history stays unknown", async () => {
+  const short = { ...currentWeek, durationMinutes: 300, resetAt: now + 3 * hour, usedPercent: 80 };
+  const source = { ...paceSource, latest: async () => [currentWeek, short] };
+  const last = passive(0, 80, short);
+  const one = await readCodexReading({ ...source, history: async () => [...recent, last] });
+  expect(one).toMatchObject({
+    outlook: { windows: [{ kind: "runs-out" }, { kind: "unknown", runsOutAt: null }] },
+  });
+  const both = await readCodexReading({
+    ...source,
+    history: async () => [...recent, passive(hour, 60, short), last],
+  });
+  expect(both).toMatchObject({
+    outlook: {
+      windows: [{ kind: "runs-out" }, { kind: "runs-out", runsOutAt: short.observedAt + hour }],
+    },
+  });
+  const slow = await readCodexReading({
+    ...source,
+    history: async () => [...recent, passive(hour, 78, short), last],
+  });
+  expect(slow).toMatchObject({
+    outlook: { windows: [{ kind: "runs-out" }, { kind: "on-pace", runsOutAt: null }] },
+  });
+});
+test("old exhaustion stays binding only for the applicable period", async () => {
+  const full = passive(8 * hour, 100);
+  const earlier = await readCodexReading({
+    ...paceSource,
+    history: async () => [{ ...full, resetAt: currentWeek.resetAt - 20 * hour }, ...recent],
+  });
+  expect(earlier).toMatchObject({ outlook: { windows: [{ kind: "runs-out" }] } });
+  const same = await readCodexReading({ ...paceSource, history: async () => [full, ...recent] });
+  expect(same).toMatchObject({ outlook: { windows: [{ kind: "used-up", runsOutAt: null }] } });
+});
+test("timing fails independently on missing, divergent, delayed, stale and extra evidence", async () => {
+  const plain = await read([currentWeek]);
+  for (const history of [
+    async () => null,
+    async () => {
+      throw Error(account);
+    },
+    async () => recent.slice(0, -1),
+    async () => [...recent, { ...currentPassive, durationMinutes: 300 }],
+    async () => [...recent, { ...currentPassive, observedAt: now }],
+    async () => [...recent.slice(0, -1), { ...currentPassive, receivedAt: now - 1 }],
+    async () => [...recent.slice(0, -1), { ...currentPassive, usedPercent: 37 }],
+    async () => [...recent.slice(0, -1), { ...currentPassive, resetAt: now + hour }],
+    async () => [...recent, currentPassive],
+  ]) {
+    expect(await readCodexReading({ ...paceSource, history })).toEqual(plain);
+  }
+  const stale = { ...paceSource, now: () => now + 3 * minute };
+  expect(await readCodexReading(stale)).toEqual(
+    await readCodexReading({ ...stale, history: undefined })
+  );
+  let owner = account;
+  const switched = await readCodexReading({
+    ...paceSource,
+    account: async () => owner,
+    history: async () => {
+      owner = "";
+      return recent;
+    },
+  });
+  expect(switched).toEqual({ status: "unavailable", reason: "not-signed-in" });
 });

@@ -1,0 +1,243 @@
+import { matchResetInterval } from "@minsky/domain/capacity/reset-interval";
+import { describe, expect, test } from "bun:test";
+import type { ResetNoticeState } from "@minsky/domain/capacity/codex-reset-notice";
+import { RECENT_WINDOW_MS } from "@minsky/domain/capacity/recent-history";
+import type { ResetJournal } from "@minsky/domain/capacity/reset-cycle";
+import { resetBinding } from "../src/commands/ops/reset-store";
+import { assessAnnouncedReset, runPrivateAssessment, type ResetInputs } from "./reset-assessment";
+
+const minute = 60_000;
+const now = Date.parse("2026-12-26T01:08:00Z");
+const deadline = now + 6 * minute;
+const post = {
+  id: "27",
+  kind: "promise",
+  sourceUrl: "https://x.com/thsottiaux/status/27",
+  announcedAt: now - 2 * minute,
+  firstSeenAt: now - minute,
+  updatedAt: now - minute,
+  status: "scheduled",
+  deadline,
+  zone: "PT",
+  supersededBy: null,
+} as const;
+const active: ResetNoticeState = {
+  source: "codex-resets.com",
+  scope: "public-codex",
+  confidence: "single-source",
+  corroboratedUntil: now + minute,
+  corroboration: "agreed",
+  health: "ok",
+  reason: null,
+  cursor: now - 20_000,
+  lastSuccessAt: now,
+  checkedAt: now,
+  nextCheckAt: now + minute,
+  notice: post,
+  archive: [],
+  failures: 0,
+};
+const row = {
+  observedAt: now,
+  receivedAt: now,
+  durationMinutes: 10080,
+  scope: "none",
+  limitId: "codex",
+  usedPercent: 34,
+  resetAt: deadline + minute,
+};
+
+const account = "dc124498-b03a-4b1e-8c08-c674820903cf";
+const pending = () => ({ status: "pending" as const, reason: "No evidence of a new week." });
+function example() {
+  const writes: ResetJournal[] = [];
+  const calls: string[] = [];
+  const io: ResetInputs = {
+    now: () => now,
+    source: async () => active,
+    owner: async () => account,
+    previous: async () => null,
+    direct: async (key) => {
+      calls.push("quota");
+      return {
+        matched: key === account,
+        plan: "promax",
+        localPlan: "promax",
+        availableResetCredits: 0,
+        direct: [row],
+      };
+    },
+    passive: async (key) => (key === account ? [row] : null),
+    match: pending,
+    host: async () => ({ at: now, cores: 16, loadOne: 6, pressure: 1, idle: 50, swapouts: 50 }),
+    save: async (record) => {
+      writes.push(record);
+    },
+  };
+  return { io, writes, calls };
+}
+
+describe("enrolled private reset assessment", () => {
+  test("rechecks the announcement and binding before recording a private decision", async () => {
+    const { io, writes } = example();
+    const result = await assessAnnouncedReset(io);
+    expect(result?.outlook).toMatchObject({
+      deadline,
+      announcedAt: post.announcedAt,
+      forecast: null,
+      sourceUrl: post.sourceUrl,
+      status: "scheduled",
+      applied: null,
+      confirmation: "pending",
+    });
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.binding).toBe(resetBinding(account));
+    expect(writes[0]?.frames).toHaveLength(1);
+    expect(JSON.stringify(writes)).not.toContain(account);
+    expect(JSON.stringify(result)).not.toContain(resetBinding(account));
+  });
+
+  test("only the enrolled job can run the private check, with no command arguments", async () => {
+    const { io, calls, writes } = example();
+    expect(await runPrivateAssessment(undefined, [], io)).toBe(2);
+    expect(await runPrivateAssessment("0", [], io)).toBe(2);
+    expect(await runPrivateAssessment("1", ["--execute"], io)).toBe(2);
+    expect(calls).toHaveLength(0);
+    expect(writes).toHaveLength(0);
+    expect(await runPrivateAssessment("1", [], io)).toBe(0);
+    expect(calls).toEqual(["quota"]);
+    expect(writes[0]?.decision.starts).toBe(0);
+    expect(
+      await runPrivateAssessment("1", [], {
+        ...io,
+        source: async () => {
+          throw new Error("private path");
+        },
+      })
+    ).toBe(1);
+    expect(writes).toHaveLength(1);
+  });
+
+  test("an absent announcement starts no client", async () => {
+    const { io, calls, writes } = example();
+    expect(await assessAnnouncedReset({ ...io, source: async () => null })).toBeNull();
+    expect(calls).toHaveLength(0);
+    expect(writes).toHaveLength(0);
+  });
+
+  test("a late refill needs two new signed-in readings, then checks stop across restarts", async () => {
+    const { io, writes } = example();
+    let requests = 0;
+    const oldEnd = deadline + 2 * 24 * 60 * minute;
+    const firstNew = deadline + minute;
+    const newEnd = firstNew + 7 * 24 * 60 * minute;
+    async function check(at: number, usedPercent: number, resetAt: number) {
+      const current = { ...row, observedAt: at, receivedAt: at, usedPercent, resetAt };
+      return assessAnnouncedReset({
+        ...io,
+        now: () => at,
+        previous: async () => writes.at(-1) ?? null,
+        match: matchResetInterval,
+        direct: async (key) => {
+          requests++;
+          return {
+            matched: key === account,
+            plan: "promax",
+            localPlan: "promax",
+            availableResetCredits: 0,
+            direct: [current],
+          };
+        },
+        passive: async () => [current],
+        host: async () => ({ at, cores: 16, loadOne: 6, pressure: 1, idle: 48, swapouts: 50 }),
+      });
+    }
+    expect((await check(deadline, 73, oldEnd))?.outlook.status).toBe("expired");
+    expect((await check(firstNew, 0, newEnd))?.outlook.confirmation).toBe("pending");
+    const confirmed = await check(firstNew + minute, 1, newEnd);
+    expect(confirmed).toMatchObject({
+      stage: "ended",
+      starts: 0,
+      end: { id: post.id, by: firstNew },
+      outlook: { status: "confirmed", confirmation: "observed", applied: null },
+    });
+    expect((await check(firstNew + 2 * minute, 1, newEnd))?.end).toEqual({
+      id: post.id,
+      by: firstNew,
+    });
+    expect(requests).toBe(3);
+    expect(writes).toHaveLength(4);
+  });
+
+  test("an expired notice outside the private evidence window does not keep launching clients", async () => {
+    const { io, writes, calls } = example();
+    const result = await assessAnnouncedReset({ ...io, now: () => deadline + RECENT_WINDOW_MS });
+    expect(result).toBeNull();
+    expect(calls).toHaveLength(0);
+    expect(writes).toHaveLength(0);
+  });
+
+  test("the cutoff still samples the account but cannot start work or assume a refill", async () => {
+    const { io, calls } = example();
+    const result = await assessAnnouncedReset({ ...io, now: () => deadline });
+    expect(calls).toEqual(["quota"]);
+    expect(result).toMatchObject({
+      stage: "verify",
+      starts: 0,
+      outlook: {
+        status: "expired",
+        confirmation: "unknown",
+        recommended: "normal",
+        applied: null,
+        usablePoints: null,
+      },
+    });
+  });
+
+  test("never writes one owner's decision for another owner", async () => {
+    const { io, writes } = example();
+    let current: string | null = account;
+    await expect(
+      assessAnnouncedReset({
+        ...io,
+        owner: async () => current,
+        passive: async () => {
+          current = null;
+          return [row];
+        },
+      })
+    ).rejects.toThrow("Account changed");
+    expect(writes).toHaveLength(0);
+  });
+
+  test("a cancellation during the private read stops admission immediately", async () => {
+    const { io, writes } = example();
+    let source = active;
+    const result = await assessAnnouncedReset({
+      ...io,
+      source: async () => source,
+      passive: async () => {
+        source = { ...active, notice: { ...post, status: "cancelled" } };
+        return [row];
+      },
+    });
+    expect(result).toMatchObject({ stage: "ended", starts: 0, outlook: { status: "cancelled" } });
+    expect(writes).toHaveLength(1);
+  });
+
+  test("a missing meter cannot grant starts and a cache error cannot return a successful decision", async () => {
+    const { io } = example();
+    for (const patch of [{ direct: async () => null }, { passive: async () => null }]) {
+      const decision = await assessAnnouncedReset({ ...io, ...patch });
+      expect(decision).toMatchObject({ starts: 0, refresh: true, outlook: { usablePoints: null } });
+    }
+    await expect(
+      assessAnnouncedReset({
+        ...io,
+        save: async () => {
+          throw new Error("save failed");
+        },
+      })
+    ).rejects.toThrow("save failed");
+  });
+});

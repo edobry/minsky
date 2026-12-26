@@ -23,6 +23,10 @@ export interface ResetCheckIo {
   write(state: ResetNoticeState): Promise<void>;
 }
 
+const RESET_POLL_MS = 60_000;
+// Match the complete public child watchdog in the Ops loop.
+const RESET_TICK_BUDGET_MS = 15_000;
+
 const instant = z.iso.datetime({ offset: true }).transform(Date.parse);
 const beaconReport = z.object({
   calculatedAt: instant,
@@ -140,6 +144,13 @@ function crossCheck(
     notice,
     corroboration: "agreed",
     corroboratedUntil: until,
+    // Leave one Ops tick and the public child's entire execution budget.
+    // A cache timestamp can precede receipt. Refresh from its actual expiry
+    // without moving that boundary or polling faster than the shared cache.
+    nextCheckAt: Math.min(
+      state.nextCheckAt,
+      Math.max(state.checkedAt + RESET_POLL_MS, until - RESET_POLL_MS - RESET_TICK_BUDGET_MS)
+    ),
   };
 }
 

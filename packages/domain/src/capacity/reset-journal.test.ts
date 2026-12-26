@@ -1,0 +1,171 @@
+import { describe, test, expect } from "bun:test";
+import { assessResetCycle } from "./reset-cycle";
+import { parseResetJournal, projectResetOutlook } from "./reset-journal";
+
+const NOW = Date.parse("2026-12-26T01:00:00Z");
+const MIN = 60_000;
+const END = NOW + 100 * MIN;
+const KEY = "a".repeat(64);
+const POST = "52";
+const DUE = NOW + 10 * MIN;
+const PENDING = { status: "pending" as const, reason: "Pending." };
+
+function example(includeShort = false) {
+  const row = {
+    observedAt: NOW,
+    receivedAt: NOW,
+    limitId: "codex",
+    scope: "none",
+    durationMinutes: 10080,
+    usedPercent: 22,
+    resetAt: END,
+  };
+  const short = { ...row, durationMinutes: 300, usedPercent: 30, resetAt: NOW + 25 * MIN };
+  const limits = includeShort ? [row, short] : [row];
+  const state = assessResetCycle(
+    {
+      now: NOW,
+      binding: KEY,
+      prior: null,
+      offer: {
+        id: POST,
+        sourceUrl: `https://x.com/thsottiaux/status/${POST}`,
+        announcedAt: NOW - MIN,
+        deadline: DUE,
+        checkedAt: NOW,
+        verifiedUntil: NOW + MIN,
+        status: "scheduled",
+        forecast: null,
+      },
+      host: null,
+      rows: [],
+      policy: { approved: true, enabled: true, until: DUE },
+      work: null,
+      meter: {
+        direct: limits,
+        passive: limits,
+        matched: true,
+        plan: "promax",
+        localPlan: "promax",
+        availableResetCredits: 0,
+      },
+      applied: null,
+    },
+    () => PENDING
+  );
+  return { row, state, short };
+}
+
+describe("private pace journal", () => {
+  test("projects only the announced reset, only for the same fresh owner and week", () => {
+    const { row, state } = example();
+    const decoded = parseResetJournal(structuredClone(state));
+    expect(decoded).toEqual(state);
+    const projection = projectResetOutlook(decoded, KEY, [row], NOW);
+    expect(projection).toEqual(state.decision.outlook);
+    expect(JSON.stringify(projection)).not.toContain(KEY);
+    expect(projection).not.toHaveProperty("frames");
+    for (const [key, rows, at] of [
+      ["b".repeat(64), [row], NOW],
+      [KEY, [], NOW],
+      [KEY, [{ ...row, resetAt: END - 1 }], NOW],
+      [KEY, [row, row], NOW],
+      [KEY, [{ ...row, observedAt: NOW + 1 }], NOW],
+      [KEY, [{ ...row, usedPercent: 1 }], NOW],
+      [KEY, [row], NOW - 1],
+      [KEY, [row], NOW + MIN],
+    ] as const)
+      expect(projectResetOutlook(decoded, key, rows, at)).toBeUndefined();
+  });
+
+  test("keeps a recommendation to slow down separate from a confirmed change", () => {
+    const { row, state } = example();
+    for (const applied of [null, "reduced"]) {
+      const decoded = parseResetJournal({
+        ...state,
+        decision: {
+          ...state.decision,
+          stage: "reduce",
+          outlook: { ...state.decision.outlook, recommended: "reduced", applied },
+        },
+      });
+      expect(projectResetOutlook(decoded, KEY, [row], NOW)).toMatchObject({
+        recommended: "reduced",
+        applied,
+      });
+    }
+  });
+
+  test("a new balance or binding short limit cannot inherit a recommendation to speed up", () => {
+    const { row, state } = example();
+    const decision = state.decision;
+    const record = {
+      ...state,
+      decision: {
+        ...decision,
+        stage: "prepare" as const,
+        outlook: { ...decision.outlook, recommended: "elevated" as const },
+      },
+    };
+    const view = parseResetJournal(record);
+    const short = { ...row, durationMinutes: 300 };
+    expect(projectResetOutlook(view, KEY, [row], NOW)?.recommended).toBe("elevated");
+    for (const rows of [
+      [{ ...row, usedPercent: row.usedPercent + 1 }],
+      [row, { ...short, usedPercent: 100 }],
+      [row, { ...short, observedAt: NOW - 2 * MIN }],
+      [row, { ...short, resetAt: NOW }],
+      [row, short, short],
+      [{ ...row, usedPercent: Number.NaN }],
+    ])
+      expect(projectResetOutlook(view, KEY, rows, NOW)).toBeUndefined();
+  });
+
+  test("additional pace requires the same complete set of active limits as the service read", () => {
+    const { row, state, short } = example(true);
+    const view = parseResetJournal({
+      ...state,
+      decision: {
+        ...state.decision,
+        stage: "prepare",
+        outlook: { ...state.decision.outlook, recommended: "elevated" },
+      },
+    });
+    expect(projectResetOutlook(view, KEY, [short, row], NOW)?.recommended).toBe("elevated");
+    for (const rows of [
+      [row],
+      [row, { ...short, resetAt: short.resetAt + MIN }],
+      [row, { ...short, durationMinutes: 240 }],
+      [row, { ...short, usedPercent: short.usedPercent + 1 }],
+      [row, short, { ...short, durationMinutes: 120 }],
+    ])
+      expect(projectResetOutlook(view, KEY, rows, NOW)).toBeUndefined();
+  });
+
+  test("malformed state cannot gain authority, cross identities or extend validity", () => {
+    const { state } = example();
+    const { decision } = state;
+    for (const bad of [
+      null,
+      { ...state, untrusted: true },
+      { ...state, binding: "other" },
+      { ...state, frames: [{ ...state.frames[0], accountRef: "b".repeat(64) }] },
+      { ...state, frames: [{ ...state.frames[0], limitId: "review" }] },
+      { ...state, frames: [{ ...state.frames[0], scope: "model-only" }] },
+      { ...state, frames: [{ ...state.frames[0], scope: undefined }] },
+      { ...state, deadline: DUE + 1 },
+      { ...state, post: "53" },
+      { ...state, decision: { ...decision, starts: 1 } },
+      { ...state, decision: { ...decision, expiresAt: NOW + 2 * MIN } },
+      {
+        ...state,
+        decision: {
+          ...decision,
+          outlook: { ...decision.outlook, sourceUrl: "https://example.com/" },
+        },
+      },
+      { ...state, decision: { ...decision, outlook: { ...decision.outlook, private: "private" } } },
+    ])
+      expect(() => parseResetJournal(bad)).toThrow("Invalid reset decision");
+  });
+});
