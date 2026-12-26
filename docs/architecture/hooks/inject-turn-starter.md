@@ -34,9 +34,12 @@ message, or ten or more waiting.
 - **Forwarded messages.** The shared classifier in `transcripts/user-line-origin.ts` recognizes
   `fromConnector: true` and `textNotTyped: true` together, even when `origin.kind` says `human`.
   Either mark alone can belong to the principal, for example when typing on a phone or dictating.
-- **The current turn.** The hook checks the input and the latest unanswered transcript message
-  for forwarding marks. It uses the stored message only when its text matches the prompt after
-  stripping reminders. Otherwise it reads the envelope at the start of the prompt.
+- **The current turn.** The hook checks the input and the latest unanswered transcript message.
+  After stripping reminders, the text must match. If both carry prompt IDs, those must match too.
+  Without comparable IDs, a line already seen at the previous submission belongs to the history.
+  A conflicting mark on the input also rules out a text-only match. If two identical submissions
+  have just one new line and no other evidence, the hook reconciles the first and gives no second
+  note. Otherwise, when the current line is missing, it uses the input marks and prompt envelope.
 - **Earlier lines.** Human messages and queued commands count as direct messages unless forwarded.
   The hook uses the stored marks to count the time and messages waiting since the last direct
   message, even when those marks arrived after the previous run.
@@ -58,10 +61,10 @@ text:
 - `transcript-unreadable`: the error. A new conversation whose transcript file does not exist yet
   is recorded here too.
 
-For each conversation, `turn-starter-decisions.json` keeps the last decision, a hash of the
-prompt and the first transcript position where that prompt could appear. That position prevents
-an older message with identical text from being mistaken for the one under review. Records
-without a position still work by matching the most recent earlier hash.
+For each conversation, `turn-starter-decisions.json` keeps the last decision, hashes of the
+prompt and any prompt ID, the first position where the prompt could appear and the number of
+transcript lines seen at submission. These positions keep an older copy of the same text from
+settling a later decision. Records without a position use the most recent earlier hash match.
 
 ## Known limits
 
@@ -69,6 +72,8 @@ without a position still work by matching the most recent earlier hash.
   principal, so the count runs from their last typed message.
 - A harness-written prompt with no envelope and no known opening text can still be mistaken
   for a direct message when no marks are available.
+- Without a prior decision, comparable IDs or input marks, an older unanswered message and a
+  new submission with identical text can be indistinguishable. The hook uses the visible line.
 - If the marks arrive after the hook runs, a plain prompt can still trigger a return note.
   The next run can correct the count and log the discrepancy once the line is present. It cannot
   retract a note already delivered. A line timestamp alone does not prove when the file was written.
