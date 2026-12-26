@@ -19,6 +19,7 @@
  */
 import { useEffect, useRef } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
+import { useTabs } from "../lib/tabs";
 import { ConversationView } from "../widgets/ConversationView";
 import { useDrivenSession } from "../hooks/useDrivenSession";
 import { DrivenSessionStatusBar } from "../components/DrivenSessionStatusBar";
@@ -48,12 +49,6 @@ export function DrivenSessionPage() {
     sendText(composePrefill);
   }, [id, composePrefill, sendText]);
 
-  if (!id) {
-    return (
-      <div className="p-4 text-sm text-muted-foreground">No driven session id in the URL.</div>
-    );
-  }
-
   // Show the generic connection-failure ErrorState ONLY when the channel
   // genuinely gave up — the bounded reconnect budget in useDrivenSession.ts
   // (mt#3038) is exhausted with the session never having reported ANY frame
@@ -68,6 +63,26 @@ export function DrivenSessionPage() {
   // would violate mt#2751's acceptance test ("the view surfaces the exit
   // rather than freezing"). (mt#2751 R2)
   const channelFailed = driven.status === "crashed" && !driven.harnessSessionId;
+
+  const { activePath, markTabError } = useTabs();
+  const previousId = useRef(id);
+  useEffect(() => {
+    // The hook resets its channel in an effect on navigation. The first render
+    // for a different drive can still carry the previous drive's failure.
+    const changedDrive = previousId.current !== id;
+    previousId.current = id;
+    // A WebSocket error precedes close, which decides whether to retry.
+    // The tab error is sticky, so wait for that decision.
+    if (activePath && !changedDrive && channelFailed && driven.connectionState !== "error") {
+      markTabError(activePath);
+    }
+  }, [activePath, id, channelFailed, driven.connectionState, markTabError]);
+
+  if (!id) {
+    return (
+      <div className="p-4 text-sm text-muted-foreground">No driven session id in the URL.</div>
+    );
+  }
 
   return (
     // `h-full` + `min-h-0` are what make the thread box below an actual
