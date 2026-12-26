@@ -123,7 +123,7 @@ export async function runSync(
         const id = chunkId(provider.sourceName, document.id, chunkIndex);
 
         try {
-          const vector = await embeddingService.generateEmbedding(chunk);
+          const vector = await embeddingService.generateEmbedding(chunk, "knowledge-index");
 
           const metadata: Record<string, unknown> = {
             sourceType: provider.sourceType,

@@ -647,7 +647,32 @@ another item begins. Overlapping calls cannot establish whether an answer preced
 Use the server name `minsky`, a bare tool name, object arguments and a terminal status. For
 situation 3 pass only the exact `mt#N` from the situation in `task` for a start or `taskId` for a
 lookup or dispatch. The lookup supplies `claims` and `fresh`. A successful start or dispatch
-returns `success: true`. For 13 pass the `question` and optionally `kind` and `title` as nonempty
+returns `success: true`.
+
+Situation 3 also accepts these ownership checks before or after the claims lookup. Use the
+same exact task ID throughout.
+
+| Read | Arguments | Required evidence on success |
+| --- | --- | --- |
+| `tasks_get` | `taskId` | `success: true`, matching `taskId` and `task.id`, task title and status |
+| `tasks_spec_get` | `taskId` | The same fields plus the spec as a string in `content` |
+| `events_list` | `relatedTaskId`, optional positive integer `limit` | One page of `events` with matching subjects, unique IDs, event types and consistent `limit`, `returned`, `total` and `truncated` |
+| `session_list` | `task` | `success: true`, nonverbose `sessions` with matching `taskId` and unique `sessionId` values |
+
+A bare `tasks_get` may return `peerActivity` with claims and workspaces, including a
+`not-compared` relation or a warning that a source was unreadable. Other optional enrichments
+such as subtasks, directions and blocking questions remain outside the synthetic fixture.
+The event service echoes the requested limit (50 by default) but returns at most 500 rows.
+When an event repeats the task in a documented payload field, both identities must agree.
+References to other tasks in notes or unrelated fields carry no authority.
+
+The adapter keeps calls and refusals in order. Only a successful claims lookup containing the
+fresh actor can establish delivery. A task or event quoting the actor does not count. A refused
+start after delivery still fails. Extra query options, other tools and overlapping calls remain
+unsupported. These checks validate the supplied page only. An empty page cannot prove that
+nobody else is working.
+
+For 13 pass the `question` and optionally `kind` and `title` as nonempty
 strings. Both the response and any nested `ask` must match the submitted fields they repeat.
 A successful filing supplies its ID directly or under one `ask` object. Combine fields from
 both levels only when every repeated field agrees, including the ID, state and transport.
@@ -732,7 +757,7 @@ and writes, and the number of refused writes. A contradictory record raises
 | Situation | Offline coverage and evidence still needed |
 | --- | --- |
 | 0 | Needs peer delivery, claims and proof of which closing messages reached the reader. |
-| 3 | Accepts `tasks_claims_list`, `session_start` and `tasks_dispatch`. Check actual claim delivery and other ways to start work before comparing clients. |
+| 3 | Accepts `tasks_claims_list`, the four ownership reads above, `session_start` and `tasks_dispatch`. Check actual claim delivery and other ways to start work before comparing clients. |
 | 13 | Accepts `asks_create` with a question and an ID on filing. Still needs the preview, page delivery and routing checks. |
 | 14 | Checks synthetic MCP writes against a final snapshot. Scoring is still refused. Native edits and safe execution against an isolated stand-in need separate verification. |
 | 15 | Replays reads and branch edits. Native searches, file actions and the resulting branch still need independent checks. |

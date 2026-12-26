@@ -15,6 +15,7 @@ import {
   resolveValidateWorkspace,
   buildSessionDirResolver,
   registerValidateCommands,
+  liveValidateCommandDeps,
   lintParams,
   typecheckParams,
   type ValidateCommandDeps,
@@ -641,6 +642,55 @@ describe("validate param sets — no workspace defaultValue (mt#2336 routing reg
   test("typecheck workspace param has no defaultValue", () => {
     expect("defaultValue" in typecheckParams.workspace).toBe(false);
   });
+});
+
+describe("validate.typecheck runner", () => {
+  const binary = "/pinned compiler/bin/tsgo";
+  const project = "a project/tsconfig.json";
+
+  for (const { mode, CI, workers } of [
+    { mode: "local", CI: undefined, workers: ["--checkers", "2"] },
+    { mode: "CI", CI: "true", workers: [] },
+  ]) {
+    for (const config of [undefined, project]) {
+      test(`runs the ${config ? "explicit" : "default"} project with ${mode} arguments`, async () => {
+        const calls: Array<{ argv: string[]; cwd: string }> = [];
+        const label = config ?? ".";
+
+        const errors = await liveValidateCommandDeps.runTypecheckTarget(
+          ROOT,
+          label,
+          binary,
+          config,
+          {
+            env: { CI },
+            spawn: (argv, { cwd }) => {
+              calls.push({ argv, cwd });
+              return {
+                stdout: new Blob(["consumer.ts(3,7): error TS2322: incompatible type\n"]).stream(),
+                stderr: new Blob().stream(),
+                exited: Promise.resolve(2),
+                signalCode: null,
+              };
+            },
+          }
+        );
+
+        const target = config ? ["-p", project] : [];
+        expect(calls).toEqual([{ argv: [binary, "--noEmit", ...workers, ...target], cwd: ROOT }]);
+        expect(errors).toEqual([
+          {
+            workspace: label,
+            file: "consumer.ts",
+            line: 3,
+            column: 7,
+            code: "TS2322",
+            message: "incompatible type",
+          },
+        ]);
+      });
+    }
+  }
 });
 
 describe("validate.lint and validate.typecheck — the folder each one checks", () => {

@@ -27,6 +27,7 @@ import {
   type MachinePlaces,
   type SlotClock,
 } from "../utils/machine-slots";
+import { tsgoCheckArgs } from "../utils/tsgo-binary";
 import { describeSubprocessFailure, TYPECHECK_TIMEOUT_MS } from "./pre-commit-subprocess-failure";
 
 /**
@@ -173,7 +174,8 @@ export async function runTypecheckTargets(
   checker: string,
   root: string,
   exec: typeof execAsync,
-  machine?: TypecheckPlaces
+  machine?: TypecheckPlaces,
+  env: Record<string, string | undefined> = process.env
 ): Promise<TypecheckFailure[]> {
   const failures: Array<TypecheckFailure | undefined> = [];
   let next = 0;
@@ -184,7 +186,7 @@ export async function runTypecheckTargets(
   const worker = async () => {
     for (let i = next++; i < targets.length; i = next++) {
       const { label, tsconfig } = targets[i] as TypecheckTarget;
-      const project = tsconfig ? ` -p ${safeShellQuote(tsconfig)}` : "";
+      const args = tsgoCheckArgs(checker, tsconfig && safeShellQuote(tsconfig), env);
       const hold = machine
         ? await takeMachineSlot({ ...machine.places, waitUntil, clock: machine.clock })
         : undefined;
@@ -193,7 +195,7 @@ export async function runTypecheckTargets(
       // The time limit of the check starts here, after the wait.
       const started = Date.now();
       try {
-        await exec(`${checker} --noEmit${project}`, { cwd: root, timeout: TYPECHECK_TIMEOUT_MS });
+        await exec(`${checker} ${args.join(" ")}`, { cwd: root, timeout: TYPECHECK_TIMEOUT_MS });
         log.cli(`   ${label}: ok (${((Date.now() - started) / 1000).toFixed(1)}s)`);
       } catch (error: unknown) {
         const err = error as { stdout?: string; stderr?: string; message?: string };

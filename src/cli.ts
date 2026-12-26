@@ -99,6 +99,8 @@ import {
   isBehaviorsInvocation,
   isCompileInvocation,
   needsSharedCommands,
+  NON_INTERACTIVE_FLAG,
+  registrationCommand,
   isCockpitInvocation,
   isLongLivedServerInvocation,
 } from "./cli-discriminators";
@@ -113,7 +115,7 @@ export const cli = new Command("minsky")
   // hardcoded "1.0.0" until mt#3616; mt#233's bump automation writes package.json,
   // so this read makes `minsky --version` track releases with no further wiring.
   .version(packageJson.version)
-  .option("--non-interactive", "Disable interactive prompts, error on missing required parameters")
+  .option(NON_INTERACTIVE_FLAG, "Disable interactive prompts, error on missing required parameters")
   .hook("preAction", (thisCommand) => {
     const opts = thisCommand.opts();
     if (opts.nonInteractive) {
@@ -251,7 +253,7 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
 
   // Compile is registered directly below. The shared compile command is hidden from the
   // CLI, so loading the registry for each compile subprocess only adds startup work.
-  const requestedCommand = process.argv[2];
+  const requestedCommand = registrationCommand(process.argv.slice(2));
   if (needsSharedCommands(requestedCommand)) {
     profileCheckpoint("before_shared_commands_load");
     const { registerAllSharedCommands } = await import("./adapters/shared/commands/index");

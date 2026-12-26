@@ -170,6 +170,7 @@ ${tweet.text}
 Classify this tweet's relevance to the corpus author's intellectual substrate.`;
 
   const result = await completionService.generateObject({
+    operation: "principal-relevance",
     messages: [
       { role: "system", content: SYSTEM_PROMPT },
       { role: "user", content: userPrompt },

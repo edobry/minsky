@@ -429,7 +429,7 @@ export class TranscriptSimilarityService {
     // Generate embedding for the query text.
     let queryEmbedding: number[];
     try {
-      queryEmbedding = await this.embeddingService.generateEmbedding(query);
+      queryEmbedding = await this.embeddingService.generateEmbedding(query, "transcript-search");
     } catch (err) {
       throw new Error(
         `TranscriptSimilarityService.search: failed to embed query: ${getErrorMessage(err)}`,
