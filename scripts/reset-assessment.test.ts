@@ -1,3 +1,5 @@
+import { projectResetOutlook } from "@minsky/domain/capacity/reset-journal";
+import { currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
 import { matchResetInterval } from "@minsky/domain/capacity/reset-interval";
 import { describe, expect, test } from "bun:test";
 import type { ResetNoticeState } from "@minsky/domain/capacity/codex-reset-notice";
@@ -79,6 +81,75 @@ function example() {
 }
 
 describe("enrolled private reset assessment", () => {
+  test("a delayed supervisor cannot use a review after the last safe start in a shorter window", async () => {
+    const { io, writes } = example();
+    const maximumMs = 2 * minute;
+    const cutoff = now + 10_000;
+    const after = now - 119 * minute;
+    const before = after - maximumMs;
+    const short = { ...row, durationMinutes: 300, resetAt: cutoff + maximumMs };
+    const windows = [row, short];
+    const history = windows.flatMap((window) => [
+      window,
+      { ...window, observedAt: now - 60 * minute, receivedAt: now - 60 * minute, usedPercent: 33 },
+      { ...window, observedAt: after, receivedAt: after, usedPercent: 33 },
+      { ...window, observedAt: before, receivedAt: before, usedPercent: 6 },
+    ]);
+    const operating = { model: "astra", effort: "persistent", speed: "standard" };
+    await assessAnnouncedReset(io);
+    const prior = writes[0];
+    if (!prior) throw new Error("Missing initial host reading");
+    await assessAnnouncedReset({
+      ...io,
+      previous: async () => ({ ...prior, host: prior.host && { ...prior.host, at: now - minute } }),
+      passive: async () => history,
+      direct: async (key) => {
+        const live = await io.direct(key);
+        return live ? { ...live, direct: windows } : null;
+      },
+      review: async () => ({
+        binding: resetBinding(account),
+        post: post.id,
+        deadline,
+        announcedAt: post.announcedAt,
+        plan: row.planType,
+        checkedAt: now - minute - 5000,
+        kind: "supplied-review",
+        ready: 1,
+        slots: 1,
+        operating,
+        maximumMs,
+        comparison: { before, after, isolated: true, operating },
+        windows: windows.map(({ durationMinutes, resetAt, usedPercent }) => ({
+          durationMinutes,
+          resetAt,
+          usedPercent,
+          pendingPoints: 1,
+          interactivePoints: 2,
+          reservePoints: 8,
+        })),
+      }),
+    });
+    const journal = writes.at(-1) ?? null;
+    const read = (at: number) =>
+      projectResetOutlook(
+        journal,
+        resetBinding(account),
+        windows,
+        at,
+        currentResetOffer(active, at)
+      );
+    expect(read(cutoff - 1)).toMatchObject({ recommended: "elevated", usablePoints: 28 });
+    expect(read(cutoff)).toBeUndefined();
+    expect(read(now + 30_000)).toBeUndefined();
+    expect(journal?.decision).toMatchObject({
+      starts: 0,
+      expiresAt: cutoff,
+      nextCheckAt: cutoff,
+      outlook: { expiresAt: cutoff },
+    });
+  });
+
   test("rechecks the announcement and binding before recording a private decision", async () => {
     const { io, writes } = example();
     const result = await assessAnnouncedReset(io);

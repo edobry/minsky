@@ -75,7 +75,8 @@ describe("estimateResetBudget", () => {
       extraLow: 20,
       extraHigh: 23,
       limitingWindowMinutes: WEEK_MINUTES,
-      validUntil: NOW + HOUR,
+      // The last half-hour is reserved for finishing the measured job.
+      validUntil: NOW + HOUR / 2,
     });
   });
 
@@ -139,8 +140,15 @@ describe("estimateResetBudget", () => {
 
     const budget = estimateResetBudget(input({ windows }));
 
-    expect(budget.validUntil).toBe(resetAt);
-    expect(budget.jobs).toBe(2);
+    // An offer that needs the entire remaining interval has no time left for dispatch.
+    expect(budget.validUntil).toBeNull();
+    expect(budget.jobs).toBe(0);
+    const justFits = estimateResetBudget(input({ windows, perJobMs: HOUR / 2 - 1 }));
+    expect(justFits.validUntil).toBe(NOW + 1);
+    expect(justFits.jobs).toBe(2);
+    expect(estimateResetBudget(input({ windows, perJobMs: HOUR / 2 - 1, now: NOW + 1 })).jobs).toBe(
+      0
+    );
     expect(budget.weeklySurplusPoints).toBe(20);
     expect(budget.targetPointsPerHour).toBe(40);
     expect(estimateResetBudget(input({ windows, perJobMs: HOUR / 2 + 1 })).jobs).toBe(0);

@@ -113,7 +113,11 @@ conflicting evidence, a missing receipt or a receipt at least two minutes old
 rules out extra work. The account check continues. With an elevated recommendation,
 `usablePoints` gives the upper cost for the one review in weekly percentage
 points. The service adds one point to the measured cost in each window to
-account for rounding. Recheck the deadline, account, outstanding work and machine load before
+account for rounding. A review must finish before the announced time and before
+every applicable limit renews. Subtract the full duration from the earliest of
+those times to get the cutoff for starting. A two-minute review with two minutes
+and ten seconds left has less than ten seconds to start, even if the readings
+remain fresh. Recheck the time, account, outstanding work and machine load before
 assigning it. A past offer does not authorize a second review.
 
 ## When Codex would run out

@@ -63,6 +63,7 @@ export interface ResetBudget {
   /** Whether the whole weekly surplus fits the estimated batch, not a promise it will be used. */
   readonly feasible: boolean | null;
   readonly reason: string;
+  /** Exclusive latest start. The measured duration must fit before the earliest boundary. */
   readonly validUntil: number | null;
   readonly limitingWindowMinutes: number | null;
   readonly weeklySurplusPoints: number | null;
@@ -142,7 +143,7 @@ function reasonFor(
 ): string {
   if (!input.ready) return "No eligible work is ready.";
   if (!input.slots) return "No free slots.";
-  if (durationMs < input.perJobMs) return "No job fits before the first deadline.";
+  if (durationMs <= input.perJobMs) return "No job fits before the first deadline.";
   if (binding.surplus < binding.measured.jobUpperPoints) {
     return "The remaining allowance cannot cover a job after protected demand.";
   }
@@ -161,7 +162,7 @@ export function estimateResetBudget(input: ResetBudgetInput): ResetBudget {
   if (finishBy <= now) return unknown("The announced deadline has passed.");
 
   const seen = new Set<number>();
-  let validUntil = finishBy;
+  let firstDeadline = finishBy;
   for (const window of windows) {
     if (seen.has(window.durationMinutes)) return unknown("Duplicate limit window.");
     seen.add(window.durationMinutes);
@@ -169,10 +170,10 @@ export function estimateResetBudget(input: ResetBudgetInput): ResetBudget {
     if (remainingMs <= 0 || remainingMs > window.durationMinutes * MINUTE_MS) {
       return unknown("A limit has renewed or has an invalid renewal time.");
     }
-    validUntil = Math.min(validUntil, window.resetAt);
+    firstDeadline = Math.min(firstDeadline, window.resetAt);
   }
 
-  const durationMs = validUntil - now;
+  const durationMs = firstDeadline - now;
   const hours = durationMs / HOUR_MS;
   const bounds: ReturnType<typeof bound>[] = [];
   for (const window of windows) {
@@ -193,7 +194,8 @@ export function estimateResetBudget(input: ResetBudgetInput): ResetBudget {
   const binding = bounds.reduce((a, b) =>
     a.jobs < b.jobs || (a.jobs === b.jobs && a.durationMinutes < b.durationMinutes) ? a : b
   );
-  const starts = durationMs < data.perJobMs ? 0 : Math.min(data.ready, data.slots);
+  const startBefore = firstDeadline - data.perJobMs;
+  const starts = now < startBefore ? Math.min(data.ready, data.slots) : 0;
   const jobs = Math.min(starts, binding.jobs);
   const optimistic = bounds.reduce((n, w) => Math.min(n, w.optimisticJobs), starts);
   const { ordinaryLow, ordinaryHigh, attainableLow, attainableHigh, jobUpperPoints } =
@@ -208,7 +210,7 @@ export function estimateResetBudget(input: ResetBudgetInput): ResetBudget {
     usablePoints,
     feasible,
     reason: reasonFor(data, durationMs, binding, feasible),
-    validUntil,
+    validUntil: jobs > 0 ? startBefore : null,
     limitingWindowMinutes: binding.durationMinutes,
     weeklySurplusPoints: week.surplus,
     targetPointsPerHour: week.surplus / hours,
