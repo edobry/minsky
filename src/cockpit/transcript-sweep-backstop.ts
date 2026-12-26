@@ -177,9 +177,7 @@ export async function buildRealSweepDeps(tails?: ChatTails): Promise<TranscriptS
   // Capability + method, via the one guard (mt#4543); the cast goes with the narrowing.
   if (!isSqlCapable(provider)) return null;
 
-  const sqlProvider = provider;
-  const db = await sqlProvider.getDatabaseConnection();
-  if (!db) return null;
+  const db = await provider.getDatabaseConnection();
 
   const tracker = TranscriptSweepTracker.getInstance();
 
@@ -192,7 +190,7 @@ export async function buildRealSweepDeps(tails?: ChatTails): Promise<TranscriptS
   }> => {
     const source = new ClaudeCodeTranscriptSource();
     const svcIngest = new AgentTranscriptIngestService(
-      db as import("drizzle-orm/postgres-js").PostgresJsDatabase,
+      db,
       source,
       undefined,
       undefined,

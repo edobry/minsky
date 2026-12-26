@@ -699,14 +699,7 @@ async function resolveMemoryService(
     );
   }
 
-  const connection = await persistence.getDatabaseConnection();
-  if (!connection) {
-    throw new Error(
-      "Memory service requires an initialized Postgres database connection; got null."
-    );
-  }
-
-  const db = connection as MemoryServiceDb;
+  const db = (await persistence.getDatabaseConnection()) as MemoryServiceDb;
 
   // mt#1709: the tasks table lives in the same Postgres connection, so read-time staleness
   // annotation costs one extra query per search and no new service dependency. Taken off
@@ -854,8 +847,7 @@ async function resolveMemoryDbForPrefix(
     if (!persistence.capabilities.sql || typeof persistence.getDatabaseConnection !== "function") {
       return null;
     }
-    const connection = await persistence.getDatabaseConnection();
-    return connection ? (connection as MemoryServiceDb) : null;
+    return (await persistence.getDatabaseConnection()) as MemoryServiceDb;
   } catch (err: unknown) {
     log.debug("[memory] DB resolution for id-prefix lookup failed", {
       error: getLoggableErrorSummary(err),

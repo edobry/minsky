@@ -69,10 +69,9 @@ export async function getTranscriptCoverage(
       return null;
     }
 
-    // The null/typeof checks the old form spelled out are inside the guard (mt#4543),
-    // which fails closed on both; the cast goes with the narrowing.
-    const sqlProvider = provider;
-    const db = await sqlProvider.getDatabaseConnection();
+    // This source accepts unknown providers. The capability check cannot
+    // guarantee that a supplied accessor honors the SQL return contract.
+    const db = await provider.getDatabaseConnection();
     if (!db) return null;
 
     const { sql } = await import("drizzle-orm");

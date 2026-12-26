@@ -185,9 +185,7 @@ async function sharedDb(): Promise<PostgresJsDatabase> {
   const { getSharedPersistenceService } = await import("./shared-persistence");
   const provider = (await getSharedPersistenceService()).getProvider();
   if (!isSqlCapable(provider)) throw new Error(describePersistenceUnavailability(provider));
-  const db = await provider.getDatabaseConnection();
-  if (!db) throw new Error("the database is not available");
-  return db;
+  return provider.getDatabaseConnection();
 }
 
 /** The real files below `root` and the real database. */

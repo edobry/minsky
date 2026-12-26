@@ -48,10 +48,9 @@ export async function toilMinerOpsTick(container: AppContainerInterface): Promis
       `engprod_toil_miner: not SQL-capable — ${describePersistenceUnavailability(persistence)}`
     );
   }
-  const sqlPersistence: SqlCapablePersistenceProvider = persistence;
   let db: Awaited<ReturnType<SqlCapablePersistenceProvider["getDatabaseConnection"]>>;
   try {
-    db = await sqlPersistence.getDatabaseConnection();
+    db = await persistence.getDatabaseConnection();
   } catch (err: unknown) {
     // CORRECTED by mt#4543 (PR #3324 R1). This comment used to read: the placeholder
     // "DEFINES getDatabaseConnection (it throws from it), so it passes the capability
@@ -68,11 +67,6 @@ export async function toilMinerOpsTick(container: AppContainerInterface): Promis
     throw new Error(`engprod_toil_miner: ${err instanceof Error ? err.message : String(err)}`, {
       cause: err,
     });
-  }
-  if (!db) {
-    throw new Error(
-      `engprod_toil_miner: getDatabaseConnection() returned null — ${describePersistenceUnavailability(persistence)}`
-    );
   }
 
   const { getConfiguration } = await import("@minsky/domain/configuration");
