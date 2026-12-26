@@ -389,9 +389,37 @@ Use the median milliseconds for each. Missing JUnit measurements can otherwise c
 over from a previous run. Compare the slowest worker in both time zones before
 committing a new snapshot. Timing drift affects balance, never test selection.
 
-A single clearly wrong entry can be corrected from the hosted logs instead: take the file's
-time from the "slowest files" tables of both jobs (see Slow cases below). A file outside its
-shard's ten does not show there.
+**Correcting outliers from hosted runs.** For a missing or clearly wrong entry, use the
+"slowest files" tables from both time zones (see Slow cases below). Each worker reports only
+ten files. An absent time is unknown. For several corrections, reserve whole pairs of
+successful first attempts before estimating costs. Use files consistently visible in both
+jobs and keep hook and component timings separate.
+
+Replay both tables on the same sorted list from `discoverTestFiles()` with eight workers.
+For each reserved job, subtract the reported times from their original workers and add
+them to the workers assigned by each table. Try spreading the remaining time evenly too.
+Compare the slowest worker in each replay, check that each file still runs once and
+compare the actual CI jobs separately. A projection assumes that a file costs the same
+after it moves. Process startup, contention and the unreported files can change that cost.
+
+The December 2026 correction used ten pairs. A file qualified if it took at least one
+second in every job and its median differed from its weight by at least 2.5 seconds.
+Missing weights counted as zero. For 29 files the weight is the median in milliseconds.
+Three estimates allow for faster startup. For `skipped-sources` and `build-copy-skills`,
+62.5% of the median is halfway between the observed cost and a 75% cut.
+For `run-tests-nested-summary`, the estimate is the median of the faster half.
+These adjustments are specific to this sample.
+
+Adding a file can move every later unweighted file to another worker. Check the
+discovered file count and the original worker for every reported path in both jobs.
+A match on those fields still leaves the unreported paths unknown. Repeat the comparison
+when the file list or startup costs change.
+
+Seven further pairs projected a lower peak in both time zones on the 1,757-file list.
+Older assignments gave mixed results, including higher peaks on shorter lists. Of 29
+later pairs matching the counts and reported assignments, the projected peak fell in
+24 normal jobs and 21 forced time zone jobs. The larger of the two projected
+peaks rose in seven pairs. Record first-attempt wall times, setup and queueing separately.
 
 To reproduce the grouping of a CI job, run
 `TEST_SHARD_COUNT=8 bun run test:sharded --ci-shards --part=1/1` with the part from the job's name.

@@ -26,6 +26,7 @@ import {
   isCapacityWaitInvocation,
   isBehaviorsInvocation,
   isCompileInvocation,
+  needsSharedCommands,
   isHostedMcpServer,
   isMcpStartStdio,
   resolveMcpTransport,
@@ -34,6 +35,68 @@ import {
 
 const command = (...segments: string[]) =>
   segments.reduce((parent, name) => parent.command(name), new Command("minsky"));
+
+describe("loading shared CLI commands", () => {
+  // The root command and registry are singletons. Use a clean process for each construction
+  // so a previous command cannot make the compiler appear to register shared commands.
+  function registeredCommands(argument: string) {
+    const probe = `
+      process.argv = [process.execPath, "minsky", ${JSON.stringify(argument)}];
+      const { createCli } = await import("./src/cli");
+      const { createCliContainer } = await import("./src/composition/cli");
+      const container = await createCliContainer();
+      try {
+        const root = await createCli(container);
+        const names = root.commands.map(command => command.name());
+        const shared = require.resolve("./src/adapters/shared/commands/index");
+        console.log(JSON.stringify({
+          loaded: Object.hasOwn(require.cache, shared),
+          tasks: names.includes("tasks"),
+          compile: names.includes("compile"),
+        }));
+      } finally {
+        await container.close();
+      }
+    `;
+    const result = spawnSync(process.execPath, ["--no-env-file", "-e", probe], {
+      env: { HOME: "/nonexistent", MINSKY_SKIP_CLI_AUTORUN: "1" },
+      encoding: "utf8",
+      timeout: 15000,
+      killSignal: "SIGKILL",
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    return JSON.parse(result.stdout);
+  }
+
+  test("constructs the direct compiler without loading or exposing shared commands", () => {
+    expect(registeredCommands("compile")).toEqual({ loaded: false, tasks: false, compile: true });
+  }, 20000);
+
+  test("constructs the shared command requested by an ordinary invocation", () => {
+    expect(registeredCommands("tasks")).toMatchObject({ loaded: true, tasks: true });
+  }, 20000);
+
+  test("exposes shared and direct commands together for enumeration", () => {
+    expect(registeredCommands("--help")).toEqual({ loaded: true, tasks: true, compile: true });
+  }, 20000);
+
+  test("an explicit compile has its own handler", () => {
+    expect(needsSharedCommands("compile")).toBe(false);
+  });
+
+  test("listing commands still needs the whole registry", () => {
+    for (const argument of [undefined, "help", "--help", "-h"]) {
+      expect(needsSharedCommands(argument)).toBe(true);
+    }
+  });
+
+  test("shared commands, flags and unknown names keep their normal handling", () => {
+    for (const argument of ["tasks", "rules", "--non-interactive", "compiler"]) {
+      expect(needsSharedCommands(argument)).toBe(true);
+    }
+  });
+});
 
 test("only the top-level compile command starts without persistence (mt#5934)", () => {
   expect(isCompileInvocation(command("compile"))).toBe(true);

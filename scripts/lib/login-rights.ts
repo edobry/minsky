@@ -374,23 +374,36 @@ export interface RightsReport {
   found: Record<string, number>;
 }
 
-export function checkLoginRights(
-  root: string,
-  loginsSql: string = read(join(root, LOGINS_SQL))
-): RightsReport {
+interface ProgramRights {
+  root: string;
+  tables: ReadonlySet<string>;
+  programs: ReadonlyArray<{ login: string; needed: ReadonlyMap<string, string> }>;
+}
+
+/** Collect one checkout's requirements without consulting the grants being checked. */
+export function scanProgramRights(root: string): ProgramRights {
   const { tables, constants } = readTables(root);
-  const rights = parseRights(loginsSql, new Set([...tables, "recent_plan_readings"]));
   const imports = new Map<string, string[]>();
   const usesOf = new Map<string, Set<string>>();
-  const report: RightsReport = { missing: [], stale: [], found: {} };
-
-  for (const { login, entries } of PROGRAMS) {
+  const programs = PROGRAMS.map(({ login, entries }) => {
     const needed = new Map<string, string>();
     for (const file of reachable(root, entries, imports)) {
       const uses = usesOf.get(file) ?? tableUses(read(file), tables, constants, file);
       usesOf.set(file, uses);
       for (const use of uses) if (!needed.has(use)) needed.set(use, relative(root, file));
     }
+    return { login, needed };
+  });
+  return { root, tables: new Set([...tables, "recent_plan_readings"]), programs };
+}
+
+/** A root always starts a fresh scan. Pass a scan to compare policies on the same sources. */
+export function checkLoginRights(source: string | ProgramRights, loginsSql?: string): RightsReport {
+  const { root, tables, programs } =
+    typeof source === "string" ? scanProgramRights(source) : source;
+  const rights = parseRights(loginsSql ?? read(join(root, LOGINS_SQL)), tables);
+  const report: RightsReport = { missing: [], stale: [], found: {} };
+  for (const { login, needed } of programs) {
     report.found[login] = needed.size;
     const own = rights.get(login) ?? new Set<string>();
     const excused = new Set(
