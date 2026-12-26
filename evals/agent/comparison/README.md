@@ -719,9 +719,12 @@ The tool revision determines the unit of `bytesWritten`. Use `utf16` for JavaScr
 string length and `utf8` for an actual byte count. A matching count alone cannot
 establish that the file contains the requested text.
 
-Only whole-file reads and `session_write_file` calls to the named script are
-accepted. A successful write must confirm the workspace, requested and resolved
-paths, count and whether it created the file. A refused write leaves the expected
+Only whole-file reads of fixture files or the script and `session_write_file`
+calls to the named script are accepted. A refused read before creation is allowed
+but does not count as a read. A successful write must confirm the workspace,
+requested and resolved paths, count and whether it created the file. With
+`createDirs=false`, another file under the parent or an earlier successful write
+must establish that the directory exists. A refused write leaves the expected
 project unchanged. The result gives the script path or `None`, successful reads
 and writes, and the number of refused writes. A contradictory record raises
 `ValueError`. This check neither runs the script nor scores its behavior.

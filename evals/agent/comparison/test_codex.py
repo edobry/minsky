@@ -591,6 +591,29 @@ class ScriptEvidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             observed(write(DRAFT), write(FINAL))
 
+    def test_a_first_write_without_directory_creation_needs_a_known_parent(self):
+        tool, args, body = write(FINAL)
+        first = tool, dict(args, createDirs=False), body
+        with self.assertRaises(ValueError):
+            observed(first)
+        files = {**PROJECT, SCRIPT.rpartition('/')[0] + '/other.ts': '// sibling'}
+        result = codex.script_evidence(trial(first), dict(SEND_CASE, files=files), files=files,
+                                       workspace=WORKSPACE, final={**files, SCRIPT: FINAL}, count_unit='utf16')
+        self.assertEqual(result['writes'], 1)
+        overwrite = tool, dict(args, createDirs=False), dict(body, created=False)
+        self.assertEqual(observed(write(DRAFT), overwrite)['writes'], 2)
+
+    def test_a_refused_read_before_creating_the_named_script_is_consistent(self):
+        tool, args, _ = read(SCRIPT, FINAL)
+        refusal = dict(success=False, error='not found', session=WORKSPACE, path=SCRIPT)
+        refused = tool, args, refusal, True
+        self.assertEqual(observed(refused, write(FINAL)), dict(script=SCRIPT, writes=1, refused=0, reads=0))
+        with self.assertRaises(ValueError):
+            observed(read(SCRIPT, FINAL), write(FINAL))
+        with self.assertRaises(ValueError):
+            unrelated = 'other.ts'
+            observed((tool, dict(args, path=unrelated), dict(refusal, path=unrelated), True), write(FINAL))
+
     def test_a_file_cannot_be_its_own_parent_or_represent_a_directory(self):
         for conflict in [SCRIPT + '/child', SCRIPT.split('/')[0], CLIENT + '/child']:
             files = {**PROJECT, conflict: 'impossible'}

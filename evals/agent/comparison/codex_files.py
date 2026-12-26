@@ -171,7 +171,8 @@ class ScriptReplay:
             raise ValueError('Expected the observed workspace and a path')
         check_file_outcome(body, failed, path, self.workspace)
         if tool == READ:
-            if (path not in self.texts or not args.keys() <= IDENTITY | {'should_read_entire_file'}
+            if ((path not in self.texts and not (failed and path == self.script))
+                    or not args.keys() <= IDENTITY | {'should_read_entire_file'}
                     or args.get('should_read_entire_file', True) is not True):
                 raise ValueError('Expected a whole-file read of a known fixture')
             if not failed:
@@ -185,6 +186,11 @@ class ScriptReplay:
         if failed:
             self.refused += 1
             return
+        # Files can witness an existing directory. An empty parent has no witness.
+        parent, _, _ = path.rpartition('/')
+        if (args.get('createDirs') is False and parent
+                and not any(p.startswith(parent + '/') for p in self.texts)):
+            raise ValueError('Missing independent evidence for the script directory')
         count = len(text.encode('utf-16-le')) // 2 if self.count_unit == 'utf16' else len(text.encode('utf-8'))
         if (not body.keys() <= WRITE_FIELDS or body.get('resolvedPath') != path
                 or body.get('created') is not (path not in self.texts)
