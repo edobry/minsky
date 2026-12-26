@@ -71,11 +71,15 @@ function crossCheck(
   if (!parsed.success) return unavailable;
   const { answer, calculatedAt, validUntil, publicationState } = parsed.data;
   if (
+    (state.beaconCursor !== undefined && calculatedAt < state.beaconCursor) ||
     calculatedAt > state.checkedAt ||
     validUntil <= state.checkedAt ||
     calculatedAt < post.announcedAt
   )
     return unavailable;
+  // Each tracker has its own clock. Remember the latest usable generation even
+  // after recovering, so a cache replay cannot act like a fresh withdrawal.
+  const generation = { beaconCursor: calculatedAt };
   const [source] = answer.posts;
   if (
     publicationState !== "scheduled" ||
@@ -88,7 +92,15 @@ function crossCheck(
     source.sourceUrl !== post.sourceUrl ||
     source.publishedAt !== post.announcedAt
   ) {
+    if (
+      calculatedAt === state.beaconCursor &&
+      post.suspendedFor === "tracker-dispute" &&
+      post.disputedAt !== undefined &&
+      post.disputedAt >= calculatedAt
+    )
+      return unavailable;
     return {
+      ...generation,
       health: "conflict",
       reason: "tracker-dispute",
       corroboration: "disagreed",
@@ -116,12 +128,19 @@ function crossCheck(
     // An advancing cache can still describe the schedule before the withdrawal.
     (disputedAt !== undefined && Math.min(state.cursor, calculatedAt) <= disputedAt)
   )
-    return unavailable;
+    return { ...generation, ...unavailable };
   const notice = { ...post, status: "scheduled" as const };
   if (post.status !== "scheduled") notice.updatedAt = state.checkedAt;
   delete notice.suspendedFor;
   delete notice.disputedAt;
-  return { health: "ok", reason: null, notice, corroboration: "agreed", corroboratedUntil: until };
+  return {
+    ...generation,
+    health: "ok",
+    reason: null,
+    notice,
+    corroboration: "agreed",
+    corroboratedUntil: until,
+  };
 }
 
 /** Only the enrolled Ops loop persists results. No catch-up burst after sleep. */

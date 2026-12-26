@@ -63,6 +63,7 @@ export const resetNoticeStateSchema = z.strictObject({
   source: z.literal("codex-resets.com"),
   scope: z.literal("public-codex"),
   confidence: z.literal("single-source"),
+  beaconCursor: epoch.optional(),
   beaconBackoff: z.strictObject({ until: epoch, failures: z.int().positive() }).optional(),
   corroboratedUntil: epoch.optional(),
   corroboration: z.enum(["agreed", "disagreed", "unavailable"]).optional(),
@@ -392,6 +393,7 @@ export function updateResetNotice(
     nextCheckAt: now + RESET_NOTICE_FRESH_MS,
     failures: previous?.failures ?? 0,
     cursor: previous?.cursor ?? null,
+    ...(previous?.beaconCursor !== undefined ? { beaconCursor: previous.beaconCursor } : {}),
     notice: previous?.notice ?? null,
     archive: previous?.archive ?? [],
   };

@@ -210,6 +210,64 @@ describe("public reset check", () => {
     });
   });
 
+  test("an old mirror withdrawal cannot reopen a recovered dispute across restarts and outages", async () => {
+    const { io, advance } = example();
+    const withdrawal = { ...forecast(START), publicationState: "withdrawn" };
+    const stale = async () => ({ kind: "ok" as const, payload: withdrawal });
+    const { state: lost } = await runResetCheck({ ...io, beacon: stale });
+    expect(lost.notice?.status).toBe("uncertain");
+    advance(lost.nextCheckAt);
+    const { state: agreed } = await runResetCheck(io);
+    expect(agreed.corroboration).toBe("agreed");
+    let saved = agreed;
+    for (const beacon of [
+      stale,
+      async () => ({ kind: "error" as const, reason: "network" as const }),
+      stale,
+    ]) {
+      advance(Math.max(saved.nextCheckAt, saved.beaconBackoff?.until ?? 0));
+      const before = structuredClone(saved);
+      const { state: replay } = await runResetCheck({ ...io, read: async () => before, beacon });
+      expect(replay.notice).toEqual(agreed.notice);
+      expect(replay.corroboration).toBe("unavailable");
+      expect(replay.corroboratedUntil).toBeUndefined();
+      saved = replay;
+    }
+    advance(saved.nextCheckAt);
+    const { state: restored } = await runResetCheck({
+      ...io,
+      beacon: async () => ({ kind: "ok", payload: forecast(agreed.checkedAt) }),
+    });
+    expect(restored.corroboration).toBe("agreed");
+    advance(restored.nextCheckAt);
+    const { state: later } = await runResetCheck({
+      ...io,
+      beacon: async (at) => ({
+        kind: "ok",
+        payload: { ...forecast(at), publicationState: "withdrawn" },
+      }),
+    });
+    expect(later.notice).toMatchObject({ status: "uncertain", disputedAt: later.checkedAt });
+  });
+
+  test("an identical mirror withdrawal cannot move its own recovery boundary", async () => {
+    const { io, advance } = example();
+    const beacon = async () => ({
+      kind: "ok" as const,
+      payload: { ...forecast(START), publicationState: "withdrawn" },
+    });
+    const { state: first } = await runResetCheck({ ...io, beacon });
+    advance(first.nextCheckAt);
+    const { state: repeated } = await runResetCheck({ ...io, beacon });
+    expect(repeated.notice).toEqual(first.notice);
+    advance(repeated.nextCheckAt);
+    const { state: renewed } = await runResetCheck({
+      ...io,
+      beacon: async () => ({ kind: "ok", payload: forecast(START + 1) }),
+    });
+    expect(renewed.corroboration).toBe("agreed");
+  });
+
   test("a cached schedule cannot extend agreement beyond primary freshness or the deadline", async () => {
     const { io, advance } = example();
     advance(Date.parse(DUE) - 2 * 60_000);
