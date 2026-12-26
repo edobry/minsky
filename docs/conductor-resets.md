@@ -164,7 +164,10 @@ The service reads this record alongside the current account readings. A receipt
 describes a decision the supervisor already communicated. It cannot grant extra
 work, change an account setting or establish how much work each chat completed.
 A new recommendation leaves the prior instruction visible until it expires or the
-announcement changes or is cancelled. A changed plan invalidates the previous
+announcement changes or is cancelled. The command also drops the previous
+recommendation as soon as it detects the change, even if the supervisor issued
+no instruction. A refill already observed on the account remains visible.
+A changed plan invalidates the previous
 assessment even when the balances match. Without matching evidence the applied
 pace remains unconfirmed.
 

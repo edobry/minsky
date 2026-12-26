@@ -223,22 +223,38 @@ export function projectResetOutlook(
     current.usedPercent < last.usedPercent
   )
     return undefined;
+  // Local refill evidence survives the public post disappearing or being replaced.
+  if (journal.decision.end && outlook.status === "confirmed") return { ...outlook, applied: null };
+  // Every live recommendation, even a reduction without a receipt, needs the same notice.
+  if (
+    !offer ||
+    offer.id !== journal.post ||
+    offer.checkedAt > now ||
+    offer.sourceUrl !== outlook.sourceUrl ||
+    offer.announcedAt !== outlook.announcedAt ||
+    offer.deadline !== outlook.deadline
+  )
+    return undefined;
+  if (outlook.status === "cancelled")
+    return offer.status === "cancelled" ? { ...outlook, applied: null } : undefined;
+  if (offer.status === "cancelled") return undefined;
+  if (outlook.status === "expired")
+    return now >= offer.deadline ? { ...outlook, applied: null } : undefined;
+  if (now >= offer.deadline || journal.decision.stage === "ended") return undefined;
+  if (outlook.status === "uncertain")
+    return offer.status === "confirmed" ? { ...outlook, applied: null } : outlook;
+  if (
+    outlook.status !== "scheduled" ||
+    offer.status !== "scheduled" ||
+    !offer.verifiedUntil ||
+    offer.verifiedUntil <= now
+  )
+    return undefined;
+
   // A newer observation can narrow the margin before the next service tick.
   // Never carry an invitation to speed up through a changed week or a binding short limit.
-  if (
-    outlook.status === "scheduled" &&
-    (outlook.recommended === "elevated" || outlook.recommended === "push")
-  ) {
+  if (outlook.recommended === "elevated" || outlook.recommended === "push") {
     if (
-      !offer ||
-      offer.id !== journal.post ||
-      offer.status !== "scheduled" ||
-      offer.checkedAt > now ||
-      offer.sourceUrl !== outlook.sourceUrl ||
-      offer.announcedAt !== outlook.announcedAt ||
-      offer.deadline !== outlook.deadline ||
-      !offer.verifiedUntil ||
-      offer.verifiedUntil <= now ||
       current.usedPercent !== last.usedPercent ||
       journal.windows.length !== rows.length ||
       !journal.windows.every((w) =>
@@ -268,25 +284,8 @@ export function projectResetOutlook(
       )
     )
       return undefined;
-    return { ...outlook, expiresAt: Math.min(offer.verifiedUntil, outlook.expiresAt) };
   }
-  // A newer recommendation cannot revoke an instruction the supervisor already issued.
-  // An edited or cancelled announcement does end its scope, independently of a refill.
-  if (
-    outlook.applied &&
-    (!offer ||
-      now >= offer.deadline ||
-      offer.checkedAt > now ||
-      (offer.status !== "scheduled" && offer.status !== "uncertain") ||
-      offer.id !== journal.post ||
-      offer.sourceUrl !== outlook.sourceUrl ||
-      offer.announcedAt !== outlook.announcedAt ||
-      offer.deadline !== outlook.deadline ||
-      journal.decision.end ||
-      journal.decision.stage === "ended")
-  )
-    return { ...outlook, applied: null };
-  return outlook;
+  return { ...outlook, expiresAt: Math.min(offer.verifiedUntil, outlook.expiresAt) };
 }
 
 /** The supervisor's fresh client reading and the latest passive frame can have

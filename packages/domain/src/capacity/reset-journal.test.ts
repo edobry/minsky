@@ -126,15 +126,18 @@ describe("private pace journal", () => {
     expect(supervisorOutlook(reduced, KEY, [row], NOW, liveOffer, null, "plus")).toBeUndefined();
   });
 
-  test("an edited or cancelled announcement cannot carry the previous applied instruction", () => {
+  test("an edited or cancelled announcement invalidates advice with or without a receipt", () => {
     const { row, state } = example();
     const journal = parseResetJournal({
       ...state,
-      decision: { ...state.decision, outlook: { ...state.decision.outlook, applied: "reduced" } },
+      decision: {
+        ...state.decision,
+        outlook: { ...state.decision.outlook, recommended: "reduced", applied: "reduced" },
+      },
     });
     const read = (offer: Parameters<typeof supervisorOutlook>[4]) =>
       supervisorOutlook(journal, KEY, [row], NOW, offer, null, "promax");
-    expect(read(liveOffer)?.applied).toBe("reduced");
+    expect(read(liveOffer)).toMatchObject({ recommended: "reduced", applied: "reduced" });
     for (const changed of [
       null,
       { ...liveOffer, id: "54" },
@@ -144,8 +147,11 @@ describe("private pace journal", () => {
       { ...liveOffer, status: "confirmed" as const },
       { ...liveOffer, sourceUrl: "https://x.com/thsottiaux/status/54" },
     ]) {
-      expect(read(changed)?.applied).toBeNull();
-      expect(projectResetOutlook(journal, KEY, [row], NOW, changed)?.applied).toBeNull();
+      // Clearing only the receipt would still advise slowing down against the superseded deadline.
+      expect(read(changed)).toBeUndefined();
+      expect(supervisorOutlook(state, KEY, [row], NOW, changed, null, "promax")).toBeUndefined();
+      expect(projectResetOutlook(journal, KEY, [row], NOW, changed)).toBeUndefined();
+      expect(projectResetOutlook(state, KEY, [row], NOW, changed)).toBeUndefined();
     }
     const terminal = parseResetJournal({
       ...state,
@@ -172,7 +178,7 @@ describe("private pace journal", () => {
     const { row, state } = example();
     const decoded = parseResetJournal(structuredClone(state));
     expect(decoded).toEqual(state);
-    const projection = projectResetOutlook(decoded, KEY, [row], NOW);
+    const projection = projectResetOutlook(decoded, KEY, [row], NOW, liveOffer);
     expect(projection).toEqual(state.decision.outlook);
     expect(JSON.stringify(projection)).not.toContain(KEY);
     expect(projection).not.toHaveProperty("frames");
@@ -186,7 +192,7 @@ describe("private pace journal", () => {
       [KEY, [row], NOW - 1],
       [KEY, [row], NOW + MIN],
     ] as const)
-      expect(projectResetOutlook(decoded, key, rows, at)).toBeUndefined();
+      expect(projectResetOutlook(decoded, key, rows, at, liveOffer)).toBeUndefined();
   });
 
   test("keeps a recommendation to slow down separate from a confirmed change", () => {

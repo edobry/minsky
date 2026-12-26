@@ -312,7 +312,9 @@ test("a withdrawal during the history read hides outdated acceleration but keeps
 
 test("shows only the fresh signed-in week's reset outlook beside the original reading", async () => {
   const journal = schedule();
+  const { active } = positiveOffer();
   const source = {
+    resetNotice: async () => active,
     account: async () => account,
     latest: async () => [weekly],
     now: () => now,
@@ -321,6 +323,18 @@ test("shows only the fresh signed-in week's reset outlook beside the original re
   const shown = await readCodexReading(source);
   const expected = { ...(await read([weekly])), resetOutlook: journal.decision.outlook };
   expect(shown).toEqual(expected);
+  // Advice for an older announcement must disappear even without a supervisor receipt.
+  const plain = await read([weekly]);
+  expect(await readCodexReading({ ...source, resetNotice: async () => null })).toEqual(plain);
+  expect(
+    await readCodexReading({
+      ...source,
+      resetNotice: async () => ({
+        ...active,
+        notice: { ...active.notice, deadline: active.notice.deadline + minute },
+      }),
+    })
+  ).toEqual(plain);
   expect(JSON.stringify(shown)).not.toContain(binding);
   expect(JSON.stringify(shown)).not.toContain(account);
   let owner = account;
