@@ -389,6 +389,12 @@ const memoryCreateParams = {
   },
 } satisfies CommandParameterMap;
 
+// Both update and supersede merge keys. An empty list can remove even a legacy key.
+function validateAssociationChanges(associations: MemoryCreateInput["associations"]): void {
+  const error = summarizeAssociationIssues(validateAssociations(associations, "update"));
+  if (error) throw new Error(error);
+}
+
 const memoryUpdateParams = {
   id: {
     schema: z.string(),
@@ -590,6 +596,12 @@ const memorySupersededParams = {
     schema: z.number().nullable(),
     description: "Confidence score. Omit to inherit or pass null to clear.",
     required: false as const,
+  },
+  associations: {
+    ...memoryUpdateParams.associations,
+    description:
+      "Omit keys to inherit their links. Supply a list to replace a link or [] to remove it. " +
+      "Non-empty lists must use an ADR-012 association type.",
   },
   reason: {
     schema: z.string(),
@@ -1243,16 +1255,7 @@ export function registerMemoryCommands(
       const { id: rawId, ...updateFields } = params;
       const id = await resolveMemoryIdInput(rawId, ctx ?? {});
 
-      // ADR-012 vocabulary check (mt#4448), in `update` mode: an empty value array is a
-      // key REMOVAL under this command's merge semantics and stays legal for any key, so
-      // the divergent keys can be cleaned up through the supported path. A non-empty value
-      // under an unknown key is rejected exactly as it is on create.
-      const associationError = summarizeAssociationIssues(
-        validateAssociations(updateFields.associations, "update")
-      );
-      if (associationError) {
-        throw new Error(associationError);
-      }
+      validateAssociationChanges(updateFields.associations);
 
       const service = await resolveMemoryService(deps, ctx ?? {});
       const record = await service.update(id, updateFields);
@@ -1393,6 +1396,7 @@ export function registerMemoryCommands(
 
       const oldId = await resolveMemoryIdInput(params.oldId, ctx ?? {});
 
+      validateAssociationChanges(params.associations);
       const service = await resolveMemoryService(deps, ctx ?? {});
 
       const newInput: MemoryCreateInput = {
@@ -1408,6 +1412,7 @@ export function registerMemoryCommands(
         sourceAgentId: params.sourceAgentId,
         sourceSessionId: params.sourceSessionId,
         confidence: params.confidence,
+        associations: params.associations,
       };
 
       const result: { old: MemoryRecord; replacement: MemoryRecord } = await service.supersede(

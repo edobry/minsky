@@ -110,7 +110,10 @@ export interface MemoryCreateInput {
   sourceAgentId?: string | null;
   sourceSessionId?: string | null;
   confidence?: number | null;
-  /** Optional structured entity associations. Defaults to {} if not provided. */
+  /**
+   * Creation defaults to an empty map. Supersession inherits omitted keys and applies
+   * changes as in {@link MemoryUpdateInput.associations}, including removal by empty array.
+   */
   associations?: MemoryAssociations;
 }
 

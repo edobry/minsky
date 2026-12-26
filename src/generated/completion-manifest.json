@@ -7462,6 +7462,11 @@
               "takesValue": true
             },
             {
+              "flags": ["--associations"],
+              "description": "Omit keys to inherit their links. Supply a list to replace a link or [] to remove it. Non-empty lists must use an ADR-012 association type.",
+              "takesValue": true
+            },
+            {
               "flags": ["--reason"],
               "description": "Reason the old memory is being superseded",
               "takesValue": true

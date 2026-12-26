@@ -1396,6 +1396,11 @@ export class MemoryService implements MemoryServiceSurface {
         sourceSessionId = previous.sourceSessionId,
         confidence = previous.confidence,
       } = newInput;
+      // Apply the same key removals as update before the replacement becomes visible.
+      const { merge, remove } = planAssociationsUpdate(newInput.associations ?? {});
+      const associations = { ...previous.associations, ...merge };
+      for (const key of remove) delete associations[key];
+
       const shortId = await this.nextMemoryShortId(tx);
       const newRows = await tx
         .insert(memoriesTable)
@@ -1411,7 +1416,7 @@ export class MemoryService implements MemoryServiceSurface {
           sourceAgentId,
           sourceSessionId,
           confidence,
-          associations: { ...previous.associations, ...newInput.associations },
+          associations,
           supersededBy: null,
         })
         .returning();

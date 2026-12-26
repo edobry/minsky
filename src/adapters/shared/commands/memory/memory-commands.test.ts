@@ -644,7 +644,7 @@ describe("Memory Commands", () => {
       expect(command.parameters["excludeSuperseded"]?.defaultValue).toBeUndefined();
     });
 
-    test("leaves omitted provenance for the service and forwards explicit changes", async () => {
+    function replacementCommand() {
       const inputs: MemoryCreateInput[] = [];
       const memoryService: MemoryServiceSurface = {
         ...makeFakeMemoryService(),
@@ -665,6 +665,37 @@ describe("Memory Commands", () => {
         content: "Keep the old link",
         scope: "project",
       };
+      return { command, inputs, input };
+    }
+
+    test("forwards tracking link replacements and removals in the supersede call", async () => {
+      const { command, inputs, input } = replacementCommand();
+      const change = { tracksTask: ["mt#2054"] };
+      const removal = { tracksTask: [], tasks: [] };
+
+      await command.execute({ ...input, associations: change }, {});
+      await command.execute({ ...input, associations: removal }, {});
+
+      expect(inputs.map((row) => row.associations)).toEqual([change, removal]);
+      const schema = command.parameters["associations"]?.schema;
+      expect(schema?.safeParse(removal).success).toBe(true);
+      expect(schema?.safeParse({ tracksTask: "mt#2054" }).success).toBe(false);
+    });
+
+    test("rejects invalid tracking ids and unknown writes before replacing a memory", async () => {
+      const { command, inputs, input } = replacementCommand();
+
+      await expect(
+        command.execute({ ...input, associations: { tracksTask: ["bad-id"] } }, {})
+      ).rejects.toThrow(/valid task id/);
+      await expect(
+        command.execute({ ...input, associations: { tasks: ["mt#2054"] } }, {})
+      ).rejects.toThrow(/ADR-012/);
+      expect(inputs).toEqual([]);
+    });
+
+    test("leaves omitted provenance for the service and forwards explicit changes", async () => {
+      const { command, inputs, input } = replacementCommand();
       const changes = {
         projectId: "78134acb-d6c6-42a7-b6aa-5addce860652",
         tags: [],

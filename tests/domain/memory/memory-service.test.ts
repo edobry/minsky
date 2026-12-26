@@ -475,6 +475,25 @@ function createFakeDb(initialRows: MemoryRow[] = []): MemoryServiceDb & {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+// similar() looks up the source vector's metadata before searching for neighbors.
+class VectorsWithMetadata extends MemoryVectorStorage {
+  private readonly metadataById = new Map<string, Record<string, unknown>>();
+
+  override async store(id: string, vector: number[], metadata?: Record<string, unknown>) {
+    await super.store(id, vector, metadata);
+    this.metadataById.set(id, metadata ?? {});
+  }
+
+  override async delete(id: string) {
+    await super.delete(id);
+    this.metadataById.delete(id);
+  }
+
+  async getMetadata(id: string) {
+    return this.metadataById.get(id) ?? null;
+  }
+}
+
 function makeService(
   db: MemoryServiceDb,
   vectorStorage: MemoryVectorStorage,
@@ -663,6 +682,50 @@ describe("MemoryService", () => {
       expect(unrelated.results).toEqual([]);
     });
 
+    it("changes or removes a tracking link without carrying over its stale warning", async () => {
+      const done = "mt#200";
+      const open = "mt#201";
+      const statuses = new Map([
+        [done, "DONE"],
+        [open, "IN-PROGRESS"],
+      ]);
+      const tracked = new MemoryService({
+        db,
+        vectorStorage,
+        embeddingService: mockEmbeddingService,
+        taskStatusLookup: async () => statuses,
+      });
+      const inherited = { relatedTask: ["mt#202"] };
+      const first = await tracked.create({
+        ...scopedInput,
+        associations: { ...inherited, tracksTask: [done] },
+      });
+      const input = { ...replacementInput, content: `Tracking task: ${open}` };
+
+      const { replacement: changed } = await tracked.supersede(first.id, {
+        ...input,
+        associations: { tracksTask: [open] },
+      });
+      const { replacement: cleared } = await tracked.supersede(changed.id, {
+        ...input,
+        associations: { tracksTask: [] },
+      });
+
+      expect((await tracked.getWithStaleness(first.id))?.staleness?.outcome).toBe("stale");
+      expect((await tracked.get(changed.id))?.associations).toEqual({
+        ...inherited,
+        tracksTask: [open],
+      });
+      expect((await tracked.getWithStaleness(changed.id))?.staleness).toMatchObject({
+        source: "associations",
+        outcome: "current",
+      });
+      expect(cleared.associations).toEqual(inherited);
+      const current = await tracked.search(input.content);
+      expect(current.results.map((hit) => hit.record.id)).toEqual([cleared.id]);
+      expect(current.results[0]?.staleness).toMatchObject({ source: "text", outcome: "current" });
+    });
+
     it("rejects project moves and scope changes before inserting a successor", async () => {
       const first = await service.create(scopedInput);
 
@@ -733,17 +796,13 @@ describe("MemoryService", () => {
     });
 
     it("filters obsolete neighbors and unrelated projects when finding related items", async () => {
-      const first = await service.create(scopedInput);
-      const { replacement } = await service.supersede(first.id, scopedInput);
-      await service.create({ ...scopedInput, projectId: otherProject });
-      const source = await service.create(scopedInput);
-      const withMetadata = Object.assign(vectorStorage, {
-        getMetadata: async (id: string) => (id === source.id ? { memoryId: id } : null),
-      });
+      const neighbors = makeService(db, new VectorsWithMetadata(DIMENSIONS));
+      const first = await neighbors.create(scopedInput);
+      const { replacement } = await neighbors.supersede(first.id, scopedInput);
+      await neighbors.create({ ...scopedInput, projectId: otherProject });
+      const source = await neighbors.create(scopedInput);
 
-      const related = await makeService(db, withMetadata).similar(source.id, {
-        projectScope: projectId,
-      });
+      const related = await neighbors.similar(source.id, { projectScope: projectId });
 
       expect(related.map((hit) => hit.record.id)).toEqual([replacement.id]);
     });
