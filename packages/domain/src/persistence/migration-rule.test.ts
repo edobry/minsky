@@ -42,6 +42,21 @@ describe("the rule that is in force", () => {
   });
 });
 
+test("concurrent tree and file reads keep unknown statements subject to approval", async () => {
+  const sql = "CREATE TABLE example (id integer); DO $$ BEGIN PERFORM 1; END $$;";
+  const [empty, tree, facts] = await Promise.all([
+    readTreeFacts([]),
+    readTreeFacts([sql]),
+    describeMigrationFile(sql, NO_INDEXES),
+  ]);
+
+  expect(empty.readable).toBe(true);
+  expect(tree.tables).toEqual(["public.example"]);
+  expect(facts.map((fact) => fact.kind)).toEqual(["adds", "unknown"]);
+  expect(judgeMigration(facts).reasons).toEqual(facts);
+  expect(judgeMigration(facts, RECOMMENDED).reasons).toEqual(facts.slice(1));
+});
+
 describe("facts per statement", () => {
   test.each([
     ["CREATE TABLE t (id int);", ["adds"]],

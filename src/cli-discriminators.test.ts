@@ -91,12 +91,14 @@ describe("loading shared CLI commands", () => {
         }
         const shared = require.resolve("./src/adapters/shared/commands/index");
         const factory = require.resolve("./src/adapters/cli/cli-command-factory");
+        const parser = require.resolve("libpg-query");
         const tokenizer = require.resolve("@minsky/domain/ai/tokenization/index");
         console.log(JSON.stringify({
           paths: pathsOf(root.commands).sort(),
           loaded: Object.hasOwn(require.cache, shared),
           factoryLoaded: Object.hasOwn(require.cache, factory),
           tokenizerLoaded: Object.hasOwn(require.cache, tokenizer),
+          parserLoaded: Object.hasOwn(require.cache, parser),
           tasks: names.includes("tasks"),
           compile: names.includes("compile"),
           context: names.includes("context"),
@@ -124,6 +126,7 @@ describe("loading shared CLI commands", () => {
       loaded: false,
       factoryLoaded: false,
       tokenizerLoaded: false,
+      parserLoaded: false,
       tasks: false,
       compile: true,
       context: false,
@@ -136,6 +139,7 @@ describe("loading shared CLI commands", () => {
       loaded: false,
       factoryLoaded: false,
       tokenizerLoaded: false,
+      parserLoaded: false,
       tasks: false,
       compile: true,
       context: false,
@@ -198,6 +202,7 @@ describe("loading shared CLI commands", () => {
     expect(registeredCommands("tasks", sharedPaths)).toMatchObject({
       loaded: true,
       factoryLoaded: true,
+      parserLoaded: false,
       tasks: true,
     });
   }, 20000);
@@ -208,6 +213,7 @@ describe("loading shared CLI commands", () => {
       loaded: true,
       factoryLoaded: true,
       tokenizerLoaded: false,
+      parserLoaded: false,
       tasks: true,
       compile: true,
       context: true,
