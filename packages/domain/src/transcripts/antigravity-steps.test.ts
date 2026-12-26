@@ -12,7 +12,12 @@ const USER = {
 };
 const CALL_ID = "call-1";
 const TOOL = { name: "lookup", args: { key: "word" }, id: CALL_ID };
-const PLAN = { type: "PLANNER_RESPONSE", step_index: 1, step_id: "plan", tool_calls: [TOOL] };
+const PLAN = {
+  type: "PLANNER_RESPONSE" as const,
+  step_index: 1,
+  step_id: "plan",
+  tool_calls: [TOOL],
+};
 const RESULT = {
   type: "GENERIC",
   step_index: 2,
@@ -21,6 +26,99 @@ const RESULT = {
   status: "DONE",
 };
 const read = (...records: unknown[]) => readAntigravitySteps(CHAT, records);
+
+const CHECKPOINT = "CHECKPOINT";
+const DONE = "DONE";
+const counts = { input_tokens: 10, cache_read_tokens: 80, output_tokens: 7 };
+
+describe("Antigravity usage", () => {
+  test("keep planner and checkpoint counts by step key, once per identical input", () => {
+    const plan = {
+      ...PLAN,
+      ...counts,
+      created_at: TIME,
+      model: "sample",
+      status: DONE,
+      tokens: 8,
+      content: "private",
+    };
+    const checkpoint = {
+      type: CHECKPOINT,
+      step_index: PLAN.step_index,
+      status: DONE,
+      input_tokens: 0,
+      cache_read_tokens: 40,
+      output_tokens: 3,
+    };
+    const { usage, steps, diagnostics } = read(
+      plan,
+      checkpoint,
+      JSON.stringify(plan),
+      JSON.stringify(checkpoint),
+      { ...RESULT, ...counts }
+    );
+
+    expect(diagnostics).toEqual({ malformed: 0, replayed: 2 });
+    const [planStep, checkpointStep] = steps;
+    if (!planStep || !checkpointStep) throw new Error("Missing planner or checkpoint step");
+    expect(planStep).toMatchObject({ createdAt: TIME, model: "sample", tokens: 8 });
+    expect(planStep.key).not.toEqual(checkpointStep.key);
+    expect(usage).toEqual([
+      {
+        stepKey: planStep.key,
+        type: PLAN.type,
+        completed: true,
+        inputTokens: 10,
+        cacheReadTokens: 80,
+        outputTokens: 7,
+      },
+      {
+        stepKey: checkpointStep.key,
+        type: CHECKPOINT,
+        completed: true,
+        inputTokens: 0,
+        cacheReadTokens: 40,
+        outputTokens: 3,
+      },
+    ]);
+  });
+
+  test.each([-1, 0.5, "2", null, true, {}, []].map((value) => ({ value })))(
+    "leave unusable counts unknown without discarding reported zeros %#",
+    ({ value }) => {
+      const { usage } = read({ ...PLAN, status: DONE, input_tokens: value, output_tokens: 0 });
+
+      expect(usage[0]).toMatchObject({
+        completed: true,
+        inputTokens: null,
+        cacheReadTokens: null,
+        outputTokens: 0,
+      });
+    }
+  );
+
+  test("distinguish unfinished snapshots and missing counters from completed work", () => {
+    const { usage } = read(
+      { ...PLAN, ...counts, status: "RUNNING" },
+      { ...PLAN, ...counts, status: DONE },
+      { type: CHECKPOINT, tokens: 42 }
+    );
+
+    expect(usage.map((item) => item.completed)).toEqual([false, true, false]);
+    expect(usage[2]).toMatchObject({
+      inputTokens: null,
+      cacheReadTokens: null,
+      outputTokens: null,
+    });
+  });
+
+  test("do not attribute usage to rejected steps", () => {
+    const { usage, diagnostics } = read({ ...PLAN, input_tokens: Number.MAX_SAFE_INTEGER + 1 });
+
+    expect(diagnostics.malformed).toBe(1);
+    expect(usage).toEqual([]);
+  });
+});
 
 describe("Antigravity full steps", () => {
   test("app objects and CLI full lines yield the same ordered steps, once per exact replay", () => {

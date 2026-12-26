@@ -37,6 +37,23 @@ type Result =
   | { linked: false; callId?: string; conflictingIds?: string[] }
   | { linked: true; callId: string; callStep: string; callIndex: number };
 
+const PLANNER_RESPONSE = "PLANNER_RESPONSE";
+const CHECKPOINT = "CHECKPOINT";
+
+/** Look up model and time on the step. Null means missing or unusable, including on a final row. */
+export interface AntigravityUsage {
+  stepKey: string;
+  type: typeof PLANNER_RESPONSE | typeof CHECKPOINT;
+  completed: boolean;
+  inputTokens: number | null;
+  cacheReadTokens: number | null;
+  outputTokens: number | null;
+}
+
+function tokenCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
 export interface AntigravityStep {
   key: string;
   type: string;
@@ -150,7 +167,7 @@ function roleOf(type: string): Role {
       return "user";
     case "SYSTEM_MESSAGE":
       return "system";
-    case "PLANNER_RESPONSE":
+    case PLANNER_RESPONSE:
       return "assistant";
     case "GENERIC":
       return "tool";
@@ -209,6 +226,8 @@ export function readAntigravitySteps(conversationId: string, records: Iterable<u
   if (!label(conversationId)) throw new Error("Missing Antigravity conversation identity");
   const seen = new Set<string>();
   const steps: AntigravityStep[] = [];
+  // Keep usage off the steps. Ingestion spreads step metadata into immutable transcript lines.
+  const usage: AntigravityUsage[] = [];
   const diagnostics = { malformed: 0, replayed: 0 };
   const callCounts = new Map<string, number>();
   const resultCounts = new Map<string, number>();
@@ -225,6 +244,16 @@ export function readAntigravitySteps(conversationId: string, records: Iterable<u
       continue;
     }
     seen.add(key);
+    if (type === PLANNER_RESPONSE || type === CHECKPOINT) {
+      usage.push({
+        stepKey: key,
+        type,
+        completed: row.status === "DONE",
+        inputTokens: tokenCount(row.input_tokens),
+        cacheReadTokens: tokenCount(row.cache_read_tokens),
+        outputTokens: tokenCount(row.output_tokens),
+      });
+    }
     const role = roleOf(type);
     const calls: AntigravityCall[] = [];
     if (Array.isArray(row.tool_calls)) {
@@ -279,5 +308,5 @@ export function readAntigravitySteps(conversationId: string, records: Iterable<u
     const position = positions.get(id);
     if (position) step.result = { linked: true, callId: id, ...position };
   }
-  return { steps, diagnostics };
+  return { steps, diagnostics, usage };
 }
