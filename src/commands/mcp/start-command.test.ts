@@ -1894,6 +1894,22 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
     SubagentDispatchTracker.resetUnwiredForTest();
   });
 
+  test("a legacy null connection leaves dispatch tracking unwired until a healthy retry", async () => {
+    SubagentDispatchTracker.resetUnwiredForTest();
+    const persistence = new ScriptedPersistenceProvider([
+      // @ts-expect-error The injected provider predates the non-null connection contract.
+      async () => null,
+      async () => ({}),
+    ]);
+    const container = makeContainer(persistence) as AppContainerInterface;
+
+    expect(await wireSubagentDispatchTrackerWithRetry(container)).toBe(false);
+    expect(SubagentDispatchTracker.isWired()).toBe(false);
+    expect(await wireSubagentDispatchTrackerWithRetry(container)).toBe(true);
+    expect(SubagentDispatchTracker.isWired()).toBe(true);
+    expect(persistence.calls).toBe(2);
+  });
+
   test("buildSubagentDispatchTracker: a single failed getDatabaseConnection() attempt leaves the singleton unwired", async () => {
     SubagentDispatchTracker.resetUnwiredForTest();
     const persistence = new ScriptedPersistenceProvider([

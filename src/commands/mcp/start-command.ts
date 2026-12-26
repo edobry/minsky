@@ -1215,6 +1215,7 @@ async function buildWakeServiceForBridge(container: AppContainerInterface): Prom
       return null;
     }
     const connection = await persistence.getDatabaseConnection();
+    if (!connection) return null;
 
     const { DrizzleWakePendingRepository } = await import(
       "@minsky/domain/ask/wake-pending-repository"
@@ -1273,6 +1274,7 @@ async function buildMemoryServiceForSpike(
       return null;
     }
     const connection = await persistence.getDatabaseConnection();
+    if (!connection) return null;
 
     const { createEmbeddingServiceFromConfig } = await import(
       "@minsky/domain/ai/embedding-service-factory"
@@ -1335,6 +1337,9 @@ export async function buildSubagentDispatchTracker(
       return false;
     }
     const connection = await persistence.getDatabaseConnection();
+    // A legacy container binding can resolve null even after the capability
+    // check. Leave the tracker unwired so the next request can retry.
+    if (!connection) return false;
 
     const db = connection as import("drizzle-orm/postgres-js").PostgresJsDatabase;
     const { SubagentDispatchTracker } = await import("../../mcp/subagent-dispatch-tracker");
