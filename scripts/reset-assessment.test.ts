@@ -109,7 +109,155 @@ async function enrolledTick(input: ResetInputs) {
   await loop.tick({} as AppContainerInterface);
 }
 
+// All three limits can next renew within the shortest, five-hour window.
+const periodEnd = now + 180 * minute;
+function allowanceReceipt(oldDeadline: number, receivedAt: number, monthlyFeeUsd?: number) {
+  const point = (at: number, usedPercent: number, duration = 10080) => ({
+    at,
+    usedPercent,
+    period: `${duration}:${periodEnd}`,
+  });
+  return parseSupervisorReceipt({
+    account: resetBinding(account),
+    event: post.id,
+    kind: "push",
+    announcedAt: post.announcedAt,
+    deadline: oldDeadline,
+    start: now,
+    stop: deadline,
+    reportedAt: receivedAt,
+    work: [
+      {
+        receiptId: "synthetic",
+        startMs: now,
+        endMs: deadline,
+        outcome: "finished",
+        retries: 0,
+      },
+    ],
+    windows: [
+      {
+        kind: "weekly",
+        monthlyFeeUsd,
+        accelerated: { start: point(now, 34), end: point(deadline, 40) },
+        adjacent: { start: point(now - 6 * minute, 33), end: point(now, 34) },
+        comparable: { start: point(now - 12 * minute, 31), end: point(now - 6 * minute, 33) },
+      },
+      ...[1440, 300].map((duration) => ({
+        kind: duration === 1440 ? "daily" : "shorter",
+        accelerated: { start: point(now, 21, duration), end: point(deadline, 25, duration) },
+        adjacent: {
+          start: point(now - 6 * minute, 20, duration),
+          end: point(now, 21, duration),
+        },
+        comparable: {
+          start: point(now - 12 * minute, 17, duration),
+          end: point(now - 6 * minute, 20, duration),
+        },
+        monthlyFeeUsd: 100,
+      })),
+    ],
+    usage: [],
+    localTotalTokens: null,
+  });
+}
+
 describe("enrolled private reset assessment", () => {
+  test.each([10080, 1440, 300])(
+    "matched corrections for %i minutes withdraw only that gain without counting a refill",
+    async (duration) => {
+      const { io, writes } = example();
+      const future = deadline + 3 * minute;
+      const receipt = allowanceReceipt(future, deadline, 200);
+      const books: ResetReports[] = [];
+      let failSave = false;
+      const source = { ...active, notice: { ...post, deadline: future } };
+      async function read(at: number, observedAt: number, corrected = false, paired = true) {
+        const limits = [10080, 1440, 300].map((durationMinutes) => ({
+          ...row,
+          observedAt,
+          receivedAt: at,
+          durationMinutes,
+          resetAt: periodEnd,
+          usedPercent: durationMinutes === 10080 ? (at === now ? 34 : 40) : at === now ? 21 : 25,
+        }));
+        const passive = limits.map((r) =>
+          corrected && r.durationMinutes === duration ? { ...r, usedPercent: r.usedPercent - 1 } : r
+        );
+        await enrolledTick({
+          ...io,
+          now: () => at,
+          source: async () => source,
+          previous: async () => structuredClone(writes.at(-1) ?? null),
+          match: matchResetInterval,
+          direct: async () => ({
+            matched: true,
+            plan: row.planType,
+            localPlan: row.planType,
+            availableResetCredits: 0,
+            direct: (paired ? passive : limits).map((p) => ({ ...p, observedAt: at })),
+          }),
+          passive: async () => passive,
+          host: async () => ({ at, cores: 16, loadOne: 8, pressure: 2, idle: 1, swapouts: 82 }),
+          reports: {
+            limit: 64 * 1024,
+            receipt: async () => (at === deadline ? receipt : null),
+            book: async () =>
+              books.length ? parseReportBook(structuredClone(books.at(-1))) : null,
+            save: async (r) => {
+              if (failSave) throw new Error("Interrupted correction");
+              books.push(parseReportBook(r));
+            },
+          },
+        });
+      }
+      await read(now, now);
+      await read(deadline, deadline);
+      const prior = books.at(-1)?.entries[0]?.summary;
+      expect(prior?.windows[0]?.planValueUsd).toEqual(expect.any(Object));
+      expect(prior?.windows.map((w) => w.accelerated?.consumedPoints)).toEqual([6, 4, 4]);
+      const initial = writes.at(-1)?.frames;
+      if (!prior || initial?.length !== 2) throw new Error("Missing paired starting evidence");
+      await read(deadline + 1000, deadline, true, false);
+      expect(books).toHaveLength(1);
+      if (duration === 10080) {
+        failSave = true;
+        await expect(read(deadline + 2000, deadline, true)).rejects.toThrow(
+          "Conductor child failed"
+        );
+        failSave = false;
+      } else {
+        await read(deadline + 2000, deadline, true);
+      }
+      expect(writes.at(-1)?.windows.find((w) => w.durationMinutes === duration)?.usedPercent).toBe(
+        duration === 10080 ? 39 : 24
+      );
+      expect(writes.at(-1)?.frames).toEqual(initial);
+      expect(writes.at(-1)?.decision.end).toBeNull();
+      if (duration === 10080) {
+        // The next successful fetch already moved on. Recover the contradiction on disk.
+        await read(deadline + 3000, deadline);
+      }
+      const updated = books.at(-1)?.entries[0]?.summary;
+      expect(updated).toMatchObject({
+        activity: "push",
+        state: "inconclusive",
+        work: { completed: 1 },
+      });
+      const index = [10080, 1440, 300].indexOf(duration);
+      expect(updated?.windows[index]).toMatchObject({
+        accelerated: null,
+        incrementalPoints: null,
+        planValueUsd: null,
+      });
+      expect(updated?.windows.filter((_, i) => i !== index)).toEqual(
+        prior.windows.filter((_, i) => i !== index)
+      );
+      await read(deadline + 4000, deadline, true);
+      expect(books).toHaveLength(2);
+    }
+  );
+
   test.each([
     { order: "interruption at expiry", late: false, rotate: false },
     { order: "replacement before expiry and late receipt", late: true, rotate: false },
@@ -142,55 +290,7 @@ describe("enrolled private reset assessment", () => {
         nextCheckAt: deadline + 2 * minute,
         corroboratedUntil: deadline + 2 * minute,
       };
-      // All three limits can next renew within the shortest, five-hour window.
-      const periodEnd = now + 180 * minute;
-      const point = (at: number, usedPercent: number, duration = 10080) => ({
-        at,
-        usedPercent,
-        period: `${duration}:${periodEnd}`,
-      });
-      const receipt = parseSupervisorReceipt({
-        account: resetBinding(account),
-        event: post.id,
-        kind: "push",
-        announcedAt: post.announcedAt,
-        deadline: oldDeadline,
-        start: now,
-        stop: deadline,
-        reportedAt: receivedAt,
-        work: [
-          {
-            receiptId: "synthetic",
-            startMs: now,
-            endMs: deadline,
-            outcome: "finished",
-            retries: 0,
-          },
-        ],
-        windows: [
-          {
-            kind: "weekly",
-            accelerated: { start: point(now, 34), end: point(deadline, 40) },
-            adjacent: { start: point(now - 6 * minute, 33), end: point(now, 34) },
-            comparable: { start: point(now - 12 * minute, 31), end: point(now - 6 * minute, 33) },
-          },
-          ...[1440, 300].map((duration) => ({
-            kind: duration === 1440 ? "daily" : "shorter",
-            accelerated: { start: point(now, 21, duration), end: point(deadline, 25, duration) },
-            adjacent: {
-              start: point(now - 6 * minute, 20, duration),
-              end: point(now, 21, duration),
-            },
-            comparable: {
-              start: point(now - 12 * minute, 17, duration),
-              end: point(now - 6 * minute, 20, duration),
-            },
-            monthlyFeeUsd: 100,
-          })),
-        ],
-        usage: [],
-        localTotalTokens: null,
-      });
+      const receipt = allowanceReceipt(oldDeadline, receivedAt);
       function inputs(at: number, source: ResetNoticeState): ResetInputs {
         const current = {
           ...row,

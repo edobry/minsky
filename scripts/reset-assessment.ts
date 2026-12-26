@@ -1,6 +1,7 @@
 /** Local private tick. No requests to public trackers are made from this process. */
 import {
   reconcileSavedReset,
+  hasUnframedBalance,
   oldResetObservations,
   type ReportIO,
 } from "@minsky/domain/capacity/reset-summary";
@@ -115,13 +116,12 @@ export async function assessAnnouncedReset(io: ResetInputs) {
   const final = changed ? record : withSupervisorPace(record, instruction);
   // A previous assessment may have committed just before interruption.
   // Do not overwrite the only local evidence for its receipts on the next launch.
-  if (
-    prior?.binding === binding &&
-    prior.post &&
-    (prior.post !== final.post || prior.deadline !== final.deadline)
-  ) {
-    await closeReports(io, prior);
-    if ((await io.owner()) !== account) throw new Error("Account changed during closeout");
+  if (prior?.binding === binding && prior.post) {
+    const replacing = prior.post !== final.post || prior.deadline !== final.deadline;
+    if (replacing || hasUnframedBalance(prior)) {
+      await closeReports(io, { journal: prior, replacing });
+      if ((await io.owner()) !== account) throw new Error("Account changed during closeout");
+    }
   }
   await io.save(final);
   return final.decision;
@@ -129,7 +129,10 @@ export async function assessAnnouncedReset(io: ResetInputs) {
 
 /** The summary reads only enrolled, locally verified evidence. Use the same
  * invocation after restarts even when the observation window has closed. */
-async function closeReports(io: ResetInputs, outgoing?: ResetJournal) {
+async function closeReports(
+  io: ResetInputs,
+  previous?: { journal: ResetJournal; replacing: boolean }
+) {
   if (!io.reports) return;
   await reconcileSavedReset({
     ...io.reports,
@@ -139,14 +142,15 @@ async function closeReports(io: ResetInputs, outgoing?: ResetJournal) {
       return key ? resetBinding(key) : null;
     },
     current: async () => {
-      const saved = outgoing ?? (await io.previous());
+      const saved = previous?.journal ?? (await io.previous());
       if (!saved?.post || !saved.deadline) return null;
       const { outlook, end } = saved.decision;
       if (outlook.status === "none" || !outlook.announcedAt) return null;
       return {
         account: saved.binding,
         observations: oldResetObservations(saved),
-        replacing: outgoing !== undefined,
+        matched: saved.windows,
+        replacing: previous?.replacing ?? false,
         event: saved.post,
         deadline: saved.deadline,
         announcedAt: outlook.announcedAt,
