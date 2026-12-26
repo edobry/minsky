@@ -14,16 +14,12 @@
  */
 
 import { join } from "path";
-import {
-  localTypecheckStore,
-  runWithProof,
-  LIST_INPUTS,
-  splitTypecheckOutput,
-  type ProofStore,
-} from "../utils/typecheck-proof";
+import { localTypecheckStore, runWithProof, type ProofStore } from "../utils/typecheck-proof";
 import { safeShellQuote, type execAsync } from "@minsky/shared/exec";
 import { log } from "@minsky/shared/logger";
 import {
+  ALWAYS_CHECKED,
+  type TypecheckTarget,
   defaultWorkspaceFs,
   listTypecheckProjects,
   type WorkspaceFs,
@@ -42,6 +38,7 @@ import { describeSubprocessFailure, TYPECHECK_TIMEOUT_MS } from "./pre-commit-su
  * 16-core Mac once took 279 s, far past the per-check timeout.
  */
 export const TYPECHECK_CONCURRENCY = 3;
+export type { TypecheckTarget };
 
 /**
  * How long the checks of one commit wait for a place on this machine (`../utils/machine-slots`),
@@ -102,19 +99,6 @@ export const OWN_FOLDERS: Record<string, string[]> = {
 
 /** Every project extends the root tsconfig, and gets its dependencies from the root lockfile. */
 const SHARED_INPUTS = new Set(["tsconfig.json", "bun.lock"]);
-
-/** Checked on every commit, whether or not the repo declares them. */
-const ALWAYS_CHECKED: TypecheckTarget[] = [
-  { label: "root" },
-  { label: "cockpit-web", tsconfig: "src/cockpit/web/tsconfig.json" },
-];
-
-export interface TypecheckTarget {
-  /** Name used in messages. */
-  label: string;
-  /** tsconfig path relative to the root; absent for the root project. */
-  tsconfig?: string;
-}
 
 /** A staged path that can change the result of a type check. */
 export function isTypecheckInput(path: string): boolean {
@@ -195,53 +179,57 @@ export async function runTypecheckTargets(
     for (let i = next++; i < targets.length; i = next++) {
       const { label, tsconfig } = targets[i] as TypecheckTarget;
       const args = tsgoCheckArgs(checker, tsconfig, env);
-      await runWithProof(store, { checker, root, args, waitUntil }, async (record) => {
-        const commandArgs = tsgoCheckArgs(checker, tsconfig && safeShellQuote(tsconfig), env);
-        const plain = `${checker} ${commandArgs.join(" ")}`;
-        const command = record ? `${plain} ${LIST_INPUTS.join(" ")}` : plain;
-        const hold = machine
-          ? await takeMachineSlot({ ...machine.places, waitUntil, clock: machine.clock })
-          : undefined;
-        const waited = hold && describeSlotWait(hold);
-        if (waited) report(`   ${label}: ${waited}`);
-        // The time limit of the check starts here, after the wait.
-        const started = Date.now();
-        try {
-          const result = await exec(command, {
-            cwd: root,
-            timeout: TYPECHECK_TIMEOUT_MS,
-          });
-          record?.(result);
-          log.cli(`   ${label}: ok (${((Date.now() - started) / 1000).toFixed(1)}s)`);
-        } catch (error: unknown) {
-          const err = error as { stdout?: string; stderr?: string; message?: string };
-          const stdout =
-            record && err.stdout ? splitTypecheckOutput(err.stdout).diagnostics : err.stdout;
-          const message = err.message?.replace(command, () => plain);
-          // Include BOTH streams — tsgo's real type errors print to stdout, but a runner
-          // crash (missing tsconfig, spawn failure) often puts the actionable diagnostic on
-          // stderr instead (PR #2057 R1).
-          const output =
-            [stdout, err.stderr].filter((s) => s && s.trim().length > 0).join("\n") ||
-            message ||
-            String(error);
-          // mt#3406: "type errors found" is a claim this catch cannot make — a child the
-          // kernel killed lands here too. describeSubprocessFailure only relabels when the
-          // process demonstrably did not finish.
-          failures[i] = {
-            label: describeSubprocessFailure(
-              record && message ? { ...err, stdout, message } : error,
-              {
+      let proofWait = 0;
+      const onWait = (ms: number) => {
+        proofWait = ms;
+      };
+      await runWithProof(
+        store,
+        { checker, root, args, waitUntil, onWait, caller: "commit" },
+        async () => {
+          const commandArgs = tsgoCheckArgs(checker, tsconfig && safeShellQuote(tsconfig), env);
+          const command = `${checker} ${commandArgs.join(" ")}`;
+          const hold = machine
+            ? await takeMachineSlot({ ...machine.places, waitUntil, clock: machine.clock })
+            : undefined;
+          const waited = hold && describeSlotWait({ ...hold, waitedMs: hold.waitedMs + proofWait });
+          if (waited) {
+            report(`   ${label}: ${waited}`);
+            proofWait = 0;
+          }
+          // The time limit of the check starts here, after the wait.
+          const started = now();
+          try {
+            await exec(command, { cwd: root, timeout: TYPECHECK_TIMEOUT_MS });
+            log.cli(`   ${label}: ok (${((now() - started) / 1000).toFixed(1)}s)`);
+          } catch (error: unknown) {
+            const err = error as { stdout?: string; stderr?: string; message?: string };
+            const { stdout, message } = err;
+            // Include BOTH streams — tsgo's real type errors print to stdout, but a runner
+            // crash (missing tsconfig, spawn failure) often puts the actionable diagnostic on
+            // stderr instead (PR #2057 R1).
+            const output =
+              [stdout, err.stderr].filter((s) => s && s.trim().length > 0).join("\n") ||
+              message ||
+              String(error);
+            // mt#3406: "type errors found" is a claim this catch cannot make — a child the
+            // kernel killed lands here too. describeSubprocessFailure only relabels when the
+            // process demonstrably did not finish.
+            failures[i] = {
+              label: describeSubprocessFailure(error, {
                 step: `TypeScript type check (${label})`,
                 timeoutMs: TYPECHECK_TIMEOUT_MS,
-              }
-            ),
-            output,
-          };
-        } finally {
-          hold?.release();
+              }),
+              output,
+            };
+          } finally {
+            hold?.release();
+          }
         }
-      });
+      );
+      if (proofWait >= 1000) {
+        report(`   ${label}: waited ${(proofWait / 1000).toFixed(1)}s for an identical check`);
+      }
     }
   };
 

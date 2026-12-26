@@ -161,11 +161,38 @@ describe("selectTypecheckTargets", () => {
   });
 });
 
+/** A clock that only sleeping moves. */
+function fakeClock(onSleep?: (now: number) => void): SlotClock {
+  let at = 0;
+  return {
+    now: () => at,
+    sleep: async (ms) => {
+      at += ms;
+      onSleep?.(at);
+    },
+  };
+}
+
+async function withPlaces<T>(run: (dir: string) => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), "mt6167-"));
+  try {
+    return await run(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 describe("validation followed by pre-commit", () => {
   const root = "/work";
   const checker = "/work/node_modules/.bin/tsgo";
   const input = "/work/consumer.ts";
-  const stdout = `${input}\nFiles: 1\nLines: 2\nTotal time: 0.01s\n`;
+  const trace = [
+    "======== Resolving module './global' from '/work/consumer.ts'. ========",
+    "File '/work/global.d.ts' exists.",
+    "======== Module name './global' was successfully resolved to '/work/global.d.ts'. ========",
+    "",
+  ].join("\n");
+  const stdout = `${trace}${input}\nFiles: 1\nLines: 2\nTotal time: 0.01s\n`;
   const env = { CI: "false" };
   const targets = [{ label: "root" }, { label: "web", tsconfig: WEB }];
 
@@ -217,6 +244,115 @@ describe("validation followed by pre-commit", () => {
     }) as Exec;
     return { validate, store, files, exec, committed, launched };
   }
+
+  test("reports the wait for a shared pass in both callers without taking a machine place", async () => {
+    const { validate, store, exec, committed, launched } = fixture();
+    expect((await validate()).errors).toEqual([]);
+    const waitMs = 1500;
+    store.lock = async (_key, _until, reportWait) => {
+      reportWait(waitMs);
+      return () => {};
+    };
+    expect((await validate()).waitedForPlaceMs).toBe(waitMs * targets.length);
+    expect(launched).toHaveLength(targets.length);
+    await withPlaces(async (dir) => {
+      const lines: string[] = [];
+      const machine = {
+        places: { dir, defaultLimit: 1 },
+        report: (line: string) => lines.push(line),
+      };
+      expect(await runTypecheckTargets(targets, checker, root, exec, machine, env, store)).toEqual(
+        []
+      );
+      expect(committed).toEqual([]);
+      expect(lines).toHaveLength(targets.length);
+      expect(lines.every((line) => line.includes("1.5s"))).toBe(true);
+    });
+  });
+
+  test("a proof wait uses the same deadline as machine admission on fallback", async () => {
+    await withPlaces(async (dir) => {
+      const { store, exec, committed } = fixture();
+      const places = { dir, defaultLimit: 1 };
+      const other = await takeMachineSlot({ ...places, waitUntil: 0 });
+      expect(other.held).toBe(true);
+      const waitMs = 3000;
+      const clock = fakeClock();
+      store.lock = async (_key, until, reportWait) => {
+        const waited = until - clock.now();
+        await clock.sleep(waited);
+        reportWait(waited);
+        return undefined;
+      };
+      const lines: string[] = [];
+      const machine = { places, clock, waitMs, report: (line: string) => lines.push(line) };
+      try {
+        const result = await runChecksInPlaces([{ label: "root", check: async () => [] }], {
+          ...machine,
+          proof: { store, root, checker, env },
+        });
+        expect(result).toEqual({ errors: [], waitedForPlaceMs: waitMs, ranWithoutPlace: ["root"] });
+        expect(clock.now()).toBe(waitMs);
+        expect(
+          await runTypecheckTargets([{ label: "root" }], checker, root, exec, machine, env, store)
+        ).toEqual([]);
+        expect(clock.now()).toBe(2 * waitMs);
+        expect(committed).toHaveLength(1);
+        expect(lines).toEqual([expect.stringContaining("no place after waiting 3.0s")]);
+      } finally {
+        other.release();
+      }
+    });
+  });
+
+  test.each([true, false])(
+    "a standalone commit reserves the full buffer for ordinary diagnostics (pass=%s)",
+    async (pass) => {
+      const { store, launched, validate } = fixture();
+      const commands: string[] = [];
+      const error = "src/index.ts(1,1): error TS2322: mismatch";
+      const exec: Exec = async (command) => {
+        commands.push(command);
+        if (command.includes("--listFiles")) {
+          throw Object.assign(new Error("stdout maxBuffer length exceeded"), {
+            code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+            killed: true,
+            stdout: input,
+          });
+        }
+        if (!pass) throw Object.assign(new Error("Command failed"), { code: 1, stdout: error });
+        return { stdout, stderr: "" };
+      };
+      const failures = await runTypecheckTargets(
+        [{ label: "root" }],
+        checker,
+        root,
+        exec,
+        undefined,
+        env,
+        store
+      );
+      const plain = `${checker} --noEmit --checkers 2`;
+      // The hook consumes validation results only. It needs no inventory or retry.
+      expect(commands).toEqual([plain]);
+      expect(failures.map((f) => f.output)).toEqual(pass ? [] : [error]);
+      expect((await validate()).errors).toEqual([]);
+      expect(launched).toHaveLength(targets.length);
+    }
+  );
+
+  test("concurrent commit misses each run the ordinary checker without publishing", async () => {
+    const { store, exec, committed, validate, launched } = fixture();
+    const commit = () =>
+      runTypecheckTargets([{ label: "root" }], checker, root, exec, undefined, env, store);
+    expect(await Promise.all([commit(), commit()])).toEqual([[], []]);
+    const plain = `${checker} --noEmit --checkers 2`;
+    expect(committed).toEqual([plain, plain]);
+    expect((await validate()).errors).toEqual([]);
+    expect(launched).toHaveLength(targets.length);
+    expect(await commit()).toEqual([]);
+    expect(committed).toEqual([plain, plain]);
+  });
 
   test("matches both default and quoted project arguments and rechecks changed inputs", async () => {
     const { validate, store, files, exec, committed, launched } = fixture();
@@ -326,27 +462,6 @@ describe("runTypecheckTargets with the places of the whole machine", () => {
   /** A checker that always passes: the real `exec` starts a real process with the real limit. */
   const PASSES = "true";
   const one = [{ label: "root" }];
-
-  /** A clock that only sleeping moves. */
-  function fakeClock(onSleep?: (now: number) => void): SlotClock {
-    let at = 0;
-    return {
-      now: () => at,
-      sleep: async (ms) => {
-        at += ms;
-        onSleep?.(at);
-      },
-    };
-  }
-
-  async function withPlaces<T>(run: (dir: string) => Promise<T>): Promise<T> {
-    const dir = mkdtempSync(join(tmpdir(), "mt6167-"));
-    try {
-      return await run(dir);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
 
   test("a check that waits longer than its own time limit is not reported as timed out", async () => {
     await withPlaces(async (dir) => {

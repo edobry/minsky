@@ -13,10 +13,17 @@ const request: TypecheckRequest = {
   checker,
   args: ["--noEmit", "--checkers", "2"],
   waitUntil: 42,
+  caller: "validation",
 };
 const listing = "/work/consumer.ts\n/work/global.d.ts\n";
 const footer = "Files: 2\nLines: 31\nTotal time: 0.15s\n";
-const output = { stdout: listing + footer, stderr: "" };
+const trace = [
+  "======== Resolving module './global' from '/work/consumer.ts'. ========",
+  "File '/work/global.d.ts' exists.",
+  "======== Module name './global' was successfully resolved to '/work/global.d.ts'. ========",
+  "",
+].join("\n");
+const output = { stdout: trace + listing + footer, stderr: "" };
 
 function fixture() {
   let generation = "first";
@@ -53,10 +60,18 @@ function fixture() {
 describe("local typecheck proof", () => {
   test("only removes an independently counted compiler list, preserving diagnostics", () => {
     const diagnostic = "/work/consumer.ts(7,8): error TS2322: wrong type\n";
-    expect(splitTypecheckOutput(diagnostic + output.stdout)).toEqual({
+    expect(splitTypecheckOutput(diagnostic + listing + footer)).toEqual({
       diagnostics: diagnostic,
       files: ["/work/consumer.ts", "/work/global.d.ts"],
     });
+    expect(splitTypecheckOutput(trace + diagnostic + listing + footer).diagnostics).toBe(
+      diagnostic
+    );
+    const warning = "checker warning\n";
+    const quoted = `${diagnostic.replace("consumer", "consumer's")}detail ========\n`;
+    expect(splitTypecheckOutput(warning + trace + quoted + listing + footer).diagnostics).toBe(
+      warning + quoted
+    );
     for (const stdout of [listing, `/work/global.d.ts\n${footer}`, `${listing}Files: 2\n`]) {
       expect(splitTypecheckOutput(stdout)).toEqual({ diagnostics: stdout });
     }
@@ -76,6 +91,20 @@ describe("local typecheck proof", () => {
       await run({ ...request, ...change });
     }
     expect(checks).toHaveLength(5);
+  });
+
+  test("checks optional targets in full without taking a proof lock or collecting inventory", async () => {
+    const { run, checks, store } = fixture();
+    let locks = 0;
+    store.lock = async () => {
+      locks++;
+      return () => {};
+    };
+    const scripts = { ...request, args: [...request.args, "-p", "tsconfig.scripts.json"] };
+    await run(scripts);
+    await run(scripts);
+    expect(checks).toEqual([false, false]);
+    expect(locks).toBe(0);
   });
 
   test("checks again after corruption, incomplete output, warnings or failure", async () => {
@@ -100,6 +129,28 @@ describe("local typecheck proof", () => {
     await run();
     await run();
     expect(checks).toEqual([true, true, true]);
+  });
+
+  test("never trusts missing or external native resolution evidence", async () => {
+    const { run, checks } = fixture();
+    for (const evidence of [
+      "",
+      trace.replace("File '/work", "File '/outside"),
+      trace.replace("File '/work", "File '/work/.git"),
+    ]) {
+      await run(request, { stdout: evidence + listing + footer, stderr: "" });
+    }
+    await run();
+    await run();
+    expect(checks).toEqual([true, true, true, true]);
+  });
+
+  test("a missing resolution footer cannot publish even with a complete file count", async () => {
+    const { run, checks } = fixture();
+    const unclosed = trace.slice(0, trace.lastIndexOf("======== Module name"));
+    await run(request, { stdout: unclosed + trace + listing + footer, stderr: "" });
+    await run();
+    expect(checks).toEqual([true, true]);
   });
 
   test("a waiter validates the current inputs after the holder publishes", async () => {

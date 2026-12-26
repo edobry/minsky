@@ -457,12 +457,24 @@ the same time on one machine, over all workspaces: those of the commit hook and
 those of `validate typecheck`. The merge check is outside this limit, because
 every merge waits for it. On CI (`CI=true` or `CI=1`) nothing is limited.
 
-- **Waiting.** The checks of one commit wait up to 120 seconds together, those of
-  one `validate typecheck` call up to 300 seconds. After that a check runs anyway
-  and says so (`no place after waiting ..., checking anyway`). The hook prints how
-  long a check waited when it was a second or more; `validate typecheck` returns
-  `waitedForPlaceMs` and `ranWithoutPlace`. The time limit of a check itself (60
-  seconds in the hook) starts after the wait.
+- **Local reuse.** Validation records successful root and Cockpit web checks in
+  `~/.local/state/minsky/typecheck-results`. It uses the native checker's list
+  of files and resolution trace. Validation and pre-commit can reuse those results
+  in the same checkout when the compiler, flags, project settings, installed
+  packages, module search paths and source inputs (including ignored files) match.
+  A match needs no checker process or machine place. Changed inputs, incomplete
+  evidence, unsupported projects and unavailable storage mean a full check.
+  Pre-commit never collects an inventory. On a miss it runs the ordinary command.
+  Other projects and CI run in full whenever selected.
+- **Waiting.** A check can first wait for another check of the same project to
+  finish and then, if it still needs to run, for a place on this machine. Both
+  waits share a single deadline across projects, 120 seconds from the start of
+  the commit step or 300 seconds from the start of validation. A check that still
+  has no place at the deadline runs anyway and says so. The hook reports waits
+  of a second or more, including waits that end in a reused pass. Validation sums
+  both waits in `waitedForPlaceMs` and lists projects that ran after exhausting
+  the wait budget without a place in `ranWithoutPlace`. The hook's 60-second
+  check limit starts after waiting.
 - **The number of places.** The default is two. To change it for a machine, write
   the number into the file `~/.local/state/minsky/machine-slots/typecheck/limit`
   (`0` turns the limit off):

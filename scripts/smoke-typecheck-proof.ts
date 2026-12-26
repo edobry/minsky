@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   realpathSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -23,6 +24,7 @@ import {
 import { sharedCommandRegistry } from "../src/adapters/shared/command-registry";
 import { runTypecheckTargets } from "../src/hooks/pre-commit-typecheck";
 import { machineTypecheckPlaces } from "../src/utils/machine-slots";
+import { createInputReader } from "../src/utils/typecheck-inputs";
 import { localTypecheckStore } from "../src/utils/typecheck-proof";
 import { TSGO_BIN_RELATIVE } from "../src/utils/tsgo-binary";
 
@@ -85,7 +87,7 @@ async function smoke() {
     return execAsync(command, options);
   };
   const places = machineTypecheckPlaces();
-  const check = (fresh = false) =>
+  const check = (fresh = false, proof = store) =>
     runTypecheckTargets(
       targets,
       checker,
@@ -93,17 +95,30 @@ async function smoke() {
       exec,
       places && { places },
       process.env,
-      fresh ? { ...store, lock: async () => undefined } : store
+      fresh ? { ...store, lock: async () => undefined } : proof
     );
+  let validationRuns = 0;
+  let onStart: (() => void) | undefined;
+  let onEnd: (() => void) | undefined;
   registerValidateCommands(undefined, {
     ...liveValidateCommandDeps,
     cwd: () => root,
     typecheckStore: () => store,
+    runTypecheckTarget: async (...args) => {
+      validationRuns++;
+      onStart?.();
+      const result = await liveValidateCommandDeps.runTypecheckTarget(...args);
+      onEnd?.();
+      return result;
+    },
   });
   const validate = sharedCommandRegistry.getCommand("validate.typecheck");
   assert(validate);
-  const validation = await validate.execute({ workspace: root }, { interface: "cli" } as never);
-  assert.equal((validation as { status: string }).status, "pass");
+  const validatePass = async () => {
+    const validation = await validate.execute({ workspace: root }, { interface: "cli" } as never);
+    assert.equal((validation as { status: string }).status, "pass");
+  };
+  await validatePass();
   assert.deepEqual(await check(), []);
   assert.equal(calls, 0, "validation was not reused by the commit check");
   console.log("PASS validation to commit, compiler calls at commit = 0");
@@ -116,25 +131,18 @@ async function smoke() {
   assert.equal(calls, 1, "an installed compiler change must recheck");
   console.log("PASS compiler package change and CI exclusion");
 
-  const concurrent = localTypecheckStore(root, checker, process.env, () => ({
-    ...account(),
-    homedir: join(base, "independent"),
-  }));
-  assert(concurrent);
-  const together = () =>
-    runTypecheckTargets(
-      targets,
-      checker,
-      root,
-      exec,
-      places && { places },
-      process.env,
-      concurrent
-    );
-  const first = calls;
-  assert.deepEqual(await Promise.all([together(), together()]), [[], []]);
-  assert.equal(calls, first + 1, "concurrent callers must re-read the first pass");
-  console.log("PASS simultaneous checks share one real compiler process");
+  // A commit arriving during validation must reuse its success after the lock.
+  const started = Promise.withResolvers<void>();
+  onStart = () => started.resolve();
+  const first = calls + validationRuns;
+  const validating = validatePass();
+  await started.promise;
+  const committing = check();
+  await validating;
+  onStart = undefined;
+  assert.deepEqual(await committing, []);
+  assert.equal(calls + validationRuns, first + 1, "concurrent callers must re-read the first pass");
+  console.log("PASS simultaneous validation and commit share one real compiler process");
 
   for (const [path, replacement] of Object.entries({
     "src/global.d.ts": "declare const ambient: number;",
@@ -148,7 +156,8 @@ async function smoke() {
   })) {
     // The previous restoration may share a timestamp with the start of its check.
     // Establish an observable hit first, so the negative control cannot pass vacuously.
-    assert.deepEqual(await check(), []);
+    await validatePass();
+    await validatePass();
     const ready = calls;
     assert.deepEqual(await check(), []);
     assert.equal(calls, ready, path);
@@ -166,42 +175,107 @@ async function smoke() {
 
   // A successful child that saw the file partway through an edit must not supply a proof.
   put(consumer, source);
-  const restore: typeof execAsync = async (command, options) => {
-    const result = await execAsync(command, options);
+  onEnd = () => {
     put(consumer, "export const changed = 1;");
     put(consumer, source);
-    return result;
   };
-  assert.deepEqual(
-    await runTypecheckTargets(
-      targets,
-      checker,
-      root,
-      restore,
-      places && { places },
-      process.env,
-      store
-    ),
-    []
-  );
+  await validatePass();
+  onEnd = undefined;
   const before = calls;
   assert.deepEqual(await check(), []);
   assert.equal(calls, before + 1);
   console.log("PASS a change restored before publication still invalidates success");
 
+  // On a hit, change an already hashed dependency in place as a later source is read.
+  await validatePass();
+  await validatePass();
+  const ready = calls;
+  assert.deepEqual(await check(), []);
+  assert.equal(calls, ready);
+  const dependency = "src/generated.ts";
+  let inspected = false;
+  const fingerprint = createInputReader((path) => {
+    if (path === join(root, dependency)) inspected = true;
+    if (path === join(root, consumer) && inspected) {
+      put(dependency, "export const generated = 12;");
+    }
+    return readFileSync(path);
+  });
+  const raced = await check(false, { ...store, fingerprint });
+  assert.equal(raced.length, 1);
+  assert.match(raced[0]?.output ?? "", /error TS2322/);
+  assert.deepEqual(raced, await check(true));
+  put(dependency, initial[dependency] ?? "");
+  console.log("PASS an earlier source changed while inspecting a later source");
+
   // The absent file does not appear in --listFiles. Its later creation changes an
   // unchanged consumer's diagnostics, despite leaving every checkout path alone.
-  const elsewhere = "../../external/optional";
-  mkdirSync(join(base, "external"));
-  put(consumer, source.replace("optional-dep", elsewhere));
-  assert.deepEqual(await check(), []);
-  assert.deepEqual(await check(), []);
-  writeFileSync(join(base, "external/optional.d.ts"), "export const optional: string;");
-  const outside = await check();
-  assert.equal(outside.length, 1);
-  assert.match(outside[0]?.output ?? "", /error TS2578/);
-  assert.deepEqual(outside, await check(true));
-  console.log("PASS new external declaration doesn't reuse an unresolved import");
+  const external = join(base, "external/optional.d.ts");
+  mkdirSync(dirname(external));
+  for (const spelling of [
+    "../../external/optional",
+    "./dir'part/../../../external/optional",
+    String.raw`\u002e./../external/optional`,
+    "namespace",
+  ]) {
+    const moduleSource =
+      spelling === "namespace"
+        ? source
+            .replace(
+              'import { optional } from "optional-dep";',
+              'export * as optional from "../../external/optional";'
+            )
+            .replace("export const read = optional;", "")
+        : source.replace("optional-dep", spelling);
+    put(consumer, moduleSource);
+    await validatePass();
+    await validatePass();
+    writeFileSync(external, "export const optional: string;");
+    const outside = await check();
+    assert.equal(outside.length, 1, spelling);
+    assert.match(outside[0]?.output ?? "", /error TS2578/);
+    assert.deepEqual(outside, await check(true));
+    rmSync(external);
+    console.log(`PASS fresh diagnostics after resolving external lookup ${spelling}`);
+  }
+
+  // A package's missing types target may fall back to its local index. When
+  // an outside target appears, the package and consumer both remain untouched.
+  put(consumer, source);
+  const manifestPath = "node_modules/local-dep/package.json";
+  put(manifestPath, JSON.stringify({ types: "../../../external/optional.d.ts" }));
+  await validatePass();
+  await validatePass();
+  writeFileSync(external, "export const value: number;");
+  const fromPackage = await check();
+  assert.match(fromPackage[0]?.output ?? "", /error TS2322/);
+  assert.deepEqual(fromPackage, await check(true));
+  rmSync(external);
+  put(manifestPath, initial[manifestPath] ?? "");
+  console.log("PASS new external declaration selected by a package entry point");
+
+  // JSX has an implicit runtime import even without an import declaration.
+  const config = await Bun.file(join(root, "tsconfig.json")).json();
+  put(
+    "tsconfig.json",
+    JSON.stringify({ ...config, compilerOptions: { ...config.compilerOptions, jsx: "react-jsx" } })
+  );
+  put(
+    "src/View.tsx",
+    [
+      "/** @jsxImportSource ../../external */",
+      "const C = () => null;",
+      "// @ts-expect-error missing optional runtime",
+      "export const v = <C/>;",
+    ].join("\n")
+  );
+  await validatePass();
+  await validatePass();
+  writeFileSync(join(base, "external/jsx-runtime.d.ts"), "export const jsx: unknown;");
+  const fromJsx = await check();
+  assert.match(fromJsx[0]?.output ?? "", /error TS2578/);
+  assert.deepEqual(fromJsx, await check(true));
+  console.log("PASS new external declaration selected by JSX");
 }
 
 try {

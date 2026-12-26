@@ -210,7 +210,14 @@ export async function runChecksInPlaces(
     if (machine.proof) {
       const { root, checker, env, store } = machine.proof;
       const args = tsgoCheckArgs(checker, tsconfig, env);
-      await runWithProof(store, { root, checker, args, waitUntil }, run);
+      const onWait = (ms: number) => {
+        waitedForPlaceMs += Math.round(ms);
+      };
+      await runWithProof(
+        store,
+        { root, checker, args, waitUntil, onWait, caller: "validation" },
+        run
+      );
     } else {
       await run();
     }
@@ -233,7 +240,7 @@ export interface TypecheckResult {
    * the matching value, so the two are always joinable.
    */
   workspaces: string[];
-  /** Milliseconds the checks waited, all together, for a place among this machine's type checks. */
+  /** Milliseconds spent waiting for identical checks and for machine places, summed over projects. */
   waitedForPlaceMs: number;
   /** Projects that ran without a place because the time limit for waiting had passed. */
   ranWithoutPlace: string[];

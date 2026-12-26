@@ -1,7 +1,6 @@
 /** Inputs to a full native TypeScript invocation, independent of Git's index and ignore rules. */
 import { lstatSync, readdirSync, readFileSync, realpathSync, type Dirent } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { preProcessFile } from "typescript";
 import { z } from "zod";
 import type { ProofStore, TypecheckRequest } from "./typecheck-proof";
 
@@ -69,27 +68,53 @@ function localConfig(root: string, path: string, seen = new Set<string>()): bool
 }
 
 /**
- * An unresolved import may be legal (ambient module, @ts-expect-error, etc.). A new
- * file outside the checkout would then change resolution without touching the program.
- * Let TypeScript distinguish imports from comments and strings when the source contains
- * a candidate path. The fast path avoids parsing every declaration in the program again.
+ * Inspect the native checker's file and directory probes, including failures.
+ * Matching from the opening quote avoids treating an apostrophe in a path as
+ * its end. Compiler-reported absolute paths must be in a monitored tree. An
+ * outside probe matters even on a successful check: e.g. a missing package
+ * entry point can be created later and take precedence over a local fallback.
  */
-function hasExternalLookup(root: string, file: string, text: string): boolean {
-  const outside = (name: string) => {
-    if (name.includes("\\")) return true;
-    if (!name.startsWith(".") && !name.startsWith("/")) return name.split("/").includes("..");
-    return !inside(root, resolve(dirname(file), name));
-  };
-  const specifiers =
-    /(?:\bfrom|\bimport|\brequire|\breference\s+(?:path|types)\s*=)(?:[\s(]|\/\*[\s\S]*?\*\/|\/\/[^\n]*)*["'`]([^"'`\n]+)/g;
-  for (const match of text.matchAll(specifiers)) {
-    if (!match[1] || !outside(match[1])) continue;
-    const info = preProcessFile(text, true, true);
-    return [...info.importedFiles, ...info.referencedFiles, ...info.typeReferenceDirectives].some(
-      ({ fileName }) => outside(fileName)
-    );
+export function localLookups(root: string, trace: string): boolean {
+  // Require complete resolution blocks as well as the independent file count.
+  // Unknown framing (including a changed compiler format) costs a full check.
+  let modulesPending = 0;
+  let typesPending = 0;
+  for (const marker of trace.matchAll(/^======== (.*)$/gm)) {
+    const line = marker[1];
+    if (!line?.endsWith(" ========")) return false;
+    if (line.startsWith("Resolving module ")) modulesPending++;
+    else if (line.startsWith("Resolving type reference directive ")) typesPending++;
+    else if (line.startsWith("Module name ")) modulesPending--;
+    else if (line.startsWith("Type reference directive ")) typesPending--;
+    else return false;
+    if (modulesPending < 0 || typesPending < 0) return false;
   }
-  return false;
+  if (
+    modulesPending ||
+    typesPending ||
+    !trace.startsWith("======== Resolving ") ||
+    !trace.includes("'/")
+  )
+    return false;
+  const trees = [`${root}/`];
+  const exact: string[] = [];
+  for (let parent = dirname(root); ; parent = dirname(parent)) {
+    const modules = join(parent, MODULES);
+    trees.push(`${modules}/`);
+    exact.push(`${modules}'`, `${join(parent, PACKAGE)}'`);
+    if (dirname(parent) === parent) break;
+  }
+  if (/\/\.git(?:\/|')/i.test(trace)) return false;
+  let index = 0;
+  while ((index = trace.indexOf("'/", index)) !== -1) {
+    index++;
+    if (
+      !trees.some((dir) => trace.startsWith(dir, index)) &&
+      !exact.some((path) => trace.startsWith(path, index))
+    )
+      return false;
+  }
+  return true;
 }
 
 /**
@@ -116,10 +141,12 @@ interface Directory {
 }
 
 /** Reuse directory listings only inside one command, rechecking every stamp on every pass. */
-export function createInputReader(): ProofStore["fingerprint"] {
+export function createInputReader(
+  readSource: (path: string) => Buffer = (path) => readFileSync(path)
+): ProofStore["fingerprint"] {
   const directories = new Map<string, Directory>();
-  return (request, files, started, publishing) =>
-    typecheckFingerprint(request, files, started, directories, publishing);
+  return (request, files, started) =>
+    typecheckFingerprint(request, files, started, directories, readSource);
 }
 
 /**
@@ -138,18 +165,21 @@ function typecheckFingerprint(
   files: string[],
   started: number,
   directories: Map<string, Directory>,
-  publishing: boolean
+  readSource: (path: string) => Buffer
 ): string | undefined {
   const project = args.indexOf("-p");
   const config = project < 0 ? CONFIG : args[project + 1];
   if (!config || !localConfig(root, resolve(root, config))) return undefined;
   const cutoff = BigInt(started) * NANOSECONDS_PER_MS;
   const hash = new Bun.CryptoHasher("sha256");
+  const ancestors = ancestorInputs(root);
+  const observed = new Map<string, string>();
   function stamp(path: string) {
     const entry = lstatSync(path, { bigint: true });
     if (entry.ctimeNs >= cutoff || entry.ctimeNs <= 0n) {
       throw new Error("Typecheck inputs changed during the check");
     }
+    observed.set(path, `${entry.dev}:${entry.ino}:${entry.ctimeNs}`);
     hash.update(
       JSON.stringify([
         path,
@@ -196,6 +226,12 @@ function typecheckFingerprint(
     }
   }
 
+  // Source edits and removals are common. Test them before walking installed packages.
+  for (const path of files) {
+    if (resolve(path) !== path || !inside(root, path) || !stamp(path).isFile()) return undefined;
+    hash.update(readSource(path));
+  }
+
   tree(root, root);
   for (let parent = dirname(root); ; parent = dirname(parent)) {
     for (const name of [MODULES, PACKAGE]) {
@@ -222,17 +258,13 @@ function typecheckFingerprint(
   ]) {
     if (!stamp(path).isFile()) return undefined;
   }
-  for (const path of files) {
-    if (resolve(path) !== path || !inside(root, path) || !stamp(path).isFile()) return undefined;
-    const content = readFileSync(path);
-    // Hits compare the full bytes with those inspected on publication.
-    if (
-      publishing &&
-      !path.endsWith(".json") &&
-      hasExternalLookup(root, path, content.toString("utf8"))
-    )
-      return undefined;
-    hash.update(content);
+  // An in-place edit to the first file need not change a directory timestamp.
+  // Verify that all paths still identify the same files and directories after
+  // reading the last byte. Also check the formerly absent ancestor lookups.
+  for (const [path, identity] of observed) {
+    const current = lstatSync(path, { bigint: true });
+    if (`${current.dev}:${current.ino}:${current.ctimeNs}` !== identity) return undefined;
   }
+  if (ancestors !== ancestorInputs(root)) return undefined;
   return hash.digest("hex");
 }
