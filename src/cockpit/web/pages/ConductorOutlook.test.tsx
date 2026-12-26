@@ -297,3 +297,55 @@ test("the Codex row gives the local weekday and time for the first binding limit
   expect(label).toContain(local.format(runsOutAt));
   expect(label).not.toContain(local.format(resetAt));
 });
+
+const exhaustedWeek = (route: RouteTiming["route"]): RouteTiming => {
+  const measured = timing(route, 1);
+  return {
+    ...measured,
+    windows: measured.windows.map((w) => ({ ...w, kind: "used-up", runsOutAt: null })),
+  };
+};
+test("confirmed exhaustion survives aging but ends at the matching renewal", () => {
+  const timings = { codex: exhaustedWeek("codex") };
+  const show = (time: number) => (
+    <ConductorOutlook pools={pools} now={time} plan={plan} timings={timings} />
+  );
+  const { rerender } = render(show(now));
+  const codex = () => chart().getAllByRole("listitem")[1]?.textContent;
+  expect(codex()).toContain("Out of quota");
+  rerender(show(now + 120000));
+  expect(codex()).toContain("Out of quota");
+  expect(chart().getByText(/0 of 4 estimated/)).toBeDefined();
+  rerender(show(renewal));
+  expect(codex()).toContain("Unconfirmed");
+});
+test("a matched exhausted week outranks a Claude budget pause", () => {
+  const held = {
+    ...plan,
+    read: {
+      ...plan.read,
+      verdict: {
+        value: "stopped-for-today" as const,
+        line: "today-limit" as const,
+        linePercent: 40,
+        usedPercent: 42,
+      },
+    },
+  };
+  render(
+    <ConductorOutlook
+      pools={pools}
+      now={now}
+      plan={held}
+      timings={{ claude: exhaustedWeek("claude") }}
+    />
+  );
+  expect(chart().getAllByRole("listitem")[0]?.textContent).toContain("Out of quota");
+  expect(screen.getByText(/3 of 4 allowances/)).toBeDefined();
+});
+test("an unmeasured renewal beyond a short chart is marked on its own row", () => {
+  render(
+    <ConductorOutlook pools={pools} now={now} plan={plan} timings={{ codex: timing("codex", 8) }} />
+  );
+  expect(chart().getAllByRole("listitem")[2]?.textContent).toContain("Renewal beyond chart · 2d");
+});

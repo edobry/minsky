@@ -61,7 +61,7 @@ export function WorkTimeline({
   const max = measured.length
     ? Math.max(...measured.map((l) => (l.until ?? now) - now), HOUR)
     : Math.max(DAY, ...Object.values(renewals).map((t) => t - now));
-  // Even intervals in hours, then days. Unmeasured renewals outside the axis stay in the table.
+  // Even intervals in hours, then days. Renewals past the axis have explicit edge labels.
   const step = Math.ceil(max / (4 * (max > 2 * DAY ? DAY : HOUR))) * (max > 2 * DAY ? DAY : HOUR);
   const end = now + 4 * step;
   const x = (at: number) => Math.min(100, Math.max(0, ((at - now) / (end - now)) * 100)) + "%";
@@ -100,10 +100,18 @@ export function WorkTimeline({
                 <span>{serviceNames[l.route]}</span>
                 <span className={cn("text-right text-xs tabular-nums", color)}>
                   {label(l, now)}
-                  {l.until === null && renew != null && renew > now && (
-                    <span className="mt-0.5 block text-muted-foreground font-normal">
-                      Renews in {duration(renew - now)}
+                  {renew != null && renew > end ? (
+                    <span className="block text-muted-foreground font-normal">
+                      Renewal beyond chart · {duration(renew - now)} →
                     </span>
+                  ) : (
+                    l.until === null &&
+                    renew != null &&
+                    renew > now && (
+                      <span className="mt-0.5 block text-muted-foreground font-normal">
+                        Renews in {duration(renew - now)}
+                      </span>
+                    )
                   )}
                 </span>
               </div>

@@ -172,12 +172,13 @@ export function ConductorOutlook({
             : "available";
     const shared = candidate?.windows.filter((w) => w.scope !== "model");
     const timing =
-      (state === "low" || state === "available") &&
+      // A confirmed stop can outlive a counter, but only fresh balances can add time.
       candidate &&
       candidate.route === route &&
       shared &&
       matches(shared, service.shared) &&
-      service.known
+      ((service.known && (state === "low" || state === "available")) ||
+        shared.some((w) => w.kind === "used-up"))
         ? { ...candidate, windows: shared }
         : null;
     // An earlier reset cannot free an exhausted limit. Every empty window must renew.
@@ -225,7 +226,7 @@ export function ConductorOutlook({
       !s.empty && lanes.some((lane) => lane.route === routeByName[s.name] && lane.state === "empty")
   );
   const room = services.filter((s) => s.room && !rebound.includes(s)).length;
-  const missing = services.filter((s) => !s.known && !s.empty).length;
+  const missing = services.filter((s) => !s.known && !s.empty && !rebound.includes(s)).length;
   return (
     <section aria-label="Work outlook" className="mb-5">
       <h1 className="text-balance text-2xl font-semibold tracking-tight sm:text-3xl">{headline}</h1>
@@ -275,8 +276,7 @@ export function ConductorOutlook({
         </table>
         {rebound.map((s) => (
           <p key={s.name} className="mt-2 text-sm text-warn-red">
-            {s.name} reported a positive balance after hitting its limit. Conductor counts it as
-            exhausted until renewal.
+            {s.name} hit its limit. Conductor counts it as exhausted until renewal.
           </p>
         ))}
         {fable && <p className="mt-2 text-sm">{fable}. Fable draws on Claude’s limits.</p>}
