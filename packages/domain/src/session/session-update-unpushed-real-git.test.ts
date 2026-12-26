@@ -285,6 +285,24 @@ describe("a separate publication remote", () => {
     expect(git(mirror, "rev-parse", BRANCH)).toBe(before);
   });
 
+  it("protects the mirror when origin removed the files after the mirror forked", async () => {
+    const other = join(root, "other");
+    addFiles(other);
+    git(origin, "fetch", other, "main:main");
+    git(repo, "fetch", "origin");
+    git(repo, "merge", "--no-edit", "origin/main");
+    const before = localHead();
+    const mirror = addMirror(repo);
+    git(other, "add", "-u");
+    git(other, "commit", "-m", "remove the files from main");
+    git(origin, "fetch", other, "main:main");
+    commitFile(repo, "topic.txt", "independent", "advance topic");
+
+    await expect(checkedUpdate()).rejects.toThrow(deletionRefusal);
+
+    expect(git(mirror, "rev-parse", BRANCH)).toBe(before);
+  });
+
   it("checks all 101 mirror deletions even when origin already contains HEAD", async () => {
     addFiles(repo);
     const before = localHead();
@@ -451,24 +469,27 @@ describe("merge prediction during an update", () => {
     );
   });
 
-  for (const remote of ["origin", "mirror"]) {
-    it(`refuses a stale deleted base for both preview and update via ${remote}`, async () => {
-      const branch = "retired";
-      git(origin, "branch", branch, "main");
-      git(repo, "config", "fetch.prune", "false");
-      git(repo, "fetch", "origin");
-      if (remote !== "origin") git(repo, "remote", "add", remote, origin);
-      git(origin, "branch", "-D", branch);
-      const before = localHead();
-      const options = { branch, remote, noPush: true };
-      const refusal = "couldn't find remote ref retired";
+  for (const keepTag of [false, true]) {
+    for (const remote of ["origin", "mirror"]) {
+      it(`refuses a stale deleted base for both preview and update via ${remote} (tag retained: ${keepTag})`, async () => {
+        const branch = "retired";
+        git(origin, "branch", branch, "main");
+        git(repo, "config", "fetch.prune", "false");
+        git(repo, "fetch", "origin");
+        if (remote !== "origin") git(repo, "remote", "add", remote, origin);
+        git(origin, "branch", "-D", branch);
+        if (keepTag) git(origin, "tag", branch, "main");
+        const before = localHead();
+        const options = { branch, remote, noPush: true };
+        const refusal = "couldn't find remote ref refs/heads/retired";
 
-      await expect(update({ ...options, dryRun: true })).rejects.toThrow(refusal);
-      await expect(update(options)).rejects.toThrow(refusal);
+        await expect(update({ ...options, dryRun: true })).rejects.toThrow(refusal);
+        await expect(update(options)).rejects.toThrow(refusal);
 
-      expect(localHead()).toBe(before);
-      expect(git(repo, "rev-parse", "origin/retired")).toBe(git(origin, "rev-parse", "main"));
-    });
+        expect(localHead()).toBe(before);
+        expect(git(repo, "rev-parse", "origin/retired")).toBe(git(origin, "rev-parse", "main"));
+      });
+    }
   }
 
   it("checks the fresh origin base used by a smart update even with a separate push remote", async () => {

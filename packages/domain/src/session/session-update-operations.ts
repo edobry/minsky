@@ -564,7 +564,12 @@ export async function updateSessionImpl(
       // This push sends every waiting commit, also one that `session_commit` refused to push.
       await assertDeletionAllowedForPush(deps.gitService, workdir, {
         operation: "session_update",
-        update: { destinationTip: tip, integrationCommit, outgoingCommit },
+        update: {
+          destinationRemote: unpushedQuery.remote,
+          destinationTip: tip,
+          integrationCommit,
+          outgoingCommit,
+        },
         sessionId,
         taskId: sessionRecord.taskId,
       });

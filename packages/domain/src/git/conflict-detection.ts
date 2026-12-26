@@ -84,7 +84,8 @@ export async function fetchUpdateBase(
   baseBranch: string,
   fetchBranch: typeof defaultGitFetchWithTimeout = defaultGitFetchWithTimeout
 ): Promise<string> {
-  await fetchBranch("origin", baseBranch, { workdir });
+  // An unqualified fetch can succeed on a same-name tag and leave a stale branch.
+  await fetchBranch("origin", `refs/heads/${baseBranch}`, { workdir });
   return `refs/remotes/origin/${baseBranch}`;
 }
 

@@ -280,6 +280,7 @@ async function findDeletingCommits(
 
 /** The exact three commits a workspace update checked before publishing. */
 export interface UpdatePublication {
+  destinationRemote: string;
   destinationTip: string;
   integrationCommit: string;
   outgoingCommit: string;
@@ -298,10 +299,18 @@ export async function computePushDeletionStats(
 
   const main = update?.integrationCommit ?? (await findMainInHead(gitService, workdir));
   const since = main && (await mergeBase(gitService, workdir, base, main));
-  const deletedPaths =
-    main && since && since !== main
-      ? await filesDeletedBesideMain(gitService, workdir, { base, since, main, head })
-      : await changedPaths(gitService, workdir, DELETED, base, head);
+  const deleted = new Set<string>();
+  if (main && since && since !== main) {
+    const beside = await filesDeletedBesideMain(gitService, workdir, { base, since, main, head });
+    for (const path of beside) deleted.add(path);
+  }
+  // A mirror may still depend on files already removed upstream. Count its net
+  // losses independently and count each path only once across the two checks.
+  if (!main || !since || since === main || (update && update.destinationRemote !== "origin")) {
+    const net = await changedPaths(gitService, workdir, DELETED, base, head);
+    for (const path of net) deleted.add(path);
+  }
+  const deletedPaths = [...deleted];
 
   return {
     deletionCount: deletedPaths.length,
