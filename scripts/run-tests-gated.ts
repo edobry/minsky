@@ -25,7 +25,13 @@ import type * as PushOperations from "@minsky/domain/git/push-operations";
 import { basename, join, resolve } from "node:path";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { runsAlways } from "./merge-combination/selection";
-import { Dependencies, DEPENDENCY_SOURCE, withRemoved } from "./merge-combination/dependencies";
+import {
+  Dependencies,
+  DEPENDENCY_SOURCE,
+  type FileFacts,
+  readFacts,
+  withRemoved,
+} from "./merge-combination/dependencies";
 import {
   collectAllProjectFiles,
   discoverWorkspacePackageDirs,
@@ -437,7 +443,12 @@ interface Workspace {
 
 // Bun's --changed can miss imports through a workspace package name. Follow the
 // same edges as the merge check, only for diffs touching workspace source.
-function workspaceConsumers(changed: readonly string[], { root, fs = realFs }: Workspace) {
+function workspaceConsumers(
+  changed: readonly string[],
+  { root, fs = realFs }: Workspace,
+  tests: readonly string[],
+  inspectTest: (file: string) => FileFacts
+) {
   const dirs = discoverWorkspacePackageDirs(root, fs, true);
   const sources = changed.filter(
     (file) => /\.[cm]?[jt]sx?$/.test(file) && dirs.some((dir) => file.startsWith(`${dir}/`))
@@ -448,8 +459,10 @@ function workspaceConsumers(changed: readonly string[], { root, fs = realFs }: W
     strict: true,
   });
   const removed = sources.filter((file) => !fs.existsSync(join(root, file)));
+  const mainTests = new Set(tests);
   return Dependencies.read(root, files, removed, withRemoved(root, removed, fs), {
     strictWorkspace: true,
+    factsOf: (file, work) => (mainTests.has(file) ? inspectTest(file) : work()),
   }).reachedByImport(sources);
 }
 
@@ -468,11 +481,8 @@ export function folderTestsFor(
   workspace?: Workspace
 ): string[] {
   if (changedFiles.length === 0) return [];
-  const consumers = workspace && workspaceConsumers(changedFiles, workspace);
   const changed = new Set(changedFiles.map((path) => basename(path)));
-  return tests.filter((file) => {
-    if (consumers?.has(file)) return true;
-    const text = read(file);
+  function matches(file: string, text: string): boolean {
     if (runsAlways(file, text)) return true;
     for (const pattern of QUOTED_PATHS) {
       for (const [, literal] of text.matchAll(pattern)) {
@@ -480,7 +490,21 @@ export function folderTestsFor(
       }
     }
     return false;
-  });
+  }
+
+  // While the graph has the test open, check its paths too. Keep just the
+  // decision for this call. Tests outside the graph still need their own read.
+  const byPath = new Map<string, boolean>();
+  const consumers =
+    workspace &&
+    workspaceConsumers(changedFiles, workspace, tests, (file) => {
+      const text = read(file);
+      byPath.set(file, matches(file, text));
+      return readFacts(file, text);
+    });
+  return tests.filter(
+    (file) => consumers?.has(file) || (byPath.get(file) ?? matches(file, read(file)))
+  );
 }
 
 export function selectGateTests(
