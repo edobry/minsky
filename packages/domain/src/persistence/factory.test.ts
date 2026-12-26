@@ -15,7 +15,14 @@ import {
   resolvePersistenceProviderOrError,
   toResolutionFailure,
 } from "./factory";
-import type { PersistenceConfig } from "./types";
+import { isSqlCapable, type PersistenceConfig } from "./types";
+
+test("a mock advertising SQL rejects a request for its unavailable database", async () => {
+  const provider = PersistenceProviderFactory.createMock({ sql: true });
+  if (!isSqlCapable(provider)) throw new Error("Expected an SQL-capable mock");
+
+  await expect(provider.getDatabaseConnection()).rejects.toThrow("No database connection");
+});
 
 describe("PersistenceProviderFactory error messages (mt#1280)", () => {
   test("postgres backend without postgres block names both env vars", async () => {

@@ -72,7 +72,7 @@ class DrizzleBulkEditEventStore implements BulkEditEventStore {
   private async db(): Promise<any | null> {
     const provider = this.getPersistenceProvider() as SqlCapablePersistenceProvider;
     if (!provider.getDatabaseConnection) return null;
-    return (await provider.getDatabaseConnection()) ?? null;
+    return provider.getDatabaseConnection();
   }
 
   async recordDryRun(payload: Record<string, unknown>): Promise<boolean> {
