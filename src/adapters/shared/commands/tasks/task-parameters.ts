@@ -448,6 +448,14 @@ export const tasksCreateParams = {
   ...taskCreationParams,
   ...taskContextParams,
   ...outputFormatParams,
+  duplicateProbeSkip: {
+    schema: z.literal("skipped"),
+    description:
+      "Advisory from the MCP server after matching a skipped standalone duplicate check.",
+    required: false,
+    cliHidden: true,
+    mcpHidden: true,
+  },
   callerActorId: {
     schema: z.string(),
     description:

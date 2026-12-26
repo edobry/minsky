@@ -14,6 +14,7 @@ import {
   CONNECTOR_PROMPT_CALLER_ID,
   CONNECTOR_REFUSAL,
   connectorCaller,
+  injectCaller,
 } from "./connector-caller";
 import { createTestServer } from "./test-support/create-test-server";
 
@@ -21,6 +22,8 @@ const CONVERSATION = "2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61";
 const CHAT_ID = `com.anthropic.claude-code:conv:${CONVERSATION}`;
 const UNKNOWN_ID = "unknown:hash:15f8b92a41966965";
 const DIR = "/records";
+const CODEX_CLIENT = "codex-mcp-client";
+const SKIP_FIELD = "duplicateProbeSkip";
 const NOW = 1_700_000_000_000;
 const ARGS = { taskId: "mt#1", instructions: "do the thing", type: "implementation" };
 const UNCHANGED = { callerActorId: UNKNOWN_ID, agentId: UNKNOWN_ID };
@@ -115,7 +118,35 @@ describe("a worker-starting call on the claude.ai connector", () => {
 });
 
 describe("other calls", () => {
-  test.each(["codex-mcp-client", "some-new-client", undefined])(
+  test("only an attested standalone skip reaches task creation, without changing caller identity", () => {
+    const recorded = "a".repeat(64);
+    const checked: string[] = [];
+    const hasSkip = (digest: string) => {
+      checked.push(digest);
+      return digest === recorded;
+    };
+    const prepare = (args: Record<string, unknown>) => {
+      const actor = injectCaller(
+        { clientName: CODEX_CLIENT, tool: "tasks.create", agentId: CHAT_ID, args },
+        hasSkip
+      );
+      expect(actor).toBe(CHAT_ID);
+      expect(args.callerActorId).toBe(CHAT_ID);
+      return args;
+    };
+    expect(prepare({})).not.toHaveProperty(SKIP_FIELD);
+    expect(prepare({ duplicateProbeSkip: "skipped" })).not.toHaveProperty(SKIP_FIELD);
+    expect(prepare({ duplicateProbeSkip: recorded, parent: "mt#2" })).not.toHaveProperty(
+      SKIP_FIELD
+    );
+    expect(checked).toEqual([]);
+    const unrecorded = "b".repeat(64);
+    expect(prepare({ duplicateProbeSkip: unrecorded })).not.toHaveProperty(SKIP_FIELD);
+    expect(prepare({ duplicateProbeSkip: recorded })).toHaveProperty(SKIP_FIELD, "skipped");
+    expect(checked).toEqual([unrecorded, recorded]);
+  });
+
+  test.each([CODEX_CLIENT, "some-new-client", undefined])(
     "from client %p keep the resolved identity",
     (clientName) => {
       for (const tool of ["tasks.dispatch", "session.generate_prompt"]) {
@@ -196,7 +227,7 @@ describe("the server", () => {
   });
 
   test("runs the tool for another client", async () => {
-    const { callers } = await dispatchAs("codex-mcp-client", { title: crypto.randomUUID() });
+    const { callers } = await dispatchAs(CODEX_CLIENT, { title: crypto.randomUUID() });
 
     expect(callers).toHaveLength(1);
   });

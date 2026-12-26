@@ -18,6 +18,7 @@ import {
  */
 import { SCOPED_RULE_TOOL_NAMES } from "@minsky/domain/session/scoped-rule-delivery";
 import { KNOWN_KINDS, normalizeClientInfoNameToKind } from "@minsky/domain/agent-identity/kinds";
+import { GuardHealthTracker } from "./guard-health-tracker";
 
 export { SCOPED_RULE_TOOL_NAMES };
 
@@ -25,10 +26,26 @@ const FILE_TOOLS: ReadonlySet<string> = new Set(SCOPED_RULE_TOOL_NAMES);
 
 /** Client names select guidance only. Never use them to change a claim or permission. */
 export function injectCaller(
-  input: ConnectorCallerInput & { args: Record<string, unknown> }
+  input: ConnectorCallerInput & { args: Record<string, unknown> },
+  hasSkip: (digest: string) => boolean = (digest) =>
+    GuardHealthTracker.getInstance().hasStandaloneDuplicateSkip(digest)
 ): string {
   const resolved = connectorCaller(input);
   input.args.callerActorId = resolved.callerActorId;
+  // A Codex hook can pass a reference to its diagnostic. Only the server supplies
+  // the warning, never a positive verdict. No identity or permission depends on it.
+  if (input.tool === "tasks.create" && "duplicateProbeSkip" in input.args) {
+    const digest = input.args.duplicateProbeSkip;
+    delete input.args.duplicateProbeSkip;
+    if (
+      !input.args.parent &&
+      typeof digest === "string" &&
+      /^[a-f0-9]{64}$/.test(digest) &&
+      hasSkip(digest)
+    ) {
+      input.args.duplicateProbeSkip = "skipped";
+    }
+  }
   if (FILE_TOOLS.has(input.tool)) {
     const name = input.clientName;
     input.args.codexRuleView =

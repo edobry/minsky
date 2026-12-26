@@ -58,7 +58,10 @@ import {
   resolveOpenPrSweepOverride,
   sweepOverrideFireLogFields,
 } from "./parallel-work-guard-overrides";
-import { runStandaloneDuplicateGuard } from "./parallel-work-guard-standalone";
+import {
+  duplicateSkipPostOutput,
+  runStandaloneDuplicateGuard,
+} from "./parallel-work-guard-standalone";
 import { escapeRegExp } from "@minsky/shared/escape-regexp";
 
 /**
@@ -2515,6 +2518,13 @@ export function resolveSessionStartLikeTaskId(input: ToolHookInput): string {
 if (import.meta.main) {
   const startMs = Date.now();
   const input = await readInput<ToolHookInput>();
+
+  // A result annotation must never re-run the probe or record a second evaluation.
+  if (input.hook_event_name === "PostToolUse") {
+    const output = duplicateSkipPostOutput(input);
+    if (output) writeOutput(output);
+    process.exit(0);
+  }
 
   // mt#5081: fire-log every evaluation, exactly once — the merge-gate family's
   // recorder, reused: one closure for the nine exits below, so the decision

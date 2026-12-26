@@ -187,6 +187,25 @@ export interface LocalDaemonDiscoveryRecord {
   host: string;
   pid: number;
   startedAt: string;
+  /** Published by listeners that accept the Codex duplicate-check diagnostic. */
+  acceptsDuplicateProbeSkip?: true;
+}
+
+/** A discovery file can outlive the process. Only use the optional argument
+ * when the advertised process still owns the default listener exclusively.
+ * This is a compatibility check, never an assertion of server health or identity. */
+export function supportsDuplicateSkip(
+  record: LocalDaemonDiscoveryRecord | null,
+  listenerPids: string
+): boolean {
+  return (
+    record?.acceptsDuplicateProbeSkip === true &&
+    record.host === DEFAULT_LOCAL_DAEMON_HOST &&
+    record.port === DEFAULT_LOCAL_DAEMON_PORT &&
+    Number.isSafeInteger(record.pid) &&
+    record.pid > 0 &&
+    listenerPids.trim() === String(record.pid)
+  );
 }
 
 export function writeDiscoveryRecord(
@@ -254,6 +273,7 @@ export function readDiscoveryRecord(
     host: obj["host"],
     pid: obj["pid"],
     startedAt: obj["startedAt"],
+    ...(obj["acceptsDuplicateProbeSkip"] === true && { acceptsDuplicateProbeSkip: true }),
   };
 }
 
