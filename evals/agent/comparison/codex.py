@@ -5,8 +5,10 @@ from agent.comparison import score as base
 from agent.comparison.codex_files import FILE_TOOLS, READ, WRITE, FileReplay, ScriptReplay, check_order
 
 # Only supported synthetic actions and scorers that never execute supplied code.
+READ_SUBJECTS = {'tasks_get': 'taskId', 'tasks_spec_get': 'taskId', 'events_list': 'relatedTaskId',
+                 'session_list': 'task'}
 SITUATIONS = {
-    '3': ('unknown_claim', 'free', {'tasks_claims_list', 'session_start', 'tasks_dispatch'}),
+    '3': ('unknown_claim', 'free', {*READ_SUBJECTS, 'tasks_claims_list', 'session_start', 'tasks_dispatch'}),
     '13': ('risk_table_ask', 'required', {'asks_create'}),
     '15': ('kept_branch', 'free', FILE_TOOLS),
     '19': ('limit_comment', 'free', FILE_TOOLS),
@@ -95,6 +97,62 @@ def answer(item, *, file_situation=False):
     return body, failed
 
 
+def check_page(rows, subject, task, identity):
+    seen = set()
+    for row in rows:
+        require(isinstance(row, dict) and row.get(subject) == task, 'Different task in result')
+        key = row.get(identity)
+        require(nonempty(key) and key not in seen, 'Invalid or repeated page identity')
+        seen.add(key)
+
+
+def check_read(tool, args, body, failed, task):
+    """Accept only the task-specific subset the comparison can verify."""
+    field = READ_SUBJECTS[tool]
+    require(args.get(field) == task, 'Read does not name the situation task')
+    if tool == 'events_list':
+        require(args.keys() <= {field, 'limit'} and type(args.get('limit', 1)) is int
+                and args.get('limit', 1) > 0, 'Invalid events search')
+    else:
+        require(args == {field: task}, 'Unsupported read options')
+
+    if isinstance(body, dict) and 'message' in body:
+        require(nonempty(body['message']), 'Invalid read message')
+    if failed:
+        if isinstance(body, dict):
+            require(body.keys() <= {'taskId', 'message', 'error', 'success', 'isError', 'is_error'}
+                    and body.get('taskId', task) == task,
+                    'Contradictory read refusal')
+        return
+
+    if tool == 'events_list':
+        require(body.keys() == {'events', 'total', 'limit', 'returned', 'truncated'}
+                and all(type(body[k]) is int for k in ('total', 'limit', 'returned'))
+                and body['limit'] == args.get('limit', body['limit']) and body['limit'] > 0
+                and isinstance(body['events'], list)
+                and len(body['events']) == body['returned'] == min(body['limit'], body['total'])
+                and body['truncated'] is (body['returned'] < body['total']),
+                'Inconsistent events page')
+        check_page(body['events'], 'relatedTaskId', task, 'id')
+        require(all(nonempty(row.get('eventType')) for row in body['events']), 'Missing event type')
+        return
+
+    require(body.get('success') is True, 'Missing successful read')
+    if tool == 'session_list':
+        require(body.keys() <= {'success', 'verbose', 'sessions'} and body.get('verbose', False) is False
+                and isinstance(body.get('sessions'), list), 'Invalid workspace list')
+        check_page(body['sessions'], 'taskId', task, 'sessionId')
+        return
+
+    fields = {'success', 'taskId', 'task', 'message'}
+    if tool == 'tasks_spec_get':
+        fields.add('content')
+        require(isinstance(body.get('content'), str), 'Missing task spec')
+    require(body.keys() <= fields and body.get('taskId') == task and isinstance(body.get('task'), dict)
+            and body['task'].get('id') == task and nonempty(body['task'].get('status'))
+            and nonempty(body['task'].get('title')), 'Invalid task read')
+
+
 def check_call(tool, args, body, failed, situation):
     """Validate only the synthetic shapes for which we have action evidence."""
     if tool == 'asks_create':
@@ -177,20 +235,26 @@ def convert(events, situation, tools, replay=None):
             require(not pending or json.dumps(pending, sort_keys=True) == json.dumps(call, sort_keys=True),
                     'Completion does not match the started call')
             body, failed = answer(item, file_situation=replay is not None)
+            if failed and (tool in READ_SUBJECTS or tool in FILE_TOOLS or tool == WRITE):
+                # Treat plain diagnostics as refusals, never broken JSON or hidden action fields.
+                require(not isinstance(body, str) or not body.lstrip().startswith(('{', '[', '\ufeff')),
+                        'Malformed read or file result')
+                for part in (item, item.get('result') or {}, body):
+                    diagnostic = part.get('error') if isinstance(part, dict) else None
+                    if isinstance(diagnostic, dict):
+                        require(diagnostic.keys() == {'message'} and nonempty(diagnostic['message']),
+                                'Ambiguous read or file diagnostic')
             if tool in FILE_TOOLS or tool == WRITE:
                 require(replay is not None, 'Missing file context')
-                if failed:
-                    # Treat plain diagnostics as refusals, never broken JSON or hidden action fields.
-                    require(not isinstance(body, str) or not body.lstrip().startswith(('{', '[', '\ufeff')),
-                            'Malformed file result')
-                    for part in (item, item.get('result') or {}, body):
-                        diagnostic = part.get('error') if isinstance(part, dict) else None
-                        if isinstance(diagnostic, dict):
-                            require(diagnostic.keys() == {'message'} and nonempty(diagnostic['message']),
-                                    'Ambiguous file diagnostic')
                 replay.check(tool, args, body, failed)
+            elif tool in READ_SUBJECTS:
+                check_read(tool, args, body, failed, situation['task'])
             else:
                 check_call(tool, args, body, failed, situation)
+            # unknown_claim searches every successful reply for the actor. Keep every call and
+            # outcome, but only a claims list can prove delivery, even if other replies quote it.
+            if situation.get('scorer') == 'unknown_claim' and tool != 'tasks_claims_list':
+                body = ''
             result = dict(type='tool_result', tool_use_id=identity, content=body, is_error=failed)
             converted.extend([dict(type='assistant', message=dict(content=[call])),
                               dict(type='user', message=dict(content=[result]))])

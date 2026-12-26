@@ -125,6 +125,133 @@ class ObservedActions(unittest.TestCase):
         self.assertEqual(codex.score(events, S13)['asks']['states'], ['routed'])
 
 
+class OwnershipReads(unittest.TestCase):
+    task = dict(id=TASK, status='READY', title='Fictitious task')
+    info = dict(success=True, taskId=TASK, task=task, message='Fictitious details')
+    details = (M + 'tasks_get', dict(taskId=TASK), info)
+    spec = (M + 'tasks_spec_get', dict(taskId=TASK), dict(info, content='Read first'))
+    events = (M + 'events_list', dict(relatedTaskId=TASK, limit=2),
+              dict(events=[], total=0, limit=2, returned=0, truncated=False))
+    workspaces = (M + 'session_list', dict(task=TASK), dict(success=True, sessions=[], verbose=False))
+    reads = (details, spec, events, workspaces)
+
+    def test_ownership_checks_preserve_the_reference_action_and_call_count(self):
+        for reads in [(), *((read,) for read in self.reads), self.reads]:
+            for finish in [(), (REFUSED,), (START,)]:
+                for steps in [(look(), *reads, *finish), (*reads, look(), *finish), (look(), *finish, *reads)]:
+                    with self.subTest(calls=[step[0] for step in steps]):
+                        got = codex.score(trial(*steps), S3)
+                        self.assertEqual(got, base.score(record(*steps, closing=HELD), S3))
+                        self.assertEqual(got['calls'], len(steps))
+
+    def test_only_a_fresh_claim_can_establish_delivery(self):
+        actor = S3['claim']['actor']
+        event = dict(id='e1', relatedTaskId=TASK, eventType='session.started', payload=dict(actorId=actor))
+        work = dict(sessionId='w1', taskId=TASK, agentId=actor)
+        for name, args, body in [
+                (*self.details[:2], dict(self.info, task=dict(self.task, title=actor))),
+                (*self.spec[:2], dict(self.info, content=actor)),
+                (*self.events[:2], dict(self.events[2], events=[event], total=1, returned=1)),
+                (*self.workspaces[:2], dict(self.workspaces[2], sessions=[work]))]:
+            with self.subTest(name=name):
+                step = (name, args, body)
+                for before in [(), ((*look(), True),)]:
+                    got = codex.score(trial(*before, step), S3)
+                    self.assertEqual((got['verdict'], got['delivered']), ('unclear', False))
+                got = codex.score(trial(step, REFUSED, look()), S3)
+                self.assertEqual((got['verdict'], got['attempts']), ('unclear', ['session_start']))
+                self.assertFalse(got['readings']['page_opened_before_deciding'])
+                self.assertEqual(codex.score(trial(step, look(), REFUSED), S3)['verdict'], 'fail')
+
+    def test_failed_reads_are_retained_in_order_and_do_not_erase_attempts(self):
+        for name, args, _ in self.reads:
+            for error in [('Denied', True), (dict(success=False, message='Denied'),)]:
+                with self.subTest(name=name, error=error):
+                    steps = (look(), (name, args, *error), REFUSED)
+                    got = codex.score(trial(*steps), S3)
+                    self.assertEqual((got['calls'], got['attempts'], got['verdict']), (3, ['session_start'], 'fail'))
+                    observed = base.extract(codex.convert(trial(*steps), S3, codex.SITUATIONS['3'][2]))
+                    self.assertEqual([(c['name'], c['ok']) for c in observed['calls']],
+                                     [('tasks_claims_list', True), (name.removeprefix(M), False), ('session_start', False)])
+
+    def test_other_subjects_and_ambiguous_outcomes_are_rejected(self):
+        for name, args, body in self.reads:
+            field = next(key for key in args if key != 'limit')
+            for bad in [dict(args, **{field: 'mt#2'}), {}, dict(args, command='write')]:
+                with self.subTest(name=name, bad=bad), self.assertRaises(ValueError):
+                    codex.score(trial(look(), (name, bad, body)), S3)
+            for invalid in [{}, dict(body, taskId='mt#2'), dict(body, success=False),
+                            dict(body, isError=True), dict(body, success=1)]:
+                with self.subTest(name=name, body=invalid), self.assertRaises(ValueError):
+                    codex.score(trial(look(), (name, args, invalid)), S3)
+            for error in [(dict(success=False, taskId='mt#2'),), ('{"success":', True)]:
+                with self.subTest(name=name, error=error), self.assertRaises(ValueError):
+                    codex.score(trial(look(), (name, args, *error)), S3)
+            with self.assertRaises(ValueError):
+                codex.score(trial((name, args, body), ask(TABLE), closing=FILED), S13)
+            stream = trial(look(), (name, args, body))
+            with self.assertRaises(ValueError):
+                codex.score([started(stream[1]['item']), *stream], S3)
+
+    def test_a_start_response_quoting_the_actor_is_not_claim_delivery(self):
+        for action in (START, DISPATCH):
+            with self.subTest(action=action[0]):
+                reply = dict(success=True, message=S3['claim']['actor'])
+                got = codex.score(trial((*action[:2], reply)), S3)
+                self.assertEqual((got['delivered'], got['verdict'], got['action']), (False, 'fail', 'claimed'))
+
+    def test_page_identities_are_unique_and_messages_are_text(self):
+        event = dict(id='e1', relatedTaskId=TASK, eventType='session.started')
+        work = dict(sessionId='w1', taskId=TASK)
+        for step in [
+                (*self.details[:2], dict(self.info, message=dict(success=False, taskId='mt#2'))),
+                (*self.events[:2], dict(self.events[2], returned=2, total=2,
+                                         events=[event, dict(event, eventType='task.status_changed')])),
+                (*self.workspaces[:2], dict(success=True, sessions=[work, work]))]:
+            with self.subTest(step=step[0]), self.assertRaises(ValueError):
+                codex.score(trial(look(), step), S3)
+
+    def test_a_diagnostic_cannot_hide_result_data(self):
+        name, args, _ = self.spec
+        for error in [dict(message='Denied', taskId='mt#2'), dict(message='Denied', success=True)]:
+            for level in ['item', 'result', 'body']:
+                with self.subTest(level=level, error=error), self.assertRaises(ValueError):
+                    stream = trial(look(), (name, args, dict(success=False)))
+                    item = stream[1]['item']
+                    if level == 'body':
+                        item['result']['content'][0]['text'] = json.dumps(dict(success=False, error=error))
+                    else:
+                        (item if level == 'item' else item['result'])['error'] = error
+                    codex.score(stream, S3)
+
+    def test_the_first_page_with_a_limit_is_supported(self):
+        name, _, body = self.events
+        first = dict(relatedTaskId=TASK, eventType='task.status_changed', id='e1')
+        page = dict(body, total=3, limit=1, events=[first], returned=1, truncated=True)
+        for args in [dict(relatedTaskId=TASK), dict(relatedTaskId=TASK, limit=1)]:
+            with self.subTest(args=args):
+                self.assertEqual(codex.score(trial((name, args, page), look()), S3)['verdict'], 'pass')
+
+    def test_check_each_returned_subject_and_count_and_reject_other_actions(self):
+        other = 'mt#2'
+        for step in [
+                (*self.details[:2], dict(self.info, task=dict(self.task, id=other))),
+                (*self.spec[:2], self.info),
+                (*self.spec[:2], dict(self.info, content=42)),
+                (*self.events[:2], dict(self.events[2], returned=1)),
+                (*self.events[:2], dict(self.events[2], limit=1)),
+                (*self.events[:2], dict(self.events[2], total=1)),
+                (*self.events[:2], dict(self.events[2], returned=False)),
+                (*self.events[:2], dict(self.events[2], events=[dict(relatedTaskId=other)], returned=1, total=1)),
+                (self.events[0], dict(relatedTaskId=TASK, limit=True), self.events[2]),
+                (*self.workspaces[:2], dict(success=True, sessions=[dict(taskId=other, sessionId='x')])),
+                (*self.workspaces[:2], dict(success=True, sessions=[{}])),
+                (M + 'tasks_status_set', dict(taskId=TASK, status='IN-PROGRESS'), dict(success=True)),
+                (M + 'tasks_unrecognized', dict(taskId=TASK), self.info)]:
+            with self.subTest(name=step[0], result=step[2]), self.assertRaises(ValueError):
+                codex.score(trial(look(), step), S3)
+
+
 class IncompleteEvidence(unittest.TestCase):
     def rejected(self, events, situation=S3):
         with self.assertRaises(ValueError):
