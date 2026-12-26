@@ -5,6 +5,7 @@ import tsParser from "@typescript-eslint/parser";
 import importPlugin from "eslint-plugin-import";
 import prettierPlugin from "eslint-plugin-prettier";
 import prettierConfig from "eslint-config-prettier";
+import { freshImportChecks } from "./eslint-rules/lint-cache.js";
 import noNonAsciiIdentifiers from "./eslint-rules/no-non-ascii-identifiers.js";
 import noUnderscorePrefixMismatch from "./eslint-rules/no-underscore-prefix-mismatch.js";
 import noExcessiveAsUnknown from "./eslint-rules/no-excessive-as-unknown.js";
@@ -229,7 +230,7 @@ const TSX_CUSTOM_PLUGIN = {
   },
 };
 
-export default [
+export default freshImportChecks([
   js.configs.recommended,
   prettierConfig, // Disables ESLint rules that conflict with Prettier
   {
@@ -1480,4 +1481,4 @@ export default [
       "custom/prefer-loggable-error-summary": "off",
     },
   },
-];
+]);

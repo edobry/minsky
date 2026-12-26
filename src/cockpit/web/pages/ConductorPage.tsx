@@ -637,6 +637,7 @@ export function ConductorPage({
       <ConductorAllowance
         snapshots={snapshots}
         last={[claude.last, codex.last]}
+        timings={{ claude: claude.outlook, codex: codex.outlook }}
         plan={plan.reading}
         refresh={claude.refresh}
         nowMs={time}

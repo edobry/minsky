@@ -494,6 +494,31 @@ The scripts report this on stderr. Validation returns `waitedForPlaceMs` and, wh
 applicable, `ranWithoutPlace`. A client with a shorter deadline may stop waiting
 before lint finishes.
 
+#### Reusing clean results locally
+
+`bun run lint`, `bun run lint:strict` and full-workspace validation use the
+checkout's own ESLint config and store clean results in `.cache/minsky-eslint/`.
+ESLint still discovers the files on each run. A hit requires the same path, text,
+rule and config sources, environment registry, installed tool dependencies,
+runtime and applicable Prettier and EditorConfig settings. Timestamps do not
+decide a hit.
+
+Files covered by import resolution checks always run again, including when an
+import target has disappeared or a package declaration changed. Files containing
+`eslint` (including inline rule settings and disable comments) and files with
+findings also run again. Each successful run replaces the snapshot atomically.
+A concurrent write may cost a cache hit. An unreadable or damaged cache costs a
+fresh check.
+
+Run `bun run lint --no-cache` to bypass reuse. Delete `.cache/minsky-eslint/`
+to start cold. Local commands reject the native `--cache` flag because it can
+miss changes outside the file. CI keeps its own cache and invalidates files
+covered by import checks on every run. `lint:fix`, custom configs, subdirectories
+without this checkout's config and older checkouts use ordinary ESLint. When
+adding a rule that reads another file, include that input in
+`eslint-rules/lint-inputs.js` or
+exclude its scope from reuse in `eslint-rules/lint-cache.js`.
+
 ## Configuration Files
 
 ### Pre-commit Hook Configuration
