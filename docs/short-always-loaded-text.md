@@ -26,8 +26,11 @@ with the generated short guide gets matching Markdown rules from the selected so
 the extra file scopes in `switch.yaml`. Changing the setting does not replace a stale guide.
 Run `minsky compile` and check delivery on a matching file before relying on it.
 
-Codex's native file tools and the shell attach no rules. Before using them, open the rules
-listed for the job in section 8 of the short guide. Follow pointers to the full text.
+Codex's native file tools and the shell attach no rules. Before using them, read the rules for
+the job in section 8 of the short guide. Also read every rule whose pattern in
+`.minsky/rules/always-loaded/switch.yaml` matches the path, even for a read. For example,
+`scripts/verify-compile-parity.ts` matches both `code-style` and `operational-safety-dry-run-first`.
+Open each rule with `rules_get` or at `.minsky/rules/<name>.mdc`. Follow pointers to the full text.
 
 ## The source
 

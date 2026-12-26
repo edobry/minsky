@@ -227,7 +227,7 @@ import { log } from "@minsky/shared/logger";
 import { UUID_RE } from "@minsky/shared/constants";
 import { isAllProjects } from "../project/scope";
 import { MEMORY_SCOPES, DEFAULT_COLD_DAYS } from "./types";
-import { l2DistanceToSimilarity, similarityToL2Distance } from "./similarity-score";
+import { searchEligibleMemories, unavailable } from "./semantic-search";
 import { nextShortId, formatShortId, parseShortId } from "../utils/short-id";
 import type {
   MemoryRecord,
@@ -239,6 +239,7 @@ import type {
   MemorySearchOptions,
   MemorySearchResponse,
   MemorySearchResult,
+  MemorySimilarOptions,
   MemoryType,
 } from "./types";
 
@@ -329,17 +330,9 @@ export interface MemoryServiceSurface {
   create(input: MemoryCreateInput): Promise<MemoryRecord>;
   update(id: string, input: MemoryUpdateInput): Promise<MemoryRecord | null>;
   delete(id: string): Promise<void>;
-  similar(
-    id: string,
-    opts?: Pick<MemorySearchOptions, "limit" | "threshold"> & {
-      /**
-       * Project scope for filtering (ADR-021, mt#2939). When set to a uuid
-       * string, filters results to memories belonging to that project. When
-       * set to ALL_PROJECTS or omitted, returns cross-project neighbors.
-       */
-      projectScope?: import("../project/scope").ProjectScope;
-    }
-  ): Promise<MemorySearchResult[]>;
+  similar(id: string, opts?: MemorySimilarOptions): Promise<MemorySearchResult[]>;
+  /** Array-only implementations remain valid for existing readers. */
+  similarWithStatus?(id: string, opts?: MemorySimilarOptions): Promise<MemorySearchResponse>;
   supersede(
     oldId: string,
     newInput: MemoryCreateInput,
@@ -1030,90 +1023,32 @@ export class MemoryService implements MemoryServiceSurface {
   // Search (semantic)
   // -------------------------------------------------------------------------
 
-  /**
-   * Compute a query embedding, then search the vector store.
-   * Returns degraded={true} when the embedding service is unavailable.
-   */
-  async search(query: string, opts?: MemorySearchOptions): Promise<MemorySearchResponse> {
-    let queryVector: number[];
+  async search(query: string, opts: MemorySearchOptions = {}): Promise<MemorySearchResponse> {
+    return this.retrieve(query, opts);
+  }
 
-    try {
-      queryVector = await this.deps.embeddingService.generateEmbedding(query, "memory-search");
-    } catch {
-      // Provider errors can include the original query in their message or cause.
-      (this.deps.embeddingWarnings ?? log).warn(
-        "[memory.search] Embedding service unavailable. Returning empty results.",
-        { operation: "memory-search" }
-      );
-      return { results: [], backend: "none", degraded: true };
-    }
-
-    const searchResults = await this.deps.vectorStorage.search(queryVector, {
-      limit: opts?.limit ?? 10,
-      // mt#4787: `opts.threshold` is a MINIMUM SIMILARITY; the store applies
-      // its `threshold` as `score <= threshold` against an L2 DISTANCE. The
-      // two are opposite directions, so the value must be converted, not
-      // forwarded.
-      threshold: opts?.threshold === undefined ? undefined : similarityToL2Distance(opts.threshold),
+  private async retrieve(
+    query: string,
+    options: MemorySearchOptions,
+    sourceId?: string
+  ): Promise<MemorySearchResponse> {
+    const conditions = buildListConditions({
+      ...options.filter,
+      excludeSuperseded: options.filter?.excludeSuperseded !== false,
     });
-
-    if (searchResults.length === 0) {
-      return { results: [], backend: "embeddings", degraded: false };
+    const response = await searchEligibleMemories(
+      this.deps,
+      { query, options, predicate: and(...conditions), sourceId },
+      rowToRecord
+    );
+    if (!sourceId) await this.annotateStaleness(response.results);
+    // As before, an indexed source counts as read even when its provider fails.
+    const read = response.results.map((hit) => hit.record.id);
+    if (sourceId && (!response.degraded || response.issue === "embedding-unavailable")) {
+      read.push(sourceId);
     }
-
-    // Fetch the actual memory records for the returned IDs.
-    const ids = searchResults.map((r) => r.id);
-
-    // Build a filter query for the IDs
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const conditions: any[] = [inArray(memoriesTable.id, ids)];
-
-    // Apply optional domain filters post-hoc.
-    if (opts?.filter?.type) {
-      conditions.push(eq(memoriesTable.type, opts.filter.type));
-    }
-    if (opts?.filter?.scope) {
-      conditions.push(eq(memoriesTable.scope, opts.filter.scope));
-    }
-    // projectScope takes precedence over projectId when both are set (ADR-021, mt#2416)
-    if (opts?.filter?.projectScope && !isAllProjects(opts.filter.projectScope)) {
-      conditions.push(scopedToProject(opts.filter.projectScope));
-    } else if (opts?.filter?.projectId) {
-      conditions.push(eq(memoriesTable.projectId, opts.filter.projectId));
-    }
-    // Never present an older vector as current guidance, even if a successor has no vector.
-    if (opts?.filter?.excludeSuperseded !== false) {
-      conditions.push(isNull(memoriesTable.supersededBy));
-    }
-
-    const rows = (await this.deps.db
-      .select()
-      .from(memoriesTable)
-      .where(and(...conditions))) as Record<string, unknown>[];
-
-    // Map rows by ID for O(1) lookup, preserving vector-score ordering.
-    const rowById = new Map(rows.map((r) => [String(r["id"]), r]));
-
-    const results: MemorySearchResult[] = [];
-    for (const sr of searchResults) {
-      const row = rowById.get(sr.id);
-      if (row) {
-        // mt#4787: `sr.score` is the store's L2 DISTANCE. Converting here —
-        // once, at the boundary where the metric is known — is what lets every
-        // display site render it directly. Do not convert per render site, and
-        // do not convert in the shared vector layer: three other consumers
-        // read that layer's score as a distance (mt#4805).
-        results.push({ record: rowToRecord(row), score: l2DistanceToSimilarity(sr.score) });
-      }
-    }
-
-    // Read-time staleness annotation (mt#1709). Mutates only the response, never the row.
-    await this.annotateStaleness(results);
-
-    // Access tracking: bump non-blocking (fire-and-forget).
-    this.bumpAccessCount(results.map((r) => r.record.id));
-
-    return { results, backend: "embeddings", degraded: false };
+    this.bumpAccessCount(read);
+    return response;
   }
 
   /**
@@ -1269,78 +1204,30 @@ export class MemoryService implements MemoryServiceSurface {
   // Similar (find neighbors of an existing memory)
   // -------------------------------------------------------------------------
 
-  async similar(
+  async similar(id: string, opts?: MemorySimilarOptions): Promise<MemorySearchResult[]> {
+    return (await this.similarWithStatus(id, opts)).results;
+  }
+
+  async similarWithStatus(
     id: string,
-    opts?: Pick<MemorySearchOptions, "limit" | "threshold"> & {
-      projectScope?: import("../project/scope").ProjectScope;
-    }
-  ): Promise<MemorySearchResult[]> {
-    // Note: this.get(id) below bumps the source record's access_count via
-    // bumpAccessCount. That is intentional — a similar(id) call counts as an
-    // access of the source as well as the neighbors. If this turns out to be
-    // wrong, revisit the bump semantics at that point.
-    const embeddingMeta = await this.deps.vectorStorage.getMetadata?.(id);
-    if (!embeddingMeta) {
-      return [];
-    }
-
-    // Re-fetch the record's own content to get its vector.
-    const record = await this.get(id);
-    if (!record) return [];
-
-    let vector: number[];
+    options: MemorySimilarOptions = {}
+  ): Promise<MemorySearchResponse> {
+    // Resolve aliases before looking up the vector or excluding the source.
+    let source: MemoryRecord | null;
     try {
-      vector = await this.deps.embeddingService.generateEmbedding(record.content, "memory-similar");
+      source = await this.fetchById(id);
     } catch {
-      return [];
+      (this.deps.embeddingWarnings ?? log).warn("Memory source unavailable", {
+        operation: "memory-similar",
+      });
+      return unavailable("storage-unavailable");
     }
-
-    const searchResults = await this.deps.vectorStorage.search(vector, {
-      limit: (opts?.limit ?? 10) + 1, // +1 to account for self
-      // mt#4787: minimum-similarity in, maximum-distance out. Same conversion
-      // as `search()` — the two methods must agree, since both feed surfaces
-      // that render the result as one number.
-      threshold: opts?.threshold === undefined ? undefined : similarityToL2Distance(opts.threshold),
-    });
-
-    // Exclude self from results.
-    const filtered = searchResults.filter((r) => r.id !== id).slice(0, opts?.limit ?? 10);
-
-    if (filtered.length === 0) return [];
-
-    const ids = filtered.map((r) => r.id);
-
-    // mt#2939: cross-check against the live `memories` table's project scope, the same
-    // way search()/list() already do (ADR-021, mt#2416). A uuid projectScope adds the
-    // shared `scopedToProject` predicate; ALL_PROJECTS (or omitted) adds none — any
-    // candidate whose row falls outside the scope simply isn't in `rows`, so it's
-    // dropped below by rowById.get(sr.id) returning undefined. Historical records
-    // remain available by id and lineage, but are never suggested as related guidance.
-    const scope =
-      opts?.projectScope && !isAllProjects(opts.projectScope)
-        ? scopedToProject(opts.projectScope)
-        : undefined;
-    const rows = (await this.deps.db
-      .select()
-      .from(memoriesTable)
-      .where(
-        and(inArray(memoriesTable.id, ids), isNull(memoriesTable.supersededBy), scope)
-      )) as Record<string, unknown>[];
-
-    const rowById = new Map(rows.map((r) => [String(r["id"]), r]));
-
-    const similarResults = filtered
-      .map((sr) => {
-        const row = rowById.get(sr.id);
-        // mt#4787: L2 distance -> cosine similarity, same boundary as search().
-        return row ? { record: rowToRecord(row), score: l2DistanceToSimilarity(sr.score) } : null;
-      })
-      .filter((r): r is MemorySearchResult => r !== null);
-
-    // Access tracking: bump non-blocking (fire-and-forget).
-    this.bumpAccessCount(similarResults.map((r) => r.record.id));
-
-    return similarResults;
+    if (!source) return unavailable("source-not-found");
+    const filter = {
+      ...options.filter,
+      projectScope: options.projectScope ?? options.filter?.projectScope,
+    };
+    return this.retrieve(source.content, { ...options, filter }, source.id);
   }
 
   // -------------------------------------------------------------------------
