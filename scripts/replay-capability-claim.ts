@@ -874,7 +874,7 @@ async function main(): Promise<void> {
     corpus,
     requiredHashes,
     labels: ORGANIC_LABELS,
-    embed: embedderFor((texts) => service.generateEmbeddings(texts)),
+    embed: embedderFor((texts) => service.generateEmbeddings(texts, "capability-replay")),
   });
   const { scores, organicRanked, organicNegatives, requiredHeldOut } = measured;
   const { positives, negatives, movement } = measured;

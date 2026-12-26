@@ -94,6 +94,7 @@ export class AIReviewService {
 
     try {
       const aiResponseRaw = await this.completionService.generateObject({
+        operation: "review",
         model: options.model || "gpt-4o", // Default model
         provider: options.provider || "openai", // Default provider
         prompt: prompt,

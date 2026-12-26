@@ -1,0 +1,443 @@
+/**
+ * Reduce one anonymous codex-resets.com status response. The mirror and every copy of a
+ * post are one source. Even a public execution report says nothing about a local allowance.
+ */
+import { z } from "zod";
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+export const RESET_NOTICE_MAX_BACKOFF_MS = HOUR_MS;
+// Shared cache max-age and stale-while-revalidate, respectively.
+export const RESET_NOTICE_FRESH_MS = 5 * MINUTE_MS;
+const HISTORY_LIMIT = 64; // Even with the longest IDs, well under the 64 KiB marker limit.
+const SOURCE = "https://x.com/thsottiaux/status/";
+const id = z.string().regex(/^[1-9]\d{0,19}$/);
+const epoch = z.int().nonnegative().max(8.64e15);
+const instant = z.iso.datetime({ offset: true }).transform(Date.parse).pipe(epoch);
+const zone = z.enum(["PT", "PST", "PDT", "Pacific"]);
+const errors = ["network", "http", "too-large", "invalid", "rate-limit"] as const;
+
+const recoverable = ["withdrawn", "ambiguous-time", "time-mismatch", "tracker-dispute"] as const;
+const recoverableCause = z.enum(recoverable);
+
+const evidence = {
+  suspendedFor: recoverableCause.optional(),
+  disputedAt: epoch.optional(),
+  id,
+  sourceUrl: z.string(),
+  announcedAt: epoch,
+  firstSeenAt: epoch,
+  updatedAt: epoch,
+  supersededBy: id.nullable(),
+  status: z.enum(["scheduled", "cancelled", "confirmed", "uncertain"]),
+};
+
+function validSource(row: { id: string; sourceUrl: string }) {
+  return row.sourceUrl === `${SOURCE}${row.id}`;
+}
+
+const promise = { ...evidence, kind: z.literal("promise"), deadline: epoch, zone };
+const notice = z.strictObject(promise).refine(validSource);
+
+const otherKinds = ["hint", "banked", "personal", "promotion"] as const;
+const sourceReasons = ["source-stale", "no-schedule", "observed"] as const;
+const timeReasons = ["ambiguous-time", "time-mismatch", "elapsed"] as const;
+const changes = [
+  "withdrawn",
+  "conflict",
+  "cancelled",
+  "confirmed",
+  "tracker-dispute",
+  "needs-agreement",
+] as const;
+const archived = z
+  .strictObject({
+    ...evidence,
+    kind: z.enum(["promise", "confirmation", "cancellation", ...otherKinds]),
+    deadline: epoch.nullable(),
+    zone: zone.nullable(),
+  })
+  .refine(validSource);
+
+export const resetNoticeStateSchema = z.strictObject({
+  source: z.literal("codex-resets.com"),
+  scope: z.literal("public-codex"),
+  confidence: z.literal("single-source"),
+  beaconCursor: epoch.optional(),
+  beaconBackoff: z.strictObject({ until: epoch, failures: z.int().positive() }).optional(),
+  corroboratedUntil: epoch.optional(),
+  corroboration: z.enum(["agreed", "disagreed", "unavailable"]).optional(),
+  health: z.enum(["ok", "unknown", "stale", "conflict", "error"]),
+  reason: z
+    .enum([...errors, ...otherKinds, ...sourceReasons, ...timeReasons, ...changes])
+    .nullable(),
+  checkedAt: epoch,
+  lastSuccessAt: epoch.nullable(),
+  nextCheckAt: epoch,
+  failures: z.int().nonnegative(),
+  cursor: epoch.nullable(),
+  notice: notice.nullable(),
+  archive: z.array(archived).max(HISTORY_LIMIT),
+});
+
+export type ResetNoticeState = z.infer<typeof resetNoticeStateSchema>;
+type Notice = z.infer<typeof notice>;
+type Entry = z.infer<typeof archived>;
+type Failure = { kind: "error"; reason: (typeof errors)[number]; retryAt?: number };
+type Input = { kind: "ok"; payload: unknown } | Failure;
+
+// Only the v1 fields used for evidence. Neither stats nor an AI-classified watch is a promise.
+const post = z.object({
+  id: z.string().min(1).max(64),
+  reset_type: z.enum(["regular", "banked"]),
+  announced_at: instant,
+  text: z.string().max(4096),
+  source: z.union([
+    z.object({ type: z.literal("observed") }),
+    z.object({ type: z.literal("x_post"), author: z.literal("thsottiaux"), url: z.string() }),
+  ]),
+});
+type Post = z.infer<typeof post>;
+const scheduled = post.extend({
+  status: z.literal("scheduled"),
+  scheduled_for: instant.nullable(),
+});
+const envelope = z.object({
+  meta: z.object({ api_version: z.literal("v1"), generated_at: instant }),
+  data: z.object({
+    scheduled_reset: scheduled.nullable(),
+    latest_reset: post.nullable(),
+    active_watch: z.unknown().optional(),
+  }),
+});
+
+function validPost(item: Post | null, generated: number) {
+  if (!item) return true;
+  if (item.announced_at > generated) return false;
+  return (
+    item.source.type === "observed" ||
+    (id.safeParse(item.id).success && validSource({ id: item.id, sourceUrl: item.source.url }))
+  );
+}
+
+const pacific = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Los_Angeles",
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
+  hour: "numeric",
+  minute: "numeric",
+  hourCycle: "h23",
+});
+
+/** Calendar fields encoded on the UTC scale solely for local date arithmetic. */
+function civil(ms: number) {
+  const parts = pacific.formatToParts(ms);
+  const part = (name: string) => Number(parts.find(({ type }) => type === name)?.value);
+  return {
+    day: Date.UTC(part("year"), part("month") - 1, part("day")),
+    minute: part("hour") * 60 + part("minute"),
+  };
+}
+
+const clauses = (text: string) => text.trim().split(/[.!](?:\s+|$)/);
+const subject = /^(?:(?:another|second|a second|new) )?(?:codex )?reset\b/i;
+const timing =
+  /^(?: (?:lands|landing|will land|coming|is coming))?(?: (?:today|tomorrow))? (?:before|by|at)\s+(1[0-2]|[1-9])(?::([0-5]\d))?\s*([ap])m\s*(pst|pdt|pt|pacific(?: time)?)(?: (?:today|tomorrow))?$/i;
+const dayWords = /\b(?:today|tomorrow)\b/gi;
+const clockWords = /\b\d+(?::\d+)?\s*[ap]m\b/gi;
+
+function readDeadline(item: z.infer<typeof scheduled>) {
+  const { text, announced_at: at } = item;
+  const clause = clauses(text).find((part) => subject.test(part) && part.match(clockWords));
+  if (!clause || text.match(clockWords)?.length !== 1) return null;
+  const match = timing.exec(clause.replace(subject, ""));
+  const days = clause.match(dayWords) ?? [];
+  if (!match || days.length > 1 || days.length !== (text.match(dayWords) ?? []).length) return null;
+
+  const [, hour = "", minute = "0", meridiem = "", label = ""] = match;
+  const zoneName = label.toLowerCase().startsWith("pacific") ? "Pacific" : label.toUpperCase();
+  const basis = zone.safeParse(zoneName);
+  if (!basis.success) return null;
+  const h = (Number(hour) % 12) + (meridiem.toLowerCase() === "p" ? 12 : 0);
+  const target = h * 60 + Number(minute);
+  const day = civil(at).day + (days[0]?.toLowerCase() === "tomorrow" ? 24 * HOUR_MS : 0);
+  // Round-trip each possible Pacific offset. A spring gap has no match. A fall fold needs
+  // an explicit PST/PDT designation. Reject an abbreviation that contradicts the calendar.
+  const offsets = basis.data === "PST" ? [8] : basis.data === "PDT" ? [7] : [7, 8];
+  const valid = offsets
+    .map((offset) => day + target * MINUTE_MS + offset * HOUR_MS)
+    .filter((ms) => {
+      const local = civil(ms);
+      return local.day === day && local.minute === target;
+    });
+  const [deadline] = valid;
+  if (valid.length !== 1 || deadline === undefined || deadline <= at) return null;
+  return { deadline, zone: basis.data };
+}
+
+// Interpret only narrowly recognizable clauses from an attributed post. External strings
+// never enter the marker, except the validated decimal ID and its canonical link.
+const completion =
+  /(?:^|[.!]\s+)(?:mostly propagated|(?:codex )?reset (?:has )?(?:completed|landed|propagated|is complete))(?=[.!]|$)/i;
+const cancellation = /(?:^|[.!]\s+)(?:codex )?reset (?:is |was |has been )?cancell?ed(?=[.!]|$)/i;
+
+function nonPromise(item: Post) {
+  if (item.reset_type === "banked" || /\b(?:banked|saved|credits?)\b/i.test(item.text))
+    return "banked";
+  if (/\b(?:your|my|personal|rollover)\b/i.test(item.text)) return "personal";
+  if (/\b(?:double|promo\w*|boost\w*)\b/i.test(item.text)) return "promotion";
+  if (/\b(?:maybe|might|could|teaser|hopefully|if|not|never|unlikely)\b|\?/i.test(item.text))
+    return "hint";
+  return null;
+}
+
+function classify(item: Post, fromSchedule: boolean): Entry["kind"] {
+  const excluded = nonPromise(item);
+  if (excluded) return excluded;
+  if (cancellation.test(item.text)) return "cancellation";
+  if (!fromSchedule && completion.test(item.text)) return "confirmation";
+  return fromSchedule && clauses(item.text).some((part) => subject.test(part)) ? "promise" : "hint";
+}
+
+function entry(item: Post, kind: Entry["kind"], now: number): Entry {
+  return {
+    id: item.id,
+    kind,
+    sourceUrl: `${SOURCE}${item.id}`,
+    announcedAt: item.announced_at,
+    firstSeenAt: now,
+    updatedAt: now,
+    supersededBy: null,
+    deadline: null,
+    zone: null,
+    status:
+      kind === "confirmation" ? "confirmed" : kind === "cancellation" ? "cancelled" : "uncertain",
+  };
+}
+
+function remember(state: ResetNoticeState, row: Entry) {
+  const seen = state.archive.some(
+    (old) =>
+      old.id === row.id &&
+      old.kind === row.kind &&
+      old.deadline === row.deadline &&
+      old.status === row.status
+  );
+  if (seen) return false;
+  state.archive = [...state.archive, row].slice(-HISTORY_LIMIT);
+  return true;
+}
+
+function terminal(current: Notice) {
+  return current.status === "confirmed" || current.status === "cancelled";
+}
+
+function reconcileLatest(state: ResetNoticeState, latest: Post | null, scheduledId?: string) {
+  if (!latest || latest.source.type === "observed") return;
+  const kind = classify(latest, false);
+  const current = state.notice;
+  if (kind === "hint" && (latest.id === scheduledId || latest.id === current?.id)) return;
+  const report = entry(latest, kind, state.checkedAt);
+  if (!remember(state, report)) return;
+  if (!current || terminal(current) || current.id === scheduledId) return;
+  if (kind !== "confirmation" && kind !== "cancellation") return;
+  // One post can say the earlier reset landed and promise another. Never let it confirm itself.
+  if (report.id === current.id || report.announcedAt <= current.announcedAt) return;
+  state.notice = {
+    ...current,
+    status: report.status,
+    updatedAt: state.checkedAt,
+    supersededBy: report.id,
+  };
+}
+
+function uncertain(state: ResetNoticeState, reason: ResetNoticeState["reason"]) {
+  const current = state.notice;
+  const cause = recoverableCause.safeParse(reason);
+  const boundary = state.cursor ?? state.checkedAt;
+  // Repeated withdrawals move the boundary. Waiting for agreement, an outage or
+  // a replay of the same generation must not move it or revive a terminal post.
+  if (
+    current?.status === "scheduled" ||
+    (current?.status === "uncertain" &&
+      current.suspendedFor &&
+      cause.success &&
+      boundary > (current.disputedAt ?? current.updatedAt))
+  ) {
+    state.notice = {
+      ...current,
+      status: "uncertain",
+      updatedAt: state.checkedAt,
+      ...(cause.success ? { suspendedFor: cause.data, disputedAt: boundary } : {}),
+    };
+  }
+  state.health = reason === "conflict" || reason === "time-mismatch" ? "conflict" : "unknown";
+  state.reason = reason;
+}
+
+function contradicts(current: Entry, proposal: Entry) {
+  return current.id === proposal.id
+    ? current.announcedAt !== proposal.announcedAt
+    : current.announcedAt >= proposal.announcedAt;
+}
+
+function reconcileSchedule(state: ResetNoticeState, item: z.infer<typeof scheduled>) {
+  const now = state.checkedAt;
+  const current = state.notice;
+  const kind = classify(item, true);
+  const row = entry(item, kind, now);
+  const previous = state.archive.find((old) => old.id === row.id);
+  row.firstSeenAt = current?.id === row.id ? current.firstSeenAt : (previous?.firstSeenAt ?? now);
+  if (kind === "cancellation") {
+    if (current && !terminal(current) && !contradicts(current, row)) {
+      state.notice = { ...current, status: "cancelled", supersededBy: row.id, updatedAt: now };
+    }
+    remember(state, row);
+    return uncertain(state, "cancelled");
+  }
+  if (kind !== "promise") {
+    remember(state, row);
+    return uncertain(state, kind === "confirmation" ? "hint" : kind);
+  }
+  const when = readDeadline(item);
+  if (!when || item.scheduled_for === null || item.scheduled_for !== when.deadline) {
+    remember(state, { ...row, deadline: item.scheduled_for, zone: when?.zone ?? null });
+    return uncertain(
+      state,
+      !when || item.scheduled_for === null ? "ambiguous-time" : "time-mismatch"
+    );
+  }
+
+  const newerReport = state.archive.some(
+    (old) => (old.kind === "confirmation" || old.kind === "cancellation") && contradicts(old, row)
+  );
+  if (newerReport || (current && contradicts(current, row))) {
+    remember(state, { ...row, ...when });
+    return uncertain(state, "conflict");
+  }
+  // Recheck a suspended announcement at the same cadence as an agreed one.
+  // Otherwise the next due time can fall past the stated deadline.
+  if (when.deadline > now && when.deadline - now <= RESET_NOTICE_FRESH_MS)
+    state.nextCheckAt = now + MINUTE_MS;
+  const sameId = current !== null && current.id === row.id;
+  const unchanged = sameId && current.deadline === when.deadline;
+  if (unchanged && current.status === "uncertain" && current.suspendedFor && now < when.deadline) {
+    // The primary is coherent again. Only a new reading with a matching second
+    // interpretation can restore it. Replays and terminal notices cannot qualify.
+    return uncertain(state, "needs-agreement");
+  }
+  if (sameId && (terminal(current) || (unchanged && current.status === "uncertain"))) {
+    return uncertain(state, unchanged && now >= current.deadline ? "elapsed" : "conflict");
+  }
+  if (!unchanged) {
+    const replayed = state.archive.some(
+      (old) =>
+        old.id === row.id &&
+        (old.kind === "cancellation" ||
+          (old.kind === "promise" && old.deadline === when.deadline && old.supersededBy !== null))
+    );
+    if (replayed) return uncertain(state, "conflict");
+    if (current) {
+      remember(state, {
+        ...current,
+        status: terminal(current) ? current.status : "uncertain",
+        updatedAt: now,
+        supersededBy: current.supersededBy ?? row.id,
+      });
+    }
+    const candidate = { ...row, ...when, kind: "promise" as const };
+    // A deadline edit changes the proposed time but cannot lift a suspension of this post.
+    if (sameId && current.status === "uncertain" && current.suspendedFor) {
+      state.notice = {
+        ...candidate,
+        status: "uncertain",
+        suspendedFor: current.suspendedFor,
+        disputedAt: current.disputedAt ?? current.updatedAt,
+      };
+      return uncertain(state, now < when.deadline ? "needs-agreement" : "elapsed");
+    }
+    state.notice = { ...candidate, status: "scheduled" };
+  }
+  if (when.deadline <= now) return uncertain(state, "elapsed");
+}
+
+export function retryResetRead(now: number, failures: number, hint?: number) {
+  const retry = typeof hint === "number" && Number.isFinite(hint) ? Math.ceil(hint) : 0;
+  const delay = RESET_NOTICE_FRESH_MS * 2 ** Math.min(failures, 4);
+  return Math.min(now + RESET_NOTICE_MAX_BACKOFF_MS, Math.max(now + delay, retry));
+}
+
+function failed(state: ResetNoticeState, failure: Failure | "source-stale") {
+  state.health = failure === "source-stale" ? "stale" : "error";
+  state.reason = failure === "source-stale" ? failure : failure.reason;
+  const hint = failure === "source-stale" ? undefined : failure.retryAt;
+  state.nextCheckAt = retryResetRead(state.checkedAt, state.failures, hint);
+  state.failures++;
+  return state;
+}
+
+export function updateResetNotice(
+  previous: ResetNoticeState | null,
+  input: Input,
+  now: number
+): ResetNoticeState {
+  const state: ResetNoticeState = {
+    source: "codex-resets.com",
+    scope: "public-codex",
+    confidence: "single-source",
+    health: "ok",
+    reason: null,
+    checkedAt: now,
+    lastSuccessAt: previous?.lastSuccessAt ?? null,
+    nextCheckAt: now + RESET_NOTICE_FRESH_MS,
+    failures: previous?.failures ?? 0,
+    cursor: previous?.cursor ?? null,
+    ...(previous?.beaconCursor !== undefined ? { beaconCursor: previous.beaconCursor } : {}),
+    notice: previous?.notice ?? null,
+    archive: previous?.archive ?? [],
+  };
+  if (input.kind === "error") return failed(state, input);
+  const parsed = envelope.safeParse(input.payload);
+  const invalid = { kind: "error", reason: "invalid" } as const;
+  if (!parsed.success) return failed(state, invalid);
+
+  const { meta, data } = parsed.data;
+  const generated = meta.generated_at;
+  const older = state.cursor !== null && generated < state.cursor;
+  if (generated > now || now - generated > RESET_NOTICE_FRESH_MS || older) {
+    return failed(state, "source-stale");
+  }
+  const { scheduled_reset: pending, latest_reset: latest } = data;
+  if (!validPost(pending, generated) || !validPost(latest, generated))
+    return failed(state, invalid);
+  state.cursor = generated;
+  state.lastSuccessAt = now;
+  state.failures = 0;
+  reconcileLatest(state, latest, pending?.id);
+  if (pending?.source.type === "x_post") {
+    reconcileSchedule(state, pending);
+  } else if (state.notice && terminal(state.notice)) {
+    state.reason = state.notice.status === "confirmed" ? "confirmed" : "cancelled";
+  } else if (state.notice) {
+    uncertain(state, "withdrawn");
+  } else {
+    const observed = pending?.source.type === "observed" || latest?.source.type === "observed";
+    uncertain(state, observed ? "observed" : data.active_watch ? "hint" : "no-schedule");
+  }
+  if (!previous || generated !== previous.cursor) return state;
+
+  // Only a newer generation can add evidence. The reducer reuses unchanged references,
+  // so a different notice or archive at the same cursor means conflicting reports.
+  const replay = {
+    ...previous,
+    checkedAt: now,
+    nextCheckAt: Math.max(previous.nextCheckAt, now + MINUTE_MS),
+  };
+  delete replay.corroboration;
+  delete replay.corroboratedUntil;
+  if (state.notice !== previous.notice || state.archive !== previous.archive) {
+    uncertain(replay, state.reason === "elapsed" ? "elapsed" : "conflict");
+  }
+  return replay;
+}
