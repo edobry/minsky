@@ -1,11 +1,8 @@
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { DEFAULT_LIST_CAP } from "../utils/list-pagination";
-import {
-  EVIDENCE_CAP,
-  sizingReceiptCtes,
-  workerEvidenceColumns,
-} from "./task-sizing-feedback-store";
+import { EVIDENCE_CAP, sizingEvidence } from "./task-sizing-feedback-store";
+import { fromTaskCreation } from "./task-sizing-timeline";
 import type { HistoryRow, HistoryWindow } from "./task-sizing-history";
 
 // The archive held 27,265 envelopes at the first full historical replay.
@@ -16,6 +13,7 @@ const date = z.iso.date();
 type Query = (statement: SQL) => Promise<readonly HistoryRow[]>;
 
 function historyQuery(project: string, { since, until }: HistoryWindow) {
+  const evidence = sizingEvidence("creation", HISTORY_ARCHIVE_CAP);
   const limit = EVIDENCE_CAP + 1;
   return sql`
     WITH cohort AS MATERIALIZED (
@@ -26,7 +24,7 @@ function historyQuery(project: string, { since, until }: HistoryWindow) {
         ${since ? sql`AND t.created_at >= ${`${since}T00:00:00Z`}::timestamptz` : sql``}
         ${until ? sql`AND t.created_at < ${`${until}T00:00:00Z`}::timestamptz` : sql``}
       ORDER BY t.created_at DESC,t.id LIMIT ${DEFAULT_LIST_CAP + 1}
-    ), ${sizingReceiptCtes(HISTORY_ARCHIVE_CAP)},
+    ), ${evidence.receipts},
     lifecycle AS MATERIALIZED (
       SELECT c.id,e.id AS event_id,e.event_type,e.created_at,
         e.payload->>'newStatus' AS status,
@@ -47,13 +45,13 @@ function historyQuery(project: string, { since, until }: HistoryWindow) {
       SELECT l.id,l.number,m.head_sha,m.created_at,m.iteration_index,m.verdict,m.new_blocker_count
       FROM links l JOIN cohort c ON c.id=l.id JOIN reviewer_convergence_metrics m
         ON m.pr_number=l.number AND m.pr_owner=split_part(c.slug,'/',1)
-        AND m.pr_repo=split_part(c.slug,'/',2)
+        AND m.pr_repo=split_part(c.slug,'/',2) AND m.created_at >= c.ready
     )
     SELECT c.id AS "taskId",c.status,c.project_id AS project,
       (extract(epoch FROM c.ready)*1000)::double precision AS created,
       (extract(epoch FROM s.created_at)*1000)::double precision AS recorded,s.forecast,s.comparison,
       EXISTS(SELECT 1 FROM archive a WHERE a.cutoff>=ws.since) AS incomplete,
-      ${workerEvidenceColumns()},
+      ${evidence.workers},
       to_jsonb(ARRAY(SELECT jsonb_strip_nulls(jsonb_build_object(
         'at',extract(epoch FROM e.created_at)*1000,'status',e.status,
         'mergedPr',CASE WHEN e.event_type='pr.merged' THEN e.number END,
@@ -80,7 +78,8 @@ export async function readHistoryTasks(project: string, window: HistoryWindow, q
   const data = (await query(historyQuery(project, window))).filter(
     (r) => r.project === project && r.created >= first && r.created < end
   );
-  const rows = data.slice(0, DEFAULT_LIST_CAP).map((r): HistoryRow => {
+  const rows = data.slice(0, DEFAULT_LIST_CAP).map((input): HistoryRow => {
+    const r = fromTaskCreation(input);
     if (
       r.incomplete ||
       [r.workspaces, r.launches, r.receipts, r.events, r.reviews].some(

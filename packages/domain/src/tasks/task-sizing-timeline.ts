@@ -80,9 +80,10 @@ function pull(row: HistoryRow, number: number, through: number, merged: boolean)
   };
 }
 
-export function taskTimeline(input: HistoryRow, measuredAt: number) {
+/** Limit evidence only after applying this boundary, including in the SQL query. */
+export function fromTaskCreation(input: HistoryRow): HistoryRow {
   const from = input.created;
-  const row = {
+  return {
     ...input,
     events: input.events.filter((e) => e.at >= from),
     workspaces: input.workspaces.filter((w) => w.started >= from),
@@ -90,6 +91,10 @@ export function taskTimeline(input: HistoryRow, measuredAt: number) {
     receipts: input.receipts.filter((r) => r.at >= from && r.changed >= from),
     reviews: input.reviews.filter((r) => r.at >= from),
   };
+}
+
+export function taskTimeline(input: HistoryRow, measuredAt: number) {
+  const row = fromTaskCreation(input);
   const accepted = firstMerge(row, measuredAt);
   const through = accepted?.at ?? measuredAt;
   const events = row.events.filter((e) => e.at <= through).toSorted((a, b) => a.at - b.at);
