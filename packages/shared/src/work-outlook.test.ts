@@ -85,6 +85,63 @@ describe("the combined work outlook", () => {
     expect(result.lanes).toHaveLength(4);
   });
 
+  test("ranks longer supported time first without rearranging the display or guessing an unknown time", () => {
+    const first = codex(weekly({ runsOutAt: now + hour }));
+    const longer: WorkInput = {
+      route: claude,
+      state: available,
+      timing: { ...timing(weekly({ runsOutAt: now + 24 * hour })), route: claude },
+    };
+    const untimed: WorkInput = { route: gemini, state: available };
+    for (const inputs of [
+      [first, longer, untimed],
+      [untimed, longer, first],
+    ]) {
+      const result = workOutlook(inputs, now);
+      expect(result.primary).toBe(claude);
+      expect(result.alternatives).toEqual([code, gemini]);
+      expect(result.lanes.map((l) => l.route)).toEqual([code, claude, gemini, "other"]);
+    }
+    const equal = codex(weekly({ runsOutAt: now + 24 * hour }));
+    expect(workOutlook([longer, equal], now).primary).toBe(code);
+    expect(workOutlook([longer, codex(weekly())], now).primary).toBe(code);
+  });
+
+  test("applies shared and model limits of equal duration in either order", () => {
+    const shared = short({ scope: "shared", kind: usedUp, runsOutAt: null });
+    const model = short({ scope: "model" });
+    for (const rows of [
+      [model, shared],
+      [shared, model],
+    ]) {
+      expect(parseRouteTiming(timing(...rows))?.windows).toEqual(rows);
+      expect(one(codex(...rows))).toMatchObject({
+        state: empty,
+        kind: usedUp,
+        resetAt: shortReset,
+      });
+      expect(workOutlook([codex(...rows)], now).primary).toBeNull();
+    }
+    const earlier = short({ scope: "shared", runsOutAt: now + hour });
+    expect(one(codex(earlier, model))?.until).toBe(now + hour);
+    expect(one(codex(earlier, { ...model, kind: usedUp, runsOutAt: null }))?.state).toBe(empty);
+    expect(one(codex(short(), model))?.until).toBe(firstLimit);
+  });
+
+  test("a contradictory, duplicated or unsupported scope cannot imply spare capacity", () => {
+    const stopped = short({ scope: "shared", kind: usedUp, runsOutAt: null });
+    for (const duplicate of [short(), short({ scope: "shared" })]) {
+      expect(parseRouteTiming(timing(duplicate, stopped))).toBeNull();
+      expect(workOutlook([codex(duplicate, stopped)], now).primary).toBeNull();
+    }
+    const model = short({ scope: "model" });
+    expect(parseRouteTiming(timing(model, model))).toBeNull();
+    expect(
+      parseRouteTiming({ ...timing(), windows: [{ ...model, scope: "unverified" }] })
+    ).toBeNull();
+    expect(workOutlook([{ route: code, state: available, timing: null }], now).primary).toBe(code);
+  });
+
   test("simultaneous constraints pick exhaustion first, then the shorter window, in either order", () => {
     const early = short();
     const long = weekly({ runsOutAt: firstLimit });

@@ -11,13 +11,17 @@ const USED_UP = "used-up";
 const RUNS_OUT = "runs-out";
 const ON_PACE = "on-pace";
 const AVAILABLE = "available";
+const SHARED = "shared";
+const MODEL = "model";
 const PREFERENCE = [CODEX, CLAUDE, "gemini", "other"] as const;
 const MAX_TIME = 8_640_000_000_000_000;
-// The private readers accept at most sixteen distinct durations in one coherent frame.
+// The private readers accept at most sixteen distinct limits in one coherent frame.
 const MAX_WINDOWS = 16;
 
 export type WorkRoute = (typeof PREFERENCE)[number];
 interface Window {
+  /** Applicable limits for one route. Older shared-only readers omit scope. */
+  readonly scope?: typeof SHARED | typeof MODEL;
   readonly durationMinutes: number;
   readonly observedAt: number;
   readonly resetAt: number | null;
@@ -60,7 +64,9 @@ function instant(value: unknown): value is number {
 
 function parseWindow(value: unknown, assessedAt: number): Window | null {
   if (!record(value)) return null;
-  const { durationMinutes, observedAt, resetAt, kind, runsOutAt } = value;
+  const { scope, durationMinutes, observedAt, resetAt, kind, runsOutAt } = value;
+  if (scope !== undefined && scope !== SHARED && scope !== MODEL) return null;
+  const identity: Pick<Window, "scope"> = scope === undefined ? {} : { scope };
   if (
     !positive(durationMinutes) ||
     !instant(observedAt) ||
@@ -79,10 +85,10 @@ function parseWindow(value: unknown, assessedAt: number): Window | null {
     ) {
       return null;
     }
-    return { durationMinutes, observedAt, resetAt, kind, runsOutAt };
+    return { ...identity, durationMinutes, observedAt, resetAt, kind, runsOutAt };
   }
   if (runsOutAt !== null) return null;
-  return { durationMinutes, observedAt, resetAt, kind, runsOutAt };
+  return { ...identity, durationMinutes, observedAt, resetAt, kind, runsOutAt };
 }
 
 /** A missing or incompatible prediction must never cost the owner a balance. */
@@ -99,18 +105,14 @@ export function parseRouteTiming(value: unknown): RouteTiming | null {
     return null;
 
   const parsed: Window[] = [];
-  const seen = new Set<number>();
+  const seen = new Set<string>();
   for (const row of windows) {
     const window = parseWindow(row, assessedAt);
     const first = parsed[0];
-    if (
-      !window ||
-      seen.has(window.durationMinutes) ||
-      (first && first.observedAt !== window.observedAt)
-    ) {
-      return null;
-    }
-    seen.add(window.durationMinutes);
+    if (!window || (first && first.observedAt !== window.observedAt)) return null;
+    const constraint = `${window.scope ?? SHARED}:${window.durationMinutes}`;
+    if (seen.has(constraint)) return null;
+    seen.add(constraint);
     parsed.push(window);
   }
   return { route, assessedAt, windows: parsed };
@@ -133,7 +135,15 @@ function impossibleRenewal(w: Window) {
 
 function laneFor({ route, state, timing }: WorkInput, nowMs: number): WorkLane {
   const measured = parseRouteTiming(timing);
-  if (!measured || measured.route !== route) return unmeasured(route, state);
+  if (!measured || measured.route !== route) {
+    // An invalid estimate cannot erase a known balance, but a contradictory exhaustion
+    // signal for this route must not be turned into a recommendation.
+    const disputed =
+      timing?.route === route &&
+      Array.isArray(timing.windows) &&
+      timing.windows.some((w) => w?.kind === USED_UP);
+    return unmeasured(route, disputed && state === AVAILABLE ? UNKNOWN : state);
+  }
   const { windows, assessedAt } = measured;
   if (assessedAt > nowMs) return unmeasured(route);
 
@@ -195,6 +205,11 @@ export function workOutlook(inputs: readonly WorkInput[], nowMs: number) {
     const entry = entries.length === 1 ? entries[0] : undefined;
     return entry && instant(nowMs) ? laneFor(entry, nowMs) : unmeasured(route);
   });
-  const available = lanes.filter((l) => l.state === AVAILABLE).map((l) => l.route);
+  // Compare evidence through the first binding limit, never percentages. Stable sort retains
+  // preference for ties. Untimed choices follow measured ones without a fabricated duration.
+  const available = lanes
+    .filter((l) => l.state === AVAILABLE)
+    .sort((a, b) => (b.until ?? 0) - (a.until ?? 0))
+    .map((l) => l.route);
   return { primary: available[0] ?? null, alternatives: available.slice(1), lanes };
 }
