@@ -92,12 +92,8 @@ export interface BoundaryEvent {
   /** 0-based index of that request within the session, for the "how much earlier" arithmetic. */
   requestIndex: number;
   /**
-   * The `tool_use` id, so the call can be joined to its RESULT.
-   *
-   * A failed merge is not a boundary — the hook drops one whose result says
-   * `success: false`. Without this join the measured population would be WIDER
-   * than the population the hook fires on, which is a silent divergence between
-   * the threshold's derivation and the mechanism it governs (PR #3702 R1).
+   * The `tool_use` id links the call to the harness error flag on its result.
+   * See `erroredToolUseIds` for the difference from the live hook (PR #3702 R1).
    */
   toolUseId?: string;
 }
@@ -165,21 +161,17 @@ export function boundaryToolsInContent(content: unknown): BoundaryToolUse[] {
 /**
  * `tool_use` ids whose result came back as an error, read off a `user` record.
  *
- * `is_error` is the HARNESS-level failure flag, and it is not identical to the
- * hook's test: the hook drops a call whose RESULT PAYLOAD says `success: false`,
- * which a tool can return without the harness marking the block an error. So
- * this join narrows the divergence rather than closing it completely — it
- * removes the calls that visibly failed, and a payload-level `success: false`
- * that the harness reported as a normal result is still counted. Stated rather
- * than left implicit, because the residue is exactly the kind of gap that reads
- * as absent once the obvious half is fixed.
+ * The scanner checks only `is_error`. The live hook checks the top-level
+ * `success` field, so it rejects an unflagged result with `success: false`.
  *
- * The residue has an OWNER rather than only this note: mt#5058 measures its size
- * before deciding whether to parse the payload. That ordering is deliberate — the
- * obvious half was assumed small and turned out to be 31.5% of the population, so
- * calling the remainder negligible without measuring it would repeat the mistake
- * one layer down. Direction of the bias is known even though its size is not:
- * this OVER-counts boundaries relative to the hook.
+ * A separate audit joined calls to result payloads outside the normal CLI.
+ * It reproduced the 2026-09-10 calibration from 957 transcripts, excluding
+ * 1,219 harness errors from 3,863 boundaries. Of the 2,644 retained results,
+ * 0 (0.0%) reported false, 2,482 reported true and 162 had no usable boolean.
+ * On 2026-12-26 the same audit across 1,321 transcripts found 0 explicit false
+ * values among 3,659 retained results (166 unknown). Checking for false changed
+ * no threshold row in either sample. The CLI keeps unknowns and would still
+ * count a future unflagged failure.
  */
 export function erroredToolUseIds(content: unknown): string[] {
   if (!Array.isArray(content)) return [];
@@ -203,13 +195,9 @@ export function erroredToolUseIds(content: unknown): string[] {
  * many requests earlier" is measured in.
  */
 /**
- * `includeFailed` keeps calls whose result came back an error.
- *
- * The default (false) is the population the HOOK fires on. The flag exists
- * because the mt#5042 planning measurement did NOT filter, so reproducing its
- * figures — the only external check this instrument has — requires the wider
- * population. Keeping both re-runnable is what makes the cross-validation a
- * claim a reader can settle rather than one they have to take on trust.
+ * The default excludes harness errors. Set `includeFailed` to keep them
+ * and reproduce the wider population used in the mt#5042 planning measurement.
+ * Both modes keep calls whose payload alone reports failure.
  */
 export interface ScanOptions {
   includeFailed?: boolean;
@@ -314,8 +302,7 @@ export function scanTranscriptText(raw: string, options: ScanOptions = {}): Sess
   }
 
   return {
-    // A call that visibly failed is not a boundary, matching the hook's own
-    // definition. Applied at the end because a result always postdates its call.
+    // Apply the harness flags here because results arrive after their calls.
     boundaries: options.includeFailed
       ? boundaries
       : boundaries.filter((b) => b.toolUseId === undefined || !errored.has(b.toolUseId)),
