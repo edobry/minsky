@@ -54,6 +54,7 @@ const outlook = z.strictObject({
 const schema = z.strictObject({
   binding: key,
   post: id.nullable(),
+  noticeStatus: z.enum(["scheduled", "uncertain", "confirmed", "cancelled"]).nullable().optional(),
   deadline: stamp.nullable(),
   host: host.nullable(),
   frames: z.array(observation).max(5),
@@ -228,6 +229,7 @@ export function projectResetOutlook(
   // Every live recommendation, even a reduction without a receipt, needs the same notice.
   if (
     !offer ||
+    offer.status !== journal.noticeStatus ||
     offer.id !== journal.post ||
     offer.checkedAt > now ||
     offer.sourceUrl !== outlook.sourceUrl ||
@@ -241,8 +243,12 @@ export function projectResetOutlook(
   if (outlook.status === "expired")
     return now >= offer.deadline ? { ...outlook, applied: null } : undefined;
   if (now >= offer.deadline || journal.decision.stage === "ended") return undefined;
-  if (outlook.status === "uncertain")
+  if (outlook.status === "uncertain") {
+    // A previously unverified schedule can become actionable before the next tick.
+    if (offer.status === "scheduled" && offer.verifiedUntil !== null && offer.verifiedUntil > now)
+      return undefined;
     return offer.status === "confirmed" ? { ...outlook, applied: null } : outlook;
+  }
   if (
     outlook.status !== "scheduled" ||
     offer.status !== "scheduled" ||

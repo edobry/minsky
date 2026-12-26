@@ -21,7 +21,11 @@ const liveOffer = {
   forecast: null,
 } as const;
 
-function example(includeShort = false, passiveAt = NOW) {
+function example(
+  includeShort = false,
+  passiveAt = NOW,
+  offer: NonNullable<Parameters<typeof supervisorOutlook>[4]> = liveOffer
+) {
   const row = {
     planType: "promax",
     observedAt: NOW,
@@ -39,7 +43,7 @@ function example(includeShort = false, passiveAt = NOW) {
       now: NOW,
       binding: KEY,
       prior: null,
-      offer: liveOffer,
+      offer,
       host: null,
       rows: [],
       policy: { approved: true, enabled: true, until: DUE },
@@ -172,6 +176,37 @@ describe("private pace journal", () => {
       confirmation: "observed",
       applied: null,
     });
+  });
+
+  test("the public confirmation cannot inherit the reason for a pending schedule or vice versa", () => {
+    const pending = { ...liveOffer, status: "uncertain", verifiedUntil: null } as const;
+    const reported = { ...pending, status: "confirmed" } as const;
+    const unverified = { ...liveOffer, verifiedUntil: null };
+    for (const [then, now] of [
+      [pending, reported],
+      [reported, pending],
+      [unverified, reported],
+      [reported, unverified],
+      [unverified, liveOffer],
+    ] as const) {
+      const { row, state } = example(false, NOW, then);
+      const journal = parseResetJournal(structuredClone(state));
+      const read = (source: typeof then | typeof now) =>
+        supervisorOutlook(journal, KEY, [row], NOW, source, null, "promax");
+      expect(journal.decision.outlook).toMatchObject({ status: "uncertain", applied: null });
+      expect(read(then)?.reason).toBe(state.decision.outlook.reason);
+      expect(read(now)).toBeUndefined();
+      expect(projectResetOutlook(journal, KEY, [row], NOW, now)).toBeUndefined();
+    }
+  });
+
+  test("prior journals keep the account history but cannot prove a current source state", () => {
+    const { state, row } = example();
+    const legacy = parseResetJournal(
+      JSON.parse(JSON.stringify({ ...state, noticeStatus: undefined }))
+    );
+    expect(legacy.frames).toEqual(state.frames);
+    expect(projectResetOutlook(legacy, KEY, [row], NOW, liveOffer)).toBeUndefined();
   });
 
   test("projects only the announced reset, only for the same fresh owner and week", () => {
