@@ -20,6 +20,7 @@ import {
   autoResolveDeleteConflicts,
   checkIgnoredMergePaths,
   generateRecoveryCommands,
+  type WithMergeIndex,
 } from "./conflict-analysis-operations";
 import {
   generateResolutionStrategies,
@@ -47,6 +48,7 @@ import {
  */
 export interface ConflictDetectionDeps {
   execAsync: typeof defaultExecAsync;
+  withMergeIndex?: WithMergeIndex;
   gitFetchWithTimeout: typeof defaultGitFetchWithTimeout;
   log: {
     debug: (message: string, context?: Record<string, unknown>) => void;
@@ -387,7 +389,8 @@ export class ConflictDetectionService {
                 repoPath,
                 prediction.affectedFiles,
                 this.deps.execAsync,
-                options?.env
+                options?.env,
+                this.deps.withMergeIndex
               ))
             ) {
               return { workdir: repoPath, merged: true, conflicts: false, prediction };

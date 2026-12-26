@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { execAsync } from "@minsky/shared/exec";
 import { getSessionsDir } from "@minsky/shared/paths";
 import { GitService, checkoutFromParams, mergeFromParams } from "../git";
 import { analyzeConflictFiles, autoResolveDeleteConflicts } from "./conflict-analysis-operations";
@@ -179,6 +180,32 @@ describe("previews leave the caller's folder alone (mt#6163)", () => {
     expect(git(repo, "ls-files", "--", "tracked.txt")).toBe("");
     expect(read("other.txt")).toBe("other\n");
     expect(git(repo, "status", "--porcelain")).toBe("");
+  });
+
+  it("keeps a concurrent edit staged when it arrives just before the merge commit", async () => {
+    prepare(false);
+    deleteTrackedFile();
+    expect(() => git(repo, "merge", "--no-commit", "other")).toThrow();
+    const conflicts = await analyzeConflictFiles(repo);
+    const local = "own.txt";
+    const run: typeof execAsync = (command, options) => {
+      // mt#6514: another writer stages after verification, before Git starts the commit.
+      if (command === "git commit --no-edit") {
+        writeFileSync(join(repo, local), "staged by another writer\n");
+        git(repo, "add", local);
+        writeFileSync(join(repo, local), "further unstaged work\n");
+      }
+      return execAsync(command, options);
+    };
+
+    const resolved = await autoResolveDeleteConflicts(repo, conflicts, run);
+
+    expect(resolved).toBe(true);
+    expect(git(repo, "show", `HEAD:${local}`)).toBe("own");
+    expect(git(repo, "show", "HEAD:other.txt")).toBe("other");
+    expect(git(repo, "show", `:${local}`)).toBe("staged by another writer");
+    expect(read(local)).toBe("further unstaged work\n");
+    expect(git(repo, "status", "--porcelain")).toBe(`MM ${local}`);
   });
 
   // mt#6514: porcelain names start at the root even when --repo names a child directory.

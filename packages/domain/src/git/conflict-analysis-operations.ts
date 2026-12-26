@@ -8,8 +8,9 @@ import { classifyExecFailure, execAsync, safeShellQuote } from "@minsky/shared/e
 import { doubleDeletionRecovery } from "./conflict-resolution-strategies";
 import { readUnmergedFiles } from "./unmerged-files";
 import { execGitWithTimeout } from "../utils/git-exec";
-import { readFile } from "fs/promises";
-import { join } from "path";
+import { mkdtemp, readFile, rm } from "fs/promises";
+import { tmpdir } from "os";
+import { join, resolve } from "path";
 import { log } from "@minsky/shared/logger";
 import {
   ConflictFile,
@@ -156,6 +157,21 @@ export async function checkSessionChangesInBase(
 }
 
 type GitRunOptions = Parameters<typeof execAsync>[1];
+const TREE_ID = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
+
+export type WithMergeIndex = (use: (path: string) => Promise<void>) => Promise<void>;
+
+const withTemporaryMergeIndex: WithMergeIndex = async (use) => {
+  const directory = await mkdtemp(resolve(tmpdir(), "minsky-merge-index-"));
+  try {
+    await use(join(directory, "index"));
+  } finally {
+    // A cleanup error must not disguise a completed commit or mask a Git failure.
+    await rm(directory, { recursive: true, force: true }).catch((error: unknown) => {
+      log.warn("Could not remove the temporary merge index", { directory, error });
+    });
+  }
+};
 
 /** Only the pathspecs we supply should decide which files these commands see. */
 function explicitPathspecs(options: GitRunOptions) {
@@ -211,7 +227,7 @@ export async function checkIgnoredMergePaths(
     return { stdout: error.stdout };
   });
   const tree = stdout.split("\n", 1)[0];
-  if (!tree || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(tree)) {
+  if (!tree || !TREE_ID.test(tree)) {
     throw new Error("Cannot verify the merge tree for ignored files. No merge attempted.");
   }
 
@@ -259,13 +275,14 @@ export async function checkIgnoredMergePaths(
  * Keep our side of a complete set of predicted delete/modify conflicts.
  * A merge commit cannot be path-limited. Check all other staged entries
  * against Git's AUTO_MERGE tree, which includes legitimate clean merges.
- * Missing merge metadata or a changed index leaves the merge open.
+ * Verify and commit one private snapshot. Later staging remains in the caller's index.
  */
 export async function autoResolveDeleteConflicts(
   repoPath: string,
   predicted: ConflictFile[],
   run: typeof execAsync = execAsync,
-  env?: Record<string, string>
+  env?: Record<string, string>,
+  withMergeIndex: WithMergeIndex = withTemporaryMergeIndex
 ): Promise<boolean> {
   const options = { cwd: repoPath, env: { ...process.env, ...env } };
   const actual = await readUnmergedFiles(run, options);
@@ -297,9 +314,9 @@ export async function autoResolveDeleteConflicts(
   // diff.relative can hide changes outside the selected subdirectory even
   // with a top-level pathspec. Verify the entire index before committing.
   const diff = "git -c diff.relative=false diff";
-  const verifyOtherEntries = () =>
-    run(`${diff} --cached --quiet AUTO_MERGE -- :/ ${excludes}`, pathOptions);
-  await verifyOtherEntries();
+  const verifyOtherEntries = (target: GitRunOptions) =>
+    run(`${diff} --cached --quiet AUTO_MERGE -- :/ ${excludes}`, target);
+  await verifyOtherEntries(pathOptions);
 
   // Never stage local edits. Preserve the working copy for files we keep.
   // Only remove files deleted on our side if Git's merge copy is unchanged.
@@ -313,9 +330,22 @@ export async function autoResolveDeleteConflicts(
   if (kept.length) {
     await run(`git restore --staged --source=HEAD -- ${paths(kept)}`, pathOptions);
   }
-  await verifyOtherEntries();
-  await run(`${diff} --cached --quiet HEAD -- ${paths(actual)}`, pathOptions);
-  await run("git commit --no-edit", options);
+
+  // Snapshot the resolved entries before either final check. Keep Git's normal
+  // merge parents and commit hooks, but never copy this index back over new work.
+  const tree = (await run("git write-tree", options)).stdout.trim();
+  if (!TREE_ID.test(tree)) {
+    throw new Error(
+      "Cannot verify the resolved merge tree. Review the open merge before committing."
+    );
+  }
+  await withMergeIndex(async (index) => {
+    const isolated = { cwd: repoPath, env: { ...pathOptions.env, GIT_INDEX_FILE: index } };
+    await run(`git read-tree ${tree}`, isolated);
+    await verifyOtherEntries(isolated);
+    await run(`${diff} --cached --quiet HEAD -- ${paths(actual)}`, isolated);
+    await run("git commit --no-edit", isolated);
+  });
   return true;
 }
 

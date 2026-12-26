@@ -2,18 +2,86 @@ import { test, expect, describe, mock, beforeEach } from "bun:test";
 import { ConflictDetectionService, type ConflictDetectionDeps } from "./conflict-detection";
 import { ConflictSeverity, ConflictType, FileConflictStatus } from "./conflict-detection-types";
 import { FakeGitService } from "./fake-git-service";
-import { MergeOperation } from "./operations/advanced-operations";
+import { MergeOperation, setupGitOperationRegistry } from "./operations";
 
 describe("merge targets", () => {
+  const command = "merge";
+  const missingTarget = "--repo or --session";
+  const sourceBranch = "topic";
+  const workspace = "work-42";
+  const repo = "/repos/selected";
+
+  function withLookup(getSessionWorkdir: (id: string) => Promise<string>) {
+    const git = new FakeGitService();
+    const merge = mock(git.mergeWithConflictPrevention.bind(git));
+    git.mergeWithConflictPrevention = merge;
+    const lookup = mock(getSessionWorkdir);
+    const registry = setupGitOperationRegistry({
+      createGitService: () => git,
+      sessionProvider: { getSessionWorkdir: lookup },
+    });
+    return { registry, merge, lookup };
+  }
+
+  test("merges in the workspace resolved by the registry's provider", async () => {
+    const { registry, merge, lookup } = withLookup(async () => repo);
+
+    await registry.execute(command, { sourceBranch, session: ` ${workspace} `, preview: true });
+
+    expect(lookup).toHaveBeenCalledWith(workspace);
+    expect(merge).toHaveBeenCalledWith(repo, sourceBranch, "HEAD", {
+      dryRun: true,
+      autoResolveDeleteConflicts: undefined,
+      skipConflictCheck: false,
+    });
+  });
+
+  test("an unknown workspace fails before Git runs", async () => {
+    const { registry, merge } = withLookup(async () => {
+      throw new Error("Workspace not found");
+    });
+
+    await expect(registry.execute(command, { sourceBranch, session: workspace })).rejects.toThrow(
+      "Workspace not found"
+    );
+    expect(merge).not.toHaveBeenCalled();
+  });
+
+  test("a blank workspace path cannot fall through to Git", async () => {
+    const { registry, merge } = withLookup(async () => " ");
+
+    await expect(registry.execute(command, { sourceBranch, session: workspace })).rejects.toThrow(
+      missingTarget
+    );
+    expect(merge).not.toHaveBeenCalled();
+  });
+
+  test("blank selectors never reach the workspace provider", async () => {
+    const { registry, merge, lookup } = withLookup(async () => repo);
+
+    await expect(registry.execute(command, { sourceBranch, session: " " })).rejects.toThrow(
+      missingTarget
+    );
+    expect(lookup).not.toHaveBeenCalled();
+    expect(merge).not.toHaveBeenCalled();
+  });
+
+  test("an explicit repository takes precedence over a workspace", async () => {
+    const { registry, merge, lookup } = withLookup(async () => "/repos/other");
+
+    await registry.execute(command, { sourceBranch, repo, session: workspace });
+
+    expect(lookup).not.toHaveBeenCalled();
+    expect(merge).toHaveBeenCalledWith(repo, sourceBranch, "HEAD", expect.anything());
+  });
+
   test("never guesses a path from an absent or unresolved workspace", async () => {
     const git = new FakeGitService();
     const merge = mock(git.mergeWithConflictPrevention.bind(git));
     git.mergeWithConflictPrevention = merge;
     const operation = new MergeOperation({ createGitService: () => git });
     for (const target of [{}, { repo: " " }, { session: "missing" }]) {
-      await expect(operation.execute({ sourceBranch: "topic", ...target })).rejects.toThrow(
-        "--repo or --session"
-      );
+      await expect(operation.execute({ sourceBranch, ...target })).rejects.toThrow(missingTarget);
     }
     expect(merge).not.toHaveBeenCalled();
   });
@@ -71,7 +139,7 @@ describe("automatic deletion resolution", () => {
       if (fail && cmd.includes(fail)) throw new Error(failureMessage);
       let stdout = "";
       if (cmd.includes("ls-files")) stdout = ignored;
-      if (cmd.includes("merge-tree")) stdout = mergeTree;
+      if (cmd.includes("merge-tree") || cmd === "git write-tree") stdout = mergeTree;
       if (cmd.includes("status")) stdout = attempted ? actual : before;
       if (cmd.includes("rev-parse"))
         stdout = cmd.includes("MERGE_HEAD") ? "source" : attempted && clean ? "new" : "original";
@@ -81,7 +149,11 @@ describe("automatic deletion resolution", () => {
       }
       return { stdout, stderr: "" };
     };
-    const service = new Predicted({ ...createMockDeps(), execAsync: execAsync as ExecAsyncFn });
+    const service = new Predicted({
+      ...createMockDeps(),
+      execAsync,
+      withMergeIndex: (use) => use("/private-index"),
+    });
     return {
       calls,
       result: service.mergeWithConflictPrevention("/repo", "topic", "HEAD", {
@@ -142,6 +214,12 @@ describe("automatic deletion resolution", () => {
     expect(calls.some((cmd) => cmd.includes(" merge "))).toBe(false);
   });
 
+  test("an unreadable resolved tree leaves the merge open", async () => {
+    const { calls, result } = scenario({ mergeTree: "" });
+    await expect(result).rejects.toThrow("Cannot verify the resolved merge tree");
+    expect(calls.some((cmd) => cmd.includes(commit))).toBe(false);
+  });
+
   test("preview stops after prediction", async () => {
     const { calls, result } = scenario({ dryRun: true });
     expect(await result).toMatchObject({ merged: false, conflicts: true });
@@ -172,7 +250,7 @@ describe("automatic deletion resolution", () => {
   });
 
   test("failed resolution and verification errors never fall through to commit", async () => {
-    for (const fail of [stage, "MERGE_HEAD", "diff --cached"]) {
+    for (const fail of [stage, "MERGE_HEAD", "diff --cached", "write-tree", "read-tree"]) {
       const { calls, result } = scenario({ fail });
       await expect(result).rejects.toThrow(failureMessage);
       expect(calls.some((cmd) => cmd.includes(commit))).toBe(false);
