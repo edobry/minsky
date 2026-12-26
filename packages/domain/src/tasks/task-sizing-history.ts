@@ -9,6 +9,7 @@ import {
   type WorkerReading,
   type WorkspaceLink,
 } from "./task-sizing-feedback";
+import { legacySizingV2 } from "./task-sizing-calibration";
 import { quantile } from "./task-sizing-model";
 import { taskTimeline } from "./task-sizing-timeline";
 
@@ -56,8 +57,8 @@ export function measurementTarget(row: HistoryRow): FeedbackTask {
     status: row.status,
     ready: row.recorded ?? row.created,
     forecast: row.forecast,
-    launches: row.launches,
-    workspaces: row.workspaces,
+    launches: row.launches.filter((l) => l.started >= row.created),
+    workspaces: row.workspaces.filter((w) => w.started >= row.created),
     pulls: [],
   };
 }
@@ -130,9 +131,9 @@ function provider(rows: WorkerReading[], source: WorkerReading["source"]) {
 
 /** Refuse a whole-thread total when the last turn is missing or after merge.
  * Keep the attempt so the first readable retry never becomes the first launch. */
-function inWindow(workers: WorkerReading[], through: number): WorkerReading[] {
+function inWindow(workers: WorkerReading[], created: number, through: number): WorkerReading[] {
   return workers
-    .filter((w) => w.started <= through)
+    .filter((w) => w.started >= created && w.started <= through)
     .map((w) => {
       if (w.ended != null && w.ended <= through && w.ended >= w.started) return w;
       return {
@@ -157,8 +158,14 @@ function pairing(row: HistoryRow, snap: Snapshot) {
     return parsed.data;
   // The previous revision recorded its fixed calibration ID but no challenger.
   // Never use a newer fit to relabel it or credit a prospective comparison.
-  if (row.comparison == null && snap.version === sizingReference.version) {
-    return { ...sizingComparison, byWorker: {} } as z.output<typeof reference>;
+  if (
+    row.comparison == null &&
+    snap.version === legacySizingV2.version &&
+    row.recorded !== null &&
+    legacySizingV2.before <= day(row.recorded)
+  ) {
+    const byWorker: z.output<typeof reference>["byWorker"] = {};
+    return { ...legacySizingV2, method: null, byWorker };
   }
   return null;
 }
@@ -166,11 +173,15 @@ function pairing(row: HistoryRow, snap: Snapshot) {
 function observe(row: HistoryRow, workers: WorkerReading[], measuredAt: number) {
   const timeline = taskTimeline(row, measuredAt);
   const through = timeline.mergedAt ?? measuredAt;
-  const readings = inWindow(workers, through);
+  const readings = inWindow(workers, row.created, through);
   const opening = timeline.pulls[0];
   const workEvidence =
     [
       ...(timeline.firstWork !== null ? [{ source: "status", at: timeline.firstWork }] : []),
+      ...(timeline.firstInReview !== null
+        ? [{ source: "review-status", at: timeline.firstInReview }]
+        : []),
+      ...(timeline.mergedAt !== null ? [{ source: "merge", at: timeline.mergedAt }] : []),
       ...timeline.attempts.map((a) => ({ source: "implementer", at: a.started })),
       ...readings.map((w) => ({ source: w.source, at: w.started })),
       ...timeline.pulls.flatMap((p) =>
@@ -193,16 +204,10 @@ function observe(row: HistoryRow, workers: WorkerReading[], measuredAt: number) 
   const snap = parsed.success ? parsed.data : null;
   const ref = snap ? pairing(row, snap) : null;
   const recorded = row.recorded;
-  const started = [
-    timeline.firstWork,
-    timeline.firstInReview,
-    timeline.mergedAt,
-    opening?.openedAt,
-    ...timeline.attempts.map((l) => l.started),
-    ...readings.map((w) => w.started),
-    ...timeline.transitions.filter((e) => e.status === "DONE").map((e) => e.at),
-    ...timeline.pulls.flatMap((p) => p.reviews.map((r) => r.at)),
-  ].some((t) => t != null && recorded !== null && t < recorded);
+  const started =
+    recorded !== null &&
+    ((workEvidence !== null && workEvidence.at < recorded) ||
+      timeline.transitions.some((e) => e.status === "DONE" && e.at < recorded));
   const excluded = row.incomplete
     ? "incomplete"
     : recorded === null
@@ -250,6 +255,15 @@ function observe(row: HistoryRow, workers: WorkerReading[], measuredAt: number) 
       version: label?.version ?? null,
       excluded,
       forecast: snap,
+      reference: ref
+        ? {
+            before: ref.before,
+            method: ref.method,
+            medians: ref.medians,
+            breadthLimits: ref.breadthLimits,
+            workloadLimits: ref.workloadLimits,
+          }
+        : null,
       candidate: excluded ? null : candidate,
       firstWorker,
       unmeasuredReason: usage.reason,

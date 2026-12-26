@@ -221,7 +221,15 @@ describe("history through the first linked merge", () => {
       workEvidence: { source: "implementer", at: reading.started },
     });
     expect(r.summary.coverage).toMatchObject({ started: 1, explicitStarts: 0, workspaces: 1 });
-    const direct = report([{ ...withoutStatus, launches: [] }]);
+    // The earlier review status also establishes work. Keep the PR-only case separate.
+    const statusOnly = { ...withoutStatus, launches: [] };
+    expect(report([statusOnly]).cases[0]?.workEvidence).toEqual({
+      source: "review-status",
+      at: born + 2800,
+    });
+    const direct = report([
+      { ...statusOnly, events: statusOnly.events.filter((e) => e.status !== "IN-REVIEW") },
+    ]);
     expect(direct.cases[0]?.workEvidence).toEqual({ source: "pull-request", at: opened.at });
     expect(direct.summary.coverage.withoutUsage).toBe(1);
     expect(
@@ -353,5 +361,84 @@ describe("prospective scores", () => {
     expect(report([{ ...record, reviews: [] }]).summary.coverage.reviewed).toBe(0);
     expect(report([record]).summary.coverage.reviewed).toBe(1);
     expect(record.forecast).toEqual(forecast);
+  });
+});
+
+describe("lifecycle evidence boundaries", () => {
+  test("pre-creation evidence cannot supply outcomes, worker costs, or earlier work", () => {
+    const old = born - 4000;
+    const launch = record.launches[0];
+    if (!launch) throw new Error("Expected a recorded launch");
+    const prior = {
+      ...record,
+      events: [{ at: old, status: "IN-PROGRESS" }, { at: old, createdPr: 40 }, ...record.events],
+      receipts: [
+        { ...opened, number: 40, at: old, changed: old, mergedAt: old + 1 },
+        ...record.receipts,
+      ],
+      reviews: [{ ...review, number: 40, at: old }, ...record.reviews],
+      launches: [{ ...launch, started: old, ended: born + 1 }, ...record.launches],
+      workspaces: [{ id: "old", owner: null, started: old }, ...record.workspaces],
+    };
+    const clean = report([record], [reading]);
+    const actual = report([prior], [{ ...reading, started: old }, reading]);
+    expect(actual.cases).toEqual(clean.cases);
+    expect(actual.byForecast).toEqual(clean.byForecast);
+    expect(actual.summary.providers).toEqual(clean.summary.providers);
+  });
+
+  test("a merge or an IN-REVIEW event alone proves execution without an invented transition", () => {
+    const seed = { ...record, workspaces: [], launches: [], receipts: [], reviews: [] };
+    const at = born + 2700;
+    const result = report([
+      { ...seed, events: [{ at, mergedPr: 95 }] },
+      { ...seed, taskId: "mt#74", events: [{ at, status: "IN-REVIEW" }] },
+    ]);
+    expect(result.summary.coverage).toMatchObject({ started: 2, explicitStarts: 0, merged: 1 });
+    expect(result.cases.map((c) => c.workEvidence)).toEqual([
+      { source: "merge", at },
+      { source: "review-status", at },
+    ]);
+  });
+
+  test("future and legacy releases use their own thresholds and medians, exposing only numeric references", () => {
+    const id = "minsky-2026-12-25-v3";
+    const v2 = {
+      ...record,
+      forecast: { ...forecast, version: "minsky-2026-12-24-v2" },
+      comparison: null,
+    };
+    const v3 = {
+      ...record,
+      taskId: "mt#74",
+      forecast: { ...forecast, version: id },
+      comparison: {
+        ...sizingComparison,
+        version: id,
+        medians: { breadth: 2, workload: 99 },
+        breadthLimits: { smallMax: 3, mediumMax: 6 },
+        privateContent: "untrusted",
+      },
+    };
+    const result = report([v2, v3]);
+    expect(result.cases[0]?.reference).toEqual({
+      before: "2026-12-24",
+      medians: { breadth: 9, workload: 1819312 },
+      breadthLimits: { smallMax: 6, mediumMax: 13 },
+      workloadLimits: { smallMax: 1376191.5000000002, mediumMax: 3408378.499999999 },
+      method: null,
+    });
+    expect(result.cases[1]?.reference).toMatchObject({
+      medians: { breadth: 2, workload: 99 },
+      breadthLimits: { smallMax: 3, mediumMax: 6 },
+      method: "model-median-v1",
+    });
+    expect(JSON.stringify(result.cases)).not.toContain("untrusted");
+    expect(
+      result.byForecast.map((g) => [g.breadth.median.mae, g.breadth.primary.missedLarge])
+    ).toEqual([
+      [1, 0],
+      [6, 1],
+    ]);
   });
 });

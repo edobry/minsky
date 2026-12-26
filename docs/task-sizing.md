@@ -226,8 +226,10 @@ so the two populations can differ.
   distributions as `sizingComparison` alongside the unchanged forecast. The alternate
   prediction uses the earlier median for the **observed** first Claude model.
   `workload.paired` requires both this frozen alternative and measured usage. Its
-  `byModel` split shows where the alternative lost. Earlier records from the current
-  calibration can still score the original, with no retrospective challenger credit.
+  `byModel` split shows where the alternative lost. The original v2 medians and
+  thresholds stay pinned for records without that field. These records cannot earn
+  retrospective challenger credit. In each detail row, `reference` contains the
+  median points, training cutoff and size limits used to score that forecast.
   Unknown versions without compatible references stay visible as incompatible.
 - With `--details`, each case starts at project task creation. `requested` is unknown
   because a reliably linked earlier user request is unavailable. Timestamps are Unix
@@ -326,11 +328,20 @@ the missing count alongside it.
 ## Replay locally
 
 Run from the checkout with a private JSON array of one observation per task. Each row has
-`day` (creation for files, first launch for usage), `closed` (opening or finish), numeric
+`day` (creation for files, first launch for usage), `closed` (first observable outcome date), numeric
 `family`, positive `units` and `features` copied from the pre-work `complexity` object.
 Dates are UTC calendar dates. For usage include the exact recorded `model` and optionally
 a prior pre-assignment forecast in `previous`. For breadth omit the model and supply a
 positive integer file count. Keep raw observations outside the repository.
+
+Use the date the measurement could first be read for `closed`. For example, a PR
+opened Monday with its opening delivery first received Wednesday cannot train
+Tuesday's fit. Use Wednesday, even if the body names Monday. For usage, use the
+later of worker completion and availability of the complete measurement. If a
+timestamp is missing, use the earliest later date with positive evidence of
+availability or omit the case from the chronological replay and count the gap.
+The initial usage reconstruction assumes local receipts were readable at recorded
+completion. A later import would violate that assumption.
 
 ```sh
 bun scripts/evaluate-task-sizing.ts "$USAGE_CASES" 2026-12-24

@@ -34,7 +34,8 @@ function historyQuery(project: string, { since, until }: HistoryWindow) {
           AND jsonb_typeof(e.payload->'prNumber')='number' THEN (e.payload->>'prNumber')::int END AS number,
         e.payload->'sizing' AS forecast,e.payload->'sizingComparison' AS comparison
       FROM cohort c JOIN system_events e ON e.related_task_id=c.id
-      WHERE e.event_type IN ('task.status_changed','changeset.created','pr.merged')
+      WHERE e.created_at >= c.ready
+        AND e.event_type IN ('task.status_changed','changeset.created','pr.merged')
     ), snapshots AS (
       SELECT DISTINCT ON (id) id,created_at,forecast,comparison FROM lifecycle
       WHERE event_type='task.status_changed' AND status='READY' AND forecast IS NOT NULL

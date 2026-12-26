@@ -80,7 +80,16 @@ function pull(row: HistoryRow, number: number, through: number, merged: boolean)
   };
 }
 
-export function taskTimeline(row: HistoryRow, measuredAt: number) {
+export function taskTimeline(input: HistoryRow, measuredAt: number) {
+  const from = input.created;
+  const row = {
+    ...input,
+    events: input.events.filter((e) => e.at >= from),
+    workspaces: input.workspaces.filter((w) => w.started >= from),
+    launches: input.launches.filter((l) => l.started >= from),
+    receipts: input.receipts.filter((r) => r.at >= from && r.changed >= from),
+    reviews: input.reviews.filter((r) => r.at >= from),
+  };
   const accepted = firstMerge(row, measuredAt);
   const through = accepted?.at ?? measuredAt;
   const events = row.events.filter((e) => e.at <= through).toSorted((a, b) => a.at - b.at);
