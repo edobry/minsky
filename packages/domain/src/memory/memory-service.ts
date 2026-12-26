@@ -1081,7 +1081,8 @@ export class MemoryService implements MemoryServiceSurface {
     } else if (opts?.filter?.projectId) {
       conditions.push(eq(memoriesTable.projectId, opts.filter.projectId));
     }
-    if (opts?.filter?.excludeSuperseded) {
+    // Never present an older vector as current guidance, even if a successor has no vector.
+    if (opts?.filter?.excludeSuperseded !== false) {
       conditions.push(isNull(memoriesTable.supersededBy));
     }
 
@@ -1313,18 +1314,18 @@ export class MemoryService implements MemoryServiceSurface {
     // way search()/list() already do (ADR-021, mt#2416). A uuid projectScope adds the
     // shared `scopedToProject` predicate; ALL_PROJECTS (or omitted) adds none — any
     // candidate whose row falls outside the scope simply isn't in `rows`, so it's
-    // dropped below by rowById.get(sr.id) returning undefined (same "missing row =>
-    // drop" pattern search() already relies on for excludeSuperseded/type/scope filters).
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const conditions: any[] = [inArray(memoriesTable.id, ids)];
-    if (opts?.projectScope && !isAllProjects(opts.projectScope)) {
-      conditions.push(scopedToProject(opts.projectScope));
-    }
-
+    // dropped below by rowById.get(sr.id) returning undefined. Historical records
+    // remain available by id and lineage, but are never suggested as related guidance.
+    const scope =
+      opts?.projectScope && !isAllProjects(opts.projectScope)
+        ? scopedToProject(opts.projectScope)
+        : undefined;
     const rows = (await this.deps.db
       .select()
       .from(memoriesTable)
-      .where(and(...conditions))) as Record<string, unknown>[];
+      .where(
+        and(inArray(memoriesTable.id, ids), isNull(memoriesTable.supersededBy), scope)
+      )) as Record<string, unknown>[];
 
     const rowById = new Map(rows.map((r) => [String(r["id"]), r]));
 
@@ -1347,38 +1348,55 @@ export class MemoryService implements MemoryServiceSurface {
   // -------------------------------------------------------------------------
 
   /**
-   * Atomically create a replacement memory and mark the old one as superseded.
-   * The old memory remains in the database but is excluded from
-   * `list({ excludeSuperseded: true })`.
+   * Only the current version can be replaced. Lock it before reading scope and provenance
+   * so a competing replacement cannot split the chain. Old links still resolve by id.
    *
-   * Mints a `mem#N` short id (mt#2966) for the replacement row, computed
-   * within the same transaction (`tx`, not `this.deps.db`) for read/write
-   * consistency. Unlike `create()`, this is a single-attempt mint with no
-   * onConflictDoNothing/retry loop — supersede is a much lower-frequency
-   * path than create, so the same collision-retry ceremony was judged not
-   * worth the added transaction complexity for v1; a genuine collision here
-   * (extremely rare) surfaces as a raw unique-constraint error, matching
-   * pre-mt#2966 behavior for any other constraint violation on this insert.
+   * Short ids use a single mint inside this transaction (mt#2966). A collision with a
+   * different writer rolls back both the replacement and the predecessor update.
    */
   async supersede(
     oldId: string,
     newInput: MemoryCreateInput,
     reason?: string
   ): Promise<{ old: MemoryRecord; replacement: MemoryRecord }> {
-    // Resolve the old id's shape BEFORE opening the transaction (mt#3108).
-    // Unlike update/delete this cannot return a not-found value — the
-    // signature promises a record pair — so a malformed id throws here rather
-    // than inserting the replacement and only then failing the old-row update
-    // on a uuid cast, which would roll back the insert and surface a raw SQL
-    // dump instead of naming the problem.
+    // Reject a malformed id before a uuid cast can expose a raw SQL error (mt#3108).
     const oldWhere = memoryIdWhere(oldId);
     if (!oldWhere) {
       throw new Error(`Invalid memory id "${oldId}": expected a full uuid or a mem#N short id.`);
     }
 
     const { oldRecord, newRecord } = await this.deps.db.transaction(async (tx: MemoryServiceDb) => {
+      // Lock the source before minting an id. Concurrent edits and a second supersede
+      // must observe the same lineage and project as the row we mark obsolete.
+      const [row] = await tx.select().from(memoriesTable).where(oldWhere).for("update");
+      if (!row) {
+        throw new Error(`Memory not found: "${oldId}" — nothing to supersede.`);
+      }
+      const previous = rowToRecord(row);
+      if (previous.supersededBy) {
+        throw new Error(
+          `Memory "${oldId}" is already superseded. Check its lineage for the current version.`
+        );
+      }
+      if (newInput.scope !== undefined && newInput.scope !== previous.scope) {
+        throw new Error("A replacement must keep its predecessor's scope.");
+      }
+      // Never infer a missing project from a caller, including a shared daemon's cwd.
+      const projectId = previous.scope === MEMORY_SCOPES.project ? previous.projectId : null;
+      if (previous.scope === MEMORY_SCOPES.project && !projectId) {
+        throw new Error(`Repair the missing projectId on "${oldId}" before replacing it.`);
+      }
+      if (newInput.projectId != null && newInput.projectId.toLowerCase() !== projectId) {
+        throw new Error("A replacement cannot change the project. Omit projectId to inherit it.");
+      }
+
+      // Explicit null clears attribution. Only absent values inherit it.
+      const {
+        sourceAgentId = previous.sourceAgentId,
+        sourceSessionId = previous.sourceSessionId,
+        confidence = previous.confidence,
+      } = newInput;
       const shortId = await this.nextMemoryShortId(tx);
-      // Insert new memory inside the transaction.
       const newRows = await tx
         .insert(memoriesTable)
         .values({
@@ -1387,36 +1405,20 @@ export class MemoryService implements MemoryServiceSurface {
           name: newInput.name,
           description: newInput.description,
           content: newInput.content,
-          // mt#2663: same last-line-of-defense default as create() — an
-          // untyped caller passing undefined would otherwise hit the
-          // `memories.scope` NOT NULL constraint at the DB.
-          scope: newInput.scope ?? MEMORY_SCOPES.project,
-          projectId: newInput.projectId ?? null,
-          tags: newInput.tags ?? [],
-          sourceAgentId: newInput.sourceAgentId ?? null,
-          sourceSessionId: newInput.sourceSessionId ?? null,
-          confidence: newInput.confidence ?? null,
+          scope: previous.scope,
+          projectId,
+          tags: newInput.tags ?? previous.tags,
+          sourceAgentId,
+          sourceSessionId,
+          confidence,
+          associations: { ...previous.associations, ...newInput.associations },
           supersededBy: null,
         })
         .returning();
 
       const replacement = rowToRecord(newRows[0] as Record<string, unknown>);
-
-      // Read the old memory's current metadata so we can append rather than overwrite.
-      const oldRowsBefore = await tx.select().from(memoriesTable).where(oldWhere);
-      const oldBefore = oldRowsBefore[0] as Record<string, unknown> | undefined;
-      // Fail loudly and by name when the old memory does not exist. Without
-      // this the missing row surfaces further down as `rowToRecord(undefined)`
-      // reading properties of undefined — an error whose text says nothing
-      // about the actual problem (PR #2348 R1). The transaction rolls back, so
-      // the replacement inserted above is not left behind.
-      if (!oldBefore) {
-        throw new Error(`Memory not found: "${oldId}" — nothing to supersede.`);
-      }
-      const existingMetadata =
-        (oldBefore?.["metadata"] as Record<string, unknown> | null | undefined) ?? {};
       const mergedMetadata = {
-        ...existingMetadata,
+        ...previous.metadata,
         supersession_reason: reason ?? null,
         superseded_at: new Date().toISOString(),
       };

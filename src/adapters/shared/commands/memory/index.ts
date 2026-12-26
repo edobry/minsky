@@ -97,9 +97,13 @@ const memorySearchParams = {
   },
   excludeSuperseded: {
     schema: z.boolean(),
-    description: "When true, exclude superseded memories from results",
+    description: "Search current memories by default. Set false to include superseded versions.",
     required: false as const,
-    defaultValue: false,
+  },
+  includeSuperseded: {
+    schema: z.boolean(),
+    description: "Include historical versions. An explicit excludeSuperseded takes precedence.",
+    required: false as const,
   },
   workspace: {
     schema: z.string().optional(),
@@ -557,33 +561,34 @@ const memorySupersededParams = {
   },
   scope: {
     schema: z.enum(memoryScopeValues),
-    description: "Scope for the replacement memory",
+    description: "Use the original scope. A replacement cannot move between scopes.",
     required: true as const,
   },
   projectId: {
     // uuid FK to projects.id (mt#4668) — see memorySearchParams.projectId's comment.
     schema: z.string().uuid().nullable(),
-    description: "Project identifier for the replacement (uuid)",
+    description:
+      "Omit or pass null to inherit the existing project. A different project is rejected.",
     required: false as const,
   },
   tags: {
     schema: z.array(z.string()),
-    description: "Tags for the replacement memory",
+    description: "Tags for the replacement. Omit to inherit or supply an empty list to clear.",
     required: false as const,
   },
   sourceAgentId: {
     schema: z.string().nullable(),
-    description: "Source agent for the replacement",
+    description: "Source agent. Omit to inherit or pass null to clear.",
     required: false as const,
   },
   sourceSessionId: {
     schema: z.string().nullable(),
-    description: "Source session for the replacement",
+    description: "Source conversation. Omit to inherit or pass null to clear.",
     required: false as const,
   },
   confidence: {
     schema: z.number().nullable(),
-    description: "Confidence score for the replacement",
+    description: "Confidence score. Omit to inherit or pass null to clear.",
     required: false as const,
   },
   reason: {
@@ -939,7 +944,7 @@ export function registerMemoryCommands(
             scope: params.scope,
             projectId: params.projectId,
             projectScope,
-            excludeSuperseded: params.excludeSuperseded,
+            excludeSuperseded: params.excludeSuperseded ?? !params.includeSuperseded,
           },
         });
 
@@ -1395,12 +1400,14 @@ export function registerMemoryCommands(
         name: params.name,
         description: params.description,
         content: params.content,
+        // The service inherits omitted fields from the locked predecessor. A supplied
+        // empty tag list or null source is an explicit edit.
         scope: params.scope,
-        projectId: params.projectId ?? null,
-        tags: params.tags ?? [],
-        sourceAgentId: params.sourceAgentId ?? null,
-        sourceSessionId: params.sourceSessionId ?? null,
-        confidence: params.confidence ?? null,
+        projectId: params.projectId,
+        tags: params.tags,
+        sourceAgentId: params.sourceAgentId,
+        sourceSessionId: params.sourceSessionId,
+        confidence: params.confidence,
       };
 
       const result: { old: MemoryRecord; replacement: MemoryRecord } = await service.supersede(

@@ -7021,7 +7021,11 @@
             },
             {
               "flags": ["--exclude-superseded"],
-              "description": "When true, exclude superseded memories from results"
+              "description": "Search current memories by default. Set false to include superseded versions."
+            },
+            {
+              "flags": ["--include-superseded"],
+              "description": "Include historical versions. An explicit excludeSuperseded takes precedence."
             },
             {
               "flags": ["--workspace"],
@@ -7428,33 +7432,33 @@
             },
             {
               "flags": ["--scope"],
-              "description": "Scope for the replacement memory",
+              "description": "Use the original scope. A replacement cannot move between scopes.",
               "takesValue": true,
               "values": ["project", "user", "cross_project"]
             },
             {
               "flags": ["--project-id"],
-              "description": "Project identifier for the replacement (uuid)",
+              "description": "Omit or pass null to inherit the existing project. A different project is rejected.",
               "takesValue": true
             },
             {
               "flags": ["--tags"],
-              "description": "Tags for the replacement memory",
+              "description": "Tags for the replacement. Omit to inherit or supply an empty list to clear.",
               "takesValue": true
             },
             {
               "flags": ["--source-agent-id"],
-              "description": "Source agent for the replacement",
+              "description": "Source agent. Omit to inherit or pass null to clear.",
               "takesValue": true
             },
             {
               "flags": ["--source-session-id"],
-              "description": "Source session for the replacement",
+              "description": "Source conversation. Omit to inherit or pass null to clear.",
               "takesValue": true
             },
             {
               "flags": ["--confidence"],
-              "description": "Confidence score for the replacement",
+              "description": "Confidence score. Omit to inherit or pass null to clear.",
               "takesValue": true
             },
             {

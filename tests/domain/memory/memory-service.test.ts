@@ -251,6 +251,20 @@ function createFakeDb(initialRows: MemoryRow[] = []): MemoryServiceDb & {
     select(_fields?: unknown) {
       return {
         from(_table: unknown) {
+          // The short-id allocator selects the highest numeric alias, projected in camelCase.
+          if (_fields && typeof _fields === "object" && "shortId" in _fields) {
+            const aliases = queryRows()
+              .map((row) => row.short_id)
+              .filter((id): id is string => id !== null)
+              .sort((a, b) => Number(b.slice(4)) - Number(a.slice(4)));
+            return {
+              where: () => ({
+                orderBy: () => ({
+                  limit: (n: number) => aliases.slice(0, n).map((shortId) => ({ shortId })),
+                }),
+              }),
+            };
+          }
           /**
            * Apply an in-memory sort for the unreadOrCold-filter ORDER BY.
            * The service issues: sql`${memoriesTable.lastAccessedAt} ASC NULLS FIRST`
@@ -300,6 +314,9 @@ function createFakeDb(initialRows: MemoryRow[] = []): MemoryServiceDb & {
             where(cond: any) {
               const filtered = queryRows(cond);
               return {
+                for(_strength: "update") {
+                  return Promise.resolve(filtered);
+                },
                 orderBy(_order: any) {
                   return withPagination(applyOrderBy(filtered));
                 },
@@ -587,6 +604,167 @@ describe("MemoryService", () => {
   // ── supersede chain ────────────────────────────────────────────────────────
 
   describe("supersede", () => {
+    const projectId = "78134acb-d6c6-42a7-b6aa-5addce860652";
+    const otherProject = "a88904de-b8c2-43c9-9545-e7bad50ba631";
+    const replacementInput = makeInput({ scope: "project", content: "updated content" });
+    const scopedInput = { ...replacementInput, projectId, content: "original content" };
+
+    // mt#6638: a replacement with no caller project disappeared from its predecessor's project.
+    it("inherits the project and evidence through a chain without rewriting history", async () => {
+      const provenance = {
+        tags: ["migration"],
+        sourceAgentId: "first agent",
+        sourceSessionId: "first conversation",
+        confidence: 0.9,
+        associations: { tracksTask: ["mt#2053"] },
+      };
+      const first = await service.create({ ...scopedInput, ...provenance });
+      const { replacement: second } = await service.supersede(first.id, replacementInput, "edit");
+      const { replacement: third } = await service.supersede(second.id, {
+        ...replacementInput,
+        projectId: null,
+        sourceAgentId: "last agent",
+        sourceSessionId: null,
+        tags: [],
+        associations: { relatedTask: ["mt#123"] },
+      });
+
+      expect([first.shortId, second.shortId, third.shortId]).toEqual(["mem#1", "mem#2", "mem#3"]);
+      expect((await service.get("mem#1"))?.id).toBe(first.id);
+      expect((await service.get("mem#3"))?.id).toBe(third.id);
+      expect(second).toMatchObject({ ...provenance, projectId });
+      expect(third).toMatchObject({
+        ...provenance,
+        projectId,
+        sourceAgentId: "last agent",
+        sourceSessionId: null,
+        tags: [],
+        associations: { ...provenance.associations, relatedTask: ["mt#123"] },
+      });
+      expect(await service.get(first.id)).toMatchObject({
+        ...provenance,
+        supersededBy: second.id,
+        metadata: { supersession_reason: "edit" },
+      });
+      expect((await service.getWithStaleness(second.id))?.record.supersededBy).toBe(third.id);
+      expect((await service.lineage(first.id)).chain.map((row) => row.id)).toEqual([
+        first.id,
+        second.id,
+        third.id,
+      ]);
+      const listed = await service.list({ projectScope: projectId, excludeSuperseded: true });
+      expect(listed.map((row) => row.id)).toEqual([third.id]);
+      expect(await service.list({ projectScope: otherProject })).toEqual([]);
+      const current = await service.search(third.content, { filter: { projectScope: projectId } });
+      expect(current.results.map((hit) => hit.record.id)).toEqual([third.id]);
+      const unrelated = await service.search(third.content, {
+        filter: { projectScope: otherProject },
+      });
+      expect(unrelated.results).toEqual([]);
+    });
+
+    it("rejects project moves and scope changes before inserting a successor", async () => {
+      const first = await service.create(scopedInput);
+
+      await expect(
+        service.supersede(first.id, { ...replacementInput, projectId: otherProject })
+      ).rejects.toThrow(/project/i);
+      await expect(
+        service.supersede(first.id, { ...replacementInput, scope: "user" })
+      ).rejects.toThrow(/scope/i);
+
+      expect(await service.list()).toEqual([first]);
+    });
+
+    it("requires repair of an unbound predecessor even when the caller supplies a project", async () => {
+      const unbound = await service.create(replacementInput);
+
+      await expect(service.supersede(unbound.id, replacementInput)).rejects.toThrow(/projectId/);
+
+      await expect(service.supersede(unbound.id, scopedInput)).rejects.toThrow(/projectId/);
+      expect(await service.list()).toEqual([unbound]);
+    });
+
+    it("rejects a second replacement of an archived version and preserves its link", async () => {
+      const first = await service.create(scopedInput);
+      const { replacement } = await service.supersede(first.id, scopedInput);
+
+      await expect(service.supersede(first.id, scopedInput)).rejects.toThrow(/already superseded/i);
+
+      expect((await service.get(first.id))?.supersededBy).toBe(replacement.id);
+      expect(await service.list()).toHaveLength(2);
+    });
+
+    it.each(["user", "cross_project"] as const)(
+      "keeps %s replacements available across projects",
+      async (scope) => {
+        const input = makeInput({ scope });
+        const first = await service.create(input);
+        const { replacement } = await service.supersede(first.id, input);
+        const inProject = await service.search(input.content, {
+          filter: { projectScope: otherProject },
+        });
+
+        expect(replacement.projectId).toBeNull();
+        expect(inProject.results.map((hit) => hit.record.id)).toEqual([replacement.id]);
+        await expect(service.supersede(replacement.id, { ...input, projectId })).rejects.toThrow(
+          /project/i
+        );
+      }
+    );
+
+    it("returns only the current vector match unless search explicitly requests history", async () => {
+      const first = await service.create(scopedInput);
+      const { replacement: second } = await service.supersede(first.id, scopedInput);
+      const { replacement: current } = await service.supersede(second.id, scopedInput);
+      const other = await service.create({ ...scopedInput, projectId: otherProject });
+
+      const ordinary = await service.search(first.content);
+      const history = await service.search(first.content, {
+        filter: { projectScope: projectId, excludeSuperseded: false },
+      });
+
+      expect(ordinary.results.map((hit) => hit.record.id)).toEqual([current.id, other.id]);
+      expect(history.results.map((hit) => hit.record.id)).toEqual([
+        first.id,
+        second.id,
+        current.id,
+      ]);
+    });
+
+    it("filters obsolete neighbors and unrelated projects when finding related items", async () => {
+      const first = await service.create(scopedInput);
+      const { replacement } = await service.supersede(first.id, scopedInput);
+      await service.create({ ...scopedInput, projectId: otherProject });
+      const source = await service.create(scopedInput);
+      const withMetadata = Object.assign(vectorStorage, {
+        getMetadata: async (id: string) => (id === source.id ? { memoryId: id } : null),
+      });
+
+      const related = await makeService(db, withMetadata).similar(source.id, {
+        projectScope: projectId,
+      });
+
+      expect(related.map((hit) => hit.record.id)).toEqual([replacement.id]);
+    });
+
+    it("does not promote the old vector when the replacement has none", async () => {
+      const first = await service.create(scopedInput);
+      const { replacement } = await makeService(
+        db,
+        vectorStorage,
+        throwingEmbeddingService
+      ).supersede(first.id, scopedInput);
+
+      const ordinary = await service.search(first.content);
+      const history = await service.search(first.content, { filter: { excludeSuperseded: false } });
+
+      expect(ordinary.results).toEqual([]);
+      expect(history.results.map((hit) => hit.record.id)).toEqual([first.id]);
+      expect((await service.get(first.id))?.supersededBy).toBe(replacement.id);
+      expect((await service.get(replacement.id))?.projectId).toBe(projectId);
+    });
+
     it("marks old memory as superseded and inserts the replacement", async () => {
       const old = await service.create(makeInput({ name: "Old knowledge", content: "old stuff" }));
 

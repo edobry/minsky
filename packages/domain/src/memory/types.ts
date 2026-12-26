@@ -273,7 +273,7 @@ export interface MemoryListFilter {
    * Takes precedence over `projectId` when both are set.
    */
   projectScope?: import("../project/scope").ProjectScope;
-  /** When true, excludes memories that have been superseded (superseded_by IS NOT NULL) */
+  /** Search defaults to current versions. List includes history unless this is true. */
   excludeSuperseded?: boolean;
   /**
    * When true, filter to records with `last_accessed_at IS NULL OR older than

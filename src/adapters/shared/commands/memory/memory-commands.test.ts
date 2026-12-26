@@ -617,6 +617,70 @@ describe("Memory Commands", () => {
     });
   });
 
+  describe("current guidance and replacement commands", () => {
+    test("requests current search hits by default and honors both history controls", async () => {
+      const flags: (boolean | undefined)[] = [];
+      const memoryService: MemoryServiceSurface = {
+        ...makeFakeMemoryService(),
+        async search(_query, options) {
+          flags.push(options?.filter?.excludeSuperseded);
+          return { results: [], backend: "embeddings", degraded: false };
+        },
+      };
+      const registry = createSharedCommandRegistry();
+      registerMemoryCommands(registry, { memoryService });
+      const command = registry.getCommand(SEARCH_CMD);
+      if (!command) throw new Error("Missing memory search command");
+      const query = "migration decision";
+
+      await command.execute({ query }, {});
+      await command.execute({ query, excludeSuperseded: false }, {});
+      await command.execute({ query, includeSuperseded: true }, {});
+
+      expect(flags).toEqual([true, false, false]);
+      expect(command.parameters["excludeSuperseded"]?.defaultValue).toBeUndefined();
+    });
+
+    test("leaves omitted provenance for the service and forwards explicit changes", async () => {
+      const inputs: MemoryCreateInput[] = [];
+      const memoryService: MemoryServiceSurface = {
+        ...makeFakeMemoryService(),
+        async supersede(oldId, input) {
+          inputs.push(input);
+          return { old: makeRecord({ id: oldId }), replacement: makeRecord() };
+        },
+      };
+      const registry = createSharedCommandRegistry();
+      registerMemoryCommands(registry, { memoryService });
+      const command = registry.getCommand(SUPERSEDE_CMD);
+      if (!command) throw new Error("Missing memory supersede command");
+      const input = {
+        oldId: "mem#123",
+        name: "Decision",
+        type: "project",
+        description: "Revised decision",
+        content: "Keep the old link",
+        scope: "project",
+      };
+      const changes = {
+        projectId: "78134acb-d6c6-42a7-b6aa-5addce860652",
+        tags: [],
+        sourceAgentId: "replacement agent",
+        sourceSessionId: null,
+        confidence: 0,
+      };
+
+      await command.execute(input, {});
+      await command.execute({ ...input, ...changes }, {});
+
+      expect(inputs).toHaveLength(2);
+      for (const key of Object.keys(changes)) {
+        expect(inputs[0]?.[key as keyof MemoryCreateInput]).toBeUndefined();
+      }
+      expect(inputs[1]).toMatchObject(changes);
+    });
+  });
+
   // ── memory.supersede ────────────────────────────────────────────────────────
   describe(SUPERSEDE_CMD, () => {
     test(REGISTERED_MSG, () => {
