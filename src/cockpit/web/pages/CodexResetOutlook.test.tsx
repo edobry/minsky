@@ -13,7 +13,7 @@ test("separates extra room before the announcement from the pace actually in use
   render(<CodexResetOutlook view={announcement} now={now} />);
   expect(region().textContent).toContain("Due by");
   expect(region().textContent).toContain("Awaiting account confirmation");
-  expect(region().textContent).toContain("9% of the Codex week");
+  expect(region().textContent).toContain("Up to 9% of the Codex week");
   expect(region().textContent).toContain("In use Normal");
   expect(region().textContent).toContain("Recommended Faster");
   expect(region().textContent).toContain(announcement.reason);
@@ -164,4 +164,25 @@ test("an uncertain notice keeps its explicit announced time without authorizing 
   expect(region().textContent).toContain("Timing unconfirmed");
   expect(region().textContent).not.toContain("9% of the Codex week");
   expect(region().textContent).not.toContain("Should last through");
+});
+
+test("unknown account confirmation cannot advertise positive extra room", () => {
+  render(<CodexResetOutlook view={{ ...announcement, confirmation: "unknown" }} now={now} />);
+  expect(region().textContent).toContain("Extra room unknown");
+  expect(region().textContent).not.toContain("9% of the Codex week");
+});
+test("an expired budget keeps the last applied pace separate from expired advice", () => {
+  render(<CodexResetOutlook view={{ ...announcement, applied: "reduced" }} now={now + hour} />);
+  expect(region().textContent).toContain("Last confirmed pace · Slower");
+  expect(region().textContent).not.toContain("Faster");
+});
+test("usable room rounds down without understating a measured rate", () => {
+  render(
+    <CodexResetOutlook
+      view={{ ...announcement, usablePoints: 0.16, recentPointsPerHour: 0.16 }}
+      now={now}
+    />
+  );
+  expect(region().textContent).toContain("Up to 0.1% of the Codex week");
+  expect(region().textContent).toContain("Recent use · 0.2");
 });

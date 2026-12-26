@@ -67,7 +67,7 @@ export function CodexResetOutlook({
     deadline > now &&
     (lane.state === "available" || lane.state === "low") &&
     (lane.kind === "runs-out" || lane.kind === "on-pace");
-  const showPace = current || view.confirmation === "observed";
+  const showPace = (current && view.confirmation === "pending") || view.confirmation === "observed";
   return (
     <section
       aria-label="Codex reset"
@@ -102,16 +102,22 @@ export function CodexResetOutlook({
         ))}
       {current && (
         <p className="mt-2">
-          {usablePoints === null || expiresAt === null ? (
+          {view.confirmation !== "pending" || usablePoints === null || expiresAt === null ? (
             "Extra room unknown"
           ) : (
             <>
-              <strong>{points(usablePoints)}% of the Codex week</strong> for extra work until{" "}
+              <strong>Up to {points(Math.floor(usablePoints * 10) / 10)}% of the Codex week</strong>{" "}
+              for extra work until{" "}
               <span className="whitespace-nowrap">
                 {local.format(Math.min(expiresAt, deadline))}.
               </span>
             </>
           )}
+        </p>
+      )}
+      {!showPace && view.applied && (
+        <p className="mt-1">
+          Last confirmed pace · {pace[view.applied]} · {local.format(view.asOf)}
         </p>
       )}
       {showPace && (
@@ -140,7 +146,7 @@ export function CodexResetOutlook({
               ordinary work.
             </p>
           )}
-          {current && view.targetPointsPerHour !== null && (
+          {current && showPace && view.targetPointsPerHour !== null && (
             <p>Total target · {points(view.targetPointsPerHour)} weekly points per hour</p>
           )}
           {current && view.recentPointsPerHour !== null && (

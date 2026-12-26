@@ -224,3 +224,11 @@ test("keeps route timing next to the balance for the matching provider only", as
     await fetchClaudeReading(answer(200, { ...body, outlook: { ...outlook, route: "claude" } }))
   ).toEqual({ ...balance, outlook: { ...outlook, route: "claude" } });
 });
+
+test("an impossible announcement chronology cannot replace the current balance", async () => {
+  const valid = resetExample(1800000000000);
+  const resetOutlook = { ...valid, deadline: valid.announcedAt - 1 };
+  expect(await fetchCodexReading(answer(200, { status: "ok", reading: {}, resetOutlook }))).toEqual(
+    { status: "ok", text: "{}" }
+  );
+});
