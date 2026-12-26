@@ -40,6 +40,7 @@
  * @see mt#4724 — the changeset id's two forms (bare / `owner/repo#N`)
  */
 import { isChangesetId } from "@minsky/shared/changeset-id";
+import { UUID_RE } from "@minsky/shared/constants";
 
 /**
  * Entity types that have a routable cockpit detail page.
@@ -186,6 +187,39 @@ export function parseMinskyUri(uri: string): { type: RoutableEntityType; id: str
   if (rawType === "changeset" && !isChangesetId(id)) return null;
 
   return { type: rawType as RoutableEntityType, id };
+}
+
+// Compatibility with links already emitted on the original MCP host. Match the raw
+// prefix, including the path boundary: URL parsing could normalize a different
+// destination (credentials, dot segments, backslashes) into an apparent bridge.
+const ENTITY_BRIDGE_PREFIX = "https://minsky-mcp-production.up.railway.app/r/";
+
+/** Resolve only a canonical HTTPS bridge. A miss leaves the original link external. */
+export function parseEntityBridgeHref(
+  href: string
+): { type: RoutableEntityType; id: string } | null {
+  if (!href.startsWith(ENTITY_BRIDGE_PREFIX)) return null;
+  // The builder escapes non-ASCII text. Raw lone surrogates would throw on re-encoding.
+  if (/[^\x21-\x7e]/.test(href)) return null;
+
+  // The bridge and native URI carry exactly the same encoded type/id suffix.
+  // Require byte-for-byte round-trip so extra segments, queries, fragments and
+  // the terminal parser's punctuation repairs cannot change the destination.
+  const uri = `minsky://${href.slice(ENTITY_BRIDGE_PREFIX.length)}`;
+  const entity = parseMinskyUri(uri);
+  if (!entity || entityToMinskyUri(entity.type, entity.id) !== uri) return null;
+
+  // Keep opaque IDs intact. A conversation can name a drive whose local ID
+  // already contains percent escapes. Decoding it again would change the key.
+  const { type, id } = entity;
+  if (/[\\?\s\p{Cc}]/u.test(id) || /(?:^|\/)\.{1,2}(?:\/|#|$)/.test(id)) return null;
+  if (id.includes("#") && type !== "task" && type !== "changeset") return null;
+  if (/%(?![\da-f]{2})/i.test(id)) return null;
+
+  // As in the web link reader, a short label is not a UUID-backed target.
+  if ((type === "ask" || type === "session" || type === "memory") && !UUID_RE.test(id)) return null;
+  if (type === "task" && !/^[a-z]+#\d+$/i.test(id)) return null;
+  return entity;
 }
 
 /**
