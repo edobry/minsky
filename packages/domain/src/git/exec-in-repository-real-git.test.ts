@@ -3,8 +3,16 @@
  * The calls that ran git commands without the word `git` (mt#6040), against
  * real repositories.
  */
-import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { describe, it, expect, beforeEach, afterEach, afterAll } from "bun:test";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execAsync } from "@minsky/shared/exec";
@@ -19,6 +27,9 @@ import { deleteSessionImpl } from "../session/session-lifecycle-operations";
 import { FakeSessionProvider } from "../session/fake-session-provider";
 import { SessionStatus } from "../session/types";
 
+const TASK_BRANCH = "task/mt-6040";
+const TRACKED_FILE = "tracked.txt";
+const CONTENTS = "committed\n";
 const SESSION_ID = "aaaaaaaa-bbbb-4ccc-8ddd-604000000011";
 
 let root: string;
@@ -38,6 +49,49 @@ function git(cwd: string, ...args: string[]): string {
 const branchOf = (dir: string) => git(dir, "branch", "--show-current");
 const read = (file: string) => readFileSync(join(repo, file)).toString();
 
+function pathsIn(dir: string, checkout = join(dir, "checkout")) {
+  return { dir, checkout, remote: join(dir, "origin.git") };
+}
+
+type History = ReturnType<typeof pathsIn>;
+
+function createHistory({ dir, checkout, remote }: History) {
+  git(dir, "init", "--bare", "-b", "main", remote);
+  git(dir, "clone", remote, checkout);
+  git(checkout, "config", "user.email", "test@example.com");
+  git(checkout, "config", "user.name", "Test");
+  git(checkout, "config", "commit.gpgsign", "false");
+  writeFileSync(join(checkout, TRACKED_FILE), CONTENTS);
+  git(checkout, "add", "-A");
+  git(checkout, "commit", "-m", "initial");
+  git(checkout, "push", "origin", "HEAD:main");
+  git(checkout, "checkout", "-b", TASK_BRANCH);
+  git(checkout, "push", "origin", TASK_BRANCH);
+}
+
+// Build the common history once. Only deep copies of both repositories reach a case.
+let initial: History | undefined;
+
+function prepareHistory({ checkout, remote }: History) {
+  if (!initial) {
+    const seed = pathsIn(mkdtempSync(join(tmpdir(), "mt6040-seed-")));
+    try {
+      createHistory(seed);
+      initial = seed;
+    } catch (error) {
+      rmSync(seed.dir, { recursive: true, force: true });
+      throw error;
+    }
+  }
+  cpSync(initial.checkout, checkout, { recursive: true });
+  cpSync(initial.remote, remote, { recursive: true });
+  git(checkout, "remote", "set-url", "origin", remote);
+}
+
+afterAll(() => {
+  if (initial) rmSync(initial.dir, { recursive: true, force: true });
+});
+
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "mt6040-git-"));
   originalXdgStateHome = process.env.XDG_STATE_HOME;
@@ -45,25 +99,48 @@ beforeEach(() => {
   // Never run against a real sessions folder.
   if (!getSessionsDir().startsWith(root)) throw new Error("sessions dir not redirected");
 
-  origin = join(root, "origin.git");
-  repo = join(getSessionsDir(), SESSION_ID);
-  git(root, "init", "--bare", "-b", "main", origin);
-  git(root, "clone", origin, repo);
-  git(repo, "config", "user.email", "test@example.com");
-  git(repo, "config", "user.name", "Test");
-  git(repo, "config", "commit.gpgsign", "false");
-  writeFileSync(join(repo, "tracked.txt"), "committed\n");
-  git(repo, "add", "-A");
-  git(repo, "commit", "-m", "initial");
-  git(repo, "push", "origin", "HEAD:main");
-  git(repo, "checkout", "-b", "task/mt-6040");
-  git(repo, "push", "origin", "task/mt-6040");
+  const pair = pathsIn(root, join(getSessionsDir(), SESSION_ID));
+  origin = pair.remote;
+  repo = pair.checkout;
+  prepareHistory(pair);
 });
 
 afterEach(() => {
   if (originalXdgStateHome === undefined) delete process.env.XDG_STATE_HOME;
   else process.env.XDG_STATE_HOME = originalXdgStateHome;
   rmSync(root, { recursive: true, force: true });
+});
+
+describe("independent starting histories", () => {
+  it("keeps the other checkouts and origins clean after a commit and push", () => {
+    const another = () => {
+      const pair = pathsIn(mkdtempSync(join(root, "another-")));
+      prepareHistory(pair);
+      return pair;
+    };
+    const other = another();
+    expect(git(repo, "remote", "get-url", "--push", "origin")).toBe(origin);
+    writeFileSync(join(repo, TRACKED_FILE), "only in the first checkout\n");
+    git(repo, "config", "user.name", "Changed");
+    git(repo, "commit", "-am", "change in one checkout");
+    git(repo, "push", "origin", TASK_BRANCH);
+    const changed = git(repo, "rev-parse", "HEAD");
+    expect(git(origin, "rev-parse", TASK_BRANCH)).toBe(changed);
+
+    for (const { checkout, remote } of [other, another()]) {
+      const head = git(checkout, "rev-parse", "HEAD");
+      expect(head).not.toBe(changed);
+      expect(git(checkout, "remote", "get-url", "--push", "origin")).toBe(remote);
+      expect(git(remote, "rev-parse", TASK_BRANCH)).toBe(head);
+      expect(git(checkout, "rev-parse", "main")).toBe(head);
+      expect(branchOf(checkout)).toBe(TASK_BRANCH);
+      expect(git(checkout, "config", "--local", "user.name")).toBe("Test");
+      expect(git(checkout, "config", "--local", "user.email")).toBe("test@example.com");
+      expect(git(checkout, "config", "--local", "commit.gpgsign")).toBe("false");
+      expect(readFileSync(join(checkout, TRACKED_FILE), "utf8")).toBe(CONTENTS);
+      expect(git(checkout, "status", "--porcelain")).toBe("");
+    }
+  });
 });
 
 describe("execInRepository (mt#6040)", () => {
