@@ -232,7 +232,7 @@ function makeAgentsMdTarget(
       const rules = await loadAdaptedRules(workspacePath, fs, recordSkip, dynamicImport);
 
       // With the short text on, no rule body is in the output.
-      const shortText = (await readShortText(workspacePath, fs))
+      const shortText = (await readShortText(workspacePath, fs, "codex"))
         ? await loadShortText(workspacePath, "codex", fs)
         : undefined;
       const { content, rulesIncluded, rulesSkipped } =

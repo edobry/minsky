@@ -132,6 +132,17 @@ describe("init installs the shipped skills", () => {
     expect(result.notices.join("\n")).toContain(AGENTS_TARGET);
   });
 
+  test("re-initializing Codex keeps an existing short guide selection", async () => {
+    const fs = createMockFs({
+      [CONFIG_PATH]: "compile:\n  targets: [agents.md]\n  shortText: codex\n",
+    });
+
+    const result = await runInit("codex", fs, true);
+
+    expect(result.targets).toEqual([AGENTS_TARGET]);
+    expect(fs.files.get(CONFIG_PATH)).toContain("shortText: codex");
+  });
+
   test("a rules-only Codex list excludes skills from the compile and declaration", async () => {
     const fs = createMockFs({ [CONFIG_PATH]: "compile:\n  targets: [agents.md]\n" });
 

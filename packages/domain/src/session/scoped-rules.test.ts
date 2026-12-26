@@ -429,6 +429,7 @@ describe("createScopedRuleLoader — the filesystem loader", () => {
     const examples: Record<string, string>[] = [
       { [project]: codex },
       { [project]: shortOnly, [localRule]: matching },
+      { [project]: shortOnly.replace("true", "codex"), [localRule]: matching },
       { [project]: skillsOnly, [localRule]: matching },
     ];
     for (const files of examples) {

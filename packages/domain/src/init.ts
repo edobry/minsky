@@ -886,7 +886,8 @@ export async function initializeProject(
     backend,
     repository,
     { repoPath },
-    declaredTargets
+    declaredTargets,
+    existingConfigYaml
   );
 
   // Throws UnmergeableConfigError when the file is present but unparseable.

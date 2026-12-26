@@ -107,7 +107,7 @@ function selectedSourceFiles(
 
   try {
     if (!fs.existsSync(dir)) return hasConfig ? [] : null;
-    if (hasConfig && shortTextSetting(raw)) return [];
+    if (hasConfig && shortTextSetting(raw, "codex")) return [];
     return indexedOrSelectedSources(fs, dir, guide, hasConfig ? raw : undefined, unread);
   } catch {
     // intentional-swallow: an unreadable guide or source cannot undo a declared
