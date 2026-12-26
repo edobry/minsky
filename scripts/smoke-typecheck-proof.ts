@@ -28,7 +28,17 @@ import {
 } from "../src/adapters/shared/commands/validate";
 import { sharedCommandRegistry } from "../src/adapters/shared/command-registry";
 import { runTypecheckTargets } from "../src/hooks/pre-commit-typecheck";
-import { machineTypecheckPlaces, takeMachineSlot } from "../src/utils/machine-slots";
+import {
+  machineTypecheckPlaces,
+  takeMachineSlot,
+  takeMachineSlotSync,
+} from "../src/utils/machine-slots";
+import {
+  checkEditedRoot,
+  recordTypecheckRun,
+  typecheckRunLogPath,
+} from "../.minsky/hooks/typecheck-proof";
+import { execSync } from "../.minsky/hooks/types";
 import { createInputReader } from "../src/utils/typecheck-inputs";
 import { localTypecheckStore, type ProofStore } from "../src/utils/typecheck-proof";
 import { TSGO_BIN_RELATIVE } from "../src/utils/tsgo-binary";
@@ -114,6 +124,78 @@ async function revokeDuringAdmission(store: ProofStore, wrapper: string, mode: n
   }
 }
 
+/** Exercise both edit arrival orders without taking the operator's machine places. */
+async function smokeEditAdmission() {
+  const places = { dir: join(base, "edit-places"), defaultLimit: 2 };
+  const request = { ...places, waitUntil: 0 };
+  const file = "src/edited.ts";
+  const freePlaces = () => {
+    const probes = Array.from({ length: places.defaultLimit }, () => takeMachineSlotSync(request));
+    try {
+      for (const probe of probes) {
+        if (!probe.held) assert.equal(probe.without, "wait-limit");
+      }
+      return probes.filter((probe) => probe.held).length;
+    } finally {
+      for (const probe of probes) probe.release();
+    }
+  };
+
+  function edit(content: string, free: 0 | 1) {
+    const env = { ...process.env, MINSKY_STATE_DIR: join(base, `edit-state-${free}`) };
+    put(file, content);
+    const direct = execSync([join(root, nativePath), "--noEmit", "--checkers", "2"], {
+      cwd: root,
+      timeout: 30_000,
+    });
+    assert.equal(direct.exitCode, 2);
+    assert.match(direct.stdout, /edited\.ts\(\d+,\d+\): error TS2322/);
+
+    assert.equal(freePlaces(), free);
+    let launches = 0;
+    const start = performance.now();
+    const result = checkEditedRoot(root, checker, {
+      places,
+      env,
+      sleep: () => assert.fail("Edit must not queue behind a busy pool"),
+      exec(cmd, options) {
+        if (cmd[0] === checker) {
+          launches++;
+          assert.equal(freePlaces(), 0, "any available place must be held at compiler launch");
+        }
+        return execSync(cmd, options);
+      },
+    });
+    assert.equal(launches, 1);
+    assert.equal(freePlaces(), free, "edit must release only the place it acquired");
+    assert.equal(result.kind, "fail");
+    assert.equal(result.output, direct.stdout);
+    const durationMs = Math.round(performance.now() - start);
+    recordTypecheckRun({ hook: "typecheck-on-edit", root, result, durationMs }, env);
+    const line = String(readFileSync(typecheckRunLogPath(env), "utf8"));
+    const entry = JSON.parse(line) as Record<string, unknown>;
+    assert.equal(entry.outcome, "checked-fail");
+    assert.equal(entry.waitedMs, 0);
+    assert.equal(typeof entry.waitedForPlaceMs, "number");
+    assert.equal(entry.ranWithoutPlace, free === 0 ? "wait-limit" : undefined);
+    console.log("PASS edit admission", { free, diagnostic: direct.stdout, entry });
+  }
+
+  const first = await takeMachineSlot(request);
+  const second = await takeMachineSlot(request);
+  try {
+    assert(first.held && second.held);
+    edit('export const value: number = "wrong";', 0);
+    first.release();
+    edit("export const value: string = false;", 1);
+  } finally {
+    first.release();
+    second.release();
+    rmSync(join(root, file), { force: true });
+  }
+  assert.equal(freePlaces(), places.defaultLimit);
+}
+
 async function smoke() {
   for (const [path, content] of Object.entries(initial)) put(path, content);
   for (const name of [compiler, platformPackage]) {
@@ -125,6 +207,7 @@ async function smoke() {
   const openStore = () => localTypecheckStore(root, checker, process.env, account);
   const store = openStore();
   assert(store, "Run this smoke outside CI with the pinned wrapper and a supported native runtime");
+  await smokeEditAdmission();
   let calls = 0;
   const exec: typeof execAsync = async (command, options) => {
     calls++;
