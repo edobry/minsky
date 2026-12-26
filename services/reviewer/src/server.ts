@@ -101,6 +101,7 @@ import {
   buildInProgressBody,
   buildCompletedBody,
   buildErrorBody,
+  publicFailureReason,
   buildSkippedBody,
   buildResolvedBody,
 } from "./status-comment";
@@ -735,7 +736,7 @@ export function createApp(
         const message = err instanceof Error ? err.message : String(err);
         const stack = err instanceof Error ? err.stack?.slice(0, 500) : undefined;
 
-        work.follow(updateStatusCommentSafe(owner, repo, prNumber, buildErrorBody(message)));
+        work.follow(updateStatusCommentSafe(owner, repo, prNumber, buildErrorBody(err)));
         settleRequest(requestRow, "skipped");
 
         log.error("review_error", {
@@ -780,7 +781,7 @@ export function createApp(
             repo,
             prNumber,
             headSha,
-            detail: message,
+            detail: publicFailureReason(err),
           })
         );
         log.error("webhook_processing_failed", {

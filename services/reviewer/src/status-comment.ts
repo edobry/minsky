@@ -2,6 +2,7 @@ import type { Octokit } from "@octokit/rest";
 import { withTimeout } from "./with-timeout";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import type { ReviewResult } from "./review-worker";
+import { OpenAIStreamError } from "./subscription-limit-error";
 
 const STATUS_MARKER = "<!-- minsky-reviewer-status -->";
 
@@ -198,13 +199,21 @@ export function buildCompletedBody(result: ReviewResult, durationMs?: number): s
   return lines.join("\n");
 }
 
-export function buildErrorBody(reason: string): string {
+/** Both the status comment and the failed check are public. Keep provider detail internal. */
+export function publicFailureReason(reason: unknown): string {
+  if (reason instanceof OpenAIStreamError && reason.overloaded) {
+    return "OpenAI was overloaded. Use `/review` to try again later.";
+  }
+  return sanitizeReason(reason instanceof Error ? reason.message : String(reason));
+}
+
+export function buildErrorBody(reason: unknown): string {
   return [
     STATUS_MARKER,
     "",
     "## Minsky Reviewer Status",
     "",
-    `Review failed — ${sanitizeReason(reason)}`,
+    `Review failed — ${publicFailureReason(reason)}`,
     "",
     "### Commands",
     "- `/review` — request a fresh review",

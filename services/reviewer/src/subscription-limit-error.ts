@@ -48,6 +48,17 @@ export class SubscriptionTokenError extends Error {
   }
 }
 
+/** A failed OpenAI stream is still a failed review, even when the provider was overloaded. */
+export class OpenAIStreamError extends Error {
+  readonly overloaded: boolean;
+
+  constructor(code: string | undefined, message: string | undefined) {
+    super(`OpenAI Responses stream failed (${code ?? "unknown"}): ${message ?? ""}`);
+    this.name = "OpenAIStreamError";
+    this.overloaded = code === "server_is_overloaded";
+  }
+}
+
 /** The error that means this plan cannot review now but another one can, if that is the cause. */
 export function findUnavailable(
   err: unknown
