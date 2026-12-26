@@ -231,3 +231,23 @@ test("unmatched or future evidence cannot assert a current hourly allowance", ()
   }
   expect(region().textContent).toContain("In use Unconfirmed");
 });
+
+test("only instructions between announcement and assessment can supply an hourly allowance", () => {
+  const { rerender } = render(<CodexResetOutlook view={receipt} now={now} />);
+  for (const appliedAt of [receipt.announcedAt - 1, receipt.asOf + 1]) {
+    rerender(<CodexResetOutlook view={{ ...receipt, appliedAt }} now={now + 2} />);
+    expect(region().textContent).toContain("In use Unconfirmed");
+    expect(region().textContent).not.toMatch(/Instruction issued|min\/hour/);
+  }
+});
+test("observed resets retain their summary when the allowance expires or its deadline passes", () => {
+  const observed = { ...receipt, confirmation: "observed", status: "confirmed" } as const;
+  const { rerender } = render(<CodexResetOutlook view={observed} now={now} />);
+  expect(region().textContent).toContain("25 min/hour");
+  for (const expired of [{ expiresAt: now }, { deadline: now }]) {
+    rerender(<CodexResetOutlook view={{ ...observed, ...expired }} now={now} />);
+    expect(region().textContent).toContain("Reset confirmed on this account");
+    expect(region().textContent).toContain("Recommended Normal");
+    expect(region().textContent).not.toContain("min/hour");
+  }
+});
