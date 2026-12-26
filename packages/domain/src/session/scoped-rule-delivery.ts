@@ -151,6 +151,8 @@ export interface ScopedRuleRequest {
   sessionDir: string;
   /** Files the call touched, absolute or workspace-relative. */
   files: string[];
+  /** Set by the adapter for an identified Codex caller. An absent view keeps normal delivery. */
+  view?: "codex";
   /** The server-resolved caller id, when there is one. */
   caller: string | undefined;
   /** `full` for a read or a write; `pointer` for a search. */
@@ -246,6 +248,12 @@ export function dropExpired(
   }
 }
 
+// A shared daemon can serve both guides from one checkout. Compile attempts and worker
+// starts still belong to the workspace, but the parsed rules and what was seen do not.
+function viewKey(key: string, view: ScopedRuleRequest["view"]): string {
+  return view === "codex" ? `codex|${key}` : key;
+}
+
 const WORKER_START_ENTRY = "start";
 const workerStartKey = (sessionDir: string) => `worker-start|${sessionDir}`;
 
@@ -295,6 +303,7 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
 
   function startGenerating(sessionDir: string, generate: (dir: string) => Promise<CompileResult>) {
     cache.delete(sessionDir);
+    cache.delete(viewKey(sessionDir, "codex"));
     attempts.set(sessionDir, { running: true });
     const failed = (detail: string) => {
       let partial = true;
@@ -354,14 +363,25 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     };
   }
 
-  /** The workspace's rules, or `null` when its rules folder is absent. */
-  function loadRules(sessionDir: string): CachedRules | null {
-    const cached = cache.get(sessionDir);
+  /** A short Codex guide can use sources even when Claude's output is incomplete. */
+  function loadRules(sessionDir: string, view: ScopedRuleRequest["view"]): CachedRules | null {
+    const key = viewKey(sessionDir, view);
+    const cached = cache.get(key);
     if (cached && deps.now() - cached.at < RULE_CACHE_MS) return cached;
 
+    // Never inspect a folder being written or left partially written. After a failure
+    // without output, only a new Claude folder ends the retry delay, not a Codex source.
+    const attempt = attempts.get(sessionDir);
+    const incomplete =
+      attempt &&
+      (attempt.running || attempt.partial || deps.loader.listRuleFiles(sessionDir) === null);
+    if (incomplete && view !== "codex") return null;
+
     const unread: string[] = [];
-    const names = deps.loader.listRuleFiles(sessionDir, unread);
-    if (names === null) return null;
+    const names = incomplete
+      ? deps.loader.listCodexSources?.(sessionDir, unread)
+      : deps.loader.listRuleFiles(sessionDir, unread, view);
+    if (!names) return null;
     const rules: LoadedRule[] = [];
     for (const file of names) {
       try {
@@ -383,7 +403,11 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     dropExpired(cache, deps.now(), RULE_CACHE_MS);
     const note = unread.length ? `${BLOCK_NOTE} Could not read: ${unread.join(", ")}` : BLOCK_NOTE;
     const entry = { at: deps.now(), rules, note };
-    cache.set(sessionDir, entry);
+    // A source-only answer must not hide completed output on the next read.
+    if (!incomplete) {
+      cache.set(key, entry);
+      if (attempt) attempts.delete(sessionDir);
+    }
     return entry;
   }
 
@@ -395,18 +419,13 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
       .filter((file): file is string => file !== null);
     if (files.length === 0) return null;
 
-    // While a compile started here writes the folder, and after one that failed and left a
-    // folder, what is in it is not all the rules: it is neither read nor cached.
-    const attempt = attempts.get(sessionDir);
-    if (attempt?.running || attempt?.partial) return notLoadedBlock(sessionDir);
-    const loaded = loadRules(sessionDir);
+    const loaded = loadRules(sessionDir, request.view);
     if (loaded === null) return notLoadedBlock(sessionDir);
-    // The failed compile left no folder and one is there now: something else made it.
-    if (attempt) attempts.delete(sessionDir);
     const matching = loaded.rules.filter((rule) => rule.matches(files));
     if (matching.length === 0) return null;
 
-    const { key, ttl, conversation } = memoryOf(request.caller, sessionDir);
+    const { key: memoryKey, ttl, conversation } = memoryOf(request.caller, sessionDir);
+    const key = viewKey(memoryKey, request.view);
     const now = deps.now();
     const shown = Object.entries(deps.store.get(key));
     // Asked only when something was shown: a first read costs no extra lookup.
@@ -419,7 +438,10 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     let room = request.roomChars ?? Number.POSITIVE_INFINITY;
     const delivered: DeliveredRule[] = [];
     for (const rule of matching) {
-      const seen = live[rule.name]?.level;
+      // Codex can see a source during compilation and a same-name handwritten override
+      // afterward. Remember each path once, even when the rule names are identical.
+      const shownKey = request.view === "codex" ? rule.path : rule.name;
+      const seen = live[shownKey]?.level;
       if (seen === "full") continue;
       const base = {
         name: rule.name,
@@ -437,7 +459,7 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
           : { ...base, summary: firstSentence(rule.body), omitted: OMITTED_NOTE }
       );
       if (whole) room -= rule.body.length;
-      live[rule.name] = { at: now, level: final ? "full" : "pointer" };
+      live[shownKey] = { at: now, level: final ? "full" : "pointer" };
     }
     if (delivered.length === 0) return null;
 

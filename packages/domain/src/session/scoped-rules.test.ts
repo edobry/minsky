@@ -3,12 +3,14 @@
  */
 import { describe, test, expect } from "bun:test";
 import { assembleShortText, SHORT_TEXT_SOURCE } from "../compile/short-text";
+import { SHORT_TEXT_SCOPES } from "../compile/short-text-scopes";
 import { createMockFs } from "../interfaces/mock-fs";
 import { MONOLITHIC_GENERATED_BANNER } from "../rules/compile/banner-constants";
 import {
   createScopedRuleLoader,
   findScopedRules,
   renderScopedRulesSection,
+  scopedRulePath,
   type ScopedRuleLoader,
 } from "./scoped-rules";
 import {
@@ -279,20 +281,24 @@ describe("createScopedRuleLoader — the filesystem loader", () => {
   const loaderOver = (
     files: Record<string, string>,
     directories: string[],
-    unreadable?: string
+    unreadable?: string,
+    sourceCheckout = false
   ) => {
     const fs = createMockFs(files, new Set(directories));
-    return createScopedRuleLoader({
-      existsSync: (path) => fs.files.has(path) || fs.directories.has(path),
-      readdirSync: (dir) =>
-        [...fs.files.keys()]
-          .filter((path) => path.startsWith(`${dir}/`))
-          .map((path) => path.slice(dir.length + 1)),
-      readTextFileSync: (path) => {
-        if (path === unreadable) throw new Error("EACCES");
-        return fs.files.get(path) ?? "";
+    return createScopedRuleLoader(
+      {
+        existsSync: (path) => fs.files.has(path) || fs.directories.has(path),
+        readdirSync: (dir) =>
+          [...fs.files.keys()]
+            .filter((path) => path.startsWith(`${dir}/`))
+            .map((path) => path.slice(dir.length + 1)),
+        readTextFileSync: (path) => {
+          if (path === unreadable) throw new Error("EACCES");
+          return fs.files.get(path) ?? "";
+        },
       },
-    });
+      () => sourceCheckout
+    );
   };
 
   const sourceDir = ".minsky/rules";
@@ -429,6 +435,289 @@ describe("createScopedRuleLoader — the filesystem loader", () => {
 
   const manualFile = "manual.md";
   const manualRule = `.claude/rules/${manualFile}`;
+
+  // mt#6670: the long Claude guide keeps these four out of .claude/rules.
+  // A short AGENTS.md also has no source index, even when it is Minsky's own.
+  describe("Codex file answers with the short guide", () => {
+    const claude = `${ROOT}/.claude/rules`;
+    const sources = `${ROOT}/${sourceDir}`;
+    const config = "compile: {shortText: codex, targets: [agents.md]}";
+    const mixed = "compile: {shortText: codex, targets: [agents.md, claude.md, claude-rules]}";
+    const source = ["BASE", "CLAUDE", "CODEX"]
+      .map((part) => `<!-- ${part} START -->\n${part}.\n<!-- ${part} END -->\n`)
+      .join("");
+    const scopes = `${ROOT}/${SHORT_TEXT_SCOPES}`;
+    const panel = "src/cockpit/panel.ts";
+    const safety = "operational-safety-dry-run-first";
+    const moved = {
+      "code-style": [TS, TSX, "**/*.js"],
+      "key-architecture": ["src/**", "packages/**"],
+      [safety]: ["scripts/**"],
+      "terminology-workspace-conversation": ["src/cockpit/**", "docs/**"],
+    };
+    const ordinary = "ordinary";
+    const body = (name: string, globs: string[] = [], always = true) =>
+      [
+        "---",
+        `description: ${name}`,
+        `alwaysApply: ${always}`,
+        `globs: ${JSON.stringify(globs)}`,
+        "---",
+        `${name}.`,
+        "",
+      ].join("\n");
+    const compiled = ruleFile([TS], `${MONOLITHIC_GENERATED_BANNER}\n\nCompiled only.\n`);
+    const forbidden = "throw new Error('never run')";
+    const shortGuide = assembleShortText(source, "codex");
+    const files: Record<string, string> = {
+      [project]: config,
+      [`${ROOT}/${SHORT_TEXT_SOURCE}`]: source,
+      [scopes]: JSON.stringify({ scopes: moved }),
+      [guide]: shortGuide,
+      ...Object.fromEntries(Object.keys(moved).map((id) => [`${sources}/${id}.mdc`, body(id)])),
+      [`${sources}/${safety}.mdc`]: body(safety, ["src/**/*.ts", "**/package.json"]),
+      [`${sources}/${ordinary}.mdc`]: body(ordinary, [TS, "!**/*.test.ts"], false),
+      [`${sources}/other.mdc`]: body("other", [TS]),
+    };
+    function deliveryFor(input: Record<string, string>, checkout = false, unreadable?: string) {
+      return createScopedRuleDelivery({
+        loader: loaderOver(input, [claude, sources], unreadable, checkout),
+        store: createMemoryShownStore(),
+        now: () => 1000,
+        disabled: () => false,
+      });
+    }
+    const request = (path: string) => ({
+      sessionDir: ROOT,
+      files: [path],
+      mode: "full" as const,
+      caller: undefined,
+      view: "codex" as const,
+    });
+    const expected = [...Object.keys(moved), ordinary].sort();
+
+    test.each(["generated", "fresh", "mixed", "checkout", "shared switch"])(
+      "delivers selected sources exactly once in a %s project",
+      (kind) => {
+        const input = { ...files };
+        if (kind === "fresh") delete input[guide];
+        if (kind === "mixed" || kind === "checkout") input[project] = mixed;
+        if (kind === "shared switch") input[project] = shortOnly;
+        const delivery = deliveryFor(input, kind === "checkout");
+
+        const result = delivery.deliver(request(panel));
+        expect(result?.rules.map((entry) => entry.name)).toEqual(expected);
+        expect(result?.rules.map((entry) => entry.content)).toEqual(expected.map((id) => `${id}.`));
+        expect(delivery.deliver(request(panel))).toBeNull();
+      }
+    );
+
+    test("retains existing globs, applies new ones, and respects exclusions", () => {
+      const names = (path: string) =>
+        deliveryFor(files)
+          .deliver(request(path))
+          ?.rules.map((entry) => entry.name);
+      expect(names("scripts/build.sh")).toEqual([safety]);
+      expect(names("package.json")).toEqual([safety]);
+      expect(names("docs/readme.md")).toEqual(["terminology-workspace-conversation"]);
+      expect(names("lib/check.test.ts")).toEqual(["code-style"]);
+      expect(names("README.md")).toBeUndefined();
+      expect(names(`../${panel}`)).toBeUndefined();
+    });
+
+    test.each([true, false])("keeps both callers' first answers (Codex first %p)", (codexFirst) => {
+      const delivery = deliveryFor(
+        { ...files, [project]: mixed, [`${claude}/${ordinary}.md`]: compiled },
+        true
+      );
+
+      for (const codexView of [codexFirst, !codexFirst]) {
+        const call = codexView ? request(panel) : { ...request(panel), view: undefined };
+        const rules = delivery.deliver(call)?.rules;
+        expect(rules?.map((r) => r.name)).toEqual(codexView ? expected : [ordinary]);
+        expect(rules?.find((r) => r.name === ordinary)?.path).toBe(
+          codexView ? `${sourceDir}/${ordinary}.mdc` : `.claude/rules/${ordinary}.md`
+        );
+        expect(delivery.deliver(call)).toBeNull();
+      }
+    });
+
+    test("a long guide keeps the mixed checkout on its compiled rules", () => {
+      const delivery = deliveryFor({
+        ...files,
+        [project]: mixed.replace("shortText: codex", "shortText: false"),
+        [`${claude}/${ordinary}.md`]: compiled,
+      });
+      const rules = delivery.deliver(request(panel))?.rules;
+      expect(rules?.map((r) => r.path)).toEqual([`.claude/rules/${ordinary}.md`]);
+    });
+
+    test("the independent Codex view never takes overrides from a partial Claude folder", () => {
+      const partial = `${claude}/partial.md`;
+      const input = {
+        [project]: mixed,
+        [guide]: shortGuide,
+        [`${ROOT}/${SHORT_TEXT_SOURCE}`]: source,
+        [scopes]: JSON.stringify({ scopes: { [safety]: moved[safety] } }),
+        [`${sources}/${safety}.mdc`]: body(safety),
+        [`${sources}/ordinary.mdc`]: body(ordinary, [TS], false),
+        [`${claude}/ordinary.md`]: ruleFile([TS], "Manual."),
+        [partial]: compiled,
+      };
+      const loader = loaderOver(input, [claude, sources], partial, true);
+      const unread: string[] = [];
+
+      const names = loader.listCodexSources?.(ROOT, unread);
+
+      expect(names?.map(scopedRulePath)).toEqual([
+        `${sourceDir}/${safety}.mdc`,
+        `${sourceDir}/ordinary.mdc`,
+      ]);
+      expect(unread).toEqual([]);
+    });
+
+    test("the independent Codex view distinguishes a long guide from restricted sources", () => {
+      const sourcesFor = (overrides: Record<string, string>) =>
+        loaderOver({ ...files, ...overrides }, [sources]).listCodexSources?.(ROOT, []);
+
+      expect(sourcesFor({ [project]: codex })).toBeNull();
+      expect(sourcesFor({ [guide]: "Foreign." })).toEqual([]);
+      expect(sourcesFor({ [scopes]: "scopes: {code-style: 3}" })).toEqual([]);
+    });
+
+    test("a checkout without the generated folder never starts a compile for short Codex", () => {
+      const input = { ...files, [project]: mixed };
+      delete input[guide];
+      const loader = loaderOver(input, [sources], undefined, true);
+      const generated: string[] = [];
+      const delivery = createScopedRuleDelivery({
+        loader,
+        store: createMemoryShownStore(),
+        now: () => 1000,
+        disabled: () => false,
+        generateRules: async (dir) => {
+          generated.push(dir);
+          return { ok: true, detail: "" };
+        },
+      });
+
+      const rules = delivery.deliver(request(panel))?.rules;
+      expect(rules?.map((r) => r.name)).toEqual(expected);
+      expect(generated).toEqual([]);
+    });
+
+    test("keeps manual overrides but omits unindexed generated modules in mixed targets", () => {
+      const input = {
+        ...files,
+        [`${claude}/code-style.md`]: ruleFile([TS], "Manual."),
+        [`${claude}/module.md`]: compiled,
+        [`${claude}/stale.md`]: compiled,
+        [`${claude}/disabled.md`]: compiled,
+        // A same-name module can have changed since Claude generated its Markdown.
+        [`${sources}/module/rule.ts`]: forbidden,
+        [`${sources}/disabled/rule.ts`]: forbidden,
+        [`${sources}/ambiguous.mdc`]: body("ambiguous", [TS], false),
+        [`${sources}/ambiguous/rule.ts`]: forbidden,
+        [`${claude}/ambiguous.md`]: compiled,
+      };
+      for (const setting of [config, mixed]) {
+        const delivery = deliveryFor({
+          ...input,
+          [project]: `${setting}\nrules: {disabled: [disabled, key-architecture, ordinary]}`,
+        });
+        const result = delivery.deliver(request(panel));
+        expect(result?.rules.map((entry) => entry.path).sort()).toEqual([
+          ".claude/rules/code-style.md",
+          `${sourceDir}/${safety}.mdc`,
+          `${sourceDir}/terminology-workspace-conversation.mdc`,
+        ]);
+        expect(result?.rules.find((entry) => entry.name === "code-style")?.content).toBe("Manual.");
+      }
+    });
+
+    test.each(["generated", "fresh", "mixed"])(
+      "keeps eligible Markdown in a %s project without a moved-scope manifest",
+      (kind) => {
+        const setting = kind === "mixed" ? mixed : config;
+        const input: Record<string, string> = {
+          ...files,
+          [project]: `${setting}\nrules: {disabled: [disabled]}`,
+          [`${sources}/disabled.mdc`]: body("disabled", [TS], false),
+        };
+        delete input[scopes];
+        if (kind === "fresh") delete input[guide];
+
+        const delivered = deliveryFor(input).deliver(request(panel));
+
+        expect(delivered?.rules.map((entry) => entry.path)).toEqual([`${sourceDir}/ordinary.mdc`]);
+        expect(deliveryFor(input).deliver(request("lib/check.test.ts"))).toBeNull();
+      }
+    );
+
+    test("keeps the moved scopes beside a short Codex module index", () => {
+      const modulePath = `${sourceDir}/backend/rule.ts`;
+      const index = [
+        shortGuide,
+        heading,
+        listed(ordinary),
+        `- \`${modulePath}\` globs \`["src/**/*.ts","!**/*.test.ts"]\``,
+        end,
+        "",
+      ].join("\n");
+      const input: Record<string, string> = {
+        ...files,
+        [guide]: index,
+        [`${ROOT}/${modulePath}`]: forbidden,
+      };
+      const delivered = deliveryFor(input).deliver(request(panel));
+      expect(delivered?.rules.map((rule) => rule.name).sort()).toEqual(
+        [...expected, "backend"].sort()
+      );
+      const pointer = delivered?.rules.find((rule) => rule.name === "backend");
+      expect(pointer?.path).toBe(modulePath);
+      expect(pointer?.content).toBeUndefined();
+
+      delete input[scopes];
+      const indexed = deliveryFor(input).deliver(request(panel));
+      expect(indexed?.rules.map((rule) => rule.path).sort()).toEqual([
+        modulePath,
+        `${sourceDir}/ordinary.mdc`,
+      ]);
+      expect(indexed?.rules.find((rule) => rule.name === "backend")?.content).toBeUndefined();
+    });
+
+    test("keeps an owned long index until the short guide replaces it", () => {
+      const index = [MONOLITHIC_GENERATED_BANNER, heading, listed(ordinary), end].join("\n");
+      const existing = { ...files, [guide]: index };
+      const active = deliveryFor(existing).deliver(request(panel));
+      expect(active?.rules.map((rule) => rule.name)).toEqual([ordinary]);
+
+      const disabled = deliveryFor({
+        ...existing,
+        [project]: `${config}\nrules: {disabled: [ordinary]}`,
+      });
+      expect(disabled.deliver(request(panel))?.rules ?? []).toEqual([]);
+    });
+
+    test("keeps only manual overrides for malformed inputs or stale guides", () => {
+      const manual = { [`${claude}/${manualFile}`]: ruleFile([TS], "Manual.") };
+      const invalidInputs: Record<string, string>[] = [
+        { [guide]: "Foreign." },
+        { [guide]: `${MONOLITHIC_GENERATED_BANNER}\n\nOld generated guide.\n` },
+        { [project]: `${config}\nrules: {disabled: ordinary}` },
+        { [project]: `${config}\nrules: {rung: INVALID}` },
+        { [project]: `${config}\nrules: {selection: {disabled: [ordinary]}}` },
+        { [project]: "compile: {targets: [agents.md, unknown], shortText: codex}" },
+        { [project]: "compile: {targets: [codex-skills], shortText: codex}" },
+        { [scopes]: "scopes: {code-style: 3}" },
+        { [`${ROOT}/${SHORT_TEXT_SOURCE}`]: "missing markers" },
+      ];
+      for (const invalid of invalidInputs) {
+        const delivery = deliveryFor({ ...files, ...manual, ...invalid });
+        expect(delivery.deliver(request(panel))?.rules.map((r) => r.path)).toEqual([manualRule]);
+      }
+    });
+  });
 
   test("a stale generated Claude rule cannot mask or restore a Codex-only rule", () => {
     const claude = `${ROOT}/.claude/rules`;
