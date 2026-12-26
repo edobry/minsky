@@ -39,15 +39,71 @@ function optional<T>(value: unknown, parse: (v: unknown) => T) {
   return value === null ? null : parse(value);
 }
 
+function label(value: unknown, choices: string[]) {
+  requireValid(typeof value === "string" && choices.includes(value));
+  return value;
+}
+const READ = ["ok", "timeout", "failed"];
+const LIFECYCLES = [
+  "unavailable",
+  "absent",
+  "node-inspect-timeout",
+  "inconclusive",
+  "created",
+  "running",
+  "restarting",
+  "removing",
+  "paused",
+  "exited",
+  "dead",
+  "recent-start",
+];
+
+function fields(value: unknown) {
+  requireValid(typeof value === "object" && value !== null && !Array.isArray(value));
+  return value as Record<string, unknown>;
+}
+
+function windowCoverage(value: unknown) {
+  const v = fields(value);
+  const firstAt = optional(v.firstAt, instant);
+  const lastAt = optional(v.lastAt, instant);
+  requireValid(firstAt === null ? lastAt === null : lastAt && firstAt <= lastAt);
+  return {
+    firstAt,
+    lastAt,
+    status: label(v.status, [...READ, "partial", "invalid"]),
+    entries: count(v.entries),
+    rejected: count(v.rejected),
+  };
+}
+
+function coverage(value: unknown) {
+  const v = fields(value);
+  requireValid(Array.isArray(v.previous) && v.previous.length <= 2);
+  return {
+    list: label(v.list, READ),
+    inspect: label(v.inspect, READ),
+    backup: label(v.backup, [...READ, "invalid"]),
+    match: label(v.match, ["name-only", "name-and-id"]),
+    init: windowCoverage(v.init),
+    console: windowCoverage(v.console),
+    current: windowCoverage(v.current),
+    rotations: label(v.rotations, READ),
+    previous: v.previous.map(windowCoverage),
+  };
+}
+
 // Reconstruct every field. Even a valid saved record can contain extra private data.
 function project(value: unknown) {
-  requireValid(typeof value === "object" && value !== null && !Array.isArray(value));
-  const v = value as Record<string, unknown>;
+  const v = fields(value);
   requireValid(v.version === 1 && v.scope === PRODUCTION);
   const sample = {
     version: 1,
     scope: PRODUCTION,
     capturedAt: instant(v.capturedAt),
+    lifecycle: label(v.lifecycle, LIFECYCLES),
+    coverage: coverage(v.coverage),
     vmFirstAt: optional(v.vmFirstAt, instant),
     vmLastAt: optional(v.vmLastAt, instant),
     nodeExitCleanupErrorAt: optional(v.nodeExitCleanupErrorAt, instant),
@@ -127,7 +183,10 @@ function decision(first: Sample, later: Sample, owner: string, start: string, el
   const fresh = (at: string) => Date.parse(at) <= now && now - Date.parse(at) <= 2 * MINUTE; // BACKUP.md
   if (
     fresh(later.capturedAt) &&
-    ((later.startedAt && later.startedAt >= start && later.startedAt <= iso(now)) ||
+    ((["running", "recent-start"].includes(later.lifecycle) &&
+      later.startedAt &&
+      later.startedAt >= start &&
+      later.startedAt <= iso(now)) ||
       (later.databaseAnswered &&
         later.sampledAt &&
         later.sampledAt >= start &&

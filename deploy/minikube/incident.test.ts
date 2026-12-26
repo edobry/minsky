@@ -132,6 +132,68 @@ describe("offline incident handover", () => {
     });
   });
 
+  test("only a consistent running node can use a new start as recovery evidence", async () => {
+    const first = await observe(START);
+    for (const [listed, observed, state] of [
+      ["exited", "exited", "exited"],
+      ["running", "dead", "inconclusive"],
+      ["dead", "dead", "dead"],
+      ["running", "running", "recent-start"],
+    ]) {
+      const later = await observe(DUE, {
+        ...OFFLINE,
+        list: `${ID} ${listed}`,
+        inspect: `${observed} ${iso(DUE)}`,
+      });
+      expect(await replay(first, later)).toMatchObject({
+        decision: state === "recent-start" ? "verify-recovery" : "reconcile-now",
+        later: { lifecycle: state },
+      });
+    }
+    await expect(replay(first, { ...(await observe(DUE)), lifecycle: PRIVATE })).rejects.toThrow(
+      INVALID
+    );
+  });
+
+  test("retains each source failure separately from an empty or partial read", async () => {
+    const first = await observe(START, {
+      ...OFFLINE,
+      monitor: new Error(PRIVATE),
+      vm: new Error(PRIVATE),
+    });
+    const later = await observe(DUE, {
+      ...OFFLINE,
+      monitor: "",
+      previous: new Error(PRIVATE),
+      vm: "",
+    });
+    const result = await replay(first, later);
+    expect(result).toMatchObject({
+      first: {
+        coverage: {
+          init: { status: "failed" },
+          console: { status: "failed" },
+          current: { status: "failed" },
+          rotations: "ok",
+          previous: [{ status: "ok", firstAt: ATTEMPT }],
+        },
+      },
+      later: {
+        coverage: {
+          init: { status: "invalid" },
+          console: { status: "invalid" },
+          current: { status: "invalid" },
+          rotations: "ok",
+          previous: [{ status: "failed" }],
+        },
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain(PRIVATE);
+    await expect(
+      replay(first, { ...later, coverage: { current: { status: PRIVATE } } })
+    ).rejects.toThrow(INVALID);
+  });
+
   test("new readiness evidence switches to verification", async () => {
     const later = await observe(DUE, {
       ...OFFLINE,

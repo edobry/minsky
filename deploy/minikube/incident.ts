@@ -287,6 +287,7 @@ function requests(
   const times = logs.flatMap((log) => (log.firstAt && log.lastAt ? [log.firstAt, log.lastAt] : []));
   times.sort();
   return {
+    older,
     status: complete ? "ok" : entries ? "partial" : current.status,
     firstAt: times.at(0) ?? null,
     lastAt: times.at(-1) ?? null,
@@ -333,6 +334,7 @@ async function collect(home: string, read: Read, nowMs: number) {
     older(),
   ]);
   const { id, summary } = docker(list, inspect, nowMs);
+  const { older: windows, ...monitorSummary } = requests(current, previous, id);
   const { nodeExitCleanupErrorAt, ...initSummary } = vm(init, id);
   const { nodeExitCleanupErrorAt: _unused, ...consoleSummary } = vm(consoleLog);
   const { system, ...snapshot } = backup(status, nowMs);
@@ -340,12 +342,13 @@ async function collect(home: string, read: Read, nowMs: number) {
     id,
     system,
     nodeExitCleanupErrorAt,
+    windows,
     report: {
       capturedAt: iso(nowMs),
       docker: summary,
       backup: snapshot,
       vm: { console: consoleSummary, init: initSummary },
-      requests: requests(current, previous, id),
+      requests: monitorSummary,
     },
   };
 }
@@ -392,10 +395,26 @@ export async function incidentCommand(
   if (args[0] === "--compare") return compare(args, nowMs, read);
   if (args[0] !== "--observe" || (args.length !== 2 && args.length !== 3))
     throw new Error("Invalid incident arguments");
-  const { id, system, report, nodeExitCleanupErrorAt } = await collectBounded(home, run, nowMs);
+  const { id, system, report, windows, nodeExitCleanupErrorAt } = await collectBounded(
+    home,
+    run,
+    nowMs
+  );
   const { requests, backup } = report;
   return observation(args[1], args[2], id, system, {
     capturedAt: report.capturedAt,
+    lifecycle: report.docker.state,
+    coverage: {
+      list: report.docker.list,
+      inspect: report.docker.inspect,
+      backup: backup.status,
+      init: report.vm.init,
+      console: report.vm.console,
+      current: requests.current,
+      rotations: requests.rotations,
+      previous: windows,
+      match: requests.match,
+    },
     nodeExitCleanupErrorAt,
     vmFirstAt: report.vm.init.firstAt,
     vmLastAt: report.vm.init.lastAt,
