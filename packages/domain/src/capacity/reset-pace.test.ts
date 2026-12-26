@@ -202,7 +202,8 @@ describe("Conductor supplemental pace", () => {
     expect(recovered).toMatchObject({
       stage: "ended",
       starts: 0,
-      outlook: { status: "confirmed", confirmation: "observed", recommended: "elevated" },
+      // The old allocation ends at refill. Elevated would invite another round.
+      outlook: { status: "confirmed", confirmation: "observed", recommended: "normal" },
     });
     expect(recovered.end).not.toBeNull();
     const restart = decideResetPace({ ...ready(), priorEnd: recovered.end });
@@ -322,6 +323,29 @@ describe("Conductor supplemental pace", () => {
       outlook: { recommended: "elevated", applied: null, usablePoints: null, forecast: null },
     });
     expect(decision.outlook.reason).toContain("supervisor");
+    for (const budget of [
+      null,
+      { ...ready().budget, jobs: 0 },
+      { ...ready().budget, validUntil: NOW },
+    ]) {
+      for (const rules of [policy, ready().policy]) {
+        const unproven = decideResetPace({ ...ready(), policy: rules, measured, budget });
+        expect(unproven).toMatchObject({
+          starts: 0,
+          outlook: { recommended: "normal", recentPointsPerHour: 2, targetPointsPerHour: 4 },
+        });
+        expect(unproven.outlook.reason).toContain("No extra starts");
+      }
+    }
+    const validUntil = NOW + 1000;
+    expect(
+      decideResetPace({
+        ...ready(),
+        policy,
+        measured,
+        budget: { ...ready().budget, validUntil },
+      })
+    ).toMatchObject({ expiresAt: validUntil, starts: 0, outlook: { recommended: "elevated" } });
     const fast = { ...measured, low: 5, recentPointsPerHour: 6, high: 7, alreadyEnough: true };
     // Clear excess needs reduced advice, even when only a supervisor may act.
     expect(decideResetPace({ ...ready(), policy, measured: fast })).toMatchObject({

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { WEEK_MINUTES } from "./reset-use";
-import { RESET_PACES } from "./reset-pace";
+import { RESET_PACES, type ResetOffer } from "./reset-pace";
 import type { ResetJournal } from "./reset-cycle";
 
 const MINUTE = 60_000;
@@ -57,6 +57,7 @@ const schema = z.strictObject({
   windows: z
     .array(
       z.strictObject({
+        observedAt: stamp,
         durationMinutes: z.int().positive().max(WEEK_MINUTES),
         usedPercent: percent,
         resetAt: stamp,
@@ -96,6 +97,9 @@ export function parseResetJournal(raw: unknown): ResetJournal {
     expiresAt > asOf + MINUTE ||
     (end && (end.id !== post || end.by > asOf)) ||
     !!end !== (summary.confirmation === "observed") ||
+    value.windows.some(
+      (w) => w.observedAt > asOf || w.observedAt !== value.windows[0]?.observedAt
+    ) ||
     new Set(value.windows.map((w) => w.durationMinutes)).size !== value.windows.length ||
     (decision.starts === 1) !== (decision.stage === "accelerate") ||
     (summary.recommended === "push") !== (decision.starts === 1) ||
@@ -130,7 +134,8 @@ export function projectResetOutlook(
   journal: ResetJournal | null,
   binding: string,
   rows: readonly ViewerWindow[],
-  now: number
+  now: number,
+  offer: ResetOffer | null = null
 ) {
   if (!journal || journal.binding !== binding || !Number.isSafeInteger(now)) return undefined;
   const { outlook } = journal.decision;
@@ -161,11 +166,21 @@ export function projectResetOutlook(
     (outlook.recommended === "elevated" || outlook.recommended === "push")
   ) {
     if (
+      !offer ||
+      offer.id !== journal.post ||
+      offer.status !== "scheduled" ||
+      offer.checkedAt > now ||
+      offer.sourceUrl !== outlook.sourceUrl ||
+      offer.announcedAt !== outlook.announcedAt ||
+      offer.deadline !== outlook.deadline ||
+      !offer.verifiedUntil ||
+      offer.verifiedUntil <= now ||
       current.usedPercent !== last.usedPercent ||
       journal.windows.length !== rows.length ||
       !journal.windows.every((w) =>
         rows.some(
           (r) =>
+            r.observedAt >= w.observedAt &&
             r.durationMinutes === w.durationMinutes &&
             r.usedPercent === w.usedPercent &&
             r.resetAt === w.resetAt
@@ -189,6 +204,7 @@ export function projectResetOutlook(
       )
     )
       return undefined;
+    return { ...outlook, expiresAt: Math.min(offer.verifiedUntil, outlook.expiresAt) };
   }
   return outlook;
 }

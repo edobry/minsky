@@ -1,4 +1,9 @@
 /** Private Codex limits for the signed-in host. No provider call or request-selected identity. */
+import {
+  resetNoticeStateSchema,
+  type ResetNoticeState,
+} from "@minsky/domain/capacity/codex-reset-notice";
+import { currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
 import { codexRunout } from "@minsky/domain/capacity/reset-meters";
 import { readResetHistory } from "@minsky/domain/capacity/reset-history";
 import { withRecentHistory, type RecentReading } from "@minsky/domain/capacity/recent-history";
@@ -74,13 +79,21 @@ interface Source {
   now: () => number;
   history?: (key: string, assessedAt: number) => Promise<readonly RecentReading[] | null>;
   resetJournal?: () => Promise<ResetJournal | null>;
+  resetNotice?: () => Promise<ResetNoticeState | null>;
 }
 
 function unavailable(reason: ConductorUnavailableReason) {
   return { status: "unavailable" as const, reason };
 }
 
-export async function readCodexReading({ account, latest, now, resetJournal, history }: Source) {
+export async function readCodexReading({
+  account,
+  latest,
+  now,
+  resetJournal,
+  resetNotice,
+  history,
+}: Source) {
   try {
     const key = await account();
     if (!key) return unavailable("not-signed-in");
@@ -98,6 +111,16 @@ export async function readCodexReading({ account, latest, now, resetJournal, his
     } catch {
       // intentional-swallow: timing is optional. Preserve the balance without private diagnostics.
     }
+    // The public reader can withdraw the announcement during the history query.
+    // Use its current local cache, without contacting a tracker on a page visit.
+    let notice: ResetNoticeState | null = null;
+    if (journal && resetNotice) {
+      try {
+        notice = await resetNotice();
+      } catch {
+        // intentional-swallow: suppress extra pace advice but retain the original balance.
+      }
+    }
     if ((await account()) !== key) return unavailable("not-signed-in");
     if (!rows.length) return unavailable("no-reading");
     const parsed = sample.safeParse(rows);
@@ -111,7 +134,13 @@ export async function readCodexReading({ account, latest, now, resetJournal, his
       return unavailable("unavailable");
     }
     const outlook = codexRunout(windows, readings, assessedAt);
-    const resetOutlook = projectResetOutlook(journal, resetBinding(key), windows, assessedAt);
+    const resetOutlook = projectResetOutlook(
+      journal,
+      resetBinding(key),
+      windows,
+      assessedAt,
+      currentResetOffer(notice, assessedAt)
+    );
     const observations = windows.map(({ durationMinutes, usedPercent, observedAt, resetAt }) => {
       const expiresAt = Math.min(observedAt + ASSESSMENT_HORIZON_MS, resetAt ?? MAX_TIME);
       return {
@@ -153,5 +182,6 @@ export const liveCodexReading = () =>
     latest: latestCodexRows,
     history: (key, at) => withRecentHistory((sql) => readResetHistory(sql, key, at)),
     resetJournal: () => readPrivateReset("pace", parseResetJournal),
+    resetNotice: () => readPrivateReset("notice", (v) => resetNoticeStateSchema.parse(v)),
     now: Date.now,
   });

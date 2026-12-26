@@ -11,6 +11,7 @@ const sourceId = "52";
 const who = "a".repeat(64);
 function fixture() {
   const reading = (ago = 0, usedPercent = 14) => ({
+    planType: "promax",
     scope: "none",
     limitId: "codex",
     durationMinutes: 10080,

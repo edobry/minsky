@@ -6,6 +6,7 @@ const HOUR = 60 * MIN;
 const NOW = Date.parse("2026-12-26T00:40:00Z");
 const END = NOW + 6 * 24 * HOUR;
 const week = (ago = 0, used = 14) => ({
+  planType: "promax",
   limitId: "codex",
   scope: "none",
   durationMinutes: 10080,
@@ -53,6 +54,8 @@ describe("reset meter confirmation", () => {
       { direct: [week(), { ...short, scope: "model" }] },
       { passive: [short, week(MIN)] },
       { passive: [short] },
+      { passive: [short, { ...week(), planType: "plus" }] },
+      { passive: [{ ...short, planType: null }, week()] },
       { passive: [short, week(), short] },
       { passive: [week(), week()] },
       { direct: [week(-1), short] },

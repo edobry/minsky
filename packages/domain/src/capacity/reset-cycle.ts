@@ -8,7 +8,7 @@ import {
 } from "./reset-pace";
 import { matchResetMeters, measuredResetPace, type ResetMeter } from "./reset-meters";
 import type { ResetFrame, ResetInterval, matchResetInterval } from "./reset-interval";
-import type { RecentReading } from "./recent-history";
+import type { ResetHistoryReading } from "./reset-history";
 import { WEEK_MINUTES } from "./reset-use";
 
 export interface ResetJournal {
@@ -17,7 +17,12 @@ export interface ResetJournal {
   deadline: number | null;
   frames: readonly ResetFrame[];
   /** All active limits observed together. A later viewer cannot drop a short limit. */
-  windows: readonly { durationMinutes: number; usedPercent: number; resetAt: number }[];
+  windows: readonly {
+    observedAt: number;
+    durationMinutes: number;
+    usedPercent: number;
+    resetAt: number;
+  }[];
   host: ResetHostSample | null;
   decision: ResetDecision;
 }
@@ -28,7 +33,7 @@ export interface ResetCycleInput {
   prior: ResetJournal | null;
   offer: ResetOffer | null;
   host: ResetHostSample | null;
-  rows: readonly RecentReading[];
+  rows: readonly ResetHistoryReading[];
   meter: ResetMeter | null;
   policy: ResetPaceInput["policy"];
   work: Omit<ResetBudgetInput, "now" | "finishBy"> | null;
@@ -144,10 +149,10 @@ export function assessResetCycle(
     frames: anchors(frames),
     windows:
       readings && meter
-        ? meter.direct.flatMap(({ durationMinutes, usedPercent, resetAt }) =>
+        ? meter.passive.flatMap(({ observedAt, durationMinutes, usedPercent, resetAt }) =>
             usedPercent === null || resetAt === null
               ? []
-              : [{ durationMinutes, usedPercent, resetAt }]
+              : [{ observedAt, durationMinutes, usedPercent, resetAt }]
           )
         : [],
     host: input.host,

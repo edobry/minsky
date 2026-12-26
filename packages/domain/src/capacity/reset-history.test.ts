@@ -10,6 +10,7 @@ const row = {
   usedPercent: 13,
   durationMinutes: 10080,
   resetAt: now + 100000,
+  planType: "plus",
   coherent: true,
 };
 const many = (rows: readonly Record<string, unknown>[]) =>
@@ -35,6 +36,8 @@ describe("signed-in passive Codex evidence", () => {
       {
         scope: "none",
         limitId: "codex",
+        // This private field proves plan continuity and is removed before display.
+        planType: row.planType,
         observedAt: row.observedAt,
         receivedAt: now,
         resetAt: row.resetAt,
@@ -80,4 +83,67 @@ test("a prior full period contributes just its still-live exhaustion evidence", 
   expect(await many([row, held])).toHaveLength(2);
   expect(await many([row, { ...held, resetAt: now }])).toBeNull();
   expect(await many([row, { ...held, usedPercent: 99 }])).toBeNull();
+});
+
+describe("native plan evidence for a tier outside the history allowlist", () => {
+  const nativeId = "a26489c4-2d2b-4e62-bf68-ffacbeb5b804";
+  const observed = { ...row, planType: null, nativeId };
+  const meta = JSON.stringify({
+    type: "session_meta",
+    payload: {
+      id: nativeId,
+      account_scoped: true,
+      creator_account_id: id,
+    },
+  });
+  const window = {
+    used_percent: row.usedPercent,
+    window_minutes: 10080,
+    resets_at: row.resetAt / 1000,
+  };
+  const quota = { limit_id: "codex", primary: window, plan_type: "promax" };
+  function line(patch = {}, at = row.observedAt) {
+    return JSON.stringify({
+      type: "event_msg",
+      timestamp: new Date(at).toISOString(),
+      payload: { type: "token_count", rate_limits: { ...quota, ...patch } },
+    });
+  }
+  function read(raw: string | null, header = meta, rows = [observed]) {
+    return readResetHistory(
+      async () => rows,
+      id,
+      now,
+      async (who, at) => {
+        expect(who).toBe(nativeId);
+        expect(at).toBe(row.observedAt);
+        return { meta: header, line: raw };
+      }
+    );
+  }
+  test("uses just the matching private source event and strips its conversation key", async () => {
+    const result = await read(line());
+    expect(result?.[0]?.planType).toBe("promax");
+    expect(JSON.stringify(result)).not.toContain(nativeId);
+    expect(JSON.stringify(result)).not.toContain(id);
+    expect((await many([observed]))?.[0]?.planType).toBeNull();
+  });
+  test("a missing or mismatched plan, account, observation or set of windows cannot supply proof", async () => {
+    for (const raw of [
+      null,
+      line({ plan_type: "other" }),
+      line({ plan_type: null }),
+      line({ limit_id: "review" }),
+      line({}, now),
+      line({ primary: { ...window, used_percent: 15 } }),
+      line({ primary: { ...window, resets_at: window.resets_at + 1 } }),
+      line({ secondary: { ...window, window_minutes: 300 } }),
+    ])
+      expect((await read(raw))?.[0]?.planType).toBeNull();
+    expect((await read(line(), meta.replace(id, nativeId)))?.[0]?.planType).toBeNull();
+    expect(
+      (await read(line(), meta, [observed, { ...observed, nativeId: id }]))?.[0]?.planType
+    ).toBeNull();
+    expect((await read(line(), meta, [{ ...observed, nativeId: "" }]))?.[0]?.planType).toBeNull();
+  });
 });

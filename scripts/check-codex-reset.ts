@@ -48,6 +48,13 @@ const beaconReport = z.object({
   }),
 });
 
+// A generation can predate our receipt. Allow for a complete Ops minute
+// and a full reader invocation without shortening the shared cache interval.
+function refreshBefore(state: ResetNoticeState, until: number) {
+  const lead = RESET_POLL_MS + RESET_TICK_BUDGET_MS;
+  return Math.min(state.nextCheckAt, Math.max(state.checkedAt + RESET_POLL_MS, until - lead));
+}
+
 /** Compare two interpretations of the same post. This is still one source. */
 function crossCheck(
   state: ResetNoticeState,
@@ -85,6 +92,7 @@ function crossCheck(
   // after recovering, so a cache replay cannot act like a fresh withdrawal.
   const generation = { beaconCursor: calculatedAt };
   const [source] = answer.posts;
+  const until = Math.min(post.deadline, state.cursor + RESET_NOTICE_FRESH_MS, validUntil);
   if (
     publicationState !== "scheduled" ||
     answer.state !== "scheduled" ||
@@ -105,6 +113,11 @@ function crossCheck(
       return unavailable;
     return {
       ...generation,
+      // Keep the dated primary under observation during a disagreement.
+      // This never grants authority or shortens a retry after a read failure.
+      ...(valid && previous?.cursor !== state.cursor && until > state.checkedAt
+        ? { nextCheckAt: refreshBefore(state, until) }
+        : {}),
       health: "conflict",
       reason: "tracker-dispute",
       corroboration: "disagreed",
@@ -124,7 +137,6 @@ function crossCheck(
   // Existing suspended notices can lack a generation. Their observation time
   // is a conservative bound for recovery after an upgrade.
   const disputedAt = post.disputedAt ?? (post.suspendedFor ? post.updatedAt : undefined);
-  const until = Math.min(post.deadline, state.cursor + RESET_NOTICE_FRESH_MS, validUntil);
   if (
     !valid ||
     previous?.cursor === state.cursor ||
@@ -144,13 +156,7 @@ function crossCheck(
     notice,
     corroboration: "agreed",
     corroboratedUntil: until,
-    // Leave one Ops tick and the public child's entire execution budget.
-    // A cache timestamp can precede receipt. Refresh from its actual expiry
-    // without moving that boundary or polling faster than the shared cache.
-    nextCheckAt: Math.min(
-      state.nextCheckAt,
-      Math.max(state.checkedAt + RESET_POLL_MS, until - RESET_POLL_MS - RESET_TICK_BUDGET_MS)
-    ),
+    nextCheckAt: refreshBefore(state, until),
   };
 }
 

@@ -143,7 +143,7 @@ const offerId = "27";
 const binding = new Bun.CryptoHasher("sha256").update(`openai:${account}`).digest("hex");
 
 function schedule() {
-  const meter = { ...weekly, limitId: "codex", scope: "none", receivedAt: now };
+  const meter = { ...weekly, planType: "promax", limitId: "codex", scope: "none", receivedAt: now };
   return assessResetCycle(
     {
       now,
@@ -176,6 +176,76 @@ function schedule() {
     () => ({ status: "pending", reason: "No change." })
   );
 }
+
+test("a withdrawal during the history read hides outdated acceleration but keeps balances", async () => {
+  const record = schedule();
+  record.decision = {
+    ...record.decision,
+    outlook: { ...record.decision.outlook, recommended: "elevated" },
+  };
+  const post = {
+    id: offerId,
+    sourceUrl: `https://x.com/thsottiaux/status/${offerId}`,
+    kind: "promise",
+    announcedAt: now - minute,
+    firstSeenAt: now,
+    updatedAt: now,
+    status: "scheduled",
+    zone: "PT",
+    deadline: now + 10 * minute,
+    supersededBy: null,
+  } as const;
+  const active = {
+    source: "codex-resets.com" as const,
+    scope: "public-codex" as const,
+    confidence: "single-source" as const,
+    corroboratedUntil: now + minute,
+    corroboration: "agreed" as const,
+    health: "ok" as const,
+    reason: null,
+    cursor: now,
+    checkedAt: now,
+    nextCheckAt: now + minute,
+    lastSuccessAt: now,
+    notice: post,
+    archive: [],
+    failures: 0,
+  };
+  let changed = false;
+  const source = {
+    account: async () => account,
+    latest: async () => [weekly],
+    now: () => now,
+    resetJournal: async () => record,
+    resetNotice: async () =>
+      changed
+        ? {
+            ...active,
+            notice: { ...post, status: "cancelled" as const },
+          }
+        : active,
+  };
+  const shown = await readCodexReading(source);
+  expect(shown).toMatchObject({ resetOutlook: { recommended: "elevated" } });
+  const plain = await read([weekly]);
+  expect(
+    await readCodexReading({
+      ...source,
+      history: async () => {
+        changed = true;
+        return null;
+      },
+    })
+  ).toEqual(plain);
+  expect(
+    await readCodexReading({
+      ...source,
+      resetNotice: async () => {
+        throw new Error("unavailable");
+      },
+    })
+  ).toEqual(plain);
+});
 
 test("shows only the fresh signed-in week's reset outlook beside the original reading", async () => {
   const journal = schedule();

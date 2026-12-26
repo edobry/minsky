@@ -1,5 +1,6 @@
 import { HOUR_MS } from "./pace-measure";
 import { parsePlanType } from "./plan-evidence";
+import type { ResetHistoryReading } from "./reset-history";
 import type { RecentReading } from "./recent-history";
 import { WEEK_MINUTES, SAME_RENEWAL_MS } from "./reset-use";
 
@@ -9,7 +10,7 @@ const WEEKLY = "codex";
 
 export interface ResetMeter {
   readonly direct: readonly RecentReading[];
-  readonly passive: readonly RecentReading[];
+  readonly passive: readonly ResetHistoryReading[];
   readonly matched: boolean;
   readonly plan: string | null;
   readonly localPlan: string | null;
@@ -64,6 +65,7 @@ export function matchResetMeters(meter: ResetMeter, now: number) {
     !Number.isSafeInteger(now) ||
     !plan ||
     plan !== meter.localPlan ||
+    meter.passive.some((row) => row.planType !== plan) ||
     (plan !== "promax" && parsePlanType(plan, "openai") !== plan) ||
     credits === null ||
     !Number.isSafeInteger(credits) ||

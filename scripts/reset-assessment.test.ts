@@ -38,6 +38,7 @@ const active: ResetNoticeState = {
   failures: 0,
 };
 const row = {
+  planType: "promax",
   observedAt: now,
   receivedAt: now,
   durationMinutes: 10080,
@@ -95,6 +96,22 @@ describe("enrolled private reset assessment", () => {
     expect(writes[0]?.frames).toHaveLength(1);
     expect(JSON.stringify(writes)).not.toContain(account);
     expect(JSON.stringify(result)).not.toContain(resetBinding(account));
+  });
+
+  test("a restart cannot confirm the wrong passive plan even on identical limits", async () => {
+    for (const planType of ["pro", null, undefined]) {
+      const { io, writes } = example();
+      const result = await assessAnnouncedReset({
+        ...io,
+        passive: async () => [{ ...row, planType }],
+      });
+      expect(writes[0]?.frames).toEqual([]);
+      expect(result).toMatchObject({
+        starts: 0,
+        refresh: true,
+        outlook: { confirmation: "unknown", usablePoints: null, recentPointsPerHour: null },
+      });
+    }
   });
 
   test("only the enrolled job can run the private check, with no command arguments", async () => {

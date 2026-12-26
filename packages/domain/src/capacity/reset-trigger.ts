@@ -1,5 +1,5 @@
 import { RESET_NOTICE_FRESH_MS, type ResetNoticeState } from "./codex-reset-notice";
-import type { RecentReading } from "./recent-history";
+import type { ResetHistoryReading } from "./reset-history";
 import { wasExhausted, type ResetMeter } from "./reset-meters";
 import type { ResetOffer } from "./reset-pace";
 
@@ -54,7 +54,7 @@ export function currentResetOffer(
  * Missing windows remain missing, even if they appeared in an earlier frame. */
 export function buildResetMeter(
   proof: Omit<ResetMeter, "passive">,
-  history: readonly RecentReading[] | null,
+  history: readonly ResetHistoryReading[] | null,
   now: number
 ): ResetMeter | null {
   if (!proof.matched || !proof.plan || proof.plan !== proof.localPlan || !history) return null;
@@ -62,7 +62,11 @@ export function buildResetMeter(
   if (!rows.length || rows.some((r) => r.observedAt > now || r.receivedAt > now)) return null;
   const latest = rows.reduce((t, r) => Math.max(t, r.observedAt), 0);
   const passive = rows.filter((r) => r.observedAt === latest);
-  if (!passive.length || new Set(passive.map((r) => r.durationMinutes)).size !== passive.length)
+  if (
+    !passive.length ||
+    passive.some((row) => row.planType !== proof.plan) ||
+    new Set(passive.map((r) => r.durationMinutes)).size !== passive.length
+  )
     return null;
   if (passive.some((row) => row.usedPercent !== 100 && wasExhausted(row, rows, now))) return null;
   return { ...proof, passive };

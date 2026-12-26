@@ -34,6 +34,7 @@ const active: ResetNoticeState = {
   failures: 0,
 };
 const row = {
+  planType: "promax",
   observedAt: now,
   receivedAt: now,
   durationMinutes: 10080,
@@ -119,6 +120,9 @@ describe("comparing the signed-in and passive reports", () => {
       null,
       [],
       [row, row],
+      [{ ...row, planType: "plus" }],
+      [{ ...row, planType: null }],
+      [{ ...row, planType: undefined }],
       [{ ...row, observedAt: now + 1 }],
       [{ ...row, receivedAt: now + 1 }],
     ])

@@ -1,5 +1,9 @@
 #!/usr/bin/env bun
 /** Private part of the enrolled local check. Only the separate public reader contacts trackers. */
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { nodeLocalFs, DEFAULT_DEADLINE_MS } from "@minsky/domain/capacity/live";
+import { createCodexSessionReader } from "@minsky/domain/capacity/local-sources";
 import { readCodexLimits, readCodexPlan } from "@minsky/domain/capacity/codex-client";
 import { collectCodexQuota } from "@minsky/domain/capacity/codex-quota";
 import { liveAccountDeps } from "@minsky/domain/capacity/live-account";
@@ -31,6 +35,19 @@ const localRead: ResetInputs["direct"] = async (key) => {
   };
 };
 
+async function readNativeEvent(id: string, rateLimitAt: number) {
+  const home = process.env.CODEX_HOME?.trim() ? process.env.CODEX_HOME : join(homedir(), ".codex");
+  const reader = createCodexSessionReader({
+    sessionsRoot: join(home, "sessions"),
+    fs: nodeLocalFs,
+    rateLimitAt,
+  });
+  const signal = AbortSignal.timeout(DEFAULT_DEADLINE_MS);
+  const meta = await reader.readMetaLine(id, signal);
+  const line = await reader.readLatestRateLimitLine(id, signal);
+  return { meta, line };
+}
+
 export function privateInputs(): ResetInputs {
   return {
     now: Date.now,
@@ -38,7 +55,8 @@ export function privateInputs(): ResetInputs {
     source: () => readResetCache(),
     previous: () => readPrivateReset("pace", parseResetJournal),
     direct: localRead,
-    passive: (key) => withRecentHistory((sql) => readResetHistory(sql, key, Date.now())),
+    passive: (key) =>
+      withRecentHistory((sql) => readResetHistory(sql, key, Date.now(), readNativeEvent)),
     match: matchResetInterval,
     host: () => readResetHost(),
     save: (record) => writePrivateReset("pace", record, parseResetJournal),

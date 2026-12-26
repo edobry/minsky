@@ -122,6 +122,29 @@ describe("createCodexSessionReader", () => {
 });
 
 describe("latestRateLimitLine", () => {
+  test("selects one specific observation for plan evidence without guessing from a later line", async () => {
+    const at = 1_800_000_000_000;
+    function line(timestamp: number, plan = "promax") {
+      const event = JSON.parse(rateLine(4));
+      event.timestamp = new Date(timestamp).toISOString();
+      event.payload.rate_limits.plan_type = plan;
+      return JSON.stringify(event);
+    }
+    const dated = line(at);
+    const newer = line(at + 1000);
+    const chunk = [meta, dated, newer, ""].join("\n");
+    const reader = createCodexSessionReader({
+      fs: fakeFs(sessionTree(chunk)),
+      sessionsRoot: ROOT,
+      rateLimitAt: at,
+    });
+    expect(await reader.readLatestRateLimitLine(SESSION_ID, signal)).toBe(dated);
+    expect(latestRateLimitLine(chunk, true)).toBe(newer);
+    expect(latestRateLimitLine(chunk, true, at + 1)).toBeNull();
+    expect(latestRateLimitLine([dated, dated, ""].join("\n"), true, at)).toBeNull();
+    expect(latestRateLimitLine([dated, line(at + 1, "plus"), ""].join("\n"), true, at)).toBeNull();
+    expect(latestRateLimitLine([dated, ""].join("\n"), false, at)).toBeNull();
+  });
   test("takes the last complete rate-limit line and skips a partial trailing write", () => {
     const chunk = `${rateLine(1)}\n${rateLine(2)}\n${nullLimits}\n${rateLine(3).slice(0, 30)}`;
     expect(latestRateLimitLine(chunk, true)).toBe(rateLine(2));

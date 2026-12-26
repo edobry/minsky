@@ -189,7 +189,7 @@ export function decideResetPace(input: ResetPaceInput) {
     return reply(
       "ended",
       "confirmed",
-      "elevated",
+      "normal",
       "The account entered a new week. The extra allocation has ended."
     );
   if (offer.status === "cancelled")
@@ -295,24 +295,6 @@ export function decideResetPace(input: ResetPaceInput) {
       "Recent work is already using quota fast enough. No extra starts.",
       until
     );
-  if (adviceOnly) {
-    // Consumption uncertainty that spans the target is insufficient reason to speed up.
-    if (usableEstimate && usableEstimate.high < usableEstimate.targetPointsPerHour)
-      return reply(
-        "prepare",
-        "scheduled",
-        "elevated",
-        "Below the pace to use this week. The Conductor supervisor can route more light work.",
-        until
-      );
-    return reply(
-      "prepare",
-      "scheduled",
-      "normal",
-      "There is no clear shortfall in the current pace.",
-      until
-    );
-  }
   if (
     !budget ||
     !Number.isSafeInteger(budget.jobs) ||
@@ -334,10 +316,30 @@ export function decideResetPace(input: ResetPaceInput) {
     return reply(
       "prepare",
       "scheduled",
-      "elevated",
-      budget?.reason ?? "Collecting comparable work samples. No extra starts.",
+      "normal",
+      usableEstimate && usableEstimate.high < usableEstimate.targetPointsPerHour
+        ? "Below the target pace, but no measured work fits a verified budget. No extra starts."
+        : "Waiting for a verified work budget. No extra starts.",
       until
     );
+  if (adviceOnly) {
+    // Consumption uncertainty that spans the target is insufficient reason to speed up.
+    if (usableEstimate && usableEstimate.high < usableEstimate.targetPointsPerHour)
+      return reply(
+        "prepare",
+        "scheduled",
+        "elevated",
+        "Below the pace to use this week. The Conductor supervisor can route more light work.",
+        Math.min(until, budget.validUntil)
+      );
+    return reply(
+      "prepare",
+      "scheduled",
+      "normal",
+      "There is no clear shortfall in the current pace.",
+      until
+    );
+  }
   return reply(
     "accelerate",
     "scheduled",

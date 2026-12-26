@@ -217,6 +217,43 @@ describe("public reset check", () => {
     expect(state.notice?.firstSeenAt).toBe(START);
   });
 
+  test("refreshes a live primary before expiry while an unrelated hint keeps agreement suspended", async () => {
+    const { io, advance, calls } = example();
+    const tick = 60_000;
+    const hint: ResetCheckIo["beacon"] = async (at) => ({
+      kind: "ok",
+      payload: {
+        ...forecast(at),
+        publicationState: "hinted",
+        answer: {
+          state: "hinted",
+          deadline: null,
+          posts: [],
+        },
+      },
+    });
+    const check = () => runResetCheck({ ...io, beacon: hint });
+    const { state } = await check();
+    expect(state.health).toBe("conflict");
+    expect(state.corroboratedUntil).toBeUndefined();
+    expect(state.nextCheckAt).toBeGreaterThanOrEqual(START + tick);
+    advance(START + 4 * tick);
+    const replacement = await check();
+    expect(replacement.checked).toBe(true);
+    expect(replacement.state.cursor).toBe(START + 4 * tick);
+    expect(replacement.state.notice?.status).toBe("uncertain");
+    expect(replacement.state.corroboratedUntil).toBeUndefined();
+    expect(calls).toEqual([START, START + 4 * tick]);
+    advance(replacement.state.nextCheckAt);
+    const retryAt = START + 40 * tick;
+    const failure = await runResetCheck({
+      ...io,
+      beacon: hint,
+      fetch: async () => ({ kind: "error", reason: "network", retryAt }),
+    });
+    expect(failure.state.nextCheckAt).toBeGreaterThanOrEqual(retryAt);
+  });
+
   test("a dispute needs a fresh primary and renewed agreement even after a restart", async () => {
     const { io, advance } = example();
     const { state: disputed } = await runResetCheck({

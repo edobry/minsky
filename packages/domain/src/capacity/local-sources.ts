@@ -189,16 +189,37 @@ function isRateLimitEvent(line: string): boolean {
  * is `interrupted`, a corrupt one `malformed`. When the chunk does not start at
  * the file's start, its first line may be cut and is ignored.
  */
-export function latestRateLimitLine(chunk: string, startsAtFileStart: boolean): string | null {
+export function latestRateLimitLine(
+  chunk: string,
+  startsAtFileStart: boolean,
+  at?: number
+): string | null {
   const lines = chunk.split("\n");
   const unfinished = lines.pop() ?? "";
   if (!startsAtFileStart) lines.shift();
   if (RATE_LIMITS_KEY.test(unfinished)) throw new CapacitySourceError("interrupted");
+  let match: string | null = null;
+  let plan: unknown;
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i] ?? "";
-    if (isRateLimitEvent(line)) return line;
+    if (!isRateLimitEvent(line)) continue;
+    if (at === undefined) return line;
+    // The sampler can lag a live log. Require the exact event, never a
+    // duplicate or evidence carried across a subsequent change of plan.
+    const event: unknown = JSON.parse(line);
+    const stamp = own(event, "timestamp");
+    if (typeof stamp !== "string" || !Number.isFinite(Date.parse(stamp))) return null;
+    const time = Date.parse(stamp);
+    if (time < at) return match;
+    const tier = own(own(own(event, "payload"), "rate_limits"), "plan_type");
+    if (typeof tier !== "string" || (plan !== undefined && tier !== plan)) return null;
+    plan = tier;
+    if (time === at) {
+      if (match) return null;
+      match = line;
+    }
   }
-  return null;
+  return match;
 }
 
 export interface SamplerFs {
@@ -350,6 +371,7 @@ export async function* recentRollouts(
 }
 
 export function createCodexSessionReader(options: {
+  readonly rateLimitAt?: number;
   readonly sessionsRoot: string;
   readonly fs: LocalFs;
 }): CodexSessionReader {
@@ -376,7 +398,7 @@ export function createCodexSessionReader(options: {
       const path = await locate(sessionId, signal);
       const { text, coversFile } = await fs.read(path, { from: "end", maxBytes: MAX_TAIL_BYTES });
       checkAborted(signal);
-      return latestRateLimitLine(text, coversFile);
+      return latestRateLimitLine(text, coversFile, options.rateLimitAt);
     },
   };
 }

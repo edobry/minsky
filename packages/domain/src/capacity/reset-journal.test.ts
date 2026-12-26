@@ -10,8 +10,20 @@ const POST = "52";
 const DUE = NOW + 10 * MIN;
 const PENDING = { status: "pending" as const, reason: "Pending." };
 
-function example(includeShort = false) {
+const liveOffer = {
+  id: POST,
+  sourceUrl: `https://x.com/thsottiaux/status/${POST}`,
+  announcedAt: NOW - MIN,
+  deadline: DUE,
+  checkedAt: NOW,
+  verifiedUntil: NOW + MIN,
+  status: "scheduled",
+  forecast: null,
+} as const;
+
+function example(includeShort = false, passiveAt = NOW) {
   const row = {
+    planType: "promax",
     observedAt: NOW,
     receivedAt: NOW,
     limitId: "codex",
@@ -27,23 +39,14 @@ function example(includeShort = false) {
       now: NOW,
       binding: KEY,
       prior: null,
-      offer: {
-        id: POST,
-        sourceUrl: `https://x.com/thsottiaux/status/${POST}`,
-        announcedAt: NOW - MIN,
-        deadline: DUE,
-        checkedAt: NOW,
-        verifiedUntil: NOW + MIN,
-        status: "scheduled",
-        forecast: null,
-      },
+      offer: liveOffer,
       host: null,
       rows: [],
       policy: { approved: true, enabled: true, until: DUE },
       work: null,
       meter: {
         direct: limits,
-        passive: limits,
+        passive: limits.map((r) => ({ ...r, observedAt: passiveAt })),
         matched: true,
         plan: "promax",
         localPlan: "promax",
@@ -109,7 +112,7 @@ describe("private pace journal", () => {
     };
     const view = parseResetJournal(record);
     const short = { ...row, durationMinutes: 300 };
-    expect(projectResetOutlook(view, KEY, [row], NOW)?.recommended).toBe("elevated");
+    expect(projectResetOutlook(view, KEY, [row], NOW, liveOffer)?.recommended).toBe("elevated");
     for (const rows of [
       [{ ...row, usedPercent: row.usedPercent + 1 }],
       [row, { ...short, usedPercent: 100 }],
@@ -118,7 +121,32 @@ describe("private pace journal", () => {
       [row, short, short],
       [{ ...row, usedPercent: Number.NaN }],
     ])
-      expect(projectResetOutlook(view, KEY, rows, NOW)).toBeUndefined();
+      expect(projectResetOutlook(view, KEY, rows, NOW, liveOffer)).toBeUndefined();
+  });
+
+  test("a delayed balance cannot carry a newer recommendation, even on later receipt", () => {
+    const at = NOW - 8000;
+    const { row, state } = example(false, at);
+    const { decision } = state;
+    const view = parseResetJournal({
+      ...state,
+      decision: { ...decision, outlook: { ...decision.outlook, recommended: "elevated" } },
+    });
+    const viewer = { ...row, observedAt: at };
+    expect(projectResetOutlook(view, KEY, [viewer], NOW, liveOffer)?.recommended).toBe("elevated");
+    const delayed = { ...viewer, observedAt: at - 1 };
+    expect(projectResetOutlook(view, KEY, [delayed], NOW, liveOffer)).toBeUndefined();
+    for (const offer of [
+      null,
+      { ...liveOffer, status: "cancelled" as const },
+      { ...liveOffer, deadline: DUE + MIN },
+      { ...liveOffer, id: "53" },
+      { ...liveOffer, announcedAt: NOW },
+      { ...liveOffer, sourceUrl: `${liveOffer.sourceUrl}3` },
+      { ...liveOffer, verifiedUntil: null },
+      { ...liveOffer, verifiedUntil: NOW },
+    ])
+      expect(projectResetOutlook(view, KEY, [viewer], NOW, offer)).toBeUndefined();
   });
 
   test("additional pace requires the same complete set of active limits as the service read", () => {
@@ -131,7 +159,9 @@ describe("private pace journal", () => {
         outlook: { ...state.decision.outlook, recommended: "elevated" },
       },
     });
-    expect(projectResetOutlook(view, KEY, [short, row], NOW)?.recommended).toBe("elevated");
+    expect(projectResetOutlook(view, KEY, [short, row], NOW, liveOffer)?.recommended).toBe(
+      "elevated"
+    );
     for (const rows of [
       [row],
       [row, { ...short, resetAt: short.resetAt + MIN }],
@@ -139,7 +169,7 @@ describe("private pace journal", () => {
       [row, { ...short, usedPercent: short.usedPercent + 1 }],
       [row, short, { ...short, durationMinutes: 120 }],
     ])
-      expect(projectResetOutlook(view, KEY, rows, NOW)).toBeUndefined();
+      expect(projectResetOutlook(view, KEY, rows, NOW, liveOffer)).toBeUndefined();
   });
 
   test("malformed state cannot gain authority, cross identities or extend validity", () => {
