@@ -807,6 +807,11 @@ export const NON_ENFORCEMENT_CLAUDE_HOOKS: NonEnforcementHook[] = [
       "mt#6182 — counts a turn's tool calls, gives one note to compose the closing message, and logs at the end of the turn whether it was composed; advisory and recording, denies nothing (hook-observers.mdc)",
   },
   {
+    configPath: ".claude/hooks/duplicate-check-result.ts",
+    reason:
+      "mt#4336 adds an advisory to the matching successful create after a skipped standalone duplicate check. This observer never denies or approves a call.",
+  },
+  {
     configPath: ".claude/hooks/record-connector-call.ts",
     reason:
       "mt#5989 — records a worker-starting connector call for the server to use once; recording, denies nothing",

@@ -82,6 +82,11 @@ import {
 } from "./conductor-claude-reading";
 import { mountConductorPaceRoute, type ConductorPaceDeps } from "./conductor-pace";
 import type { AskRepository } from "@minsky/domain/ask/repository";
+import { getCachedPersistenceProvider } from "./db-providers";
+import {
+  createAnsweredAskSinks,
+  type AnsweredAskSinks,
+} from "../adapters/shared/commands/asks-answered-wake";
 import type { CredentialModuleOverride } from "./routes/credentials";
 import { mountHealthRoutes } from "./routes/health";
 import { mountTaskRoutes } from "./routes/tasks";
@@ -350,6 +355,8 @@ export interface CockpitServerOptions {
    * the default PersistenceService (same pattern as attention.ts).
    */
   overrideAskRepository?: AskRepository;
+  /** A substitute repository has no live notification sinks unless explicitly provided. */
+  overrideAskAnswerSinks?: AnsweredAskSinks;
   /**
    * Override the SseBroker used by the /api/events endpoint (used in tests).
    * When absent, the route lazily initialises a real broker backed by a
@@ -549,6 +556,17 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   };
 
   const askRepoOverride = opts.overrideAskRepository ?? null;
+  // Share Cockpit's existing provider. Tests that replace the Ask repository must
+  // never open a real database to deliver a synthetic answer.
+  const answerSinks =
+    opts.overrideAskAnswerSinks ??
+    (askRepoOverride
+      ? undefined
+      : createAnsweredAskSinks(async () => {
+          const persistence = await getCachedPersistenceProvider();
+          if (!isSqlCapable(persistence)) throw new Error("Ask notification database unavailable");
+          return { has: (key) => key === "persistence", get: () => persistence };
+        }));
   /** Requests that only the owner's Tailscale sign-in let through, not the daemon token. */
   const admittedByOwnerSignIn = new WeakSet<object>();
   const sseBrokerOverride = opts.overrideSseBroker ?? null;
@@ -922,6 +940,7 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   mountActivityRoutes(app);
   mountAskRoutes(app, {
     askRepoOverride,
+    answerSinks,
     // The public deployment is reached only from elsewhere, behind its passkey.
     answeredVia: (req) =>
       opts.isPublicDeployment || admittedByOwnerSignIn.has(req)

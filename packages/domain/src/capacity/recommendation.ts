@@ -367,7 +367,7 @@ const unique = <T>(items: readonly T[]): T[] => [...new Set(items)];
 /**
  * Points per hour over the newest run of one reset window: the first to the last usable reading.
  * A drop of at least a point starts a new run even if the renewal stays the same.
- * Null without a full `MIN_PACE_SPAN_MS` in this run, when its net change is negative, or when
+ * Null without a full `minSpanMs` in this run, when its net change is negative, or when
  * the newest reading is older than `maxAgeMs` (when given).
  */
 export function recentPaceFrom(
@@ -377,7 +377,8 @@ export function recentPaceFrom(
     readonly resetAt: number | null;
   }[],
   assessedAt: number,
-  maxAgeMs?: number
+  maxAgeMs?: number,
+  minSpanMs: number = MIN_PACE_SPAN_MS
 ): number | null {
   const usable = readings
     .filter(
@@ -398,7 +399,7 @@ export function recentPaceFrom(
     first = prior;
   }
   const span = newest.observedAt - first.observedAt;
-  if (span < MIN_PACE_SPAN_MS) return null;
+  if (span <= 0 || span < minSpanMs) return null;
   const delta = newest.usedPercent - first.usedPercent;
   return delta < 0 ? null : delta / (span / HOUR_MS);
 }

@@ -17,7 +17,78 @@ import { log } from "@minsky/shared/logger";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import type { Ask } from "@minsky/domain/ask/types";
 import type { WakeSignalSink } from "@minsky/domain/ask/wake-on-respond";
-import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import type { SystemEventInput } from "@minsky/domain/events/emitter";
+import { emitSystemEventBestEffort } from "./system-event-emit";
+import { buildCompositeWakeSink, type WakePersistenceContainer } from "./watch-wiring";
+
+interface AnswerNotificationFailure {
+  askId: string;
+  destination: "activity" | "requester";
+}
+
+export interface AnsweredAskSinks {
+  emitEvent: (event: SystemEventInput, onFailure?: () => void) => Promise<void>;
+  buildWakeSink: (onUnavailable?: () => void) => Promise<WakeSignalSink>;
+  warn?: (failure: AnswerNotificationFailure) => void;
+}
+
+/** Resolve persistence lazily inside each attempt, after the answer is durable. */
+export function createAnsweredAskSinks(
+  getContainer: () => Promise<WakePersistenceContainer | undefined>
+): AnsweredAskSinks {
+  return {
+    emitEvent: async (event, onFailure) =>
+      emitSystemEventBestEffort(await getContainer(), event, onFailure),
+    buildWakeSink: async (onUnavailable) =>
+      buildCompositeWakeSink(await getContainer(), "asks.respond", onUnavailable),
+  };
+}
+
+function warnOnNotificationFailure(failure: AnswerNotificationFailure): void {
+  // A database error may repeat the answer in query parameters.
+  log.warn("Could not deliver a saved Ask answer", { ...failure });
+}
+
+/** A logging fallback can fail too. Report the undeliverable destination only once. */
+function failureReporter(
+  failure: AnswerNotificationFailure,
+  warn = warnOnNotificationFailure
+): () => void {
+  let reported = false;
+  return () => {
+    if (reported) return;
+    reported = true;
+    try {
+      warn(failure);
+    } catch {
+      // intentional-swallow: a diagnostic failure must not make a saved answer look retryable.
+    }
+  };
+}
+
+/** Only the winning write calls this. Both destinations use the saved ID and attribution. */
+export async function notifyAnsweredAskBestEffort(
+  ask: Ask,
+  sinks: AnsweredAskSinks
+): Promise<void> {
+  if (!ask.response) return;
+  const { responder, answeredVia } = ask.response;
+  async function publishActivity(): Promise<void> {
+    const report = failureReporter({ askId: ask.id, destination: "activity" }, sinks.warn);
+    try {
+      await sinks.emitEvent(
+        { eventType: "ask.answered", payload: { askId: ask.id, responder, answeredVia } },
+        report
+      );
+    } catch {
+      report();
+    }
+  }
+  await Promise.all([
+    publishActivity(),
+    emitAnsweredAskWakeBestEffort(sinks.buildWakeSink, ask, sinks.warn),
+  ]);
+}
 
 /**
  * Cap on the answer text carried in a wake payload.
@@ -74,12 +145,14 @@ export function renderAnswerForWake(payload: unknown): string {
  *   persistence provider that cannot be resolved must not propagate to `asks.respond`.
  */
 export async function emitAnsweredAskWakeBestEffort(
-  buildSink: () => Promise<WakeSignalSink>,
-  ask: Ask
+  buildSink: AnsweredAskSinks["buildWakeSink"],
+  ask: Ask,
+  warn?: AnsweredAskSinks["warn"]
 ): Promise<void> {
   if (!ask.filedByAgentId) return;
+  const report = failureReporter({ askId: ask.id, destination: "requester" }, warn);
   try {
-    const sink = await buildSink();
+    const sink = await buildSink(report);
     await sink.emit({
       kind: "ask.answered",
       askId: ask.id,
@@ -95,10 +168,7 @@ export async function emitAnsweredAskWakeBestEffort(
       reviewAuthor: ask.response?.responder ?? null,
       prNumber: 0,
     });
-  } catch (err: unknown) {
-    log.warn("asks.respond: answered-ask wake write failed (non-blocking)", {
-      askId: ask.id,
-      error: getLoggableErrorSummary(err),
-    });
+  } catch {
+    report();
   }
 }

@@ -90,10 +90,12 @@ describe("loading shared CLI commands", () => {
           });
         }
         const shared = require.resolve("./src/adapters/shared/commands/index");
+        const factory = require.resolve("./src/adapters/cli/cli-command-factory");
         const tokenizer = require.resolve("@minsky/domain/ai/tokenization/index");
         console.log(JSON.stringify({
           paths: pathsOf(root.commands).sort(),
           loaded: Object.hasOwn(require.cache, shared),
+          factoryLoaded: Object.hasOwn(require.cache, factory),
           tokenizerLoaded: Object.hasOwn(require.cache, tokenizer),
           tasks: names.includes("tasks"),
           compile: names.includes("compile"),
@@ -120,6 +122,7 @@ describe("loading shared CLI commands", () => {
   test("constructs the direct compiler without loading or exposing shared commands", () => {
     expect(registeredCommands("compile", ["compile"])).toEqual({
       loaded: false,
+      factoryLoaded: false,
       tokenizerLoaded: false,
       tasks: false,
       compile: true,
@@ -131,6 +134,7 @@ describe("loading shared CLI commands", () => {
   test("a leading noninteractive flag keeps the direct compiler and its startup shortcuts", () => {
     expect(registeredCommands([nonInteractive, "compile"], ["compile"])).toEqual({
       loaded: false,
+      factoryLoaded: false,
       tokenizerLoaded: false,
       tasks: false,
       compile: true,
@@ -191,13 +195,18 @@ describe("loading shared CLI commands", () => {
   }, 40000);
 
   test("constructs the shared command requested by an ordinary invocation", () => {
-    expect(registeredCommands("tasks", sharedPaths)).toMatchObject({ loaded: true, tasks: true });
+    expect(registeredCommands("tasks", sharedPaths)).toMatchObject({
+      loaded: true,
+      factoryLoaded: true,
+      tasks: true,
+    });
   }, 20000);
 
   test("exposes shared and direct commands together for enumeration", () => {
     // Listing context must not pay for token counting before a command runs.
     expect(registeredCommands("--help", allPaths)).toEqual({
       loaded: true,
+      factoryLoaded: true,
       tokenizerLoaded: false,
       tasks: true,
       compile: true,
