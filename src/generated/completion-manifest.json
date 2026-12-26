@@ -7021,11 +7021,11 @@
             },
             {
               "flags": ["--exclude-superseded"],
-              "description": "Search current memories by default. Set false to include superseded versions."
+              "description": "Return only current versions (default). In MCP, false includes history."
             },
             {
               "flags": ["--include-superseded"],
-              "description": "Include historical versions. An explicit excludeSuperseded takes precedence."
+              "description": "Include historical versions unless explicitly excluded."
             },
             {
               "flags": ["--workspace"],

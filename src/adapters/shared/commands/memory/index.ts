@@ -97,12 +97,12 @@ const memorySearchParams = {
   },
   excludeSuperseded: {
     schema: z.boolean(),
-    description: "Search current memories by default. Set false to include superseded versions.",
+    description: "Return only current versions (default). In MCP, false includes history.",
     required: false as const,
   },
   includeSuperseded: {
     schema: z.boolean(),
-    description: "Include historical versions. An explicit excludeSuperseded takes precedence.",
+    description: "Include historical versions unless explicitly excluded.",
     required: false as const,
   },
   workspace: {

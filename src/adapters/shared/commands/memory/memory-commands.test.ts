@@ -638,6 +638,9 @@ describe("Memory Commands", () => {
       await command.execute({ query, includeSuperseded: true }, {});
 
       expect(flags).toEqual([true, false, false]);
+      // An explicit exclusion wins when a caller supplies both switches.
+      await command.execute({ query, excludeSuperseded: true, includeSuperseded: true }, {});
+      expect(flags[3]).toBe(true);
       expect(command.parameters["excludeSuperseded"]?.defaultValue).toBeUndefined();
     });
 
