@@ -36,6 +36,20 @@ function makeRoot(): string {
   return root;
 }
 
+// The leftover check measures logical size. Keep a real 1 MiB file without writing
+// 1 MiB of filler each time, including when the late child recreates it.
+const MEGABYTE_FILE = `
+import { closeSync, ftruncateSync, openSync } from "node:fs";
+function makeMegabyte(path) {
+  const fd = openSync(path, "wx");
+  try {
+    ftruncateSync(fd, 1024 * 1024);
+  } finally {
+    closeSync(fd);
+  }
+}
+`;
+
 const IMPORTS = `
 import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -44,10 +58,10 @@ import { join } from "node:path";
 `;
 
 /** Makes a folder of 1 MB and, unless told to remove it, leaves it. */
-const megabyte = (after = "") => `${IMPORTS}
+const megabyte = (after = "") => `${IMPORTS}${MEGABYTE_FILE}
 test("makes a folder of 1 MB", () => {
   const folder = mkdtempSync(join(tmpdir(), "${LEAK}"));
-  writeFileSync(join(folder, "data"), "x".repeat(1024 * 1024));
+  makeMegabyte(join(folder, "data"));
   ${after}
 });
 `;
@@ -58,16 +72,22 @@ test("fails", () => { expect(1).toBe(2); });
 `;
 
 /** The four runners, each with a path that belongs to its suite. */
-const RUNNERS: [script: string, testFile: string, env: Record<string, string>][] = [
-  ["run-tests-components.ts", "src/cockpit/web/case.test.tsx", {}],
-  ["run-tests-hooks.ts", ".minsky/hooks/case.test.ts", {}],
-  ["run-tests-gated.ts", "src/case.test.ts", { MINSKY_PREPUSH_FULL_SUITE: "1" }],
+type Runner = [script: string, testFile: string, env: Record<string, string>];
+const COMPONENTS: Runner = ["run-tests-components.ts", "src/cockpit/web/case.test.tsx", {}];
+// Both folder runners use runFolderSuite. Use hooks for runner-independent checks
+// so they load the real test setup without also booting a browser environment.
+const HOOKS: Runner = ["run-tests-hooks.ts", ".minsky/hooks/case.test.ts", {}];
+const GATE: Runner = ["run-tests-gated.ts", "src/case.test.ts", { MINSKY_PREPUSH_FULL_SUITE: "1" }];
+const RUNNERS: Runner[] = [
+  COMPONENTS,
+  HOOKS,
+  GATE,
   ["run-tests-main-sharded.ts", "src/case.test.ts", {}],
 ];
 
 /** Runs `script` in a new folder that holds `source` as its only test. */
 async function run(
-  [script, testFile, env]: (typeof RUNNERS)[number],
+  [script, testFile, env]: Runner,
   source: string,
   tmp?: string
 ): Promise<{ exitCode: number; stderr: string; tmp: string }> {
@@ -75,19 +95,24 @@ async function run(
   const cwd = join(root, "suite");
   const temp = tmp ?? join(root, "tmp");
   mkdirSync(temp, { recursive: true });
-  const files = {
+  const files: Record<string, string> = {
     "tests/setup.ts": `import ${JSON.stringify(join(REPO_ROOT, "tests/setup.ts"))};\n`,
-    "tests/dom-setup.ts": `import ${JSON.stringify(join(REPO_ROOT, "tests/dom-setup.ts"))};\n`,
     [testFile]: source,
   };
+  if (script === COMPONENTS[0]) {
+    const domSetup = "tests/dom-setup.ts";
+    files[domSetup] = `import ${JSON.stringify(join(REPO_ROOT, domSetup))};\n`;
+  }
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(cwd, path)), { recursive: true });
     writeFileSync(join(cwd, path), text);
   }
   // The gated runner starts this one by a path relative to its working directory.
-  const main = "scripts/run-tests-main.ts";
-  mkdirSync(join(cwd, "scripts"));
-  symlinkSync(join(REPO_ROOT, main), join(cwd, main));
+  if (script === GATE[0]) {
+    const main = "scripts/run-tests-main.ts";
+    mkdirSync(join(cwd, "scripts"));
+    symlinkSync(join(REPO_ROOT, main), join(cwd, main));
+  }
 
   const proc = Bun.spawn(["bun", join(REPO_ROOT, "scripts", script)], {
     cwd,
@@ -102,8 +127,6 @@ async function run(
 test(
   "the gate reports the test failure before a corrupt ledger and removes its working folder",
   async () => {
-    const gate = RUNNERS.find(([script]) => script === "run-tests-gated.ts");
-    if (!gate) throw new Error("missing gated runner");
     const source = `${IMPORTS}
 import { enableSynchronousStdout } from ${JSON.stringify(join(REPO_ROOT, "packages/shared/src/stdout-sync.ts"))};
 test("fails with unreadable ledger", () => {
@@ -117,7 +140,7 @@ test("fails with unreadable ledger", () => {
   expect(1).toBe(2);
 });
 `;
-    const { exitCode, stderr, tmp } = await run(gate, source);
+    const { exitCode, stderr, tmp } = await run(GATE, source);
     expect(exitCode).toBe(1);
     const lastOutput = stderr.lastIndexOf("END_OF_TEST_OUTPUT");
     const payload = `${"x".repeat(2 * 1024 * 1024)}END_OF_TEST_OUTPUT`;
@@ -172,8 +195,6 @@ describe.each(RUNNERS)("%s", (...runner) => {
 test(
   "a run does not count what another run left in the same temp folder meanwhile",
   async () => {
-    const [runner = RUNNERS[0]] = RUNNERS;
-    if (!runner) throw new Error("no runner");
     const shared = makeRoot();
     const signals = makeRoot();
     const started = JSON.stringify(join(signals, "started"));
@@ -183,17 +204,17 @@ test(
     const clean = `${IMPORTS}
 test("waits", async () => { writeFileSync(${started}, ""); ${until(left)} });
 `;
-    const leaking = `${IMPORTS}
+    const leaking = `${IMPORTS}${MEGABYTE_FILE}
 test("leaves", async () => {
   ${until(started)}
   const folder = mkdtempSync(join(tmpdir(), "${LEAK}"));
-  writeFileSync(join(folder, "data"), "x".repeat(1024 * 1024));
+  makeMegabyte(join(folder, "data"));
   writeFileSync(${left}, "");
 });
 `;
     const [quiet, loud] = await Promise.all([
-      run(runner, clean, shared),
-      run(runner, leaking, shared),
+      run(HOOKS, clean, shared),
+      run(HOOKS, leaking, shared),
     ]);
     expect(quiet.stderr).not.toContain("This run left");
     expect(quiet.exitCode).toBe(0);
@@ -206,9 +227,7 @@ test("leaves", async () => {
 test(
   "sees a folder however the test imported mkdtemp",
   async () => {
-    const [runner] = RUNNERS;
-    if (!runner) throw new Error("no runner");
-    const source = `
+    const source = `${MEGABYTE_FILE}
 import { test } from "bun:test";
 import { mkdtempSync } from "fs";
 import * as all from "node:fs";
@@ -222,10 +241,10 @@ test("leaves five", async () => {
     mkdtempSync(prefix), all.mkdtempSync(prefix), fs.mkdtempSync(prefix),
     await mkdtemp(prefix), await promisify(fs.mkdtemp)(prefix),
   ];
-  fs.writeFileSync(made[0] + "/data", "x".repeat(1024 * 1024));
+  makeMegabyte(made[0] + "/data");
 });
 `;
-    const { stderr } = await run(runner, source);
+    const { stderr } = await run(HOOKS, source);
     expect(stderr).toContain("This run left 5 folder(s)");
   },
   E2E_TIMEOUT_MS
@@ -234,19 +253,17 @@ test("leaves five", async () => {
 test(
   "sees a folder that a child made again after the test removed it",
   async () => {
-    const [runner] = RUNNERS;
-    if (!runner) throw new Error("no runner");
-    const lateChild = `
-      const { mkdirSync, writeFileSync } = require("node:fs");
+    const lateChild = `${MEGABYTE_FILE}
+      const { mkdirSync } = require("node:fs");
       mkdirSync(process.env.HOME + "/cache", { recursive: true });
-      writeFileSync(process.env.HOME + "/cache/data", "x".repeat(1024 * 1024));
+      makeMegabyte(process.env.HOME + "/cache/data");
     `;
     const after = `
   rmSync(folder, { recursive: true });
   const child = [process.execPath, "-e", ${JSON.stringify(lateChild)}];
   expect(Bun.spawnSync(child, { env: { HOME: folder } }).exitCode).toBe(0);
 `;
-    const { exitCode, stderr } = await run(runner, megabyte(after));
+    const { exitCode, stderr } = await run(HOOKS, megabyte(after));
     expect(stderr).toContain("This run left 1 folder(s) with 1024 KB");
     expect(exitCode).toBe(1);
   },
