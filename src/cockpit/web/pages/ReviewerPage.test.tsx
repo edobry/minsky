@@ -17,7 +17,12 @@ afterEach(() => {
 
 function SelectProject() {
   const { setSelectedSlug } = useProject();
-  return <button onClick={() => setSelectedSlug(MINSKY_PROJECT.slug)}>Select project</button>;
+  return (
+    <>
+      <button onClick={() => setSelectedSlug(MINSKY_PROJECT.slug)}>Select project</button>
+      <button onClick={() => setSelectedSlug(null)}>All projects</button>
+    </>
+  );
 }
 
 async function showReviewer(
@@ -43,7 +48,10 @@ async function showReviewer(
     }
     throw new Error(`Unexpected URL ${url}`);
   };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // The client is local to each render. Do not schedule collection beyond the test.
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
   // Resolve the project endpoint through the same local transport as the queue.
   // Seeding the provider's cache avoids replacing fetch for the entire test process.
   const response = await request(projectsUrl);
@@ -449,6 +457,99 @@ test("a 409 withdraws the approval while the replacement list stalls or fails", 
   expect(screen.queryByText(/Head changed/)).toBeNull();
   expect({ lists, details }).toEqual({ lists: 3, details: 1 });
 });
+
+const overlaps = ["manual refresh", "another conflict", "project switch", "busy list"] as const;
+
+for (const during of overlaps) {
+  test(`a 409 during ${during} supersedes the pending list until a later read succeeds`, async () => {
+    startFakeClock();
+    const two = during === "another conflict";
+    const away = during === "project switch";
+    const busy = during === "busy list";
+    const storageKey = "cockpit.project.v1";
+    const previous = localStorage.getItem(storageKey);
+    const second = { ...approved, pr: 8, changesetId: "team/project#8", title: "Another PR" };
+    const old = Promise.withResolvers<Response>();
+    const current = Promise.withResolvers<Response>();
+    const firstDetail = Promise.withResolvers<Response>();
+    const secondDetail = Promise.withResolvers<Response>();
+    const details: string[] = [];
+    let lists = 0;
+    let selectedReads = 0;
+    try {
+      await showReviewer(
+        null,
+        [],
+        (url) => {
+          const params = new URL(url, "https://example.test").searchParams;
+          const pr = params.get("pr");
+          if (pr) {
+            details.push(pr);
+            return pr === "7" ? firstDetail.promise : secondDetail.promise;
+          }
+          if (params.has("project")) {
+            selectedReads++;
+            return Response.json(snapshot);
+          }
+          lists++;
+          if (lists === 1) {
+            return Response.json({ ...snapshot, rows: two ? [approved, second] : [second] });
+          }
+          if (busy && lists === 3) return new Response(null, { status: 503 });
+          return lists === 2 ? old.promise : current.promise;
+        },
+        { switchProject: away }
+      );
+      if (two) {
+        fireEvent.click(await screen.findByRole("button", { name: "Details for team/project#7" }));
+      }
+      fireEvent.click(await screen.findByRole("button", { name: "Details for team/project#8" }));
+      if (two) {
+        firstDetail.resolve(conflict());
+        await screen.findByText(/Head changed/);
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: "Refresh queue" }));
+      }
+      expect(lists).toBe(2);
+      if (away) {
+        fireEvent.click(screen.getByRole("button", { name: "Select project" }));
+        await screen.findByText("Changes requested");
+      }
+      secondDetail.resolve(conflict());
+      await passTime(0);
+      await passTime(10);
+      expect(screen.queryByText("Approved")).toBeNull();
+      old.resolve(Response.json({ ...snapshot, rows: [second] }));
+      await passTime(0);
+      await passTime(10);
+      if (away) {
+        expect(screen.getByText("Changes requested")).toBeDefined();
+        expect({ lists, selectedReads }).toEqual({ lists: 2, selectedReads: 1 });
+        fireEvent.click(screen.getByRole("button", { name: "All projects" }));
+      }
+      expect(screen.queryByText("Approved")).toBeNull();
+      expect(screen.getAllByText("Current status unknown")).toHaveLength(two ? 2 : 1);
+      expect(lists).toBe(3);
+      if (busy) {
+        await screen.findByText(/Refresh failed/);
+        expect(screen.queryByText("Approved")).toBeNull();
+        expect(lists).toBe(3);
+        fireEvent.click(screen.getByRole("button", { name: "Refresh queue" }));
+      }
+      const next = "e".repeat(40);
+      const updated = { ...second, verdict: row.verdict, sha: next, reviewed: next };
+      current.resolve(Response.json({ ...snapshot, rows: [updated] }));
+      await screen.findByText("Changes requested");
+      expect(screen.getByText(/eeeeeeee/)).toBeDefined();
+      expect(screen.queryByText(/Head changed/)).toBeNull();
+      expect(details).toEqual(two ? ["7", "8"] : ["8"]);
+      expect(lists).toBe(busy ? 4 : 3);
+    } finally {
+      if (previous === null) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, previous);
+    }
+  });
+}
 
 for (const variation of ["head", "repository", "project"] as const) {
   test(`a delayed detail conflict cannot invalidate a replacement ${variation}`, async () => {

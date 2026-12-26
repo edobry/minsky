@@ -109,17 +109,18 @@ function Detail({ row, project, request, stale }: PullProps & { stale: boolean }
     queryFn: async ({ client }) => {
       const response = await request(queryPath(project, row));
       if (response.status === 409) {
-        // A late conflict can only disprove the exact head this detail read addressed.
-        // Invalidation withdraws current claims before the replacement list settles.
+        // An earlier list read may have captured this exact head before the push.
+        // Supersede it on every matching conflict, even in an inactive project cache.
         const key = listKey(project);
-        const snapshot = client.getQueryState<ReviewerQueueSnapshot>(key);
+        const snapshot = client.getQueryData<ReviewerQueueSnapshot>(key);
         if (
-          !snapshot?.isInvalidated &&
-          snapshot?.data?.rows.some(
-            (item) => reference(item) === reference(row) && item.sha === row.sha
-          )
+          snapshot?.rows.some((item) => reference(item) === reference(row) && item.sha === row.sha)
         ) {
-          void client.invalidateQueries({ queryKey: key, exact: true });
+          const filter = { queryKey: key, exact: true };
+          // Discard the old result before invalidating. A busy server can reject
+          // the new read, in which case the queue must stay stale until recovery.
+          void client.cancelQueries(filter);
+          void client.invalidateQueries(filter);
         }
         throw new Error(headChanged);
       }
