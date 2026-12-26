@@ -97,7 +97,8 @@ test("keeps the conservative usable weekly amount when the shared week binds", (
     </QueryClientProvider>
   );
   expect(
-    within(screen.getByRole("group", { name: "Claude" })).getByText(/Fable can use/).textContent
+    within(screen.getByRole("group", { name: "Claude" })).getByText(/Fable shares Claude’s limits/)
+      .textContent
   ).toContain("12.39%");
 });
 
@@ -147,7 +148,7 @@ function showClaude(
 test("leads with a near-empty shared week and keeps the raw Fable cap in closed details", () => {
   const claude = showClaude(1, 80);
   expect(claude.getByText("Claude is almost out")).toBeDefined();
-  expect(claude.getByText(/Fable can use/).textContent).toContain("2%");
+  expect(claude.getByText(/Fable shares Claude’s limits/).textContent).toContain("2%");
   const raw = claude.getByText("16%");
   expect(raw.closest("details")?.open).toBe(false);
   fireEvent.click(claude.getByText("All Claude limits"));
@@ -157,13 +158,13 @@ test("leads with a near-empty shared week and keeps the raw Fable cap in closed 
 test("an exhausted five-hour window blocks Fable despite weekly room", () => {
   const claude = showClaude(50, 0);
   expect(claude.getByText(/Fable is paused/)).toBeDefined();
-  expect(claude.queryByText(/Fable can use/)).toBeNull();
+  expect(claude.queryByText(/Fable shares Claude’s limits/)).toBeNull();
 });
 test("a tighter short window is its own constraint, never advertised as a weekly amount", () => {
   const claude = showClaude(40, 1);
   expect(claude.getByText(/5-hour limit/)).toBeDefined();
   // The weekly ceiling still applies independently of a nonzero short balance.
-  expect(claude.getByText(/Fable can use/).textContent).toContain("16%");
+  expect(claude.getByText(/Fable shares Claude’s limits/).textContent).toContain("16%");
 });
 test("does not assert a current verdict about an old reading", () => {
   const claude = showClaude(1, 80, 120000);
@@ -227,7 +228,7 @@ test("the short pause never hides a nearly empty shared week or its separate ren
 });
 test("keeps the short balance visible even when the weekly fraction is smaller", () => {
   const claude = showClaude(1, 4);
-  expect(claude.getByText(/Fable can use/).textContent).toContain("2%");
+  expect(claude.getByText(/Fable shares Claude’s limits/).textContent).toContain("2%");
   const short = claude.getByText(/Shared 5-hour limit almost out/);
   expect(short.textContent).toContain("4%");
   expect(short.closest("details")).toBe(screen.getByText(/Limits, renewals/).closest("details"));
@@ -247,7 +248,7 @@ test("keeps the shared weekly renewal beside a tighter short limit and the separ
   const short = claude.getByText("Shared 5-hour limit");
   expect(short.parentElement?.textContent).toContain("Renews");
   expect(claude.getByText("1%")).toBeDefined();
-  expect(claude.getByText(/Fable can use/).textContent).toContain("16%");
+  expect(claude.getByText(/Fable shares Claude’s limits/).textContent).toContain("16%");
 });
 test("marks both exhausted shared periods as hard stops before disclosure", () => {
   const claude = showClaude(0, 0);
@@ -498,4 +499,53 @@ test("Strict Mode starts one Antigravity read and leaving the page aborts it", a
   view.unmount();
   expect(signals[0]?.aborted).toBe(true);
   expect(signals).toHaveLength(1);
+});
+
+test("a still-binding Claude exhaustion with a later positive counter never offers Fable", () => {
+  const row = {
+    durationMinutes: 10080,
+    observedAt: NOW,
+    expiresAt: NOW + 90000,
+    resetAt: NOW + 86400000,
+    run: null,
+    review: null,
+  };
+  const rows = [
+    { ...row, scope: "all", label: "All models weekly", left: 34 },
+    { ...row, scope: "model:fable", label: "Fable weekly", share: 0.5, left: 16 },
+  ];
+  render(
+    <QueryClientProvider client={createTestQueryClient()}>
+      <ConductorAllowance
+        snapshots={[{ source: "Claude", rows }]}
+        nowMs={NOW}
+        claudeLoading={false}
+        codexLoading={false}
+        timings={{
+          claude: {
+            route: "claude",
+            assessedAt: NOW,
+            windows: [
+              {
+                durationMinutes: row.durationMinutes,
+                observedAt: NOW,
+                resetAt: row.resetAt,
+                kind: "used-up",
+                runsOutAt: null,
+              },
+            ],
+          },
+        }}
+      />
+    </QueryClientProvider>
+  );
+  const overview = screen.getByRole("region", { name: "Work outlook" });
+  const details = screen.getByRole("group", { name: "Claude" });
+  expect(overview.textContent).toContain("Claude is out of quota");
+  expect(overview.textContent).not.toContain("Claude has quota");
+  expect(overview.textContent).toContain("34%");
+  expect(details.textContent).toContain("Claude is out of quota");
+  expect(details.textContent).toContain("34%");
+  expect(details.textContent).toContain("Fable weekly (raw cap)");
+  expect(screen.queryAllByText(/Fable shares Claude’s limits/)).toHaveLength(0);
 });

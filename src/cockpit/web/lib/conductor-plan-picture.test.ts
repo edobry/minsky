@@ -62,7 +62,7 @@ describe("the picture of the week", () => {
     expect(picture.band?.fast.at(-1)).toEqual([at(7, 2), 72]);
     expect(picture.band?.slow.at(-1)).toEqual([at(7, 2), 60]);
     expect(picture.labels).toEqual([
-      { at: at(7, 2), percent: 66, lines: ["about 66% used", "when it renews"] },
+      { at: at(7, 2), percent: 66, lines: ["60–72% used", "vs 85% budget"] },
     ]);
   });
 
@@ -149,7 +149,7 @@ describe("text and picture agree", () => {
     const label = picture.labels.find((item) => item.at === view.point?.at);
     expect(label).toBeDefined();
     if (view.point.kind === "renews-with") {
-      const share = `about ${view.point.percent}%`;
+      const share = "60–72%";
       expect(view.verdict).toContain(share);
       expect(label?.lines[0]).toContain(share);
       return;
@@ -170,6 +170,19 @@ describe("text and picture agree", () => {
 });
 
 describe("label placement", () => {
+  test("a near-empty week on a phone keeps the run-out range clear of the percentage scale", () => {
+    const picture = drawn("behind");
+    const frame = frameFor(358);
+    const range = {
+      at: picture.now + 80 * 60_000,
+      percent: 100,
+      lines: ["week used up", "11:20 AM to 11:30 AM"] as [string, string],
+    };
+    const [placed] = placeLabels({ ...picture, labels: [range] }, frame);
+    expect(placed?.left).toBeGreaterThanOrEqual(frame.left);
+    expect(placed?.top).toBeGreaterThanOrEqual(frame.top);
+  });
+
   test.each(NAMES.flatMap((name) => [320, 390, 620].map((width) => [name, width] as const)))(
     "%s at %i px: no label is cut off or covers another",
     (name, width) => {
@@ -178,9 +191,10 @@ describe("label placement", () => {
       const boxes = placeLabels(picture, frame);
       expect(boxes).toHaveLength(picture.labels.length);
       for (const box of boxes) {
-        expect(box.left).toBeGreaterThanOrEqual(0);
+        // The percentage scale occupies the left gutter, even within the SVG bounds.
+        expect(box.left).toBeGreaterThanOrEqual(frame.left);
         expect(box.left + box.width).toBeLessThanOrEqual(frame.width);
-        expect(box.top).toBeGreaterThanOrEqual(0);
+        expect(box.top).toBeGreaterThanOrEqual(frame.top);
         expect(box.top + box.height).toBeLessThanOrEqual(frame.height);
       }
       for (const [index, a] of boxes.entries()) {
