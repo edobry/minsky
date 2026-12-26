@@ -133,7 +133,6 @@
     "@agentclientprotocol/codex-acp": "1.8.0",
     "@eslint/js": "9.39.5",
     "@happy-dom/global-registrator": "^21.0.4",
-    "@minsky/tsgo": "workspace:*",
     "@modelcontextprotocol/inspector": "^0.16.2",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
