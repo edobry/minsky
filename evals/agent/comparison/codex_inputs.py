@@ -11,10 +11,12 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 
-from agent.client import CODEX_DOC_MAX_BYTES, CODEX_SKILLS
 from instructions import codex
 
-ROOT = Path(__file__).resolve().parents[3]
+# The offline verifier must not import the runner, which reads environment settings.
+# Reproduction checks this declared comparison budget against the runner.
+CODEX_DOC_MAX_BYTES = 262_144
+ROOT = Path(__file__).parents[3]
 MANIFEST = Path(__file__).with_suffix('.json')
 GUIDE = 'AGENTS.md'
 SKILL_PATH = '.agents/skills/'
@@ -56,7 +58,9 @@ def tree_identity(files):
 
 
 def require_pin(pins, key, actual):
-    if pins.get(key) != actual:
+    expected = pins.get(key)
+    if (not isinstance(expected, dict) or expected != actual
+            or any(type(expected[k]) is not type(v) for k, v in actual.items())):
         raise ValueError(f'{key} differs from codex_inputs.json. Check the source revision. Observed {actual}')
 
 
@@ -94,6 +98,11 @@ def compile_guides(rules, candidate):
     return {arm: text.encode() for arm, text in json.loads(result.stdout).items()}
 
 
+RESERVED_TYPES = ('message', 'input_text', 'additional_tools')
+GUIDE_HEADER = re.compile(r'# AGENTS\.md instructions for ([^\r\n]+)\n\n<INSTRUCTIONS>\n')
+INSTRUCTION_MARKER = re.compile(r'# AGENTS\.md instructions|</?INSTRUCTIONS>|--- project-doc ---')
+
+
 def developer_tools(entry):
     """Recognize the optional metadata prefix. Tool identity is verified separately."""
     if not isinstance(entry, dict) or entry.keys() != {'type', 'role', 'id', 'tools'}:
@@ -106,42 +115,129 @@ def developer_tools(entry):
     for tool in tools:
         if not isinstance(tool, dict) or {'role', 'content', 'text'} & tool.keys():
             return False
-        kind = tool.get('type', tool.get('name'))
-        if not isinstance(kind, str) or not kind.strip() or kind in ('message', 'input_text'):
+        identifiers = [tool[field] for field in ('type', 'name') if field in tool]
+        if not identifiers or any(not isinstance(v, str) or not v.strip() or v.strip() in RESERVED_TYPES
+                                  for v in identifiers):
             return False
     return True
 
 
-def native_guide(messages):
-    """Only the two user parts observed in a clean native prompt are admissible."""
+def check_extras(values, guides):
+    """Check every other text channel, including strings nested in tool definitions."""
+    variants = [guide.decode().strip() for guide in guides]
+    pending = list(values)
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            if value.get('type') in RESERVED_TYPES:
+                raise ValueError('Unexpected nested prompt item')
+            pending.extend(value.keys())
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+        elif isinstance(value, str):
+            if INSTRUCTION_MARKER.search(value) or any(doc and doc in value for doc in variants):
+                raise ValueError('Unexpected project instructions outside the user guide')
+
+
+def native_guide(messages, guides=()):
+    """Only the final user message may carry a project instruction envelope."""
     if not isinstance(messages, list) or not messages:
         raise ValueError('Expected native prompt messages')
+    extras, developer = [], []
     if developer_tools(messages[0]):
+        extras.extend([messages[0]['id'], messages[0]['tools']])
         messages = messages[1:]
-    if any(
-        not isinstance(item, dict) or item.get('type') != 'message' or 'tools' in item
-        or item.get('role') not in ('developer', 'user') for item in messages
-    ):
-        raise ValueError('Expected native prompt messages')
-    users = [item for item in messages if item['role'] == 'user']
-    if len(users) != 1:
-        raise ValueError('Expected exactly one user message')
-    parts = users[0].get('content')
-    if not isinstance(parts, list) or len(parts) != 2 or any(
-        not isinstance(part, dict) or part.keys() != {'type', 'text'}
-        or part['type'] != 'input_text' or not isinstance(part['text'], str) for part in parts
-    ):
+    if not messages:
+        raise ValueError('Expected a user message')
+    for i, item in enumerate(messages):
+        role = 'user' if i == len(messages) - 1 else 'developer'
+        if (not isinstance(item, dict) or item.get('type') != 'message' or 'tools' in item
+                or item.get('role') != role):
+            raise ValueError('Expected developer messages followed by exactly one user message')
+        parts = item.get('content')
+        if not isinstance(parts, list) or not parts or any(
+            not isinstance(part, dict) or part.keys() != {'type', 'text'}
+            or part['type'] != 'input_text' or not isinstance(part['text'], str) for part in parts
+        ):
+            raise ValueError('Expected native text content')
+        extras.append({k: v for k, v in item.items() if k not in ('type', 'role', 'content')})
+        if role == 'developer':
+            developer.extend(part['text'] for part in parts)
+    if len(parts) != 2:
         raise ValueError('Expected only a project guide and environment context')
-    header = r'# AGENTS\.md instructions for [^\r\n]+\n\n<INSTRUCTIONS>\n'
-    if not re.match(header, parts[0]['text']):
+    header = GUIDE_HEADER.match(parts[0]['text'])
+    if not header:
         raise ValueError('Expected the complete project instruction header first')
     context = parts[1]['text']
     start, end = '<environment_context>', '</environment_context>'
     if (not context.startswith(start) or not context.endswith(end)
-            or context.count(start) != 1 or context.count(end) != 1
-            or '# AGENTS.md instructions' in context or '<INSTRUCTIONS>' in context):
+            or context.count(start) != 1 or context.count(end) != 1):
         raise ValueError('Expected a single environment context second')
-    return codex.project_block(users)
+    check_extras([*extras, ''.join(developer), header[1], context], guides)
+    return codex.project_block(messages)
+
+
+def verify_native(arm, guides, messages, cap):
+    guide = guides[arm]
+    if type(cap) is not int or cap < len(guide):
+        raise ValueError(f'Full {arm} guide requires at least {len(guide)} bytes')
+    actual = native_guide(messages, guides.values())
+    if actual != guide:
+        raise ValueError(f'Expected one complete {arm} guide in the native prompt')
+    return identity(actual)
+
+
+def developer_prefix(messages):
+    """Compare validated developer inputs across isolated roots. Exclude per-observation IDs."""
+    guide, environment = messages[-1]['content']
+    root = GUIDE_HEADER.match(guide['text'])[1]
+    context = environment['text']
+    # Split out only the absolute root confirmed in both user parts. A literal
+    # placeholder in arbitrary instructions must not compare equal to a real path.
+    split = None
+    if (root.startswith('/') and root != '/' and context.count('<cwd>') == 1
+            and f'<cwd>{root}</cwd>' in context):
+        split = re.compile(r'(?<![\w./-])' + re.escape(root) + r'(?![\w.-])').split
+    prefix = []
+    for item in messages[:-1]:
+        if item['type'] == 'additional_tools':
+            prefix.append(('tools', item['tools']))
+        else:
+            texts = [part['text'] for part in item['content']]
+            prefix.append(('message', [split(t) if split else [t] for t in texts]))
+    return prefix
+
+
+def verify_pinned_pair(pins, observations):
+    """Verify supplied staged bytes and native inputs against independent, trusted manifest pins."""
+    if not isinstance(pins, dict) or not isinstance(observations, dict) or observations.keys() != set(ARMS):
+        raise ValueError('Expected the manifest and both long and short observations')
+    guides = {}
+    for arm, row in observations.items():
+        if not isinstance(row, dict) or row.keys() != {'staged', 'messages', 'cap'}:
+            raise ValueError('Expected staged files, prompt input and cap for each arm')
+        if type(row['cap']) is not int or row['cap'] != CODEX_DOC_MAX_BYTES:
+            raise ValueError('Both observations require the declared expanded comparison cap')
+        files = row['staged']
+        if (not isinstance(files, dict) or GUIDE not in files or not files[GUIDE]
+                or any(not isinstance(body, bytes) or not isinstance(name, str)
+                       or (name != GUIDE and not name.startswith(SKILL_PATH)) for name, body in files.items())):
+            raise ValueError('Expected staged guide and skill bytes')
+        guides[arm] = files[GUIDE]
+        skills = {p[len(SKILL_PATH):]: body for p, body in files.items() if p != GUIDE}
+        require_pin(pins, arm, identity(guides[arm]))
+        require_pin(pins, 'skills', tree_identity(skills))
+    if guides['long'] == guides['short'] or len(guides['short']) > codex.DEFAULT_CAP:
+        raise ValueError('Expected distinct guides and a short guide within the default budget')
+    verified, prefixes = {}, []
+    for arm in ARMS:
+        messages = observations[arm]['messages']
+        verified[arm] = verify_native(arm, guides, messages, CODEX_DOC_MAX_BYTES)
+        prefixes.append(developer_prefix(messages))
+    if prefixes[0] != prefixes[1]:
+        raise ValueError('Expected the same developer instructions and tools in both observations')
+    return verified
 
 
 @dataclass(frozen=True)
@@ -161,27 +257,12 @@ class Pair:
         """Check independently supplied staged files and native prompt input, without running a client."""
         if staged != self.stage(arm):
             raise ValueError('Expected the complete staged guide and skill tree for this arm')
-        guide = self.guides[arm]
-        if type(cap) is not int or cap < len(guide):
-            raise ValueError(f'Full {arm} guide requires at least {len(guide)} bytes')
-        actual = native_guide(messages)
-        if actual != guide:
-            raise ValueError(f'Expected one complete {arm} guide in the native prompt')
-        return identity(actual)
+        return verify_native(arm, self.guides, messages, cap)
 
     def verify_pair(self, observations):
-        """Single-guide and default-cap controls cannot stand in for a fair comparison."""
-        if not isinstance(observations, dict) or observations.keys() != set(ARMS):
-            raise ValueError('Expected both long and short observations')
-        verified = {}
-        for arm in ARMS:
-            row = observations[arm]
-            if not isinstance(row, dict) or row.keys() != {'staged', 'messages', 'cap'}:
-                raise ValueError('Expected staged files, prompt input and cap for each arm')
-            if row['cap'] != CODEX_DOC_MAX_BYTES:
-                raise ValueError('Both observations require the declared expanded comparison cap')
-            verified[arm] = self.verify(arm, **row)
-        return verified
+        """Apply the same checks to a reproduced reference pair."""
+        pins = {arm: identity(guide) for arm, guide in self.guides.items()}
+        return verify_pinned_pair({**pins, 'skills': tree_identity(self.skills)}, observations)
 
     def report(self):
         report = dict(base=identity(self.base), candidate=identity(self.candidate),
@@ -240,6 +321,9 @@ def read_skills(folder):
 
 def load_pair(project=ROOT):
     """Read the reference checkout, without looking up settings or staging anything on disk."""
+    from agent.client import CODEX_DOC_MAX_BYTES as runner_cap, CODEX_SKILLS
+    if runner_cap != CODEX_DOC_MAX_BYTES:
+        raise ValueError('The runner comparison cap has changed')
     project = Path(project).resolve(strict=True)
     rules_dir = project / '.minsky/rules'
     short_dir = rules_dir / 'always-loaded'

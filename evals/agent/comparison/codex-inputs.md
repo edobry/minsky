@@ -1,8 +1,10 @@
 # Check the Codex comparison inputs offline
 
-Run these commands from the repository root with Bun, the existing project dependencies
-and Python 3.13. The first command verifies the reference inputs and prints JSON.
-The tests use synthetic guides, skills and prompt envelopes.
+The [identity check](#verify-independent-observations) takes supplied data and
+needs only Python 3.13. The first command below reproduces the guides from the
+reference checkout and also requires Bun and the existing project dependencies.
+The other two commands use synthetic guides, skills and prompt envelopes.
+Run these commands from the repository root.
 
 ```sh
 PYTHONPATH=evals python3.13 -B -m agent.comparison.codex_inputs
@@ -47,42 +49,56 @@ notes. For each tree the digest covers a UTF-8 JSON object mapping each relative
 path to its file’s SHA-256 hex digest, with sorted keys and no separator whitespace.
 A directory of compiled skills alone can omit vendored skills. Symlinks are refused.
 
-## Verify an independent observation
+## Verify independent observations
 
-With `PYTHONPATH=evals`, import `load_pair` from `agent.comparison.codex_inputs`.
-`pair = load_pair()` repeats the compiler and input checks. `pair.stage("short")`
-or `pair.stage("long")` returns the expected instruction files in memory. The
-keys are `AGENTS.md` and the paths under `.agents/skills/`, with bytes as values.
-
-Call `pair.verify(arm, staged, messages, cap)` with an **independent** map of the
-files actually staged, the decoded native prompt input list and the observed
-integer project budget. Supply all instruction files from a clean, isolated project.
-A second guide, a missing reference, a changed skill or an insufficient budget
-fails the check. The result contains the guide’s byte count and digest.
-
-The supported native input has one user message with two `input_text` parts.
-The first contains the complete guide in its instructions envelope. Its body
-must match byte for byte. The second contains a single `<environment_context>`
-block. Separate developer messages are allowed. A single optional
-`additional_tools` entry can appear first, with the developer role, an ID and a
-list of tool definitions. The check verifies that structure only. Tool identities
-require a separate check. Duplicate or misplaced tools, tools on a user message,
-extra user parts and a second guide inside the context fail the check.
-
-For a comparison, collect each observation separately and pass them together.
+Use the decoded [manifest](codex_inputs.json) as `pins`. Take it from the trusted
+reference revision independently of the observations. With `PYTHONPATH=evals`,
+pass the verifier both sets of observed files, decoded native prompt messages
+and integer project budgets.
 
 ```python
-pair.verify_pair({
+from agent.comparison.codex_inputs import verify_pinned_pair
+
+observations = {
     "long": {"staged": long_files, "messages": long_messages, "cap": long_cap},
     "short": {"staged": short_files, "messages": short_messages, "cap": short_cap},
-})
+}
+verified = verify_pinned_pair(pins, observations)
 ```
 
-Both observed caps must equal the runner’s declared expanded budget of
-262,144 bytes. Use `verify` separately for default-budget controls. A complete
-short guide at the default cap cannot stand in for an expanded-budget observation.
+Each staged map contains the actual bytes of `AGENTS.md` and every file under
+`.agents/skills/`, keyed by those relative paths. Collect the maps independently
+from the two clean staging directories. The verifier checks each guide’s length
+and digest, each complete skill tree’s file count and digest, and both observed
+budgets of 262,144 bytes. It returns the verified byte counts and digests of the
+two guides. It reads no files and runs no compiler, client or model. The caller
+is responsible for supplying trustworthy captures and pins.
 
-The offline command launches no client or model. It cannot establish what a
-particular client received. The verification methods check the supplied project
-instructions and staged files. They cannot show which skills an agent opened or how
-the agent behaved.
+The native input ends with one user message containing two `input_text` parts.
+The first contains the complete guide inside its instructions envelope. Its body
+must match byte for byte. The second contains one `<environment_context>` block.
+A developer `additional_tools` entry may appear first, followed by developer
+text messages. Extra project envelopes and either guide embedded elsewhere,
+including in tool metadata, fail verification.
+
+The developer instructions and tool definitions must agree across both arms.
+Per-observation IDs may differ. Developer text may refer to different staging
+roots when the absolute root in each guide header matches its `<cwd>`. Keep
+all other developer context stable. In particular, the client can include a system
+skill path under its home directory. For each observation create an empty home at
+the same absolute path inside a disposable directory. Move that home aside before
+the next observation. A different system skill path invalidates the pair.
+
+Checking tool availability and which skills
+an agent opened requires separate evidence.
+
+## Reproduce the reference pair
+
+`load_pair()` from the same module reads the reference checkout and uses Bun to
+check the source recipe, rule inputs and assembled guides. The resulting
+`pair.stage("short")` or `pair.stage("long")` returns expected files in memory.
+Use `pair.verify_pair(observations)` to check independent observations against
+those reproduced identities. For single-arm controls use
+`pair.verify(arm, staged, messages, cap)`. A complete short guide at the
+default cap cannot stand in for an expanded-budget observation. Neither path
+establishes agent behavior.
