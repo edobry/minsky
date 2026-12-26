@@ -123,6 +123,8 @@ export function countHiddenTabs(strip: HorizontalExtent, tabs: HorizontalExtent[
   return tabs.filter((tab) => tab.left < strip.left - 1 || tab.right > strip.right + 1).length;
 }
 
+type RegisterLabel = (path: string, label: string) => () => void;
+
 /**
  * Derived tab label (mt#2883): resolves the tab's human-legible name via the
  * shared entity-label resolver, degrading to the persisted shortened-id label
@@ -130,8 +132,15 @@ export function countHiddenTabs(strip: HorizontalExtent, tabs: HorizontalExtent[
  * fallback keeps its monospace treatment (it IS an identifier). Split out as
  * a child component so the resolver hook runs per tab.
  */
-function TabLabel({ tab }: { tab: EntityTab }) {
+function TabLabel({ tab, registerLabel }: { tab: EntityTab; registerLabel: RegisterLabel }) {
   const { primary, enriched } = useEntityLabel(tab);
+  // Share the strip's title before paint. Mounting another query in the menu
+  // would refetch stale data on every open. Unregister on fallback or close.
+  useLayoutEffect(() => {
+    if (!enriched) return;
+    return registerLabel(tab.path, primary);
+  }, [enriched, primary, registerLabel, tab.path]);
+
   // Tooltip carries BOTH the full derived label (the visible text truncates)
   // AND the raw entity id — this inner title wins over the parent Link's on
   // hover, so it must not drop the raw-id contract (reviewer R1). In the
@@ -163,10 +172,12 @@ function TabItem({
   tab,
   active,
   onClose,
+  registerLabel,
 }: {
   tab: EntityTab;
   active: boolean;
   onClose: () => void;
+  registerLabel: RegisterLabel;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const Icon = resolveKindIcon(tab.kind);
@@ -203,7 +214,7 @@ function TabItem({
         ) : (
           <Icon aria-hidden className={cn("h-3.5 w-3.5 flex-shrink-0", active && "text-primary")} />
         )}
-        <TabLabel tab={tab} />
+        <TabLabel tab={tab} registerLabel={registerLabel} />
       </Link>
       <button
         type="button"
@@ -230,7 +241,13 @@ function TabItem({
  * COUNT is the conditional part, since that is what has nothing to say when
  * everything fits.
  */
-function TabOverflowMenu({ hiddenCount }: { hiddenCount: number }) {
+function TabOverflowMenu({
+  hiddenCount,
+  labels,
+}: {
+  hiddenCount: number;
+  labels: ReadonlyMap<string, string>;
+}) {
   const { tabs, activePath, closeAllTabs, closeOtherTabs } = useTabs();
   const [open, setOpen] = useState(false);
   const close = () => setOpen(false);
@@ -270,7 +287,7 @@ function TabOverflowMenu({ hiddenCount }: { hiddenCount: number }) {
                 )}
               >
                 <Icon aria-hidden className="h-3.5 w-3.5 flex-shrink-0" />
-                <span className="truncate">{tab.label}</span>
+                <span className="truncate">{labels.get(tab.path) ?? tab.label}</span>
               </Link>
             );
           })}
@@ -308,6 +325,17 @@ export function TabBar() {
   const { tabs, activePath, closeTab } = useTabs();
   const stripRef = useRef<HTMLDivElement>(null);
   const [hiddenCount, setHiddenCount] = useState(0);
+  const [labels, setLabels] = useState(() => new Map<string, string>());
+  const registerLabel = useCallback<RegisterLabel>((path, label) => {
+    setLabels((current) => new Map(current).set(path, label));
+    return () => {
+      setLabels((current) => {
+        const next = new Map(current);
+        next.delete(path);
+        return next;
+      });
+    };
+  }, []);
 
   const measure = useCallback(() => {
     const strip = stripRef.current;
@@ -390,11 +418,12 @@ export function TabBar() {
             tab={tab}
             active={tab.path === activePath}
             onClose={() => closeTab(tab.path)}
+            registerLabel={registerLabel}
           />
         ))}
       </nav>
       <div className="flex flex-shrink-0 items-stretch pr-1">
-        <TabOverflowMenu hiddenCount={hiddenCount} />
+        <TabOverflowMenu hiddenCount={hiddenCount} labels={labels} />
       </div>
     </div>
   );
