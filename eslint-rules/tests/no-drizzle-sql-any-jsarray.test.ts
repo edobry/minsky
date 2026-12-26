@@ -30,11 +30,12 @@ describe("Drizzle ANY operands", () => {
     const messages = lint(code);
 
     expect(messages).toMatchObject([DIAGNOSTIC]);
-    expect(messages[0].message).toContain("ANY(($N, $N, ...))");
-    expect(messages[0].message).toContain("sql.join");
-    expect(messages[0].message).toContain("IN (");
-    expect(messages[0].message).toContain("sql.raw");
-    expect(messages[0].message).toContain("ARRAY[");
+    const diagnostic = messages[0]?.message;
+    expect(diagnostic).toContain("ANY(($N, $N, ...))");
+    expect(diagnostic).toContain("sql.join");
+    expect(diagnostic).toContain("IN (");
+    expect(diagnostic).toContain("sql.raw");
+    expect(diagnostic).toContain("ARRAY[");
   });
 
   test.each([

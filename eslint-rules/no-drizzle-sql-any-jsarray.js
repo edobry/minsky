@@ -162,6 +162,7 @@ function isArray(sourceCode, value, seen = new Set()) {
   }
 }
 
+/** @satisfies {import("eslint").Rule.RuleModule} */
 export default {
   meta: {
     type: "problem",
