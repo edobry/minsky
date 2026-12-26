@@ -41,9 +41,48 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+const GOAL = "goal";
+const GOAL_CONTEXT = "goal.internal_context";
+type GoalStage = "setup" | "objective" | "confirmed" | "invalid";
+
+// Host messages can precede the objective. A later contact can join the turn,
+// but must never repair missing or conflicting evidence at its start.
+function readGoalItem(
+  stage: GoalStage,
+  body: Record<string, unknown>,
+  consecutiveStart: boolean
+): GoalStage {
+  if (stage === "invalid") return stage;
+  if (body.type === "function_call_output" && body.name === "goal_objective") {
+    return stage === "setup" && body.namespace === "agent" ? "objective" : "invalid";
+  }
+  if (body.type === "message" && body.role === "user") {
+    const metadata = body.internal_chat_message_metadata_passthrough;
+    const kinds = metadata && object(metadata).content_item_kinds;
+    if (Array.isArray(kinds) && kinds.includes(GOAL_CONTEXT)) {
+      return (stage === "objective" || consecutiveStart) && kinds.length === 1
+        ? "confirmed"
+        : "invalid";
+    }
+  }
+  if (stage === "confirmed") return stage;
+  if (stage === "setup" && body.type === "message" && body.role === "developer") return stage;
+  return "invalid";
+}
+
 function scan(lines: Iterable<string>, holder: string, completed: string[]) {
   let identified = false;
-  let current: { id: string; trigger: unknown; automation: boolean; queued?: boolean } | undefined;
+  let lastCompletedGoal = false;
+  let current:
+    | {
+        id: string;
+        trigger: unknown;
+        automation: boolean;
+        queued?: boolean;
+        goalStage?: GoalStage;
+        contextBound?: boolean;
+      }
+    | undefined;
   const turns: { id: string; scheduled: boolean | undefined }[] = [];
   const seen = new Set<string>();
   for (const line of lines) {
@@ -57,6 +96,14 @@ function scan(lines: Iterable<string>, holder: string, completed: string[]) {
     if (!identified || typeof type !== "string") return { uncertain: CONFLICT };
     if (type === "response_item") {
       if (typeof body.type !== "string") return { uncertain: CONFLICT };
+      if (!current) lastCompletedGoal = false;
+      if (current?.trigger === GOAL) {
+        // Codex can omit the repeated objective on consecutive goal turns.
+        // Require the new turn's own binding and its very first response.
+        const consecutiveStart =
+          lastCompletedGoal && current.contextBound === true && current.goalStage === undefined;
+        current.goalStage = readGoalItem(current.goalStage ?? "setup", body, consecutiveStart);
+      }
       if (body.type === "function_call_output" && body.name === "automation_run") {
         if (!current) return { uncertain: CONFLICT };
         current.automation = true;
@@ -78,6 +125,7 @@ function scan(lines: Iterable<string>, holder: string, completed: string[]) {
       if (type === "turn_context") {
         if (body.turn_id !== undefined && body.turn_id !== current?.id)
           return { uncertain: CONFLICT };
+        if (current) current.contextBound = body.turn_id === current.id;
       } else if (!OTHER_METADATA.has(type)) return { uncertain: "unsupported rollout record" };
       continue;
     }
@@ -96,13 +144,18 @@ function scan(lines: Iterable<string>, holder: string, completed: string[]) {
     }
     if (body.type === "task_complete" || body.type === "turn_aborted") {
       if (!current || current.id !== body.turn_id) return { uncertain: CONFLICT };
+      lastCompletedGoal = false;
       if (body.type === "task_complete") {
         const { trigger, queued, automation, id } = current;
         const ordinary =
-          typeof trigger === "string" && (ORDINARY.has(trigger) || (trigger === "queue" && queued));
+          typeof trigger === "string" &&
+          (ORDINARY.has(trigger) ||
+            (trigger === "queue" && queued) ||
+            (trigger === GOAL && current.goalStage === "confirmed"));
         // Unknown attribution before the latest ordinary boundary need not invalidate it.
         const scheduled =
           automation && trigger === SCHEDULE ? true : ordinary && !automation ? false : undefined;
+        lastCompletedGoal = trigger === GOAL && scheduled === false;
         turns.push({ id, scheduled });
       }
       current = undefined;
