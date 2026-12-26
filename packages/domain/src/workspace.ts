@@ -6,6 +6,11 @@ import { type SessionProviderInterface } from "./session";
 import { log } from "@minsky/shared/logger";
 import { getErrorStack, getLoggableErrorSummary } from "./errors/index";
 import { getSessionsDir } from "@minsky/shared/paths";
+import {
+  mapWorkspacePath,
+  workspaceAt,
+  type WorkspacePathMapper,
+} from "./session/clove/workspace-path";
 import { getCurrentWorkingDirectory } from "@minsky/shared/process";
 
 /**
@@ -25,6 +30,7 @@ export interface WorkspaceResolutionOptions {
 // For dependency injection in tests
 export interface TestDependencies {
   access?: typeof fs.access;
+  mapWorkspacePath?: WorkspacePathMapper;
   execAsync?: typeof execAsync;
   getSessionFromRepo?: (
     workspacePath: string
@@ -48,9 +54,8 @@ export function resolveMainWorkspaceFromRepoUrl(repoUrl: string): string {
  * @param workspacePath The workspace path to check
  * @returns true if inside a session workspace
  */
-export function isSessionWorkspace(workspacePath: string): boolean {
-  const minskySessionsPath = getSessionsDir();
-  return workspacePath.startsWith(minskySessionsPath);
+export function isSessionWorkspace(workspacePath: string, map?: WorkspacePathMapper): boolean {
+  return workspaceAt(workspacePath, getSessionsDir(), map) !== undefined;
 }
 
 /**
@@ -63,7 +68,8 @@ export function isSessionWorkspace(workspacePath: string): boolean {
 export async function getSessionFromWorkspace(
   workspacePath: string,
   execAsyncFn: typeof execAsync = execAsync,
-  sessionDbOverride: SessionProviderInterface
+  sessionDbOverride: SessionProviderInterface,
+  map?: WorkspacePathMapper
 ): Promise<{
   session: string;
   upstreamRepository: string;
@@ -72,23 +78,9 @@ export async function getSessionFromWorkspace(
   try {
     // Get the git root of the workspace
     const { stdout } = await execAsyncFn("git rev-parse --show-toplevel", { cwd: workspacePath });
-    const gitRoot = stdout.trim();
-
-    // Check if this is in the minsky sessions directory structure
-    const minskySessionsPath = getSessionsDir();
-
-    if (!gitRoot.startsWith(minskySessionsPath)) {
-      // Not in a session workspace
-      return null;
-    }
-
-    // Extract session ID from the simplified path structure: /sessions/{sessionId}/
-    const relativePath = gitRoot.substring(minskySessionsPath?.length + 1);
-    const sessionId = relativePath.split("/")[0]; // First part is the session ID
-
-    if (!sessionId) {
-      return null;
-    }
+    const workspace = workspaceAt(stdout.trim(), getSessionsDir(), map);
+    if (!workspace) return null;
+    const { id: sessionId, path: gitRoot } = workspace;
 
     const sessionRecord = await sessionDbOverride.getSession(sessionId);
 
@@ -143,26 +135,15 @@ export async function resolveMainWorkspacePath(
   try {
     // Get the git root of the current directory
     const { stdout } = await execAsyncDep("git rev-parse --show-toplevel", { cwd: currentDir });
-    const gitRoot = stdout.trim();
-
-    // Check if this is in the minsky sessions directory structure
-    const minskySessionsPath = getSessionsDir();
-
-    if (gitRoot.startsWith(minskySessionsPath)) {
-      // We're in a session workspace, extract session ID and get the main workspace path
-      const relativePath = gitRoot.substring(minskySessionsPath?.length + 1);
-      const sessionId = relativePath.split("/")[0]; // First part is the session ID
-
-      if (sessionId) {
-        // Use the session database to get the repository URL
-        try {
-          const sessionRecord = await sessionDB.getSession(sessionId);
-          if (sessionRecord && sessionRecord.repoUrl) {
-            return sessionRecord.repoUrl;
-          }
-        } catch (sessionError) {
-          // If session DB lookup fails, fall back to current directory
-        }
+    const root = stdout.trim();
+    const current = workspaceAt(root, getSessionsDir(), deps.mapWorkspacePath);
+    const gitRoot = current?.path ?? root;
+    if (current) {
+      try {
+        const record = await sessionDB.getSession(current.id);
+        if (record?.repoUrl) return record.repoUrl;
+      } catch {
+        // intentional-swallow: preserve the git-root fallback when the database is unavailable.
       }
     }
 
@@ -187,13 +168,18 @@ export async function resolveWorkspacePath(
   options?: WorkspaceResolutionOptions,
   deps: TestDependencies = {}
 ): Promise<string> {
-  const { access = fs.access } = deps;
+  const { access = fs.access, mapWorkspacePath: map = mapWorkspacePath } = deps;
+  function logical(path: string) {
+    const mapped = map(path, getSessionsDir());
+    if (!mapped) throw new Error("Unable to verify workspace path");
+    return mapped;
+  }
 
   // For task operations, always use the main workspace.
   if (options?.forTaskOperations && deps.getSessionFromRepo) {
     const sessionInfo = await deps.getSessionFromRepo(getCurrentWorkingDirectory());
     if (sessionInfo && sessionInfo.upstreamRepository) {
-      return resolveMainWorkspaceFromRepoUrl(sessionInfo.upstreamRepository);
+      return logical(resolveMainWorkspaceFromRepoUrl(sessionInfo.upstreamRepository));
     }
     // If not in a session, or session has no upstream, fall through to normal logic.
   }
@@ -202,7 +188,7 @@ export async function resolveWorkspacePath(
   if (options?.workspace) {
     try {
       await access(options.workspace);
-      return options.workspace;
+      return logical(options.workspace);
     } catch {
       // If explicit workspace doesn't exist, throw error
       throw new Error(
@@ -213,16 +199,16 @@ export async function resolveWorkspacePath(
 
   // 2. Use session workspace if provided
   if (options?.sessionWorkspace) {
-    return options.sessionWorkspace;
+    return logical(options.sessionWorkspace);
   }
 
   // 3. For backward compatibility, use sessionRepo if provided
   if (options?.sessionRepo) {
-    return options.sessionRepo;
+    return logical(options.sessionRepo);
   }
 
   // 4. Use current directory as workspace
-  return getCurrentWorkingDirectory();
+  return logical(getCurrentWorkingDirectory());
 }
 
 /**

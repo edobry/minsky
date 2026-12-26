@@ -26,6 +26,23 @@ const SESSION_B = "bbbbbbbb-0000-0000-0000-000000000002";
 // ── detectCwdMatch (pure) ────────────────────────────────────────────────────
 
 describe("detectCwdMatch", () => {
+  test("uses the verified logical root to distinguish mounted cwd confidence", () => {
+    const physical = `/state/minsky/clove/mounts/${SESSION_A}/repo`;
+    const logical = `${SESSIONS_DIR}/${SESSION_A}`;
+    const map = (path: string) => path.replace(physical, logical);
+
+    expect(detectCwdMatch(physical, SESSIONS_DIR, map)).toEqual({
+      minskySessionId: SESSION_A,
+      confidence: CWD_MATCH_EXACT_CONFIDENCE,
+    });
+    expect(detectCwdMatch(`${physical}/src`, SESSIONS_DIR, map)).toEqual({
+      minskySessionId: SESSION_A,
+      confidence: CWD_MATCH_DESCENDANT_CONFIDENCE,
+    });
+    expect(detectCwdMatch(physical, SESSIONS_DIR, () => undefined)).toBeNull();
+    expect(detectCwdMatch(`${logical}/../${SESSION_B}`, SESSIONS_DIR)).toBeNull();
+  });
+
   test("returns null for a null/undefined cwd", () => {
     expect(detectCwdMatch(null, SESSIONS_DIR)).toBeNull();
     expect(detectCwdMatch(undefined, SESSIONS_DIR)).toBeNull();

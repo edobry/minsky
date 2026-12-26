@@ -12,6 +12,8 @@
  * processes whose cwd is in a session workspace.
  */
 
+import { workspaceAt, type WorkspacePathMapper } from "./clove/workspace-path";
+
 /** A live OS process whose cwd resolves inside a session workspace. */
 export interface LiveSessionProcess {
   pid: number;
@@ -45,13 +47,16 @@ export async function defaultLsofRunner(): Promise<string> {
  * Parse `lsof -d cwd -Fpn` field-mode output into live session processes.
  *
  * Each process's cwd fd appears as a 3-line block: `p<pid>`, `f<fd>`, `n<path>`.
- * A path is a session-workspace hit when it is `sessionsDir` itself or nested
+ * A path is a workspace hit when it maps to a verified workspace root or is nested
  * under it (e.g. `<sessionsDir>/<sessionId>/infra` — a subdirectory cwd still
  * belongs to that session). The session id is the first path segment after
  * `sessionsDir`.
  */
-export function parseLsofCwdOutput(raw: string, sessionsDir: string): LiveSessionProcess[] {
-  const normalizedRoot = sessionsDir.endsWith("/") ? sessionsDir : `${sessionsDir}/`;
+export function parseLsofCwdOutput(
+  raw: string,
+  sessionsDir: string,
+  map?: WorkspacePathMapper
+): LiveSessionProcess[] {
   const lines = raw.split("\n");
 
   const results: LiveSessionProcess[] = [];
@@ -62,13 +67,9 @@ export function parseLsofCwdOutput(raw: string, sessionsDir: string): LiveSessio
       const parsed = Number.parseInt(line.slice(1), 10);
       currentPid = Number.isNaN(parsed) ? undefined : parsed;
     } else if (line.startsWith("n") && currentPid !== undefined) {
-      const path = line.slice(1);
-      if (path.startsWith(normalizedRoot)) {
-        const rest = path.slice(normalizedRoot.length);
-        const sessionId = rest.split("/")[0];
-        if (sessionId) {
-          results.push({ pid: currentPid, sessionId, cwd: path });
-        }
+      const workspace = workspaceAt(line.slice(1), sessionsDir, map);
+      if (workspace) {
+        results.push({ pid: currentPid, sessionId: workspace.id, cwd: workspace.path });
       }
     }
   }

@@ -123,6 +123,14 @@ describe("state dir resolution", () => {
 // ---------------------------------------------------------------------------
 
 describe("resolveWorkspaceKey", () => {
+  test("a verified mounted checkout uses its own key and cannot replace main state", () => {
+    const id = "73be0190-d906-4978-9ec6-ef409ca4e355";
+    const physical = `/state/minsky/clove/mounts/${id}/repo`;
+    const logical = `${getSessionsDir()}/${id}`;
+    expect(resolveWorkspaceKey(physical, () => logical)).toBe(id);
+    expect(() => resolveWorkspaceKey(physical, () => undefined)).toThrow("workspace");
+  });
+
   test('returns "main" for paths outside the sessions dir', () => {
     expect(resolveWorkspaceKey("/Users/edobry/Projects/minsky")).toBe(MAIN_WORKSPACE_KEY);
     expect(resolveWorkspaceKey("/tmp/whatever")).toBe(MAIN_WORKSPACE_KEY);
