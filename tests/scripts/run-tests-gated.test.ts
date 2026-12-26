@@ -87,6 +87,26 @@ describe("claimed push checkout", () => {
     return { result, steps };
   }
 
+  test("claimed child tests do not inherit the push remote or its command configuration", async () => {
+    const env = {
+      ...pins,
+      GIT_CONFIG_PARAMETERS: "'remote.temporary.url'='/fixture'",
+      MINSKY_PUSH_URL: "/fixture",
+      GIT_ALLOW_PROTOCOL: "file",
+    };
+    const result = await gatePushCheckout(
+      env,
+      async () => {
+        expect(env.GIT_CONFIG_PARAMETERS).toBeUndefined();
+        expect(env.MINSKY_PUSH_URL).toBeUndefined();
+        expect(env.GIT_ALLOW_PROTOCOL).toBe("file");
+        return true;
+      },
+      () => clean
+    );
+    expect(result).toBe("passed");
+  });
+
   test("ordinary runs retain the test verdict without checking a push target", async () => {
     expect(await run([], null, false)).toEqual({ result: "failed", steps: [suite] });
     expect(await run([], null)).toEqual({ result: "passed", steps: [suite] });

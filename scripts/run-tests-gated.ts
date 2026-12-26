@@ -596,6 +596,10 @@ export async function gatePushCheckout(
   const branch = env.MINSKY_EXPECTED_PUSH_BRANCH;
   delete env.MINSKY_EXPECTED_PUSH_HEAD;
   delete env.MINSKY_EXPECTED_PUSH_BRANCH;
+  // Git exports --config-env and -c to hooks. The temporary remote would otherwise
+  // participate in branch selection even in unrelated repositories created by tests.
+  delete env.GIT_CONFIG_PARAMETERS;
+  delete env.MINSKY_PUSH_URL;
 
   if (!head || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) return PUSH_GATE.mismatch;
   if (!branch || branch === "(detached)" || branch === "HEAD") return PUSH_GATE.mismatch;
