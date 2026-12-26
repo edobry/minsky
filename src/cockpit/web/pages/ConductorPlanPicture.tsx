@@ -79,9 +79,9 @@ export function ConductorPlanPicture({
       ? `the week's renewal time is unknown: ${why(picture.reason)}`
       : "the plan can't be read";
     return (
-      <section aria-label={TITLE} className="mt-6 lg:mt-0">
+      <section aria-label={TITLE} className="mt-2">
         <h3 className="sr-only">{TITLE}</h3>
-        <p className="mt-1 text-sm text-muted-foreground">No picture: {reason}.</p>
+        <p className="mt-1 text-sm text-muted-foreground">Chart unavailable because {reason}.</p>
       </section>
     );
   }
@@ -101,11 +101,10 @@ export function ConductorPlanPicture({
       ? `Nothing measured since ${moment(lastMeasured[0], clock)}.`
       : `Renews ${moment(to, clock)}.`;
   return (
-    <section aria-label={TITLE} className="mt-6 lg:mt-0">
+    <section aria-label={TITLE} className="mt-2">
       <h3 className="sr-only">{TITLE}</h3>
       <p className="mt-0.5 text-sm text-muted-foreground">
-        Claude’s shared weekly allowance · percent used. At 100%, this subscription has no weekly
-        allowance left. {caption}
+        Claude’s shared weekly allowance · percent used. {caption}
       </p>
       <div ref={ref}>
         <svg

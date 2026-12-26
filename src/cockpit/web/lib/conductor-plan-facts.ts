@@ -11,7 +11,7 @@ import {
   type PaceRead,
   type WhenAt,
 } from "./conductor-plan";
-import { midOf } from "./conductor-plan-format";
+import { midOf, num, pct } from "./conductor-plan-format";
 
 export { resetPending, scenarioOf } from "./conductor-plan";
 
@@ -106,7 +106,14 @@ export type VerdictPoint =
       /** The range has no real latest time; `at` is then its earliest. */
       open: boolean;
     }
-  | { kind: "renews-with"; at: number; percent: number; planPercent: number }
+  | {
+      kind: "renews-with";
+      at: number;
+      percent: number;
+      planPercent: number;
+      usedRange: string;
+      leftRange: string;
+    }
   | { kind: "paused-until"; at: number }
   | { kind: "last-reading"; at: number; percent: number };
 
@@ -143,6 +150,10 @@ function firstRunOut(read: PaceRead): VerdictPoint | null {
   return firstPoint ?? (first === "shared-week" ? null : runOutForLevel(read, "shared-week"));
 }
 
+function percentageRange(low: number, high: number) {
+  return num(low) === num(high) ? pct(low) : `${num(low)}–${pct(high)}`;
+}
+
 export function verdictPoint(read: PaceRead): VerdictPoint | null {
   const { verdict } = read;
   const shared = readLevel(read, "shared-week");
@@ -155,10 +166,17 @@ export function verdictPoint(read: PaceRead): VerdictPoint | null {
   const planEnd = planEndPercent(read);
   if (verdict.value === "behind" && read.behindPlan.known && planEnd !== null && shared) {
     const { leastPoints, mostPoints } = read.behindPlan.value;
+    const low = planEnd - mostPoints;
+    const high = planEnd - leastPoints;
+    if (!(low >= 0 && low <= high && high <= 100 && leastPoints >= 0 && planEnd <= 100))
+      return null;
     return {
       kind: "renews-with",
       at: shared.renewsAt,
-      percent: Math.round(planEnd - (leastPoints + mostPoints) / 2),
+      // Anchor the annotation between the two curves. Label the range, never this midpoint.
+      percent: (low + high) / 2,
+      usedRange: percentageRange(low, high),
+      leftRange: percentageRange(100 - high, 100 - low),
       planPercent: planEnd,
     };
   }

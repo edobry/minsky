@@ -206,12 +206,15 @@ function labelsOf(read: PaceRead, clock: Clock, band: Drawn["band"]): PictureLab
       lines: ["paused", `to ${moment(point.at, clock)}`],
     });
   } else if (point?.kind === "renews-with") {
-    const lines: [string, string] = [`about ${point.percent}% used`, "when it renews"];
+    const lines: [string, string] = [
+      `${point.usedRange} used`,
+      `vs ${pct(point.planPercent)} budget`,
+    ];
     labels.push({ at: point.at, percent: point.percent, lines });
   } else if (point?.kind === "runs-out") {
     // An open range is labelled at its earliest time, as "not before": it has no middle.
     const when = pictureTime(point.range, clock);
-    const names = { "fable-week": "Fable runs out", "five-hour": "5-hour window full" } as const;
+    const names = { "fable-week": "Fable runs out", "five-hour": "5-hour limit used up" } as const;
     labels.push(
       point.level === "shared-week"
         ? { at: point.at, percent: 100, lines: ["week used up", when] }

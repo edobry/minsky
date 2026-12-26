@@ -38,6 +38,7 @@ import {
   type SizingReader,
 } from "@minsky/domain/tasks/task-sizing";
 import { sizingFrom, sizingSuffix } from "./task-sizing";
+import { feedbackFrom, feedbackLine, safeFeedback, type FeedbackReader } from "./sizing-feedback";
 import { applyListCap } from "@minsky/domain/utils/list-pagination";
 import { summarizeReadScope, type ReadScopeSummary } from "@minsky/domain/project/read-scope";
 import { isTerminal } from "@minsky/domain/tasks/workflows";
@@ -71,7 +72,8 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
     private readonly getTaskGraphService?: () => TaskGraphService,
     private readonly getTaskService?: () => TaskServiceInterface,
     private readonly getAskRepository?: () => Promise<AskRepository | null>,
-    private readonly readSizing: SizingReader = sizingFrom(getPersistenceProvider)
+    private readonly readSizing: SizingReader = sizingFrom(getPersistenceProvider),
+    private readonly readFeedback: FeedbackReader = feedbackFrom(getPersistenceProvider)
   ) {
     super();
   }
@@ -316,6 +318,15 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
           this.readSizing
         )
       : undefined;
+    const feedback = sizing
+      ? await safeFeedback(this.readFeedback, {
+          scope: projectScope,
+          caller: ctx.interface,
+          workspace: params.workspace,
+          repo: params.repo,
+          allProjects: params.allProjects,
+        })
+      : undefined;
     const wantJson = params.json || ctx.format === "json";
     if (wantJson) {
       // mt#5462: each task carries a web `link` when `mcp.entityLinks` is configured.
@@ -340,7 +351,7 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
       // "Breaking Changes" section.
       return {
         tasks: enrichedTasks,
-        ...(sizing && { sizingReference }),
+        ...(sizing && { sizingReference, sizingFeedback: feedback?.summary }),
         ...truncation,
         ...(projectScope && { projectScope }),
       };
@@ -376,7 +387,7 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
       return {
         success: true,
         count: tasks.length,
-        output: lines.join("\n"),
+        output: [...lines, ...(feedback ? [feedbackLine(feedback.summary)] : [])].join("\n"),
         ...truncation,
         ...(projectScope && { projectScope }),
       };
@@ -397,7 +408,7 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
       return display;
     });
 
-    return this.formatResult(
+    const display = this.formatResult(
       {
         success: true,
         count: tasks.length,
@@ -412,6 +423,8 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
       },
       false
     );
+    // The list formatter returns just the task lines, even on an empty page.
+    return feedback ? `${display}\n${feedbackLine(feedback.summary)}` : display;
   }
 }
 
