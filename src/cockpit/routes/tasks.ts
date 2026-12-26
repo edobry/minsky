@@ -9,6 +9,7 @@
  */
 import type express from "express";
 import { log } from "@minsky/shared/logger";
+import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
 import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
 import {
   getServerTaskService,
@@ -22,7 +23,11 @@ import { TaskTitleCache, type TaskProviderLike } from "../task-title-cache";
 // Static, matching `widgets/agents.ts`'s use of the same registry: the host
 // module is dependency-light by design, and a deployment that never spawns a
 // driven session just reads an empty registry.
-import { drivenSessionRegistry, isTerminalStatus } from "../driven-session-host";
+import {
+  drivenSessionRegistry,
+  isTerminalStatus,
+  type DrivenSessionRecord,
+} from "../driven-session-host";
 import { ServerTimingRecorder } from "../server-timing";
 import { respondIfDatabaseUnavailable } from "../db-unavailable-response";
 import { getLoggableErrorSummary } from "@minsky/domain/schemas/error";
@@ -32,10 +37,8 @@ import { resolveCockpitProjectScope } from "../project-scope";
  * Pick the driven session an operator should be returned to for a task
  * (mt#3400), or null when none applies.
  *
- * Extracted as a pure function for the same reason `parseTaskMetaIds` is: the
- * `/api/tasks/:id` route has no DI seam and `mock.module` is banned in this
- * codebase, so the selection RULES are tested here directly and the route keeps
- * only the registry read (see ./tasks.test.ts's header).
+ * Selection is pure. The HTTP tests separately exercise registry failures
+ * and the ordering of drive and workspace actions.
  *
  * Three rules, each load-bearing:
  *   - Ids are compared through `normalize`, never raw. The record's `taskId` is
@@ -91,11 +94,6 @@ export function selectLiveDrivenSession<
 /**
  * Collect the task ids referenced by a task's graph neighborhood, deduplicated
  * and in a stable order (mt#3696).
- *
- * Extracted as a pure function for the same reason `selectLiveDrivenSession` is:
- * the `/api/tasks/:id` route has no DI seam and `mock.module` is banned here, so
- * the RULES are tested directly (see ./tasks.test.ts) and the route keeps only
- * the wiring.
  *
  * Every argument is a settled result rather than a value because the four graph
  * reads run under `Promise.allSettled` — one of them failing must degrade that
@@ -163,6 +161,20 @@ export function parseTaskMetaIds(rawIds: unknown): string[] {
 }
 
 export interface TaskRoutesOptions {
+  /** Reads for task detail. Keep the workspace and drive probes independent. */
+  getTaskDetailDeps?: () => Promise<{
+    taskService: TaskServiceInterface;
+    taskGraphService: Pick<
+      TaskGraphService,
+      "getParent" | "listChildren" | "listDependencies" | "listDependents"
+    >;
+  } | null>;
+  getSessionProvider?: typeof getServerSessionProvider;
+  listDrives?: () => readonly Pick<
+    DrivenSessionRecord,
+    "localId" | "taskId" | "status" | "startedAt"
+  >[];
+
   /**
    * Test seam (mt#4727, mirrors `asks.ts`'s `askRepoOverride` /
    * `conversation-search.ts`'s `getDb` options): overrides `getServerTaskService()`
@@ -186,7 +198,13 @@ export interface TaskRoutesOptions {
 
 /** Mount the /api/tasks* routes on `app`. */
 export function mountTaskRoutes(app: express.Express, opts: TaskRoutesOptions = {}): void {
-  const { taskServiceOverride, getProjectScopeDb } = opts;
+  const {
+    taskServiceOverride,
+    getProjectScopeDb,
+    getTaskDetailDeps = getServerTaskDetailDeps,
+    getSessionProvider = getServerSessionProvider,
+    listDrives = () => drivenSessionRegistry.list(),
+  } = opts;
   /**
    * GET /api/tasks/meta?ids=mt%231,mt%232 — batch task-label channel (mt#3174).
    *
@@ -296,7 +314,7 @@ export function mountTaskRoutes(app: express.Express, opts: TaskRoutesOptions = 
     timing.attachTo(res);
 
     try {
-      const taskDetailDeps = await timing.time("deps", () => getServerTaskDetailDeps());
+      const taskDetailDeps = await timing.time("deps", getTaskDetailDeps);
       if (!taskDetailDeps) {
         res.status(503).json({
           error: `Task service unavailable — ${await describeServerPersistenceUnavailability()}`,
@@ -368,7 +386,7 @@ export function mountTaskRoutes(app: express.Express, opts: TaskRoutesOptions = 
 
       const workspacePromise = timing.time("workspace-lookup", async () => {
         try {
-          const sessionProvider = await getServerSessionProvider();
+          const sessionProvider = await getSessionProvider();
           if (!sessionProvider) return null;
           const existing = await sessionProvider.getSessionByTaskId(taskId);
           return existing
@@ -507,7 +525,7 @@ export function mountTaskRoutes(app: express.Express, opts: TaskRoutesOptions = 
           "@minsky/domain/tasks/task-id-utils"
         );
         const newest = selectLiveDrivenSession(
-          drivenSessionRegistry.list(),
+          listDrives(),
           taskId,
           formatForCompare,
           isTerminalStatus

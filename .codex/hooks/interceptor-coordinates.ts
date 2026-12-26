@@ -833,6 +833,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   [
+    "duplicate-check-result",
+    {
+      interventions: [injectAgent],
+      mechanism: "structural",
+      role: "infrastructure",
+      note: "Adds a warning to the matching successful create. The pre-tool guard retains all decisions.",
+    },
+  ],
+  [
     "parallel-work-guard",
     {
       interventions: [deny],

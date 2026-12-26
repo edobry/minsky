@@ -11,8 +11,13 @@
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { render, screen, cleanup, fireEvent, waitFor, act } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
+import { clock } from "@minsky/shared/test-support/fake-clock";
+import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
+import { createTestQueryClient } from "../test-utils/query-client";
+import { TabBar } from "../components/TabBar";
+import { TabsProvider } from "../lib/tabs";
 import { DrivenSessionPage } from "./DrivenSessionPage";
 
 // ---------------------------------------------------------------------------
@@ -62,27 +67,38 @@ class StubWebSocket {
   simulateError(): void {
     this.dispatch("error", {});
   }
-  simulateClose(): void {
+  simulateClose(code = 1006): void {
     this.readyState = StubWebSocket.CLOSED;
-    this.dispatch("close", {});
+    this.dispatch("close", { code });
   }
   private dispatch(type: string, ev: unknown): void {
     for (const l of this.listeners.get(type) ?? []) l(ev);
   }
 }
 
+const TAB_STORAGE = "cockpit.tabs.v1"; // gitleaks:allow
 let originalWebSocket: typeof globalThis.WebSocket;
+let originalFetch: typeof globalThis.fetch;
 
 beforeEach(() => {
+  // Own just this page's timers. Other files in the same process can still
+  // have work scheduled on the shared browser window.
+  startFakeClock();
+  localStorage.removeItem(TAB_STORAGE);
   StubWebSocket.instances = [];
   originalWebSocket = globalThis.WebSocket;
+  originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json({ sessions: [] })) as unknown as typeof fetch;
   // @ts-expect-error — replacing WebSocket with a stub for testing
   globalThis.WebSocket = StubWebSocket;
 });
 
 afterEach(() => {
   cleanup();
+  stopFakeClock();
+  localStorage.removeItem(TAB_STORAGE);
   globalThis.WebSocket = originalWebSocket;
+  globalThis.fetch = originalFetch;
   StubWebSocket.instances = [];
 });
 
@@ -92,32 +108,142 @@ function firstWs(): StubWebSocket {
   return ws;
 }
 
-function renderPage(id: string) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function currentWs(): StubWebSocket {
+  const socket = StubWebSocket.instances.at(-1);
+  if (!socket) throw new Error("expected an active drive channel");
+  return socket;
+}
+
+function renderPage(id: string, query = "") {
+  const client = createTestQueryClient({ gcTime: Infinity });
+  // Keep the transcript's link previews local. No test here needs a live entity index.
+  const widget = (payload: unknown) => ({ state: "ok", payload });
+  client.setQueryData(["agents"], widget({ agents: [] }));
+  client.setQueryData(["context-inspector", "sessions"], widget({ sessions: [] }));
+  client.setQueryData(["widget", "memories-list", "", "", true], widget({ records: [] }));
+  for (const kind of ["tasks", "changesets", "ask-ids"]) {
+    client.setQueryData(["entity-index", kind], []);
+  }
   return render(
-    <MemoryRouter initialEntries={[`/driven/${id}`]}>
+    <MemoryRouter initialEntries={[`/driven/${id}${query ? `?${query}` : ""}`]}>
       <QueryClientProvider client={client}>
-        <Routes>
-          <Route path="/driven/:id" element={<DrivenSessionPage />} />
-        </Routes>
+        <TabsProvider>
+          <TabBar />
+          <Link to="/driven/missing%20drive">{VISIT_MISSING}</Link>
+          <Routes>
+            <Route path="/driven/:id" element={<DrivenSessionPage />} />
+          </Routes>
+        </TabsProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
 }
 
-/** Same, with a query string on the route — used for the `?compose=` cases. */
-function renderPageWithQuery(id: string, query: string) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <MemoryRouter initialEntries={[`/driven/${id}?${query}`]}>
-      <QueryClientProvider client={client}>
-        <Routes>
-          <Route path="/driven/:id" element={<DrivenSessionPage />} />
-        </Routes>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+function activeTabTitle() {
+  return screen.getByRole("link", { current: "location" }).getAttribute("title");
 }
+
+const VISIT_MISSING = "Visit missing drive";
+const MISSING_TAB = "missing drive (not found)";
+const HEALTHY_ID = "healthy";
+const HEALTHY_TAB = "Close healthy";
+
+describe("Drive tabs", () => {
+  test("a pre-init error followed by a driver swap leaves the tab available for the retry", () => {
+    renderPage(HEALTHY_ID);
+    const socket = currentWs();
+    act(() => {
+      socket.simulateOpen();
+      socket.simulateMessage({ type: "minsky_error", message: "Driver changing" });
+    });
+    expect(activeTabTitle()).toBe(HEALTHY_ID);
+    act(() => socket.simulateClose(4001));
+    expect(activeTabTitle()).toBe(HEALTHY_ID);
+    act(() => clock.advanceTimersByTime(300));
+    expect(currentWs()).not.toBe(socket);
+    expect(activeTabTitle()).toBe(HEALTHY_ID);
+  });
+
+  test("a failed tab returns to saved tabs only after the same drive initializes", () => {
+    const view = renderPage(HEALTHY_ID);
+    fireEvent.click(screen.getByText(VISIT_MISSING));
+    act(() => {
+      currentWs().simulateOpen();
+      currentWs().simulateMessage({ type: "minsky_error", message: "Driver unavailable" });
+      currentWs().simulateClose();
+    });
+    expect(activeTabTitle()).toBe(MISSING_TAB);
+    fireEvent.click(screen.getByRole("link", { name: HEALTHY_ID }));
+    act(() => {
+      currentWs().simulateOpen();
+      currentWs().simulateMessage({ type: "system", subtype: "init", session_id: "other" });
+    });
+    fireEvent.click(screen.getByTitle(MISSING_TAB));
+    act(() => currentWs().simulateOpen());
+    expect(activeTabTitle()).toBe(MISSING_TAB);
+
+    act(() => {
+      currentWs().simulateMessage({ type: "system", subtype: "init", session_id: "back" });
+    });
+    expect(activeTabTitle()).toBe("missing drive");
+    fireEvent.click(screen.getByRole("link", { name: HEALTHY_ID }));
+    view.unmount();
+    renderPage(HEALTHY_ID);
+    expect(screen.getByLabelText("Close missing drive")).toBeDefined();
+    expect(screen.queryByTitle(MISSING_TAB)).toBeNull();
+  });
+
+  test("a crash after the drive starts keeps the tab available", () => {
+    renderPage(HEALTHY_ID);
+    act(() => {
+      firstWs().simulateOpen();
+      firstWs().simulateMessage({ type: "system", subtype: "init", session_id: "started" });
+      firstWs().simulateMessage({ type: "minsky_error", message: "Drive stopped" });
+      firstWs().simulateClose();
+    });
+    expect(screen.getByText("Crashed")).toBeDefined();
+    expect(activeTabTitle()).toBe(HEALTHY_ID);
+  });
+
+  test("a recoverable disconnect keeps the tab available after reload", () => {
+    const view = renderPage(HEALTHY_ID);
+    // WebSocket error can precede close. Only close decides whether to retry.
+    act(() => firstWs().simulateError());
+    act(() => firstWs().simulateClose());
+    expect(screen.getByText("Reconnecting…")).toBeDefined();
+    expect(activeTabTitle()).toBe(HEALTHY_ID);
+
+    view.unmount();
+    renderPage("another");
+    expect(screen.getByLabelText(HEALTHY_TAB)).toBeDefined();
+  });
+
+  test("exhausting retries marks only the failed tab and drops it from restored tabs", () => {
+    const view = renderPage(HEALTHY_ID);
+    fireEvent.click(screen.getByText(VISIT_MISSING));
+
+    for (const delayMs of [500, 1000, 1500, 2000, 2500]) {
+      const socket = currentWs();
+      act(() => socket.simulateClose());
+      expect(screen.getByText("Reconnecting…")).toBeDefined();
+      expect(screen.queryByTitle(MISSING_TAB)).toBeNull();
+      act(() => clock.advanceTimersByTime(delayMs));
+      expect(StubWebSocket.instances.at(-1)).not.toBe(socket);
+    }
+    act(() => currentWs().simulateClose());
+    expect(screen.getByText(/Could not connect to the driven session channel/)).toBeDefined();
+    expect(activeTabTitle()).toBe(MISSING_TAB);
+
+    // The page stays mounted. Its previous channel state must not mark the next tab.
+    fireEvent.click(screen.getByRole("link", { name: HEALTHY_ID }));
+    expect(activeTabTitle()).toBe(HEALTHY_ID);
+    expect(screen.getByTitle(MISSING_TAB)).toBeDefined();
+    view.unmount();
+    renderPage("another");
+    expect(screen.queryByLabelText("Close missing drive")).toBeNull();
+    expect(screen.getByLabelText(HEALTHY_TAB)).toBeDefined();
+  });
+});
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -268,7 +394,7 @@ describe("DrivenSessionPage (mt#2751)", () => {
 
 describe("DrivenSessionPage — launch prefill auto-send (mt#3375)", () => {
   test("sends the primed command without a click, once the channel opens", async () => {
-    renderPageWithQuery("driven-prefill-1", `compose=${encodeURIComponent("/plan-task mt#3375")}`);
+    renderPage("driven-prefill-1", `compose=${encodeURIComponent("/plan-task mt#3375")}`);
     await waitFor(() => expect(StubWebSocket.instances).toHaveLength(1));
     const ws = firstWs();
 
@@ -284,7 +410,7 @@ describe("DrivenSessionPage — launch prefill auto-send (mt#3375)", () => {
   });
 
   test("leaves the composer empty — the command was sent, not staged", async () => {
-    renderPageWithQuery("driven-prefill-2", `compose=${encodeURIComponent("/plan-task mt#3375")}`);
+    renderPage("driven-prefill-2", `compose=${encodeURIComponent("/plan-task mt#3375")}`);
     await waitFor(() => expect(StubWebSocket.instances).toHaveLength(1));
     firstWs().simulateOpen();
 
@@ -295,7 +421,7 @@ describe("DrivenSessionPage — launch prefill auto-send (mt#3375)", () => {
   });
 
   test("sends exactly once, not on every re-render", async () => {
-    renderPageWithQuery("driven-prefill-3", `compose=${encodeURIComponent("hello")}`);
+    renderPage("driven-prefill-3", `compose=${encodeURIComponent("hello")}`);
     await waitFor(() => expect(StubWebSocket.instances).toHaveLength(1));
     const ws = firstWs();
     ws.simulateOpen();
@@ -320,11 +446,6 @@ describe("DrivenSessionPage — launch prefill auto-send (mt#3375)", () => {
 });
 
 describe("DrivenSessionPage — the model that runs (mt#5990)", () => {
-  const originalFetch = globalThis.fetch;
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-  });
-
   /** What the page shows of the registry row itself, once a read of the registry has been answered. */
   const RUNS_ON = { harnessKind: "codex", authMode: "api-key" };
 
@@ -429,7 +550,7 @@ describe("DrivenSessionPage — the model that runs (mt#5990)", () => {
     });
     await waitFor(() => expect(failedReads).toBeGreaterThan(0));
     // The page has the refusal now. What it makes of it takes no time, only a turn of the event loop.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    await passTime(0);
 
     expect(screen.getByTestId("driven-model-mismatch").textContent).toBe("asked for Opus 5.6");
   });

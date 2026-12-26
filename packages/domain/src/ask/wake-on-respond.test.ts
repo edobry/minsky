@@ -409,6 +409,82 @@ describe("LoggingWakeSignalSink", () => {
   });
 });
 
+describe("answered ask wake diagnostics", () => {
+  const answer = {
+    kind: "ask.answered",
+    askId: "answered-ask",
+    agentId: "codex:conversation:requester",
+    parentTaskId: "mt#6591",
+    reviewBody: "private answer",
+    reviewState: "responded",
+    reviewAuthor: "operator identity",
+    prNumber: 0,
+  } as const satisfies WakeSignalPayload;
+  const identity = { kind: answer.kind, askId: answer.askId };
+
+  function recordDiagnostics() {
+    const events: unknown[] = [];
+    function record(message: unknown): void {
+      const line = String(message);
+      events.push(JSON.parse(line.slice(line.indexOf("{"))));
+    }
+    return { events, cli: record, cliWarn: record };
+  }
+
+  test("keeps the complete answer for the requester and logs only the wake identity", async () => {
+    const logger = recordDiagnostics();
+    const repo = new FakeWakePendingRepository();
+    const sink = new CompositeWakeSignalSink(
+      [new LoggingWakeSignalSink(logger), new PersistentWakeSignalSink(repo, logger)],
+      logger
+    );
+
+    await sink.emit(answer);
+
+    expect(await repo.drainByAgent(answer.agentId, "tasks.get")).toEqual([answer]);
+    expect(logger.events).toEqual([{ event: "ask.wake", cause: answer.kind, ...identity }]);
+  });
+
+  test("omits query details on failure and still delivers to the next sink", async () => {
+    const logger = recordDiagnostics();
+    const repo = Object.assign(new FakeWakePendingRepository(), {
+      async insert(): Promise<void> {
+        throw new Error(`query parameters: ${answer.reviewBody}`);
+      },
+    });
+    const recipient = new SpyWakeSink();
+    const sink = new CompositeWakeSignalSink(
+      [new PersistentWakeSignalSink(repo, logger), recipient],
+      logger
+    );
+
+    await sink.emit(answer);
+
+    expect(recipient.signals).toEqual([answer]);
+    expect(logger.events).toEqual([
+      { event: "ask.wake.persist.failed", ...identity },
+      { event: "ask.wake.composite.child.failed", sinkIndex: 0, ...identity },
+    ]);
+  });
+
+  test("reports total failure without copying the answer into the aggregate error", async () => {
+    const logger = recordDiagnostics();
+    const failing = [answer.reviewBody, answer.reviewAuthor].map((detail) => ({
+      emit() {
+        throw new Error(detail);
+      },
+    }));
+    const sink = new CompositeWakeSignalSink(failing, logger);
+
+    const result = await sink.emit(answer).catch((err: unknown) => err);
+
+    expect(result).toBeInstanceOf(Error);
+    expect(String(result)).toContain("all 2 sinks failed");
+    expect(String(result)).not.toContain(answer.reviewBody);
+    expect(String(result)).not.toContain(answer.reviewAuthor);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // PersistentWakeSignalSink (mt#1661 v0)
 // ---------------------------------------------------------------------------
