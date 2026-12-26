@@ -1060,8 +1060,9 @@ describe("ownTimeoutsOf", () => {
       import { devNull } from "node:os";
       import "./run-tests-components.ts";
       import "./run-tests-hooks.ts";
+      import { startGateBudget } from "./run-tests-gated.ts";
       import { formatSlowReport, printSlowReports } from "./run-tests-main-sharded.ts";
-      const loaded = () => Object.hasOwn(require.cache, require.resolve("typescript"));
+      const loaded = (name = "typescript") => Object.hasOwn(require.cache, require.resolve(name));
       const defaultLimitMs = 10_000;
       const printed = [];
       // Reading the null device gives an empty report without relying on a missing file.
@@ -1077,7 +1078,18 @@ describe("ownTimeoutsOf", () => {
       const report = formatSlowReport("shard", cases, defaultLimitMs, () =>
         'test("slow", () => {}, 5000)'
       );
-      process.stdout.write(JSON.stringify({ printed, afterEmpty, before, after: loaded(), report }));
+      const after = loaded();
+      const ci = startGateBudget({ CI: "true" });
+      const full = startGateBudget({ MINSKY_PREPUSH_FULL_SUITE: "1" });
+      const cold = {
+        skipsBudget: ci === undefined && full === undefined,
+        git: loaded("@minsky/domain/git/push-operations"),
+        errors: loaded("@minsky/domain/errors/index"),
+      };
+      const localBudget = startGateBudget({}, () => 0);
+      process.stdout.write(JSON.stringify({
+        printed, afterEmpty, before, after, report, cold, local: localBudget.remaining() > 0,
+      }));
     `;
     const result = Bun.spawnSync([process.execPath, "-e", probe], {
       cwd: import.meta.dir,
@@ -1094,6 +1106,8 @@ describe("ownTimeoutsOf", () => {
       afterEmpty: false,
       before: false,
       after: true,
+      cold: { skipsBudget: true, git: false, errors: false },
+      local: true,
       report: expect.stringContaining("!    3.00s of 5s (own)  case.test.ts > slow"),
     });
   });
