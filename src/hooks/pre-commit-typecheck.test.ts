@@ -10,6 +10,8 @@ import { dirname, join } from "path";
 import { execAsync } from "@minsky/shared/exec";
 import { DEFAULT_COMMIT_PHASE_TIMEOUT_MS } from "@minsky/domain/session/session-commands";
 import { PreCommitHook } from "./pre-commit";
+import { liveValidateCommandDeps, runChecksInPlaces } from "../adapters/shared/commands/validate";
+import type { ProofStore } from "../utils/typecheck-proof";
 import { TYPECHECK_TIMEOUT_MS } from "./pre-commit-subprocess-failure";
 import { POLL_MS, takeMachineSlot, type SlotClock } from "../utils/machine-slots";
 import {
@@ -156,6 +158,100 @@ describe("selectTypecheckTargets", () => {
     for (const path of ["README.md", "a.sh", "a.yml", "rules/a.mdc", "a.ts.snap", "xbun.lock"]) {
       expect([path, isTypecheckInput(path)]).toEqual([path, false]);
     }
+  });
+});
+
+describe("validation followed by pre-commit", () => {
+  const root = "/work";
+  const checker = "/work/node_modules/.bin/tsgo";
+  const input = "/work/consumer.ts";
+  const stdout = `${input}\nFiles: 1\nLines: 2\nTotal time: 0.01s\n`;
+  const env = { CI: "false" };
+  const targets = [{ label: "root" }, { label: "web", tsconfig: WEB }];
+
+  function fixture() {
+    const saved = new Map<string, string>();
+    const files = new Map([[input, "original"]]);
+    const store: ProofStore = {
+      lock: async () => () => {},
+      now: () => 100,
+      read: (key) => saved.get(key) ?? "",
+      write: (key, value) => {
+        saved.set(key, value);
+      },
+      fingerprint: (_request, names) => JSON.stringify(names.map((name) => files.get(name))),
+    };
+    const launched: string[][] = [];
+    const validate = (exitCode = 0, signalCode: "SIGKILL" | null = null) =>
+      runChecksInPlaces(
+        targets.map(({ label, tsconfig }) => ({
+          label,
+          tsconfig,
+          check: (record) =>
+            liveValidateCommandDeps.runTypecheckTarget(
+              root,
+              label,
+              checker,
+              tsconfig,
+              {
+                env,
+                spawn: (argv) => {
+                  launched.push(argv);
+                  return {
+                    stdout: new Blob([stdout]).stream(),
+                    stderr: new Blob().stream(),
+                    exited: Promise.resolve(exitCode),
+                    signalCode,
+                  };
+                },
+              },
+              record
+            ),
+        })),
+        { proof: { store, root, checker, env } }
+      );
+    const committed: string[] = [];
+    const exec = (async (cmd: string) => {
+      committed.push(cmd);
+      return { stdout, stderr: "" };
+    }) as Exec;
+    return { validate, store, files, exec, committed, launched };
+  }
+
+  test("matches both default and quoted project arguments and rechecks changed inputs", async () => {
+    const { validate, store, files, exec, committed, launched } = fixture();
+    expect((await validate()).errors).toEqual([]);
+    expect(launched).toHaveLength(2);
+    expect(await runTypecheckTargets(targets, checker, root, exec, undefined, env, store)).toEqual(
+      []
+    );
+    expect(committed).toEqual([]);
+    files.set(input, "edited");
+    expect(await runTypecheckTargets(targets, checker, root, exec, undefined, env, store)).toEqual(
+      []
+    );
+    expect(committed).toHaveLength(2);
+  });
+
+  test("neither a killed checker nor a timed out commit supplies a pass", async () => {
+    const { validate, store, launched } = fixture();
+    const failed = await validate(137, "SIGKILL");
+    expect(failed.errors.map((err) => err.code)).toEqual(["TSGO_RUNNER", "TSGO_RUNNER"]);
+    const timeout = (async () => {
+      throw Object.assign(new Error("timeout"), { killed: true, signal: "SIGTERM" });
+    }) as Exec;
+    const failures = await runTypecheckTargets(
+      targets,
+      checker,
+      root,
+      timeout,
+      undefined,
+      env,
+      store
+    );
+    expect(failures).toHaveLength(2);
+    expect((await validate()).errors).toEqual([]);
+    expect(launched).toHaveLength(4);
   });
 });
 

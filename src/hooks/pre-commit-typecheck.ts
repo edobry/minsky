@@ -14,6 +14,13 @@
  */
 
 import { join } from "path";
+import {
+  localTypecheckStore,
+  runWithProof,
+  LIST_INPUTS,
+  splitTypecheckOutput,
+  type ProofStore,
+} from "../utils/typecheck-proof";
 import { safeShellQuote, type execAsync } from "@minsky/shared/exec";
 import { log } from "@minsky/shared/logger";
 import {
@@ -175,7 +182,8 @@ export async function runTypecheckTargets(
   root: string,
   exec: typeof execAsync,
   machine?: TypecheckPlaces,
-  env: Record<string, string | undefined> = process.env
+  env: Record<string, string | undefined> = process.env,
+  store: ProofStore | undefined = localTypecheckStore(root, checker, env)
 ): Promise<TypecheckFailure[]> {
   const failures: Array<TypecheckFailure | undefined> = [];
   let next = 0;
@@ -186,39 +194,54 @@ export async function runTypecheckTargets(
   const worker = async () => {
     for (let i = next++; i < targets.length; i = next++) {
       const { label, tsconfig } = targets[i] as TypecheckTarget;
-      const args = tsgoCheckArgs(checker, tsconfig && safeShellQuote(tsconfig), env);
-      const hold = machine
-        ? await takeMachineSlot({ ...machine.places, waitUntil, clock: machine.clock })
-        : undefined;
-      const waited = hold && describeSlotWait(hold);
-      if (waited) report(`   ${label}: ${waited}`);
-      // The time limit of the check starts here, after the wait.
-      const started = Date.now();
-      try {
-        await exec(`${checker} ${args.join(" ")}`, { cwd: root, timeout: TYPECHECK_TIMEOUT_MS });
-        log.cli(`   ${label}: ok (${((Date.now() - started) / 1000).toFixed(1)}s)`);
-      } catch (error: unknown) {
-        const err = error as { stdout?: string; stderr?: string; message?: string };
-        // Include BOTH streams — tsgo's real type errors print to stdout, but a runner
-        // crash (missing tsconfig, spawn failure) often puts the actionable diagnostic on
-        // stderr instead (PR #2057 R1).
-        const output =
-          [err.stdout, err.stderr].filter((s) => s && s.trim().length > 0).join("\n") ||
-          err.message ||
-          String(error);
-        // mt#3406: "type errors found" is a claim this catch cannot make — a child the
-        // kernel killed lands here too. describeSubprocessFailure only relabels when the
-        // process demonstrably did not finish.
-        failures[i] = {
-          label: describeSubprocessFailure(error, {
-            step: `TypeScript type check (${label})`,
-            timeoutMs: TYPECHECK_TIMEOUT_MS,
-          }),
-          output,
-        };
-      } finally {
-        hold?.release();
-      }
+      const args = tsgoCheckArgs(checker, tsconfig, env);
+      await runWithProof(store, { checker, root, args, waitUntil }, async (record) => {
+        const commandArgs = tsgoCheckArgs(checker, tsconfig && safeShellQuote(tsconfig), env);
+        const plain = `${checker} ${commandArgs.join(" ")}`;
+        const command = record ? `${plain} ${LIST_INPUTS.join(" ")}` : plain;
+        const hold = machine
+          ? await takeMachineSlot({ ...machine.places, waitUntil, clock: machine.clock })
+          : undefined;
+        const waited = hold && describeSlotWait(hold);
+        if (waited) report(`   ${label}: ${waited}`);
+        // The time limit of the check starts here, after the wait.
+        const started = Date.now();
+        try {
+          const result = await exec(command, {
+            cwd: root,
+            timeout: TYPECHECK_TIMEOUT_MS,
+          });
+          record?.(result);
+          log.cli(`   ${label}: ok (${((Date.now() - started) / 1000).toFixed(1)}s)`);
+        } catch (error: unknown) {
+          const err = error as { stdout?: string; stderr?: string; message?: string };
+          const stdout =
+            record && err.stdout ? splitTypecheckOutput(err.stdout).diagnostics : err.stdout;
+          const message = err.message?.replace(command, () => plain);
+          // Include BOTH streams — tsgo's real type errors print to stdout, but a runner
+          // crash (missing tsconfig, spawn failure) often puts the actionable diagnostic on
+          // stderr instead (PR #2057 R1).
+          const output =
+            [stdout, err.stderr].filter((s) => s && s.trim().length > 0).join("\n") ||
+            message ||
+            String(error);
+          // mt#3406: "type errors found" is a claim this catch cannot make — a child the
+          // kernel killed lands here too. describeSubprocessFailure only relabels when the
+          // process demonstrably did not finish.
+          failures[i] = {
+            label: describeSubprocessFailure(
+              record && message ? { ...err, stdout, message } : error,
+              {
+                step: `TypeScript type check (${label})`,
+                timeoutMs: TYPECHECK_TIMEOUT_MS,
+              }
+            ),
+            output,
+          };
+        } finally {
+          hold?.release();
+        }
+      });
     }
   };
 

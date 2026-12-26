@@ -1,0 +1,146 @@
+import { describe, expect, test } from "bun:test";
+import {
+  runWithProof,
+  splitTypecheckOutput,
+  type ProofStore,
+  type TypecheckRequest,
+} from "./typecheck-proof";
+
+const root = "/work";
+const checker = "/work/node_modules/.bin/tsgo";
+const request: TypecheckRequest = {
+  root,
+  checker,
+  args: ["--noEmit", "--checkers", "2"],
+  waitUntil: 42,
+};
+const listing = "/work/consumer.ts\n/work/global.d.ts\n";
+const footer = "Files: 2\nLines: 31\nTotal time: 0.15s\n";
+const output = { stdout: listing + footer, stderr: "" };
+
+function fixture() {
+  let generation = "first";
+  let saved = "";
+  const checks: boolean[] = [];
+  const store: ProofStore = {
+    lock: async () => () => {},
+    read: () => saved,
+    write: (_, value) => {
+      saved = value;
+    },
+    fingerprint: () => generation,
+    now: () => 10,
+  };
+  function run(input = request, report: typeof output | null = output) {
+    return runWithProof(store, input, async (record) => {
+      checks.push(Boolean(record));
+      if (report) record?.(report);
+    });
+  }
+  return {
+    store,
+    run,
+    checks,
+    corrupt: () => {
+      saved = saved.slice(0, -2);
+    },
+    change: () => {
+      generation = "second";
+    },
+  };
+}
+
+describe("local typecheck proof", () => {
+  test("only removes an independently counted compiler list, preserving diagnostics", () => {
+    const diagnostic = "/work/consumer.ts(7,8): error TS2322: wrong type\n";
+    expect(splitTypecheckOutput(diagnostic + output.stdout)).toEqual({
+      diagnostics: diagnostic,
+      files: ["/work/consumer.ts", "/work/global.d.ts"],
+    });
+    for (const stdout of [listing, `/work/global.d.ts\n${footer}`, `${listing}Files: 2\n`]) {
+      expect(splitTypecheckOutput(stdout)).toEqual({ diagnostics: stdout });
+    }
+  });
+
+  test("shares a clean success only with the same workspace, binary, project and argv", async () => {
+    const { run, checks } = fixture();
+    await run();
+    await run();
+    expect(checks).toEqual([true]);
+    for (const change of [
+      { root: "/another" },
+      { checker: "/another/checker" },
+      { args: [...request.args, "-p", "other.json"] },
+      { args: ["--noEmit"] },
+    ]) {
+      await run({ ...request, ...change });
+    }
+    expect(checks).toHaveLength(5);
+  });
+
+  test("checks again after corruption, incomplete output, warnings or failure", async () => {
+    const { run, checks, corrupt } = fixture();
+    await run();
+    corrupt();
+    await run(request, null);
+    await run(request, { ...output, stdout: "" });
+    await run(request, { ...output, stdout: "/outside/file.ts\n" });
+    await run(request, { ...output, stderr: "warning" });
+    await run();
+    expect(checks).toHaveLength(6);
+  });
+
+  test("checks after a stamp changes, including a restored edit during the run", async () => {
+    const { store, run, change, checks } = fixture();
+    await run();
+    change();
+    store.fingerprint = (_request, _files, started) => (started <= 10 ? undefined : "second");
+    await run();
+    store.now = () => 20;
+    await run();
+    await run();
+    expect(checks).toEqual([true, true, true]);
+  });
+
+  test("a waiter validates the current inputs after the holder publishes", async () => {
+    const { store, run, change, checks } = fixture();
+    const waiting = Promise.withResolvers<void>();
+    let locks = 0;
+    store.lock = async (key, until) => {
+      expect(key).toBeString();
+      expect(until).toBe(request.waitUntil);
+      if (++locks > 1) await waiting.promise;
+      return () => waiting.resolve();
+    };
+    await Promise.all([run(), run()]);
+    expect(checks).toHaveLength(1);
+    store.lock = async () => {
+      change();
+      return () => {};
+    };
+    await run();
+    expect(checks).toHaveLength(2);
+  });
+
+  test("no lock or broken storage falls back, a killed checker throws once and unlocks", async () => {
+    const { store, checks, run } = fixture();
+    store.lock = async () => undefined;
+    await run();
+    store.lock = async () => {
+      throw new Error("unavailable");
+    };
+    await run();
+    expect(checks).toEqual([false, false]);
+    let releases = 0;
+    store.lock = async () => () => {
+      releases++;
+    };
+    const failed = runWithProof(store, request, async () => {
+      throw new Error("SIGKILL");
+    });
+    await expect(failed).rejects.toThrow("SIGKILL");
+    expect(releases).toBe(1);
+    await run();
+    expect(checks).toHaveLength(3);
+  });
+});
