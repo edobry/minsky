@@ -25,6 +25,7 @@ import {
 import {
   MAIN_GOAL_TAG_PREFIX,
   mainGoalChat,
+  type GoalQuestions,
   type GoalReading,
   type OpenAsk,
   type StepAbove,
@@ -688,33 +689,50 @@ export async function queryGoalQuestions(
   db: PostgresJsDatabase,
   goalIds: readonly string[],
   nowMs: number
-): Promise<Map<string, OpenAsk[]>> {
+): Promise<GoalQuestions> {
   if (!goalIds.length) return new Map();
   return db.transaction(async (tx) => {
     await tx.execute(sql`set transaction isolation level repeatable read, read only`);
     await tx.execute(sql`set local statement_timeout = '30s'`);
     const now = sql`to_timestamp(${nowMs}::double precision / 1000)`;
     const open = sql`t.created_at <= ${now} and t.status::text not in (${listOf(TERMINAL_TASK_STATUS_VALUES)})`;
+    // One bounded array per goal. Read its root, up to the whole budget of descendants
+    // and one more to detect overflow. A growing branch cannot exhaust other goals' rows.
     const members = await rowsOf(
       tx,
       sql`
-      with recursive branch(goal, task) as (
-        select t.id, t.id from tasks t where t.id in (${valuesOf(goalIds)}) and ${open}
-        union
-        select b.goal, t.id from branch b
-        join task_relationships r on r.to_task_id = b.task and r.type = 'parent'
-        join tasks t on t.id = r.from_task_id where ${open}
-      )
-      select goal, task from branch limit ${MAX_ROWS}::int`
+      select root.id as goal, array(
+        with recursive branch(task) as (
+          select root.id
+          union
+          select t.id from branch b
+          join task_relationships r on r.to_task_id = b.task and r.type = 'parent'
+          join tasks t on t.id = r.from_task_id where ${open}
+        )
+        select task from branch limit ${TASKS_PER_LOOK + 2}::int
+      ) as tasks
+      from (select t.id from tasks t where t.id in (${valuesOf(goalIds)}) and ${open}) root
+      limit ${MAX_ROWS}::int`
     );
-    const owners = new Map<string, string[]>();
-    for (const row of members) {
-      const task = String(row.task);
-      const ids = owners.get(task) ?? [];
-      ids.push(String(row.goal));
-      owners.set(task, ids);
+    const tasksByGoal = new Map<string, string[]>();
+    for (const { goal, tasks } of members) {
+      if (!Array.isArray(tasks)) throw new Error(`Could not read the tasks of ${goal}`);
+      tasksByGoal.set(String(goal), tasks.map(String));
     }
-    const byGoal = new Map<string, OpenAsk[]>();
+    const { read, tooLarge } = goalsToRead(
+      goalIds,
+      Array.from(tasksByGoal, ([goal, tasks]) => ({ goal, tasks: tasks.length - 1 }))
+    );
+    const byGoal = new Map<string, OpenAsk[] | null>();
+    for (const { goal } of tooLarge) byGoal.set(goal, null);
+    const owners = new Map<string, string[]>();
+    for (const goal of read) {
+      for (const task of tasksByGoal.get(goal) ?? []) {
+        const ids = owners.get(task) ?? [];
+        ids.push(goal);
+        owners.set(task, ids);
+      }
+    }
     if (!owners.size) return byGoal;
     // Supply task ids as values so the index on asks.parent_task_id is usable.
     const asks = await openQuestions(tx, valuesOf([...owners.keys()]), now);

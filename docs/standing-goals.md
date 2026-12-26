@@ -61,7 +61,9 @@ too. A step that is being worked on still moves.
 
 One look reads at most 250 tasks below all goals together, the smallest goals first. A goal
 that does not fit reads as "could not look", by itself, with the number of its tasks; the
-other goals are judged as usual.
+other goals are judged as usual. Between hourly checks, the card applies the same limit
+to open descendants when it reads questions. If a goal outgrows the limit, the card says
+it could not check that goal's questions and keeps the other goals' results.
 
 The exit code is 0 only if every marked goal was read. It is 1 if a look failed as a whole and
 2 if a look worked but a goal in it could not be read: too many tasks below it, or a task below

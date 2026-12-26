@@ -14,6 +14,7 @@ import {
   queryGoalQuestions,
   queryGoalRows,
   queryMarkedTasks,
+  TASKS_PER_LOOK,
   type EventRow,
   type GoalRows,
   type ResolvedMark,
@@ -469,11 +470,8 @@ describe("the queries read by the ids of the goals' tasks, whatever the history 
     const question = { id: "ask#1", task: DEEPER, created: NOW - MINUTE };
     const { db, seen } = fakeTree({
       members: [
-        { goal: GOAL, task: GOAL },
-        { goal: GOAL, task: STEP },
-        { goal: GOAL, task: DEEPER },
-        { goal: STEP, task: STEP },
-        { goal: STEP, task: DEEPER },
+        { goal: GOAL, tasks: [GOAL, STEP, DEEPER] },
+        { goal: STEP, tasks: [STEP, DEEPER] },
       ],
       asks: [question],
     });
@@ -491,6 +489,43 @@ describe("the queries read by the ids of the goals' tasks, whatever the history 
     expect(questions.text).toContain("kind <> 'quality.review'");
     expect(questions.text).toContain("title not like 'Commit authorization:%'");
     expect(questions.params).toContain(NOW);
+  });
+
+  function growth(descendants: number) {
+    const children = Array.from({ length: descendants }, (_, i) => `mt#${100 + i}`);
+    const question = { id: "ask#23", task: DEEPER, created: NOW };
+    const { db, seen } = fakeTree({
+      members: [
+        { goal: GOAL, tasks: [GOAL, ...children] },
+        { goal: STEP, tasks: [STEP, DEEPER] },
+      ],
+      asks: [question],
+    });
+    return { db, seen, question };
+  }
+
+  test("a goal that grows past the limit is unread while a small goal keeps its question", async () => {
+    const { db, seen, question } = growth(TASKS_PER_LOOK + 1);
+
+    const refreshed = await queryGoalQuestions(db, [GOAL, STEP], NOW);
+
+    expect(refreshed.get(GOAL)).toBeNull();
+    expect(refreshed.get(STEP)).toEqual([{ id: question.id, taskId: DEEPER, createdMs: NOW }]);
+    expect(taskIds(single(seen, ASKS))).toEqual([STEP, DEEPER]);
+    expect(walks(seen)).toHaveLength(1);
+  });
+
+  test("the question read shares the limit across goals and counts only descendants", async () => {
+    const fits = growth(TASKS_PER_LOOK - 1);
+    const over = growth(TASKS_PER_LOOK);
+
+    const atLimit = await queryGoalQuestions(fits.db, [GOAL, STEP], NOW);
+    const aboveLimit = await queryGoalQuestions(over.db, [GOAL, STEP], NOW);
+
+    expect(atLimit.has(GOAL)).toBe(false);
+    expect(taskIds(single(fits.seen, ASKS))).toHaveLength(TASKS_PER_LOOK + 2);
+    expect(aboveLimit.get(GOAL)).toBeNull();
+    expect(taskIds(single(over.seen, ASKS))).toEqual([STEP, DEEPER]);
   });
 
   test("the events are read by the ids of the goals' tasks, in one statement", async () => {

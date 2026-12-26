@@ -9,7 +9,7 @@
  */
 import type express from "express";
 import type { StandingGoalsList } from "@minsky/domain/watch/standing-goals-look";
-import type { OpenAsk } from "@minsky/domain/watch/standing-goals";
+import type { GoalQuestions } from "@minsky/domain/watch/standing-goals";
 import { queryGoalQuestions } from "@minsky/domain/watch/standing-goals-readers";
 import { withCurrentQuestions } from "@minsky/domain/watch/standing-goals-speak";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -36,7 +36,7 @@ export interface StandingGoalsResponse {
 }
 
 export interface StandingGoalsRoutesOptions {
-  readQuestions?: (goalIds: string[], nowMs: number) => Promise<ReadonlyMap<string, OpenAsk[]>>;
+  readQuestions?: (goalIds: string[], nowMs: number) => Promise<GoalQuestions>;
   now?: () => number;
 }
 

@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Server } from "http";
 import express from "express";
-import type { OpenAsk } from "@minsky/domain/watch/standing-goals";
+import type { GoalQuestions } from "@minsky/domain/watch/standing-goals";
 import type { ListLine } from "@minsky/domain/watch/standing-goals-speak";
 import type { LookOutcome, StandingGoalsList } from "@minsky/domain/watch/standing-goals-look";
 import { mountStandingGoalsRoutes, type StandingGoalsResponse } from "./routes/standing-goals";
@@ -98,10 +98,8 @@ describe("one tick", () => {
 describe("GET /api/standing-goals", () => {
   async function get(
     now: number,
-    readQuestions: (
-      goalIds: string[],
-      nowMs: number
-    ) => Promise<ReadonlyMap<string, OpenAsk[]>> = async () => new Map()
+    readQuestions: (goalIds: string[], nowMs: number) => Promise<GoalQuestions> = async () =>
+      new Map()
   ): Promise<StandingGoalsResponse> {
     const app = express();
     mountStandingGoalsRoutes(app, { readQuestions, now: () => now });
@@ -167,6 +165,34 @@ describe("GET /api/standing-goals", () => {
       }),
     ]);
     expect(body.list?.lookedAtMs).toBe(LOOKED_AT);
+  });
+
+  test("only the goal that outgrew the task limit loses its old question links", async () => {
+    const small = { ...GOAL, id: "mt#22" };
+    await runStandingGoalsTick(async () => ({
+      ...outcome(list({ lines: [waiting, separate] })),
+      questionGoals: [GOAL, small],
+    }));
+
+    const body = await get(
+      NOW,
+      async () =>
+        new Map([
+          [GOAL.id, null],
+          [small.id, [{ id: SECOND, taskId: small.id, createdMs: NOW }]],
+        ])
+    );
+
+    expect(body.list?.lines).toEqual([
+      expect.objectContaining({
+        kind: "could-not-look",
+        goalId: GOAL.id,
+        text: expect.stringContaining("tasks"),
+        askIds: [],
+      }),
+      separate,
+      expect.objectContaining({ kind: WAIT, goalId: small.id, askIds: [SECOND] }),
+    ]);
   });
 
   test("a failed question read leaves a visible warning, retains other lines and recovers on the next read", async () => {

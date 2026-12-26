@@ -23,6 +23,7 @@ import { MAX_WAKE_BODY_CHARS } from "../ask/wake-pending-repository";
 import { clock, MAX_NAMED_TASKS } from "./hourly-watch";
 import {
   DEFAULT_STANDING_GOALS_CONFIG,
+  type GoalQuestions,
   type GoalReading,
   type GoalVerdict,
   type OpenAsk,
@@ -365,7 +366,7 @@ function questionLine(goal: QuestionGoal, asks: readonly OpenAsk[]): ListLine {
 export function withCurrentQuestions(
   lines: readonly ListLine[],
   goals: readonly QuestionGoal[],
-  questions: ReadonlyMap<string, readonly OpenAsk[]> | null
+  questions: GoalQuestions | null
 ): ListLine[] {
   const pending = new Map<string, ListLine>();
   for (const goal of goals) {
@@ -374,7 +375,11 @@ export function withCurrentQuestions(
       continue;
     }
     const asks = questions.get(goal.id);
-    if (asks?.length) pending.set(goal.id, questionLine(goal, asks));
+    if (asks === null) {
+      pending.set(goal.id, line("could-not-look", goal, "Too many tasks to check open questions."));
+    } else if (asks?.length) {
+      pending.set(goal.id, questionLine(goal, asks));
+    }
   }
   const current: ListLine[] = [];
   for (const entry of lines) {
