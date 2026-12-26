@@ -128,6 +128,37 @@ describe("local typecheck proof", () => {
     expect(checks).toEqual([true, false, false]);
   });
 
+  test.each(["lock", "read", "write"])(
+    "a launcher change during %s prevents reuse",
+    async (phase) => {
+      const { store, run, checks } = fixture();
+      const interpreter = "/first/node";
+      store.interpreter = interpreter;
+      let identity = "original";
+      store.ancestors = () => ({ interpreter, identity });
+      if (phase !== "write") await run();
+      const fingerprint = store.fingerprint;
+      if (phase === "lock") {
+        store.lock = async () => {
+          identity = "changed";
+          return () => {};
+        };
+      } else {
+        store.fingerprint = (...args) => {
+          identity = "changed";
+          return fingerprint(...args);
+        };
+      }
+      if (phase === "write") {
+        await run();
+        identity = "original";
+        store.fingerprint = fingerprint;
+      }
+      await run({ ...request, caller: "commit" });
+      expect(checks).toEqual([true, false]);
+    }
+  );
+
   test("checks optional targets in full without taking a proof lock or collecting inventory", async () => {
     const { run, checks, store } = fixture();
     let locks = 0;

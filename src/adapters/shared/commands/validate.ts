@@ -403,7 +403,11 @@ async function runTypecheckTarget(
   },
   record?: RecordPass
 ): Promise<TypecheckError[]> {
-  const args = [binaryPath, ...tsgoCheckArgs(binaryPath, projectPath, runtime.env)];
+  const flags = tsgoCheckArgs(binaryPath, projectPath, runtime.env);
+  // Admission can wait. Revalidate here, after the wait and with no async
+  // gap before spawn. On a change use the original command and never save it.
+  if (record && !record.eligible(flags)) record = undefined;
+  const args = [binaryPath, ...flags];
   if (record) args.push(...LIST_INPUTS);
   // Supply the verified env-shebang interpreter directly. This fixes which
   // executable runs without changing the environment of any child process.

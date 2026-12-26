@@ -466,6 +466,9 @@ every merge waits for it. On CI (`CI=true` or `CI=1`) nothing is limited.
   Validation launches the verified wrapper with the selected interpreter's
   absolute path and keeps the environment intact. Reuse requires the pinned
   wrapper and resolver with a native system, Homebrew or nvm installation.
+  After waiting for a machine place, validation rechecks the launcher and flags
+  immediately before starting the compiler. A change to the launcher, its execute
+  permission, the search path or the flags means a normal check with no saved result.
   Shims and unrecognized layouts use the ordinary command. A missing `PATH`,
   an empty or relative entry, or custom runtime or library loading turns off
   reuse. A match needs no checker process or machine place. Changed

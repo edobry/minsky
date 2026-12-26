@@ -24,12 +24,13 @@ import { execAsync } from "@minsky/shared/exec";
 import {
   liveValidateCommandDeps,
   registerValidateCommands,
+  runChecksInPlaces,
 } from "../src/adapters/shared/commands/validate";
 import { sharedCommandRegistry } from "../src/adapters/shared/command-registry";
 import { runTypecheckTargets } from "../src/hooks/pre-commit-typecheck";
-import { machineTypecheckPlaces } from "../src/utils/machine-slots";
+import { machineTypecheckPlaces, takeMachineSlot } from "../src/utils/machine-slots";
 import { createInputReader } from "../src/utils/typecheck-inputs";
-import { localTypecheckStore } from "../src/utils/typecheck-proof";
+import { localTypecheckStore, type ProofStore } from "../src/utils/typecheck-proof";
 import { TSGO_BIN_RELATIVE } from "../src/utils/tsgo-binary";
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), "typecheck-proof-")));
@@ -77,6 +78,42 @@ function put(path: string, content: string) {
   writeFileSync(file, content);
 }
 
+/** Hold the only place until validation is queued, then revoke the wrapper's execute bit. */
+async function revokeDuringAdmission(store: ProofStore, wrapper: string, mode: number) {
+  const places = { dir: join(base, "admission"), defaultLimit: 1 };
+  const other = await takeMachineSlot({ ...places, waitUntil: 0 });
+  assert(other.held);
+  let elapsed = 0;
+  const clock = {
+    now: () => elapsed,
+    sleep: async (ms: number) => {
+      elapsed += ms;
+      chmodSync(wrapper, 0o644);
+      other.release();
+    },
+  };
+  const label = "root";
+  const proof = { root, checker, env: process.env, store: { ...store, read: () => "" } };
+  const { runTypecheckTarget } = liveValidateCommandDeps;
+  try {
+    const pending = runChecksInPlaces(
+      [
+        {
+          label,
+          check: (record) => runTypecheckTarget(root, label, checker, undefined, undefined, record),
+        },
+      ],
+      { places, clock, proof }
+    );
+    await assert.rejects(pending, { code: "EACCES" });
+    assert(elapsed > 0);
+    await assert.rejects(runTypecheckTarget(root, label, checker), { code: "EACCES" });
+  } finally {
+    if (!elapsed) other.release();
+    chmodSync(wrapper, mode);
+  }
+}
+
 async function smoke() {
   for (const [path, content] of Object.entries(initial)) put(path, content);
   for (const name of [compiler, platformPackage]) {
@@ -114,7 +151,16 @@ async function smoke() {
     typecheckStore: openStore,
     runTypecheckTarget: async (...args) => {
       validationRuns++;
-      onStart?.();
+      // Simulate PATH shadowing after the final choice of executable.
+      if (onStart) {
+        args[4] = {
+          env: process.env,
+          spawn: (argv, options) => {
+            onStart?.();
+            return Bun.spawn(argv, options);
+          },
+        };
+      }
       const result = await liveValidateCommandDeps.runTypecheckTarget(...args);
       onEnd?.();
       return result;
@@ -223,6 +269,8 @@ async function smoke() {
     process.env.PATH = search;
     const wrapper = realpathSync(checker);
     const mode = lstatSync(wrapper).mode;
+    await revokeDuringAdmission(store, wrapper, mode);
+    console.log("PASS wrapper lost execute permission while waiting for a machine place");
     chmodSync(wrapper, 0o644);
     assert.equal(openStore(), undefined);
     const disabled = await check(true);

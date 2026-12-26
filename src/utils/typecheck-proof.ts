@@ -41,6 +41,7 @@ interface Output {
 
 export interface RecordPass {
   interpreter?: string;
+  eligible(args: string[]): boolean;
   save(output: Output): void;
 }
 
@@ -110,19 +111,34 @@ function digest(value: unknown): string {
 const WRAPPER_DIGEST = "9c1cafc211e40982009b2d7e5cbc49c4bfd37dc9d81d46ae1d5a1426dc6811f4";
 const RESOLVER_DIGEST = "c5129510e996c11de85f733c99f563291315613adbbcbe58988fcb12890e8984";
 
-function verifiedWrapper(root: string, checker: string): boolean {
+function verifiedLauncher(root: string, checker: string) {
   const compiler = join(root, "node_modules", "@typescript", "native-preview");
   const wrapper = join(compiler, "bin/tsgo.js");
   const resolver = join(compiler, "lib/getExePath.js");
+  const manifest = join(compiler, "package.json");
+  const executable = join(`${compiler}-${process.platform}-${process.arch}`, "lib/tsgo");
+  const env = "/usr/bin/env";
+  if (
+    process.env.CI === "true" ||
+    process.env.CI === "1" ||
+    realpathSync(checker) !== wrapper ||
+    realpathSync(resolver) !== resolver ||
+    JSON.parse(readFileSync(manifest, "utf8")).imports?.["#getExePath"] !== "./lib/getExePath.js" ||
+    createHash("sha256").update(readFileSync(wrapper)).digest("hex") !== WRAPPER_DIGEST ||
+    createHash("sha256").update(readFileSync(resolver)).digest("hex") !== RESOLVER_DIGEST
+  ) {
+    throw new Error("Unsupported typecheck launcher");
+  }
+  const { interpreter, identity } = ancestorInputs(root);
+  const files = [checker, wrapper, resolver, manifest, executable, env].map((path) => {
+    const stat = lstatSync(path, { bigint: true });
+    return `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.mode}`;
+  });
+  // Absolute interpreter invocation bypasses the kernel's check on the
+  // wrapper. Check those permissions last, immediately before launch.
+  accessSync(env, constants.X_OK);
   accessSync(checker, constants.X_OK);
-  accessSync("/usr/bin/env", constants.X_OK);
-  if (realpathSync(checker) !== wrapper || realpathSync(resolver) !== resolver) return false;
-  const manifest = JSON.parse(readFileSync(join(compiler, "package.json"), "utf8"));
-  return (
-    manifest.imports?.["#getExePath"] === "./lib/getExePath.js" &&
-    createHash("sha256").update(readFileSync(wrapper)).digest("hex") === WRAPPER_DIGEST &&
-    createHash("sha256").update(readFileSync(resolver)).digest("hex") === RESOLVER_DIGEST
-  );
+  return { interpreter, identity: JSON.stringify([identity, process.env.PATH, files]) };
 }
 
 /** Keep branch files, including a symlinked cache and another user's cache, out of the trust path. */
@@ -142,8 +158,7 @@ export function localTypecheckStore(
     return undefined;
   }
   try {
-    if (!verifiedWrapper(root, checker)) return undefined;
-    const { interpreter } = ancestorInputs(root);
+    const { interpreter } = verifiedLauncher(root, checker);
     const { homedir, uid } = account();
     const base = join(homedir, ".local", "state", "minsky", "typecheck-results");
     if (!homedir || base.startsWith(`${root}/`) || base === root || realpathSync(root) !== root) {
@@ -184,12 +199,7 @@ export function localTypecheckStore(
         writeFileSync(temp, value, { mode: 0o600, flag: "wx" });
         renameSync(temp, file(key));
       },
-      ancestors: () => {
-        // Admission can wait behind another process. Recheck launcher eligibility
-        // at actual use, not just when the command first opened the store.
-        if (!verifiedWrapper(root, checker)) throw new Error("Typecheck launcher changed");
-        return ancestorInputs(root);
-      },
+      ancestors: () => verifiedLauncher(root, checker),
       fingerprint: createInputReader(),
     };
   } catch {
@@ -253,18 +263,35 @@ export async function runWithProof(
   if (!ALWAYS_CHECKED.some(({ tsconfig }) => tsconfig === config)) return run();
   // Distinct runtime selections must not share a pass. Inert PATH entries
   // can differ between the CLI and hook when both select the same binary.
-  const key = digest([9, root, checker, store.interpreter, args, LIST_INPUTS]);
+  const key = digest([10, root, checker, store.interpreter, args, LIST_INPUTS]);
   let release: (() => void) | undefined;
+  let ancestors: ReturnType<typeof ancestorInputs> | undefined;
   try {
-    release = await store.lock(key, waitUntil, (ms) => request.onWait?.(ms));
+    ancestors = store.ancestors?.();
+    if (!store.interpreter || store.interpreter === ancestors?.interpreter) {
+      release = await store.lock(key, waitUntil, (ms) => request.onWait?.(ms));
+    }
   } catch {
-    // intentional-swallow: storage failure disables reuse.
+    // intentional-swallow: launcher or storage failure disables reuse.
   }
   if (!release) return run();
 
   try {
+    const unchanged = () => {
+      try {
+        const current = store.ancestors?.();
+        return (
+          current?.identity === ancestors?.identity &&
+          current?.interpreter === ancestors?.interpreter
+        );
+      } catch {
+        // intentional-swallow: lost permissions or an unresolved launcher require a normal check.
+        return false;
+      }
+    };
+    if (!unchanged()) return run();
     try {
-      if (matches(store, key, request)) return;
+      if (matches(store, key, request) && unchanged()) return;
     } catch {
       // intentional-swallow: a damaged or unavailable proof cannot establish a pass.
     }
@@ -273,16 +300,11 @@ export async function runWithProof(
     // the ordinary check completes.
     if (request.caller === "commit") return run();
     const started = store.now();
-    let ancestors: ReturnType<typeof ancestorInputs> | undefined;
-    try {
-      ancestors = store.ancestors?.();
-    } catch {
-      return await run();
-    }
-    if (store.interpreter && store.interpreter !== ancestors?.interpreter) return await run();
     let output: Output | undefined;
     await run({
       interpreter: ancestors?.interpreter,
+      eligible: (actual) =>
+        actual.length === args.length && actual.every((arg, i) => arg === args[i]) && unchanged(),
       save(pass) {
         output = pass;
       },
@@ -291,9 +313,9 @@ export async function runWithProof(
     const { files, diagnostics, trace } = splitTypecheckOutput(output.stdout);
     if (diagnostics || !isList(files, root) || !trace || !localLookups(root, trace)) return;
     try {
-      if (store.ancestors?.().identity !== ancestors?.identity) return;
+      if (!unchanged()) return;
       const value = store.fingerprint(request, files, started);
-      if (value !== undefined) {
+      if (value !== undefined && unchanged()) {
         store.write(
           key,
           JSON.stringify({ started, files, hash: digest([key, started, files, value]) })

@@ -263,6 +263,79 @@ describe("validation followed by pre-commit", () => {
     for (const argv of launched.slice(targets.length)) expect(argv[0]).toBe(checker);
   });
 
+  test.each(["identity", "interpreter", "permission", "flags"])(
+    "a change to %s during machine admission runs the ordinary check and cannot publish",
+    async (change) => {
+      await withPlaces(async (dir) => {
+        const { store, exec, committed } = fixture();
+        const places = { dir, defaultLimit: 1 };
+        const other = await takeMachineSlot({ ...places, waitUntil: 0 });
+        expect(other.held).toBe(true);
+        const runtimeEnv = { ...env };
+        const interpreter = "/verified/node";
+        let changed = false;
+        const clock = fakeClock(() => {
+          changed = true;
+          if (change === "flags") runtimeEnv.CI = "true";
+          other.release();
+        });
+        store.interpreter = interpreter;
+        store.ancestors = () => {
+          if (changed && change === "permission") throw new Error("EACCES");
+          return {
+            interpreter: changed && change === "interpreter" ? "/other/node" : interpreter,
+            identity: changed && change === "identity" ? "modified" : "original",
+          };
+        };
+        const launched: string[][] = [];
+        const label = "root";
+        const runtime = {
+          env: runtimeEnv,
+          spawn: (argv: string[]) => {
+            launched.push(argv);
+            // Restore before publication. A post-check alone cannot detect this.
+            changed = false;
+            runtimeEnv.CI = env.CI;
+            return {
+              stdout: new Blob([stdout]).stream(),
+              stderr: new Blob().stream(),
+              exited: Promise.resolve(0),
+              signalCode: null,
+            };
+          },
+        };
+        try {
+          const result = await runChecksInPlaces(
+            [
+              {
+                label,
+                check: (record) =>
+                  liveValidateCommandDeps.runTypecheckTarget(
+                    root,
+                    label,
+                    checker,
+                    undefined,
+                    runtime,
+                    record
+                  ),
+              },
+            ],
+            { places, clock, proof: { store, checker, root, env: runtimeEnv } }
+          );
+          expect(result).toEqual({ errors: [], waitedForPlaceMs: POLL_MS, ranWithoutPlace: [] });
+          const flags = change === "flags" ? [] : ["--checkers", "2"];
+          expect(launched).toEqual([[checker, "--noEmit", ...flags]]);
+          expect(
+            await runTypecheckTargets([{ label }], checker, root, exec, undefined, env, store)
+          ).toEqual([]);
+          expect(committed).toHaveLength(1);
+        } finally {
+          if (!clock.now()) other.release();
+        }
+      });
+    }
+  );
+
   test("reports the wait for a shared pass in both callers without taking a machine place", async () => {
     const { validate, store, exec, committed, launched } = fixture();
     expect((await validate()).errors).toEqual([]);
