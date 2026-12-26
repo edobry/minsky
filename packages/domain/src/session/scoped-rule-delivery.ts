@@ -151,6 +151,8 @@ export interface ScopedRuleRequest {
   sessionDir: string;
   /** Files the call touched, absolute or workspace-relative. */
   files: string[];
+  /** Set by the adapter for an identified Codex caller. An absent view keeps normal delivery. */
+  view?: "codex";
   /** The server-resolved caller id, when there is one. */
   caller: string | undefined;
   /** `full` for a read or a write; `pointer` for a search. */
@@ -246,6 +248,12 @@ export function dropExpired(
   }
 }
 
+// A shared daemon can serve both guides from one checkout. Compile attempts and worker
+// starts still belong to the workspace, but the parsed rules and what was seen do not.
+function viewKey(key: string, view: ScopedRuleRequest["view"]): string {
+  return view === "codex" ? `codex|${key}` : key;
+}
+
 const WORKER_START_ENTRY = "start";
 const workerStartKey = (sessionDir: string) => `worker-start|${sessionDir}`;
 
@@ -295,6 +303,7 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
 
   function startGenerating(sessionDir: string, generate: (dir: string) => Promise<CompileResult>) {
     cache.delete(sessionDir);
+    cache.delete(viewKey(sessionDir, "codex"));
     attempts.set(sessionDir, { running: true });
     const failed = (detail: string) => {
       let partial = true;
@@ -355,12 +364,13 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
   }
 
   /** The workspace's rules, or `null` when its rules folder is absent. */
-  function loadRules(sessionDir: string): CachedRules | null {
-    const cached = cache.get(sessionDir);
+  function loadRules(sessionDir: string, view: ScopedRuleRequest["view"]): CachedRules | null {
+    const key = viewKey(sessionDir, view);
+    const cached = cache.get(key);
     if (cached && deps.now() - cached.at < RULE_CACHE_MS) return cached;
 
     const unread: string[] = [];
-    const names = deps.loader.listRuleFiles(sessionDir, unread);
+    const names = deps.loader.listRuleFiles(sessionDir, unread, view);
     if (names === null) return null;
     const rules: LoadedRule[] = [];
     for (const file of names) {
@@ -383,7 +393,7 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     dropExpired(cache, deps.now(), RULE_CACHE_MS);
     const note = unread.length ? `${BLOCK_NOTE} Could not read: ${unread.join(", ")}` : BLOCK_NOTE;
     const entry = { at: deps.now(), rules, note };
-    cache.set(sessionDir, entry);
+    cache.set(key, entry);
     return entry;
   }
 
@@ -399,14 +409,15 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     // folder, what is in it is not all the rules: it is neither read nor cached.
     const attempt = attempts.get(sessionDir);
     if (attempt?.running || attempt?.partial) return notLoadedBlock(sessionDir);
-    const loaded = loadRules(sessionDir);
+    const loaded = loadRules(sessionDir, request.view);
     if (loaded === null) return notLoadedBlock(sessionDir);
     // The failed compile left no folder and one is there now: something else made it.
     if (attempt) attempts.delete(sessionDir);
     const matching = loaded.rules.filter((rule) => rule.matches(files));
     if (matching.length === 0) return null;
 
-    const { key, ttl, conversation } = memoryOf(request.caller, sessionDir);
+    const { key: memoryKey, ttl, conversation } = memoryOf(request.caller, sessionDir);
+    const key = viewKey(memoryKey, request.view);
     const now = deps.now();
     const shown = Object.entries(deps.store.get(key));
     // Asked only when something was shown: a first read costs no extra lookup.

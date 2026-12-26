@@ -227,6 +227,7 @@ describe("scoped rules in file tool answers (mt#6159)", () => {
       const shape = (command?.parameters as z.ZodObject | undefined)?.shape ?? {};
       expect(Object.keys(shape)).toContain(CALLER_ACTOR_ID_PARAM);
       expect(command?.mcpHiddenParamKeys).toContain(CALLER_ACTOR_ID_PARAM);
+      expect(command?.mcpHiddenParamKeys).toContain("codexRuleView");
     }
     const listing = commands.get("session.list_directory");
     const listingShape = (listing?.parameters as z.ZodObject | undefined)?.shape ?? {};

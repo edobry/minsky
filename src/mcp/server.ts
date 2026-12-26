@@ -43,7 +43,7 @@ import { buildDeclaredIdentityKeys } from "@minsky/domain/agent-identity/declare
 import { identityFallbackLogDetail, type IdentityFallbackLogDetail } from "./identity-fallback-log";
 import { reportCodexCall, type CodexCallObserver } from "./codex-call-diagnostic";
 import {
-  connectorCaller,
+  injectCaller,
   listedSchema,
   SCOPED_RULE_TOOL_NAMES,
   type ConnectorListing,
@@ -1701,7 +1701,7 @@ export class MinskyMCPServer {
             // mt#5989: on the claude.ai connector, throws unless a Code chat's hook vouches.
             const clientName = server.getClientVersion()?.name;
             const caller = { clientName, tool: tool.name, args: injectedArgs, agentId };
-            ({ agentId, callerActorId: injectedArgs.callerActorId } = connectorCaller(caller));
+            agentId = injectCaller(caller);
             request.params.arguments = injectedArgs;
           }
 

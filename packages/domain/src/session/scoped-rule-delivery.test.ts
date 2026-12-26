@@ -81,6 +81,32 @@ describe("scoped rule delivery", () => {
     expect(delivery.deliver(read(SECOND_DOMAIN_FILE))).toBeNull();
   });
 
+  // A shared daemon must never let the first client choose the next client's rules.
+  test.each([true, false])(
+    "isolates rules and shown entries across views (Codex first %p)",
+    (codexFirst) => {
+      const additional = "additional.md";
+      const loader: ScopedRuleLoader = {
+        ...loaderOf({ ...FILES, [additional]: rule(["**/*.ts"], "Short guide only.") }),
+        listRuleFiles: (_dir, _unread, view) =>
+          view === "codex" ? [DB_RULE, additional] : [DB_RULE],
+      };
+      const { delivery } = setup({ loader });
+      const request = (codex: boolean) => ({
+        ...read(DOMAIN_FILE),
+        caller: undefined,
+        view: codex ? ("codex" as const) : undefined,
+      });
+
+      for (const codex of [codexFirst, !codexFirst]) {
+        const block = delivery.deliver(request(codex));
+        const expected = codex ? [DB_NAME, "additional"] : [DB_NAME];
+        expect(block?.rules.map((r) => r.name)).toEqual(expected);
+        expect(delivery.deliver(request(codex))).toBeNull();
+      }
+    }
+  );
+
   test("a file no rule matches carries nothing", () => {
     const { delivery } = setup();
     expect(delivery.deliver(read("docs/notes.md"))).toBeNull();

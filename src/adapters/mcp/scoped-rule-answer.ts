@@ -69,7 +69,7 @@ function withRules(
   delivery: () => ScopedRuleDelivery
 ): Handler {
   return async (args, ...rest) => {
-    const { [CALLER_ACTOR_ID_PARAM]: caller, ...ownArgs } = args;
+    const { [CALLER_ACTOR_ID_PARAM]: caller, codexRuleView, ...ownArgs } = args;
     const answer = await handler(ownArgs, ...rest);
     try {
       if (typeof answer !== "object" || answer === null || answer["success"] !== true) {
@@ -91,6 +91,7 @@ function withRules(
         sessionDir: await workspaceOf(sessionId),
         files,
         caller: typeof caller === "string" ? caller : undefined,
+        view: codexRuleView === true ? "codex" : undefined,
         mode: search ? "pointer" : "full",
         roomChars,
       });
@@ -124,8 +125,15 @@ export function scopedRuleMapper(
       mapper.addCommand({
         ...command,
         // Declared so the server's injected value passes the undeclared-parameter check.
-        parameters: command.parameters.extend({ [CALLER_ACTOR_ID_PARAM]: z.string().optional() }),
-        mcpHiddenParamKeys: [...(command.mcpHiddenParamKeys ?? []), CALLER_ACTOR_ID_PARAM],
+        parameters: command.parameters.extend({
+          [CALLER_ACTOR_ID_PARAM]: z.string().optional(),
+          codexRuleView: z.boolean().optional(),
+        }),
+        mcpHiddenParamKeys: [
+          ...(command.mcpHiddenParamKeys ?? []),
+          CALLER_ACTOR_ID_PARAM,
+          "codexRuleView",
+        ],
         handler: handler && withRules(command.name, handler, workspaceOf, delivery),
         getHandler:
           getHandler &&
