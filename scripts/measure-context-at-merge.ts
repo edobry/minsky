@@ -165,21 +165,16 @@ export function boundaryToolsInContent(content: unknown): BoundaryToolUse[] {
 /**
  * `tool_use` ids whose result came back as an error, read off a `user` record.
  *
- * `is_error` is the HARNESS-level failure flag, and it is not identical to the
- * hook's test: the hook drops a call whose RESULT PAYLOAD says `success: false`,
- * which a tool can return without the harness marking the block an error. So
- * this join narrows the divergence rather than closing it completely — it
- * removes the calls that visibly failed, and a payload-level `success: false`
- * that the harness reported as a normal result is still counted. Stated rather
- * than left implicit, because the residue is exactly the kind of gap that reads
- * as absent once the obvious half is fixed.
+ * The live hook also checks for a top-level `success: false`. This historical
+ * scanner keeps unflagged results even when their payload reports failure.
  *
- * The residue has an OWNER rather than only this note: mt#5058 measures its size
- * before deciding whether to parse the payload. That ordering is deliberate — the
- * obvious half was assumed small and turned out to be 31.5% of the population, so
- * calling the remainder negligible without measuring it would repeat the mistake
- * one layer down. Direction of the bias is known even though its size is not:
- * this OVER-counts boundaries relative to the hook.
+ * The 2026-09-10 calibration excluded 1,219 harness errors from 3,863 boundaries.
+ * Replaying the same 957 transcripts through the archived cutoff reproduced the
+ * full report. Of the 2,644 retained results, 0 (0.0%) had an additional explicit
+ * false value, 2,482 reported success and 162 had no usable boolean. The 2026-12-26 replay
+ * across 1,321 transcripts also found 0 additional failures among 3,659 retained
+ * results (166 unknown). Neither replay changed any threshold row. Unknown
+ * results are still counted and a future unflagged failure would be counted too.
  */
 export function erroredToolUseIds(content: unknown): string[] {
   if (!Array.isArray(content)) return [];
