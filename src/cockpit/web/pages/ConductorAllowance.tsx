@@ -1,3 +1,4 @@
+import type { ResetView } from "../lib/conductor-reset";
 import { ConductorOutlook, type Timings } from "./ConductorOutlook";
 import type { PlanReading } from "../lib/conductor-plan";
 import type { Refresh } from "../lib/conductor-claude";
@@ -364,12 +365,14 @@ export function ConductorAllowance({
   refreshMs,
   claudeLoading,
   codexLoading,
+  resetOutlook,
   timings,
   plan,
   refresh,
   last,
 }: {
   snapshots: Snapshot[];
+  resetOutlook?: ResetView;
   timings?: Timings;
   plan?: PlanReading | null;
   refresh?: Refresh;
@@ -449,6 +452,7 @@ export function ConductorAllowance({
       <ConductorOutlook
         pools={[...entries.map((pair) => pair.entry), ...groups]}
         plan={plan}
+        resetOutlook={resetOutlook}
         timings={timings}
         now={nowMs}
         refresh={refresh}

@@ -1,3 +1,4 @@
+import { resetExample } from "./conductor-reset.fixtures";
 import { expect, test } from "bun:test";
 import { fetchClaudeReading, fetchCodexReading } from "./conductor-claude";
 
@@ -160,6 +161,51 @@ test("keeps recognized refresh state and does not infer an update from an earlie
   ).toEqual({ status: "ok", text: JSON.stringify(reading) });
 });
 
+test("only a successful Codex response carries a validated reset announcement", async () => {
+  const resetOutlook = resetExample(1800000000000);
+  const body = {
+    status: "ok",
+    reading: { kind: "x" },
+    resetOutlook: { ...resetOutlook, raw: "private" },
+  };
+  const plain = { status: "ok", text: JSON.stringify(body.reading) } as const;
+  expect(await fetchCodexReading(answer(200, body))).toEqual({ ...plain, resetOutlook });
+  expect(await fetchClaudeReading(answer(200, body))).toEqual(plain);
+  expect(await fetchCodexReading(answer(403, body))).toEqual({
+    status: "unavailable",
+    reason: "denied",
+  });
+  for (const invalid of [{ usablePoints: -1 }, { applied: "invented" }, { asOf: 1e20 }]) {
+    expect(
+      await fetchCodexReading(
+        answer(200, { ...body, resetOutlook: { ...resetOutlook, ...invalid } })
+      )
+    ).toEqual(plain);
+  }
+});
+test("drops untrusted announcement links while preserving the Codex reading", async () => {
+  const valid = resetExample(1800000000000);
+  const resetOutlook = {
+    ...valid,
+    sourceUrl: "https://x.com/thsottiaux/status/1?redirect=bad",
+  };
+  const result = await fetchCodexReading(answer(200, { status: "ok", reading: {}, resetOutlook }));
+  expect(result).toEqual({
+    status: "ok",
+    text: "{}",
+    resetOutlook: { ...valid, sourceUrl: null },
+  });
+});
+
+test("a reduced Codex recommendation does not imply an applied change", async () => {
+  const resetOutlook = {
+    ...resetExample(1800000000000),
+    recommended: "reduced" as const,
+    applied: null,
+  };
+  const result = await fetchCodexReading(answer(200, { status: "ok", reading: {}, resetOutlook }));
+  expect(result.resetOutlook).toEqual(resetOutlook);
+});
 test("keeps route timing next to the balance for the matching provider only", async () => {
   const reading = { kind: "assessment" };
   const outlook = {
@@ -177,4 +223,12 @@ test("keeps route timing next to the balance for the matching provider only", as
   expect(
     await fetchClaudeReading(answer(200, { ...body, outlook: { ...outlook, route: "claude" } }))
   ).toEqual({ ...balance, outlook: { ...outlook, route: "claude" } });
+});
+
+test("an impossible announcement chronology cannot replace the current balance", async () => {
+  const valid = resetExample(1800000000000);
+  const resetOutlook = { ...valid, deadline: valid.announcedAt - 1 };
+  expect(await fetchCodexReading(answer(200, { status: "ok", reading: {}, resetOutlook }))).toEqual(
+    { status: "ok", text: "{}" }
+  );
 });

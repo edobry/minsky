@@ -18,6 +18,7 @@ function fakeFs(present: string[]) {
   let release = () => {};
   const held = new Promise<void>((resolve) => (release = resolve));
   const fs: RemoveDirectoryFs = {
+    isManaged: () => false,
     rename: async (from, to) => {
       calls.push(`rename ${from}`);
       if (!directories.delete(from)) {
@@ -40,6 +41,44 @@ function fakeFs(present: string[]) {
 const settle = () => Bun.sleep(5);
 
 describe("removeDirectory", () => {
+  test.each([WORKSPACE, DOOMED])("rechecks ownership after waiting to remove %s", async (path) => {
+    const { fs, calls, release } = fakeFs([path]);
+    release();
+    let managed = false;
+    const earlier = runInDirectoryOrder(WORKSPACE, async () => {
+      managed = true;
+    });
+    const removal = removeDirectory(path, { ...fs, isManaged: () => managed });
+
+    await earlier;
+    await expect(removal).rejects.toThrow("managed");
+    expect(calls).toEqual([]);
+  });
+
+  test("refuses to rename when ownership appeared during prior cleanup", async () => {
+    const { fs, calls, release } = fakeFs([WORKSPACE]);
+    release();
+    const removal = removeDirectory(WORKSPACE, {
+      ...fs,
+      isManaged: () => calls.length > 0,
+    });
+
+    await expect(removal).rejects.toThrow("managed");
+    expect(calls).toEqual([`remove ${DOOMED}`]);
+  });
+
+  test("protects a renamed tree that became managed before recursive removal", async () => {
+    const { fs, directories, release } = fakeFs([WORKSPACE]);
+    release();
+    const removal = removeDirectory(WORKSPACE, {
+      ...fs,
+      isManaged: (path) => path === DOOMED && directories.has(path),
+    });
+
+    await expect(removal).rejects.toThrow("managed");
+    expect([...directories]).toEqual([DOOMED]);
+  });
+
   test("isolates the deletion from signals to the server process group", () => {
     expect(deletionCommand(DOOMED)).toMatchObject({
       cmd: ["rm", "-rf", "--", DOOMED],

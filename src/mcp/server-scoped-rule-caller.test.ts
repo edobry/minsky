@@ -57,6 +57,50 @@ describe("the server gives the workspace file tools the caller's conversation (m
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
+  test.each([
+    ["codex-mcp-client", true],
+    ["codex", true],
+    ["codex-tui", true],
+    ["codex_vscode", true],
+    ["claude-code", false],
+    ["custom-codex", false],
+  ] as const)("selects file guidance for %s from the connection only", async (name, codex) => {
+    const server = createTestServer({
+      name: "Scoped rules",
+      version: "1.0.0",
+      transportType: "stdio",
+      projectContext: { repositoryPath: dir },
+    });
+    const provider = {
+      getSession: async () => ({ session: SESSION_ID }),
+      getRepoPath: async () => dir,
+    };
+    const container = { has: (key: string) => key === "sessionProvider", get: () => provider };
+    const views: unknown[] = [];
+    registerSessionWorkspaceTools(new CommandMapper(server), container as never, () => ({
+      deliver(request) {
+        views.push(request.view);
+        return null;
+      },
+      workerStarting() {},
+    }));
+    const [local, remote] = InMemoryTransport.createLinkedPair();
+    await server.connectTransport(remote);
+    const client = new Client({ name, version: "1.0.0" });
+    try {
+      await client.connect(local);
+      const result = await client.callTool({
+        name: "session.read_file",
+        arguments: { sessionId: SESSION_ID, path: DOMAIN_FILE, codexRuleView: !codex },
+      });
+      expect(result.isError).not.toBe(true);
+      expect(views).toEqual([codex ? "codex" : undefined]);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   test("two conversations each get the rule once, and a caller cannot name itself", async () => {
     const server = createTestServer({
       name: "Test Server",

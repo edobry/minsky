@@ -69,7 +69,7 @@ function parseTree(output: string): Files | undefined {
     if (mode === "120000" || files.has(path)) return;
     files.set(path, { mode, oid });
   }
-  if (REQUIRED.every((path) => files.has(path))) return files;
+  return REQUIRED.every((path) => files.has(path)) ? files : undefined;
 }
 
 function object(value: unknown): value is Record<string, unknown> {
