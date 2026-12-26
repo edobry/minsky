@@ -53,8 +53,8 @@ export const TYPECHECK_PLACES = 2;
 export const VALIDATE_PLACE_WAIT_MS = 300_000;
 
 export interface MachinePlaces {
-  /** The folder of the place files. Made if it is missing. */
-  dir: string;
+  /** Made if missing. Undefined if the system could not resolve a home directory. */
+  dir: string | undefined;
   /** The number of places when the folder has no `limit` file. */
   defaultLimit: number;
 }
@@ -99,14 +99,14 @@ export interface SlotHold {
 }
 
 /**
- * The places for type checks, or undefined where nothing is limited: on CI, and where the system
- * cannot name a home folder.
+ * CI never participates. An unavailable home directory reports a local admission failure.
  */
 export function machineTypecheckPlaces(
-  env: Record<string, string | undefined> = process.env
+  env: Record<string, string | undefined> = process.env,
+  home?: () => string
 ): MachinePlaces | undefined {
-  const places = machinePlaces("typecheck", TYPECHECK_PLACES, env);
-  return places === "no-folder" ? undefined : places;
+  const places = machinePlaces("typecheck", TYPECHECK_PLACES, env, home);
+  return places === "no-folder" ? { dir: undefined, defaultLimit: TYPECHECK_PLACES } : places;
 }
 
 export type LintPlaces = MachinePlaces | "no-folder" | undefined;
@@ -175,14 +175,43 @@ function tryLock(db: Database): "held" | "taken" | "broken" {
  */
 export async function takeMachineSlot(request: SlotRequest): Promise<SlotHold> {
   const clock = request.clock ?? realClock;
-  const started = clock.now();
+  const polls = slotPolls(request, () => clock.now());
+  let step = polls.next();
+  while (!step.done) {
+    await clock.sleep(step.value);
+    step = polls.next();
+  }
+  return step.value;
+}
+
+/** Synchronous hooks use the same files and deadlines without starting another process. */
+export function takeMachineSlotSync(
+  request: Omit<SlotRequest, "clock"> & { clock?: { now(): number; sleep(ms: number): void } }
+): SlotHold {
+  const clock = request.clock ?? { now: realClock.now, sleep: (ms: number) => Bun.sleepSync(ms) };
+  const polls = slotPolls(request, () => clock.now());
+  let step = polls.next();
+  while (!step.done) {
+    clock.sleep(step.value);
+    step = polls.next();
+  }
+  return step.value;
+}
+
+/** Keep SQLite handles open between polls. Only the sleeping strategy differs by caller. */
+function* slotPolls(
+  request: Omit<SlotRequest, "clock">,
+  now: () => number
+): Generator<number, SlotHold> {
+  const started = now();
   const places: Database[] = [];
   let limit: number | undefined;
   const without = (reason: WithoutPlace): SlotHold => {
     places.forEach(closeQuietly);
-    return { held: false, without: reason, waitedMs: clock.now() - started, limit, release() {} };
+    return { held: false, without: reason, waitedMs: now() - started, limit, release() {} };
   };
 
+  if (!request.dir) return without("no-folder");
   try {
     mkdirSync(request.dir, { recursive: true });
     limit = readLimit(request.dir, request.defaultLimit);
@@ -211,17 +240,21 @@ export async function takeMachineSlot(request: SlotRequest): Promise<SlotHold> {
       places.filter((other) => other !== db).forEach(closeQuietly);
       return {
         held: true,
-        waitedMs: clock.now() - started,
+        waitedMs: now() - started,
         limit,
         release: () => closeQuietly(db),
       };
     }
     // One file that cannot be opened or locked is one place less. Without any, nothing is limited.
     if (broken === places.length) return without("no-folder");
-    if (clock.now() >= request.waitUntil) return without("wait-limit");
+    const remaining = request.waitUntil - now();
+    if (remaining <= 0) return without("wait-limit");
     if (!told) request.onWait?.();
     told = true;
-    await clock.sleep(POLL_MS);
+    yield Math.min(POLL_MS, remaining);
+    // The first attempt is unconditional. A retry must still be within budget,
+    // even if another process released its place during an oversleep.
+    if (now() >= request.waitUntil) return without("wait-limit");
   }
 }
 

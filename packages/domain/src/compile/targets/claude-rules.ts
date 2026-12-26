@@ -225,7 +225,8 @@ async function scopedForShortText(
   workspacePath: string,
   fs: MinskyCompileFsDeps
 ): Promise<Rule[]> {
-  if (includeAlwaysApply || !(await readShortTextSetting(workspacePath, fs))) return rules;
+  const shortText = await readShortTextSetting(workspacePath, fs);
+  if (includeAlwaysApply || !shortText) return rules;
   const scopes = await loadShortTextScopes(workspacePath, fs);
   return applyShortTextScopes(
     rules,

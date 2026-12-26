@@ -237,8 +237,8 @@ class MockPersistenceProvider extends PersistenceProvider {
     return null;
   }
 
-  async getDatabaseConnection() {
-    return null;
+  async getDatabaseConnection(): Promise<never> {
+    throw new Error("No database connection is available on the mock provider");
   }
 
   async close(): Promise<void> {

@@ -1,8 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import type { WatchReadings, WatchState } from "../packages/domain/src/watch/hourly-watch";
 import { DEFAULT_WATCH_CONFIG } from "../packages/domain/src/watch/stalled-chats";
-import { runWatch, type GoalsLook, type WatchDeps, type WatchOptions } from "./hourly-watch";
+import reviewerDeployment from "../services/reviewer/deploy.config.ts";
+import {
+  selectedReviewer,
+  runWatch,
+  type GoalsLook,
+  type WatchDeps,
+  type WatchOptions,
+} from "./hourly-watch";
 
+const REVIEWER_DIRECTORY = "services/reviewer";
+const FALLBACK_EVENT = "reviewer_route_fallback";
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const START = Date.parse("2026-12-22T04:00:00Z");
@@ -59,6 +68,32 @@ function night(
 }
 
 describe("the hourly watch", () => {
+  test("preview cannot start or resume a watch, even before loading state", async () => {
+    const preview = { ...options, previewReviewerLogs: true };
+    const calls: string[] = [];
+    const { deps, lookedAt, state } = night(() => mainRed, 90, {
+      load: async () => {
+        calls.push("load");
+        return null;
+      },
+      goals: async () => {
+        calls.push("goals");
+        return { state: "looked", told: [], onTheList: [], messages: "on" };
+      },
+      log: async () => {
+        calls.push("log");
+      },
+    });
+
+    for (const start of [true, false]) {
+      await expect(runWatch(preview, start, deps)).rejects.toThrow("--preview-reviewer-logs");
+    }
+
+    expect(calls).toEqual([]);
+    expect(state()).toBeNull();
+    expect(lookedAt).toEqual([]);
+  });
+
   test("looks once an hour without a report until the principal is back", async () => {
     const { deps, lookedAt, state } = night(() => quiet, 200);
     expect(await runWatch(options, true, deps)).toContain("Eugene is back");
@@ -256,5 +291,198 @@ describe("the hourly watch", () => {
     reads = 0;
     const always = night(() => quiet, Infinity, { isPrincipalBack: torn(Infinity) });
     await expect(runWatch(options, true, always.deps)).rejects.toThrow("torn read");
+  });
+});
+
+describe("selected Reviewer log", () => {
+  const native = () => {
+    throw new Error("retired host log");
+  };
+  const unplanned = async (): Promise<never> => {
+    throw new Error("unexpected command");
+  };
+
+  test("the current cluster needs an explicit preview and never consults the Mac log", async () => {
+    const commands: string[][] = [];
+    const run = async (args: string[]) => {
+      commands.push(args);
+      const event = {
+        event: FALLBACK_EVENT,
+        exhaustedProvider: "google",
+        nextProvider: null,
+        error: "",
+      };
+      return {
+        code: 0,
+        out: `${new Date(START + 1).toISOString()} ${JSON.stringify(event)}\n`,
+        err: "",
+      };
+    };
+    const deps = { native, run, home: "/mock" };
+    const read = (preview: boolean) =>
+      selectedReviewer(reviewerDeployment, START, START + HOUR, preview, deps);
+    expect(await read(false)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("local-minsky"),
+    });
+    expect(commands).toEqual([]);
+    const preview = await read(true);
+    expect(preview).toMatchObject({ ok: false, reason: expect.stringContaining("1 observed") });
+    expect(commands).toEqual([
+      [
+        "kubectl",
+        "--kubeconfig=/mock/.local/share/minsky/cluster/kubeconfig",
+        "--context=local-minsky",
+        "--namespace=local-minsky",
+        "logs",
+        "deployment/reviewer",
+        "-c",
+        "reviewer",
+        "--timestamps",
+        "--tail=2000",
+      ],
+    ]);
+  });
+
+  test("a failed preview never exposes process output", async () => {
+    const run = async () => ({ code: 1, out: "private data", err: "private error" });
+    const result = await selectedReviewer(reviewerDeployment, START, START, true, {
+      native,
+      run,
+      home: "/mock",
+    });
+    expect(result).toMatchObject({ ok: false, reason: expect.stringContaining("inaccessible") });
+    expect(JSON.stringify(result)).not.toContain("private");
+  });
+
+  test("ambiguous local selection does not silently use either log", async () => {
+    const deps = { native, run: unplanned, home: "/mock" };
+    const config = {
+      platform: "local",
+      local: { workingDirectory: REVIEWER_DIRECTORY, startCommand: "bun deploy.ts" },
+    };
+    const result = await selectedReviewer(config, START, START, true, deps);
+    expect(result).toMatchObject({ ok: false, reason: expect.stringContaining("unknown") });
+  });
+
+  test("the tray's native launcher can announce its startup before structured events", async () => {
+    const config = {
+      platform: "local",
+      local: {
+        workingDirectory: REVIEWER_DIRECTORY,
+        startCommand: "bun scripts/local-start.ts",
+        trayDaemon: "reviewer",
+      },
+    };
+    const deps = {
+      native: () => ({
+        changedMs: async () => START + HOUR,
+        lines: async function* () {
+          yield "Resolving local reviewer config:";
+          yield "  database: example (from Minsky config)";
+          yield "  app/installation id: env";
+          yield "  private key: env";
+          yield "  webhook secret: env";
+          yield "  retrigger token: env";
+          yield "Starting: bun run src/server.ts (port 3000)";
+          yield JSON.stringify({ timestamp: new Date(START).toISOString(), event: "ready" });
+          yield JSON.stringify({
+            timestamp: new Date(START + 1).toISOString(),
+            event: FALLBACK_EVENT,
+            exhaustedProvider: "openai",
+            nextProvider: "anthropic",
+            error: "",
+          });
+        },
+      }),
+      run: unplanned,
+      home: "/mock",
+    };
+
+    expect(await selectedReviewer(config, START, START + HOUR, false, deps)).toMatchObject({
+      ok: true,
+      coverage: expect.stringContaining("native"),
+      value: [{ from: "openai", to: "anthropic", atMs: START + 1 }],
+    });
+  });
+
+  test("a cluster rollout with a conflicting tray owner cannot select a source", async () => {
+    const config = {
+      ...reviewerDeployment,
+      local: { ...reviewerDeployment.local, trayDaemon: "reviewer" },
+    };
+    const result = await selectedReviewer(config, START, START, true, {
+      native,
+      run: unplanned,
+      home: "/mock",
+    });
+
+    expect(result).toMatchObject({ ok: false, reason: expect.stringContaining("unknown") });
+  });
+
+  test("short intervals require fresh native rows but keep earlier missed events", async () => {
+    const config = {
+      platform: "local",
+      local: { workingDirectory: REVIEWER_DIRECTORY, startCommand: "bun scripts/local-start.ts" },
+    };
+    const interval = 15 * MINUTE;
+    const now = START + 2 * interval;
+    const fallbackAt = START + 5 * MINUTE;
+    const read = (last: number) =>
+      selectedReviewer(
+        config,
+        START,
+        now,
+        false,
+        {
+          native: () => ({
+            changedMs: async () => last,
+            lines: async function* () {
+              yield JSON.stringify({ timestamp: new Date(START).toISOString(), event: "healthy" });
+              yield JSON.stringify({
+                timestamp: new Date(fallbackAt).toISOString(),
+                event: FALLBACK_EVENT,
+                exhaustedProvider: "google",
+                nextProvider: "openai",
+                error: "",
+              });
+              yield JSON.stringify({ timestamp: new Date(last).toISOString(), event: "healthy" });
+            },
+          }),
+          run: unplanned,
+          home: "/mock",
+        },
+        interval
+      );
+
+    expect(await read(now - interval - 1)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("stale"),
+    });
+    expect(await read(now - interval)).toMatchObject({
+      ok: true,
+      value: [{ atMs: fallbackAt, from: "google", to: "openai" }],
+    });
+  });
+
+  test("an explicitly native deployment still reads the host log", async () => {
+    const deps = {
+      native: () => ({
+        changedMs: async () => START,
+        lines: async function* () {
+          yield JSON.stringify({ timestamp: new Date(START).toISOString(), event: "healthy" });
+        },
+      }),
+      run: unplanned,
+      home: "/mock",
+    };
+    const config = {
+      platform: "local",
+      local: { workingDirectory: REVIEWER_DIRECTORY, startCommand: "bun run src/server.ts" },
+    };
+    expect(await selectedReviewer(config, START, START, false, deps)).toMatchObject({
+      ok: true,
+      value: [],
+    });
   });
 });

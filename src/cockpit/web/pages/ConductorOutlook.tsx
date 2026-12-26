@@ -1,3 +1,5 @@
+import type { ResetView } from "../lib/conductor-reset";
+import { CodexResetOutlook } from "./CodexResetOutlook";
 import {
   workOutlook,
   type RouteTiming,
@@ -104,6 +106,7 @@ function matches(shared: RouteTiming["windows"], rows: PlanRow[]) {
   );
 }
 export function ConductorOutlook({
+  resetOutlook,
   timings,
   pools,
   plan,
@@ -111,6 +114,7 @@ export function ConductorOutlook({
   refresh,
 }: {
   pools: Pool[];
+  resetOutlook?: ResetView;
   timings?: Timings;
   plan?: PlanReading | null;
   now: number;
@@ -229,6 +233,13 @@ export function ConductorOutlook({
   const missing = services.filter((s) => !s.known && !s.empty && !rebound.includes(s)).length;
   return (
     <section aria-label="Work outlook" className="mb-5">
+      {resetOutlook && (
+        <CodexResetOutlook
+          view={resetOutlook}
+          now={now}
+          lane={lanes.find((l) => l.route === "codex")}
+        />
+      )}
       <h1 className="text-balance text-2xl font-semibold tracking-tight sm:text-3xl">{headline}</h1>
       <p className="mt-1 text-sm leading-5">
         {constrained && (

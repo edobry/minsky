@@ -200,6 +200,20 @@ describe("compileRules with compile.shortText (mt#6423)", () => {
     ["agents.md", "AGENTS.md"],
   ] as const;
 
+  it("protects the selected Codex guide without blocking the long Claude guide", async () => {
+    const workspacePath = await project("compile:\n  shortText: codex\n");
+    const guide = join(workspacePath, "AGENTS.md");
+    const original = await readFile(guide, "utf-8");
+    for (const mode of [{}, { check: true }, { dryRun: true }]) {
+      await expect(compileRules({ workspacePath, target: "agents.md", ...mode })).rejects.toThrow(
+        "minsky compile --target agents.md"
+      );
+    }
+    await compileRules({ workspacePath, target: "claude.md" });
+    expect(await readFile(join(workspacePath, "CLAUDE.md"), "utf-8")).not.toContain(HAND_MARK);
+    expect(await readFile(guide, "utf-8")).toBe(original);
+  });
+
   for (const [target, output] of LEGACY) {
     for (const [mode, extra] of [
       ["a write", {}],

@@ -287,7 +287,8 @@ async function refuseIfShortTextReplaces(
 ): Promise<void> {
   const scoped = target === SCOPED_RULES_TARGET;
   if (!scoped && !ALWAYS_LOADED_TARGETS.includes(target)) return;
-  if (!(await readShortTextSetting(workspacePath, fs))) return;
+  const platform = target === "agents.md" ? "codex" : "claude";
+  if (!(await readShortTextSetting(workspacePath, fs, platform))) return;
   const gap = scoped
     ? "does not apply the short text's file scopes"
     : "does not write the short text";

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   carrierPlan,
   cleanEnvironment,
+  collectCommandOutput,
   checkConfig,
   checkGolden,
   checkLink,
@@ -152,5 +153,104 @@ describe("Clove seed policy", () => {
     ] as const) {
       expect(() => checkLink(REPO, link, to, resolved)).toThrow("link");
     }
+  });
+});
+
+const COMMAND = "/tools/inspect";
+const LIMIT = 4;
+const REFUSAL = new Error("Unconfirmed Clove operation (inspect)");
+
+function output(...chunks: Uint8Array[]) {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(chunk);
+      controller.close();
+    },
+  });
+}
+
+function child(stdout: string, stderr = "", code = 0) {
+  return {
+    stdout: output(Buffer.from(stdout)),
+    stderr: output(Buffer.from(stderr)),
+    exited: Promise.resolve(code),
+    kill() {},
+  };
+}
+
+describe("Clove command output", () => {
+  test("accepts split UTF-8 at the byte limit without retaining diagnostic output", async () => {
+    const process = child("", "ok");
+    process.stdout = output(Uint8Array.of(0xc3), Uint8Array.of(0xa9));
+
+    expect(await collectCommandOutput(process, COMMAND, LIMIT)).toBe("é");
+  });
+
+  test("counts bytes rather than characters on stdout", async () => {
+    await expect(collectCommandOutput(child("ééé"), COMMAND, LIMIT)).rejects.toEqual(REFUSAL);
+  });
+
+  test("bounds stderr even when diagnostics are permitted", async () => {
+    await expect(collectCommandOutput(child("", "private"), COMMAND, LIMIT)).rejects.toEqual(
+      REFUSAL
+    );
+  });
+
+  test("shares the output budget across both pipes", async () => {
+    await expect(collectCommandOutput(child("abc", "de"), COMMAND, LIMIT)).rejects.toEqual(REFUSAL);
+  });
+
+  for (const overflow of ["stdout", "stderr"]) {
+    test(`terminates and reaps the child with a pending peer read on ${overflow} overflow`, async () => {
+      const exit = Promise.withResolvers<number>();
+      const signals: string[] = [];
+      const cancelled = new Set<string>();
+      let exited = false;
+      const pipe = (name: string) =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (name === overflow) {
+              controller.enqueue(new Uint8Array(LIMIT));
+              controller.enqueue(Uint8Array.of(1));
+            }
+          },
+          cancel() {
+            cancelled.add(name);
+          },
+        });
+      const process = {
+        stdout: pipe("stdout"),
+        stderr: pipe("stderr"),
+        exited: exit.promise.then((code) => {
+          exited = true;
+          return code;
+        }),
+        kill(signal: string) {
+          signals.push(signal);
+          exit.resolve(137);
+        },
+      };
+
+      await expect(collectCommandOutput(process, COMMAND, LIMIT)).rejects.toEqual(REFUSAL);
+
+      expect(signals).toEqual(["SIGKILL"]);
+      expect(cancelled).toEqual(new Set(["stdout", "stderr"]));
+      expect(exited).toBe(true);
+    });
+  }
+
+  test("refuses nonzero exit, diagnostic output in quiet mode and pipe errors safely", async () => {
+    const broken = child("");
+    broken.stderr = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error("private diagnostic"));
+      },
+    });
+
+    await expect(collectCommandOutput(child("", "", 1), COMMAND, LIMIT)).rejects.toEqual(REFUSAL);
+    await expect(collectCommandOutput(child("", "x"), COMMAND, LIMIT, true)).rejects.toEqual(
+      REFUSAL
+    );
+    await expect(collectCommandOutput(broken, COMMAND, LIMIT)).rejects.toEqual(REFUSAL);
   });
 });

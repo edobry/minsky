@@ -9,6 +9,7 @@
 import { afterAll, describe, expect, mock, test } from "bun:test";
 import { execSync } from "child_process";
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -120,9 +121,12 @@ function commitAll(dir: string, message: string): void {
 }
 
 function identify(dir: string): void {
-  git(dir, "config user.email test@example.com");
-  git(dir, "config user.name Test");
-  git(dir, "config commit.gpgsign false");
+  // Each fresh init or clone has its own config. Keep Git's remote and branch settings
+  // and add the fixture identity in one write instead of starting Git three more times.
+  appendFileSync(
+    join(dir, ".git", "config"),
+    "\n[user]\n\temail = test@example.com\n\tname = Test\n[commit]\n\tgpgsign = false\n"
+  );
 }
 
 /** A made-up checkout of Minsky's own source with one committed output. */

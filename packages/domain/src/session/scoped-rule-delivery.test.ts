@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import type { CompileResult } from "../compile/run-checkout-compile";
 import {
   SCOPED_RULE_CHAR_LIMIT,
+  SCOPED_RULE_GENERATE_RETRY_MS,
   SCOPED_RULE_UNKNOWN_CALLER_TTL_MS,
   SCOPED_RULE_CONVERSATION_TTL_MS,
   createMemoryShownStore,
@@ -14,6 +16,7 @@ import type { ScopedRuleLoader } from "./scoped-rules";
 const WORKSPACE = "/ws/one";
 const CHAT = "com.anthropic.claude-code:conv:11111111-1111-4111-8111-111111111111";
 const OTHER_CHAT = "com.anthropic.claude-code:conv:22222222-2222-4222-8222-222222222222";
+const DOMAIN_GLOB = "packages/domain/src/**";
 const DOMAIN_FILE = "packages/domain/src/tasks/service.ts";
 const SECOND_DOMAIN_FILE = "packages/domain/src/tasks/other.ts";
 const DB_NAME = "efficient-database-queries";
@@ -28,7 +31,7 @@ function rule(paths: string[], body: string): string {
 }
 
 const FILES: Record<string, string> = {
-  [DB_RULE]: rule(["packages/domain/src/**"], DB_BODY),
+  [DB_RULE]: rule([DOMAIN_GLOB], DB_BODY),
   [`${CONSTANTS_NAME}.md`]: rule(["**/*.ts"], "# Constants\n\nExtract repeated strings."),
   [BIG_RULE]: rule(
     [".minsky/hooks/**"],
@@ -76,9 +79,142 @@ describe("scoped rule delivery", () => {
     const db = first?.rules.find((r) => r.name === DB_NAME);
     expect(db?.content).toBe(DB_BODY);
     expect(db?.path).toBe(`.claude/rules/${DB_RULE}`);
-    expect(db?.appliesTo).toEqual(["packages/domain/src/**"]);
+    expect(db?.appliesTo).toEqual([DOMAIN_GLOB]);
 
     expect(delivery.deliver(read(SECOND_DOMAIN_FILE))).toBeNull();
+  });
+
+  // A shared daemon must never let the first client choose the next client's rules.
+  test.each([true, false])(
+    "isolates rules and shown entries across views (Codex first %p)",
+    (codexFirst) => {
+      const additional = "additional.md";
+      const loader: ScopedRuleLoader = {
+        ...loaderOf({ ...FILES, [additional]: rule(["**/*.ts"], "Short guide only.") }),
+        listRuleFiles: (_dir, _unread, view) =>
+          view === "codex" ? [DB_RULE, additional] : [DB_RULE],
+      };
+      const { delivery } = setup({ loader });
+      const request = (codex: boolean) => ({
+        ...read(DOMAIN_FILE),
+        caller: undefined,
+        view: codex ? ("codex" as const) : undefined,
+      });
+
+      for (const codex of [codexFirst, !codexFirst]) {
+        const block = delivery.deliver(request(codex));
+        const expected = codex ? [DB_NAME, "additional"] : [DB_NAME];
+        expect(block?.rules.map((r) => r.name)).toEqual(expected);
+        expect(delivery.deliver(request(codex))).toBeNull();
+      }
+    }
+  );
+
+  // mt#6670: the Claude request starts a compile before short Codex opens its first file.
+  test.each(["running", "partial failure", "failure without output"])(
+    "delivers independent Codex sources during a Claude compile (%s)",
+    async (state) => {
+      const source = `${DB_NAME}.mdc`;
+      const extra = `${CONSTANTS_NAME}.md`;
+      const available = loaderOf({
+        ...FILES,
+        [source]: `---\ndescription: Database\nalwaysApply: true\n---\n${DB_BODY}\n`,
+      });
+      const sources = [{ id: DB_NAME, patterns: [DOMAIN_GLOB], markdown: true as const }];
+      let short = true;
+      let compiled: string[] | null = null;
+      let compile = Promise.withResolvers<CompileResult>();
+      let starts = 0;
+      const loader: ScopedRuleLoader = {
+        ...available,
+        rulesAreGenerated: () => true,
+        listRuleFiles: (_dir, _unread, view) =>
+          short && view === "codex" ? [...sources, ...(compiled ?? [])] : compiled,
+        listCodexSources: () => (short ? sources : null),
+      };
+      const { delivery, clock } = setup({
+        loader,
+        generateRules: () => {
+          starts++;
+          return compile.promise;
+        },
+      });
+      const claude = read(DOMAIN_FILE);
+      const codex = { ...claude, view: "codex" as const };
+      const started = delivery.deliver(claude);
+      expect(started?.rules).toEqual([]);
+      if (state !== "failure without output") compiled = [extra];
+      if (state !== "running") {
+        compile.resolve({ ok: false, detail: "stopped" });
+        await compile.promise;
+        compile = Promise.withResolvers<CompileResult>();
+      }
+
+      const first = delivery.deliver({ ...codex, roomChars: 0 });
+      expect(first?.rules.map((r) => r.path)).toEqual([`.minsky/rules/${source}`]);
+      expect(delivery.deliver({ ...codex, files: ["README.md"] })).toBeNull();
+      expect(first?.rules[0]?.content).toBeUndefined();
+      expect(delivery.deliver(codex)?.rules.map((r) => r.content)).toEqual([DB_BODY]);
+      expect(delivery.deliver(codex)).toBeNull();
+
+      // A source read neither clears Claude's pending attempt nor resets its retry delay.
+      short = false;
+      const waiting = delivery.deliver(claude);
+      expect(waiting?.rules).toEqual([]);
+      expect(delivery.deliver(codex)).toEqual(waiting);
+      expect(starts).toBe(1);
+      if (state !== "running") {
+        expect(waiting?.note).toContain("stopped");
+        clock.now += SCOPED_RULE_GENERATE_RETRY_MS;
+        expect(delivery.deliver(claude)).toEqual(started);
+        expect(starts).toBe(2);
+      }
+
+      // On success the additional rule must be available immediately in both views.
+      short = true;
+      compiled = [extra];
+      compile.resolve({ ok: true, detail: "" });
+      await compile.promise;
+      expect(delivery.deliver(codex)?.rules.map((r) => r.name)).toEqual([CONSTANTS_NAME]);
+      expect(delivery.deliver(claude)?.rules.map((r) => r.name)).toEqual([CONSTANTS_NAME]);
+    }
+  );
+
+  test("a source shown during compilation does not hide a later handwritten override", async () => {
+    const source = `${DB_NAME}.mdc`;
+    const override = "Use this project's bulk query helper.";
+    const compile = Promise.withResolvers<CompileResult>();
+    let completed = false;
+    const { delivery } = setup({
+      loader: {
+        ...loaderOf({
+          [source]: `---\ndescription: Database\nalwaysApply: true\n---\n${DB_BODY}\n`,
+          [DB_RULE]: rule([DOMAIN_GLOB], override),
+        }),
+        rulesAreGenerated: () => true,
+        listRuleFiles: () => (completed ? [DB_RULE] : null),
+        listCodexSources: () => [{ id: DB_NAME, patterns: [DOMAIN_GLOB], markdown: true }],
+      },
+      generateRules: () => compile.promise,
+    });
+    const codex = { ...read(DOMAIN_FILE), view: "codex" as const };
+
+    expect(delivery.deliver(read(DOMAIN_FILE))?.rules).toEqual([]);
+    expect(delivery.deliver(codex)?.rules.map((r) => r.content)).toEqual([DB_BODY]);
+    expect(delivery.deliver(codex)).toBeNull();
+
+    completed = true;
+    compile.resolve({ ok: true, detail: "" });
+    await compile.promise;
+    expect(delivery.deliver(codex)?.rules).toEqual([
+      {
+        name: DB_NAME,
+        path: `.claude/rules/${DB_RULE}`,
+        appliesTo: [DOMAIN_GLOB],
+        content: override,
+      },
+    ]);
+    expect(delivery.deliver(codex)).toBeNull();
   });
 
   test("a file no rule matches carries nothing", () => {

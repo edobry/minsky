@@ -17,9 +17,7 @@ import type { CommandExecutionContext } from "../command-registry";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /** The non-null Drizzle connection a SQL-capable persistence provider hands out. */
-type SqlDatabase = NonNullable<
-  Awaited<ReturnType<SqlCapablePersistenceProvider["getDatabaseConnection"]>>
->;
+type SqlDatabase = Awaited<ReturnType<SqlCapablePersistenceProvider["getDatabaseConnection"]>>;
 
 /**
  * @param context - The command execution context; only `container` is read.
@@ -43,6 +41,7 @@ export async function requireSqlDatabase(
     );
   }
 
+  // The container can supply a partial provider. Its cast does not validate the result.
   const db = await persistenceProvider.getDatabaseConnection();
   if (!db) {
     throw new Error(

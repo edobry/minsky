@@ -16,7 +16,28 @@ import {
  * rules a chat was shown (mt#6159). Passed on from here because `server.ts` is at
  * its line limit and already imports this module.
  */
-export { SCOPED_RULE_TOOL_NAMES } from "@minsky/domain/session/scoped-rule-delivery";
+import { SCOPED_RULE_TOOL_NAMES } from "@minsky/domain/session/scoped-rule-delivery";
+import { KNOWN_KINDS, normalizeClientInfoNameToKind } from "@minsky/domain/agent-identity/kinds";
+
+export { SCOPED_RULE_TOOL_NAMES };
+
+const FILE_TOOLS: ReadonlySet<string> = new Set(SCOPED_RULE_TOOL_NAMES);
+
+/** Client names select guidance only. Never use them to change a claim or permission. */
+export function injectCaller(
+  input: ConnectorCallerInput & { args: Record<string, unknown> }
+): string {
+  const resolved = connectorCaller(input);
+  input.args.callerActorId = resolved.callerActorId;
+  if (FILE_TOOLS.has(input.tool)) {
+    const name = input.clientName;
+    input.args.codexRuleView =
+      name === "codex-mcp-client" ||
+      name === "codex" ||
+      normalizeClientInfoNameToKind(name) === KNOWN_KINDS.CODEX;
+  }
+  return resolved.agentId;
+}
 
 export const CONNECTOR_CLIENT_NAME = "Anthropic/ClaudeAI";
 
