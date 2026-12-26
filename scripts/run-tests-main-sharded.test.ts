@@ -30,6 +30,7 @@ import {
   resolveShardTimeoutMs,
   runShardedSuite,
   runShardsConcurrently,
+  runTimedShards,
   saveShardTimings,
   shardResources,
   SLOWEST_SHOWN,
@@ -814,7 +815,8 @@ describe("runShardsConcurrently", () => {
 
   it("does not flag a healthy, fast shard as timed out under a generous timeout", async () => {
     const samples: { slot: number; value: unknown }[] = [];
-    const outcomes = await runShardsConcurrently(
+    let nowMs = 40;
+    const { outcomes, wallClockMs } = await runTimedShards(
       [
         {
           label: "fast",
@@ -830,14 +832,22 @@ describe("runShardsConcurrently", () => {
       {
         // A missing counter is legal on some hosts. Supply known readings, and
         // only once the real child has exited successfully.
-        read: (worker) =>
-          worker.exitCode === 0 ? { cpuTime: { user: 7n, system: 19 }, maxRSS: 53 } : undefined,
+        read: (worker) => {
+          nowMs += 17;
+          return worker.exitCode === 0
+            ? { cpuTime: { user: 7n, system: 19 }, maxRSS: 53 }
+            : undefined;
+        },
         report: (slot, value) => {
+          // A slow, failing sink must not inflate the suite duration.
+          nowMs += 500;
           samples.push({ slot, value });
           throw new Error("diagnostic unavailable");
         },
-      }
+      },
+      () => nowMs
     );
+    expect(wallClockMs).toBe(17);
     expect(samples).toEqual([
       {
         slot: 0,

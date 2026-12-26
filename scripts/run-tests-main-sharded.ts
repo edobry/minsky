@@ -431,6 +431,16 @@ export function attachShardReport(
   };
 }
 
+export async function runShardsConcurrently(
+  shardCommands: ShardCommand[],
+  timeoutMs?: number,
+  env?: Record<string, string>,
+  diagnostics?: ShardDiagnostics
+): Promise<ShardOutcome[]> {
+  const { outcomes } = await runTimedShards(shardCommands, timeoutMs, env, diagnostics);
+  return outcomes;
+}
+
 /**
  * Fans out N shard commands as concurrent `Bun.spawn` child processes and
  * awaits all of them via `Promise.all` -- the plain runtime primitive already
@@ -444,12 +454,14 @@ export function attachShardReport(
  * shard is terminated by a signal, for whatever reason, its siblings are killed
  * the same way -- the overall run has already failed at that point.
  */
-export async function runShardsConcurrently(
+export async function runTimedShards(
   shardCommands: ShardCommand[],
   timeoutMs: number = DEFAULT_SHARD_TIMEOUT_MS,
   env: Record<string, string> = {},
-  diagnostics?: ShardDiagnostics
-): Promise<ShardOutcome[]> {
+  diagnostics?: ShardDiagnostics,
+  clockMs: () => number = Date.now
+): Promise<{ outcomes: ShardOutcome[]; wallClockMs: number }> {
+  const startedAt = clockMs();
   const empty = shardCommands.filter((c) => c.command.length === 0);
   if (empty.length > 0) {
     throw new Error(
@@ -517,12 +529,13 @@ export async function runShardsConcurrently(
   } finally {
     clearTimeout(timer);
   }
-  // Report only after every worker and pipe has finished and the watchdog is
-  // disarmed. A broken sink cannot reject the run or suppress the next sample.
+  // The suite ends when the workers and pipes finish. Stop the clock before
+  // writing diagnostics so a slow or broken sink cannot pad the suite time.
+  const wallClockMs = clockMs() - startedAt;
   if (diagnostics) {
     samples.forEach((sample, slot) => readOptional(() => diagnostics.report(slot, sample)));
   }
-  return outcomes;
+  return { outcomes, wallClockMs };
 }
 
 // ---------------------------------------------------------------------------
@@ -1227,20 +1240,18 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
   console.log("");
 
   const leftovers = startLeftoverCheck();
-  const startedAt = Date.now();
   const reportResources = (slot: number, sample: ShardResources) => {
     // Use the original index even when --only-shard runs one worker in slot zero.
     const shard = assigned[slot]?.index;
     if (shard !== undefined)
       console.log(`[shard-resources] ${JSON.stringify({ shard, ...sample })}`);
   };
-  const rawOutcomes = await runShardsConcurrently(
+  const { outcomes: rawOutcomes, wallClockMs } = await runTimedShards(
     shardCommands,
     shardTimeoutMs,
     leftovers.env,
     process.env.CI === "true" ? { report: reportResources } : undefined
   );
-  const wallClockMs = Date.now() - startedAt;
 
   // Re-emit each shard's own output so a human/CI log still shows real
   // failures and their context, not just the synthesized aggregate below.
