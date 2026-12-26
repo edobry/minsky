@@ -86,6 +86,147 @@ function makeDeps(sessionRecord: SessionRecord): PostMergeStateSyncDeps {
 }
 
 // ---------------------------------------------------------------------------
+describe("managed workspace cleanup", () => {
+  const params = {
+    sessionId: SESSION_ID,
+    mergeSha: MERGE_SHA,
+    mergedAt: MERGED_AT,
+    cleanupSession: true,
+  };
+
+  it("retains a missing managed directory without a trusted record", async () => {
+    const deps = makeDeps(makeSessionRecord());
+    await deps.sessionDB.deleteSession(SESSION_ID);
+
+    const result = await applyPostMergeStateSync(params, {
+      ...deps,
+      managed: {
+        isManaged: () => true,
+        confirmRelease: async () => "ordinary",
+        release: async () => "released",
+      },
+    });
+
+    expect(result.sessionCleanup?.performed).toBe(false);
+    expect(result.sessionCleanup?.errors[0]).toContain("managed");
+    expect(result.cleanupDecision?.action).toBe("preserved");
+  });
+
+  it("acknowledges a verified prior release without issuing another removal", async () => {
+    const deps = makeDeps(makeSessionRecord());
+    await deps.sessionDB.deleteSession(SESSION_ID);
+    const confirmed: string[] = [];
+    let released = false;
+
+    const result = await applyPostMergeStateSync(params, {
+      ...deps,
+      managed: {
+        isManaged: () => true,
+        confirmRelease: async (id) => {
+          confirmed.push(id);
+          return "released";
+        },
+        release: async () => {
+          released = true;
+          return "released";
+        },
+      },
+    });
+
+    expect(confirmed).toEqual([SESSION_ID]);
+    expect(released).toBe(false);
+    expect(result.sessionCleanup).toEqual({ performed: false, directoriesRemoved: [], errors: [] });
+    expect(result.cleanupDecision?.action).toBe("preserved");
+  });
+
+  it("retains an interrupted release on merge retry without a record", async () => {
+    const deps = makeDeps(makeSessionRecord());
+    await deps.sessionDB.deleteSession(SESSION_ID);
+
+    const result = await applyPostMergeStateSync(params, {
+      ...deps,
+      managed: {
+        isManaged: () => true,
+        confirmRelease: async () => {
+          throw new Error("unconfirmed disk state");
+        },
+        release: async () => "released",
+      },
+    });
+
+    expect(result.sessionCleanup?.performed).toBe(false);
+    expect(result.sessionCleanup?.errors[0]).toContain("unconfirmed disk state");
+    expect(result.cleanupDecision?.outcome?.recordRemoved).toBe(false);
+  });
+
+  it("preserves the merged record if presence cannot be queried", async () => {
+    const deps = makeDeps(makeSessionRecord());
+    let released = false;
+
+    const result = await applyPostMergeStateSync(params, {
+      ...deps,
+      managed: {
+        isManaged: () => true,
+        release: async () => {
+          released = true;
+          return "released";
+        },
+      },
+    });
+
+    expect(result.sessionCleanup?.performed).toBe(false);
+    expect(result.sessionCleanup?.errors[0]).toContain("presence store unavailable");
+    expect(released).toBe(false);
+    expect(result.cleanupDecision?.outcome?.recordRemoved).toBe(false);
+  });
+
+  it("removes a merged record only after the verified disk release completes", async () => {
+    const deps = makeDeps(makeSessionRecord());
+    let statusAtRelease: string | undefined;
+
+    const result = await applyPostMergeStateSync(params, {
+      ...deps,
+      resolveActor: async () => ({ verdict: "not-live", reason: "finished" }),
+      managed: {
+        isManaged: () => true,
+        release: async (id) => {
+          statusAtRelease = (await deps.sessionDB.getSession(id))?.status;
+          return "released";
+        },
+      },
+    });
+
+    expect(statusAtRelease).toBe(SessionStatus.MERGED);
+    expect(result.sessionCleanup?.performed).toBe(true);
+    expect(result.sessionCleanup?.errors).toEqual([]);
+    expect(result.cleanupDecision?.outcome?.recordRemoved).toBe(true);
+  });
+
+  it("keeps the merged record if publication or identity cannot be proved", async () => {
+    const record = makeSessionRecord();
+    const deps = makeDeps(record);
+    const attempts: unknown[] = [];
+
+    const result = await applyPostMergeStateSync(params, {
+      ...deps,
+      resolveActor: async () => ({ verdict: "not-live", reason: "finished" }),
+      managed: {
+        isManaged: () => true,
+        release: async (id, _path, publication) => {
+          attempts.push([id, publication]);
+          throw new Error("unpublished commit");
+        },
+      },
+    });
+
+    expect(attempts).toEqual([[SESSION_ID, { repository: record.repoUrl, prNumber: 42 }]]);
+    expect(result.sessionCleanup?.performed).toBe(false);
+    expect(result.sessionCleanup?.errors[0]).toContain("unpublished commit");
+    expect(result.cleanupDecision?.outcome?.recordRemoved).toBe(false);
+    expect((await deps.sessionDB.getSession(SESSION_ID))?.status).toBe(SessionStatus.MERGED);
+  });
+});
+
 // SC#1 — All five effects fire on first invocation
 // ---------------------------------------------------------------------------
 

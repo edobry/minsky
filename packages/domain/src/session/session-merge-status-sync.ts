@@ -16,7 +16,9 @@ import { noteOpenBoxesAtMerge, type TaskTextAccess } from "../tasks/closing-gate
 import { TASK_STATUS } from "../tasks/taskConstants";
 import { getErrorMessage, getLoggableErrorSummary } from "../errors";
 import { SessionStatus } from "./types";
-import { cleanupSessionImpl } from "./session-lifecycle-operations";
+import { isManagedPath } from "../utils/managed-workspace-path";
+import { confirmCloveRelease } from "./clove/storage";
+import { cleanupSessionImpl, type WorkspaceCleanupGuards } from "./session-lifecycle-operations";
 import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import { getSessionsDir } from "@minsky/shared/paths";
@@ -58,7 +60,7 @@ export interface PostMergeStateSyncParams {
 }
 
 /** Dependencies for applyPostMergeStateSync — same interface as SessionMergeDependencies. */
-export interface PostMergeStateSyncDeps {
+export interface PostMergeStateSyncDeps extends WorkspaceCleanupGuards {
   sessionDB: SessionProviderInterface;
   taskService: TaskServiceInterface;
 }
@@ -248,7 +250,21 @@ export async function applyPostMergeStateSync(
     // keep the workspace.
     const cleanupSession = requested === true;
     let cleanupError: string | undefined;
-    if (cleanupSession && cleanupPerformed) {
+    const protectedPath =
+      cleanupSession && (deps.managed?.isManaged ?? isManagedPath)(workspaceDir, sessionId);
+    if (protectedPath) {
+      // The other merge caller may already have released the disk and removed
+      // the row. Only accept the exact receipt with no remaining link. This
+      // read-only path must never initiate a release or complete an unlink.
+      const confirm = deps.managed ? deps.managed.confirmRelease : confirmCloveRelease;
+      try {
+        if (cleanupPerformed || (await confirm?.(sessionId)) !== "released") {
+          cleanupError = "Refusing to remove a managed workspace without its database record";
+        }
+      } catch (error) {
+        cleanupError = `Cannot verify managed workspace release: ${getErrorMessage(error)}`;
+      }
+    } else if (cleanupSession && cleanupPerformed) {
       try {
         await removeDirectory(workspaceDir);
         log.info(
@@ -271,7 +287,7 @@ export async function applyPostMergeStateSync(
       trigger,
       requested,
       persistedIntent: undefined,
-      action: cleanupSession && cleanupPerformed ? "cleanup" : "preserved",
+      action: cleanupSession && cleanupPerformed && !protectedPath ? "cleanup" : "preserved",
       outcome: {
         host: hostname(),
         branch: "record_missing",
@@ -460,20 +476,23 @@ export async function applyPostMergeStateSync(
   const dirExistedBefore = existsSync(presentWorkspaceDir);
   if (cleanupSession) {
     try {
-      // mt#3104: the former `force: true` here was the blanket-bypass
-      // incident shape — the param is removed. This path needs no override:
-      // effect (b) above already set the session MERGED, so cleanup passes
-      // through the terminal-state bypass without consulting the guards.
+      // MERGED permits ordinary clone cleanup. Managed workspaces still have
+      // to prove there is no active user and that all work is published.
       const cleanupResult = await cleanupSessionImpl(
         {
           sessionId,
           taskId: sessionRecord.taskId,
         },
-        { sessionDB }
+        {
+          sessionDB,
+          persistenceProvider: deps.persistenceProvider,
+          resolveActor: deps.resolveActor,
+          managed: deps.managed,
+        }
       );
 
       result.sessionCleanup = {
-        performed: true,
+        performed: cleanupResult.errors.length === 0 || cleanupResult.directoriesRemoved.length > 0,
         directoriesRemoved: cleanupResult.directoriesRemoved,
         errors: cleanupResult.errors,
       };

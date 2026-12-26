@@ -93,6 +93,82 @@ describe("deleteSessionImpl — mt#3021 SC2 acceptance tests", () => {
     reason: "test: nobody live",
   });
 
+  it.each(["changed owner", "interrupted purge", "dirty checkout"])(
+    "retains managed disk and record after %s even with an override",
+    async (refusal) => {
+      const sessionDB = makeSessionDB([sessionRecord]);
+      const removeDirectory = mock(async () => {});
+
+      const result = await deleteSessionImpl(
+        { sessionId: SESSION_ID, overrideReason: "confirmed abandoned work" },
+        {
+          sessionDB,
+          fs: { existsSync: () => false, removeDirectory },
+          resolveActor: notLiveActor,
+          managed: {
+            isManaged: () => true,
+            release: async () => {
+              throw new Error(refusal);
+            },
+          },
+        }
+      );
+
+      expect(result.deleted).toBe(false);
+      expect(result.error).toContain(refusal);
+      expect(removeDirectory).not.toHaveBeenCalled();
+      expect(sessionDB.deleteSession).not.toHaveBeenCalled();
+    }
+  );
+
+  it("never falls back to recursive removal if a managed marker disappears", async () => {
+    const sessionDB = makeSessionDB([sessionRecord]);
+    const removeDirectory = mock(async () => {});
+    const result = await deleteSessionImpl(
+      { sessionId: SESSION_ID },
+      {
+        sessionDB,
+        fs: { existsSync: () => true, removeDirectory },
+        resolveActor: notLiveActor,
+        managed: { isManaged: () => true, release: async () => "ordinary" },
+      }
+    );
+
+    expect(result.error).toContain("ownership");
+    expect(removeDirectory).not.toHaveBeenCalled();
+    expect(sessionDB.deleteSession).not.toHaveBeenCalled();
+  });
+
+  it("rechecks the receipt after database failure without another recursive delete", async () => {
+    const db = makeSessionDB([sessionRecord]);
+    db.deleteSession.mockImplementationOnce(async () => {
+      throw new Error("database down");
+    });
+    const release = mock(async () => "released" as const);
+    const removeDirectory = mock(async () => {});
+    const deps = {
+      sessionDB: db,
+      fs: { existsSync: () => false, removeDirectory },
+      resolveActor: notLiveActor,
+      managed: { isManaged: () => true, release },
+    };
+
+    await expect(deleteSessionImpl({ sessionId: SESSION_ID }, deps)).rejects.toThrow(
+      "database down"
+    );
+    expect(await db.getSession(SESSION_ID)).toEqual(sessionRecord);
+    const retry = await deleteSessionImpl({ sessionId: SESSION_ID }, deps);
+
+    expect(retry.deleted).toBe(true);
+    expect(await db.getSession(SESSION_ID)).toBeNull();
+    expect(release).toHaveBeenCalledTimes(2);
+    expect(release).toHaveBeenCalledWith(SESSION_ID, workspaceDir, {
+      repository: sessionRecord.repoUrl,
+      prNumber: undefined,
+    });
+    expect(removeDirectory).not.toHaveBeenCalled();
+  });
+
   it("AT1: refuses to delete a workspace with MERGE_HEAD present; the directory still exists afterward", async () => {
     await writeFile(join(workspaceDir, ".git", "MERGE_HEAD"), "deadbeef\n");
     const sessionDB = makeSessionDB([sessionRecord]);
