@@ -33,6 +33,7 @@ interface Call {
   memory: boolean;
   merge: boolean;
   bytes: number | null;
+  sawLegacyJson: boolean;
   sawSavedJson: boolean;
   sawSavedText: boolean;
 }
@@ -43,6 +44,7 @@ interface Repeat {
   resultBytes: number | null;
   crossedCompaction: boolean;
   persisted: boolean;
+  persistedJson: boolean;
   persistedText: boolean;
   contained: boolean;
 }
@@ -93,14 +95,20 @@ function textParts(content: unknown): string[] {
 }
 
 // A path in normal source output is not evidence that the harness stored the result.
-function previewFormat(content: unknown): "json" | "text" | undefined {
+function savedResults(content: unknown) {
   const parts = textParts(content);
   if (!/^\s*<persisted-output>/.test(parts[0] ?? "")) return;
-  // Only inspect the notice. Paths quoted inside the preview belong to the result.
-  const [notice = ""] = parts.join("").split(/<\/persisted-output>|^[ \t]*Preview\b/im, 1);
-  const file = /[\\/]tool-results[\\/]([^\s\\/<>"]+)/.exec(notice)?.[1];
-  if (file?.endsWith(".json")) return "json";
-  if (file?.endsWith(".txt")) return "text";
+  const marked = parts.join("");
+  // Preserve the historical search across the entire marked result, including preview text.
+  const legacyFile = /[\\/]tool-results[\\/]([^\s\\/<>"]+)/.exec(marked)?.[1];
+
+  // Find the first file before checking its directory. A later path can be a cross-reference.
+  const [notice = ""] = marked.split(/<\/persisted-output>|[>\s]Preview\b/i, 1);
+  const file = notice
+    .split(/[\s<>"',;]+/)
+    .find((word) => /[\\/][^\\/]+$/.test(word) || /\.[a-z]\w*$/i.test(word));
+  const suffix = file?.match(/[\\/]tool-results[\\/][^\\/]+\.(json|txt)$/)?.[1];
+  return { legacy: legacyFile?.endsWith(".json"), json: suffix === "json", text: suffix === "txt" };
 }
 
 function confirmsMerge(text: string): boolean {
@@ -123,7 +131,9 @@ export function measureConversation(raw: TranscriptSource) {
   const calls = new Map<string, Call>();
   // Save notices are evidence only after arrival. Snapshot membership at each use
   // so a later result cannot retroactively classify another call in its batch.
-  const saved = { json: new Set<string>(), text: new Set<string>() };
+  const legacy = new Set<string>();
+  const json = new Set<string>();
+  const text = new Set<string>();
   let merged = false;
   let reads = 0;
   let resultBytes = 0;
@@ -143,8 +153,9 @@ export function measureConversation(raw: TranscriptSource) {
         memory: tool === MEMORY,
         merge: BOUNDARY_TOOLS[name] === "merge",
         bytes: null,
-        sawSavedJson: keyed !== undefined && saved.json.has(keyed.key),
-        sawSavedText: keyed !== undefined && saved.text.has(keyed.key),
+        sawLegacyJson: keyed !== undefined && legacy.has(keyed.key),
+        sawSavedJson: keyed !== undefined && json.has(keyed.key),
+        sawSavedText: keyed !== undefined && text.has(keyed.key),
       });
     },
     result(id, bytes, content, isError) {
@@ -157,8 +168,10 @@ export function measureConversation(raw: TranscriptSource) {
       call.bytes = (call.bytes ?? 0) + bytes;
       if (call.memory) memorySearchBytes += bytes;
       if (call.target) {
-        const format = previewFormat(content);
-        if (format) saved[format].add(call.target.key);
+        const saved = savedResults(content);
+        if (saved?.legacy) legacy.add(call.target.key);
+        if (saved?.json) json.add(call.target.key);
+        if (saved?.text) text.add(call.target.key);
       }
       if (call.merge && !isError && textParts(content).some(confirmsMerge)) merged = true;
     },
@@ -195,7 +208,8 @@ export function measureConversation(raw: TranscriptSource) {
       originalBytes: original.bytes,
       resultBytes: call.bytes,
       crossedCompaction: original.compactions < call.compactions,
-      persisted: call.sawSavedJson,
+      persisted: call.sawLegacyJson,
+      persistedJson: call.sawSavedJson,
       persistedText: call.sawSavedText,
       contained,
     });
@@ -230,6 +244,7 @@ export function summarize(conversations: Iterable<ReturnType<typeof measureConve
     command: tally(),
     minskyRead: tally(),
     persisted: tally(),
+    persistedJson: tally(),
     persistedText: tally(),
     persistedAny: tally(),
   };
@@ -272,8 +287,9 @@ export function summarize(conversations: Iterable<ReturnType<typeof measureConve
       const categories = [byClass[repeat.kind]];
       if (repeat.contained) categories.push(byClass.contained);
       if (repeat.persisted) categories.push(byClass.persisted);
+      if (repeat.persistedJson) categories.push(byClass.persistedJson);
       if (repeat.persistedText) categories.push(byClass.persistedText);
-      if (repeat.persisted || repeat.persistedText) categories.push(byClass.persistedAny);
+      if (repeat.persistedJson || repeat.persistedText) categories.push(byClass.persistedAny);
       for (const row of categories) {
         row.calls++;
         row.bytes += bytes;

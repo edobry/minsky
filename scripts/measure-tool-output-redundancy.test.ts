@@ -70,6 +70,7 @@ describe("tool output repeats", () => {
         resultBytes: 3,
         crossedCompaction: true,
         persisted: false,
+        persistedJson: false,
         persistedText: false,
         contained: true,
       },
@@ -246,7 +247,7 @@ describe("tool output repeats", () => {
   });
 
   test("a repeat after both saved formats contributes only once to the union", () => {
-    const text = "<persisted-output>Saved to /work/tool-results/file.txt";
+    const text = "<persisted-output>folder/\nSaved to /work/tool-results/file.txt";
     const json = "<persisted-output>Saved to /work/tool-results/file.json";
     const measured = scan(
       use("a", BASH, COMMAND),
@@ -261,6 +262,7 @@ describe("tool output repeats", () => {
     const bytes = Buffer.byteLength(json) + 2;
     expect(report.byClass.persistedText).toEqual({ calls: 2, bytes, share: 2 / 3 });
     expect(report.byClass.persisted).toEqual({ calls: 1, bytes: 2, share: 1 / 3 });
+    expect(report.byClass.persistedJson).toEqual(report.byClass.persisted);
     expect(report.byClass.persistedAny).toEqual({ calls: 2, bytes, share: 2 / 3 });
     expect(report.repeats).toBe(2);
     expect(report.repeatBytes).toBe(bytes);
@@ -291,7 +293,22 @@ describe("tool output repeats", () => {
     expect(report.byClass.persistedAny).toEqual(report.byClass.persistedText);
   });
 
-  test("ignores filenames quoted only in preview text or after the notice", () => {
+  test.each([
+    ["Saved to /other/a.log; related /work/tool-results/b.txt", 0],
+    ["Saved to /other/a.log; related /work/tool-results/b.json", 1],
+    ["unavailable</persisted-output> /tool-results/a.json", 1],
+    ["Preview: /tool-results/a.txt", 0],
+  ] as const)("ignores a later path in the strict counts for %s", (notice, historical) => {
+    const stored = result("a", `<persisted-output>${notice}`);
+    const report = summarize([scan(use("a", READ, FILE), stored, use("b", READ, FILE))]);
+
+    expect(report.byClass.persistedAny.calls).toBe(0);
+    expect(report.byClass.persistedJson.calls).toBe(0);
+    expect(report.byClass.persistedText.calls).toBe(0);
+    expect(report.byClass.persisted.calls).toBe(historical);
+  });
+
+  test("keeps preview-only paths out of the strict counts", () => {
     const measured = scan(
       use("a", READ, FILE),
       result(
@@ -306,7 +323,9 @@ describe("tool output repeats", () => {
 
     const report = summarize([measured]);
     expect(report.repeats).toBe(2);
-    expect(report.byClass.persisted.calls).toBe(0);
+    // The historical JSON counter searched the entire marked result, including preview text.
+    expect(report.byClass.persisted.calls).toBe(1);
+    expect(report.byClass.persistedJson.calls).toBe(0);
     expect(report.byClass.persistedText.calls).toBe(0);
     expect(report.byClass.persistedAny.calls).toBe(0);
   });

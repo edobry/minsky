@@ -198,17 +198,21 @@ The script streams the top-level JSONL files. It excludes worker transcripts und
 The two subsets overlap the primary classes. A range counts if one previous request for that
 path covered its entire requested line interval, including an equal interval. An omitted limit
 leaves the requested interval open. The harness can truncate what it actually returns.
-The saved-result row above counts JSON notices only (`byClass.persisted`). A repeat qualifies
-when the harness has already returned a matching save notice under `tool-results/`. A second
-call can produce the first such notice. Later repeats qualify, but a parallel call issued
-before the notice arrived does not. The reader checks the first filename in the notice,
-ignores paths in the preview itself and never opens the saved file.
+The historical JSON row above (`byClass.persisted`) uses the first `tool-results/` path anywhere
+in a marked result. It can include a path quoted in preview text. Keep that series for comparisons
+with earlier runs. For new analysis, use `byClass.persistedJson` and `byClass.persistedText`.
+These check the first filename in the notice, require a `tool-results/` path and ignore paths
+in the preview or after the closing marker. The reader never opens the saved file.
+
+A repeat qualifies when a matching save notice arrived before the new call started. A second
+call can produce the first notice. Later repeats qualify, but a parallel call issued before
+the notice arrived does not. The union (`byClass.persistedAny`) counts a repeat once even if
+the harness had saved both formats for that target. It uses the two stricter counts.
 
 On 2026-12-26 the original and extended readers processed identical inputs for 1,020 parent
 conversations and agreed on every existing field. Of **258,530 calls**, one repeat followed a
-JSON notice (2,261 bytes) and two followed text notices (`byClass.persistedText`, 6,792 bytes).
-None qualified under both. The union (`byClass.persistedAny`) counts each repeat once even
-when both formats appeared earlier. Those three calls returned 9,053 bytes, already included
+JSON notice (2,261 bytes) and two followed text notices (6,792 bytes). Both JSON counts agreed.
+None qualified under both formats. Those three calls returned 9,053 bytes, already included
 in the 22,715,127 bytes from 3,104 repeats. Each share uses all calls in that run. Bytes measure
 the later replies, not the saved files.
 
