@@ -13,8 +13,14 @@ import {
   refreshDependenciesIfLockfileChanged,
   buildInstallCommandLabel,
   type DependencyInstallDeps,
+  updateSessionImpl,
+  type UpdateSessionDependencies,
 } from "./session-update-operations";
 import type { GitServiceInterface } from "../git";
+import { ConflictSeverity, ConflictType } from "../git/conflict-detection-types";
+import { FakeGitService } from "../git/fake-git-service";
+import { FakeSessionProvider } from "./fake-session-provider";
+import { SessionUpdateParametersSchema } from "../schemas/session-schemas";
 
 const WORKDIR = "/tmp/session-workdir";
 const PRE_SHA = "aaaaaaa1111111111111111111111111111111";
@@ -89,6 +95,280 @@ function makeInstallDeps(opts: {
     cli,
   };
 }
+
+describe("managed workspace dependency refresh", () => {
+  const before = "a".repeat(40);
+  const after = "b".repeat(40);
+  const git = () => makeGitService({ postSha: after });
+
+  const sessionId = "0db45206-9982-4e04-87fb-e8a3fc1f3052";
+  const branch = "task/mt-999";
+  const repository = "https://github.com/edobry/minsky.git";
+  const params = SessionUpdateParametersSchema.parse({ sessionId, noPush: true });
+
+  function workspace() {
+    const sessionDB = new FakeSessionProvider({
+      initialSessions: [
+        {
+          sessionId,
+          repoUrl: repository,
+          repoName: "minsky",
+          branch,
+          createdAt: "2026-01-01T00:00:00Z",
+        },
+      ],
+    });
+    sessionDB.getSessionWorkdir = async () => WORKDIR;
+    const gitService = new FakeGitService({ defaultBranch: branch });
+    let head = before;
+    gitService.execInRepository = async (_path, command) =>
+      command === "git rev-parse HEAD" ? head : "";
+    const merge = mock(async () => {
+      head = after;
+      return { updated: true, skipped: false, workdir: WORKDIR };
+    });
+    gitService.smartSessionUpdate = merge;
+    const verify = mock(async () => {});
+    const complete = mock(async (_commit: string) => {});
+    const begin = mock(async () => ({ installedCommit: before, complete }));
+    const refresh = mock(async () => ({ checked: true, changed: true, installed: true }));
+    const clove: NonNullable<UpdateSessionDependencies["clove"]> = {
+      resume: async () => WORKDIR,
+      begin,
+      verify,
+      compare: async () => "inputs-changed",
+    };
+    const deps: UpdateSessionDependencies = {
+      sessionDB,
+      gitService,
+      getCurrentSession: async () => sessionId,
+      isManaged: () => true,
+      clove,
+      refreshDependencies: refresh,
+      compileCheckout: async () => ({ status: "compiled" }),
+      snapshotWorktree: async () => new Map(),
+    };
+    return { deps, clove, merge, verify, refresh, begin, complete };
+  }
+
+  test("invalidates before the first mutation and republishes only after successful update", async () => {
+    const { deps, begin, complete } = workspace();
+    deps.gitService.hasUncommittedChanges = async () => true;
+    deps.gitService.stashChanges = async () => {
+      expect(begin).toHaveBeenCalledTimes(1);
+      expect(complete).not.toHaveBeenCalled();
+      return { stashed: false, workdir: WORKDIR };
+    };
+    await updateSessionImpl(params, deps);
+    expect(complete).toHaveBeenCalledWith(after);
+  });
+
+  test("refuses a second or interrupted update before a merge", async () => {
+    const { deps, clove, merge } = workspace();
+    clove.begin = async () => {
+      throw new Error("in progress");
+    };
+    await expect(updateSessionImpl(params, deps)).rejects.toThrow();
+    expect(merge).not.toHaveBeenCalled();
+  });
+
+  test("uses the completed install as baseline after a manual commit", async () => {
+    const { deps, clove, complete, refresh } = workspace();
+    const installedCommit = "d".repeat(40);
+    clove.begin = async () => ({ installedCommit, complete });
+    await updateSessionImpl(params, deps);
+    expect(refresh).toHaveBeenCalledWith(
+      WORKDIR,
+      deps.gitService,
+      installedCommit,
+      undefined,
+      undefined,
+      deps.clove?.compare
+    );
+  });
+
+  test("does not invalidate a preview", async () => {
+    const { deps, begin, complete } = workspace();
+    deps.fetchUpdateBase = async () => "origin/main";
+    deps.predictConflicts = async () => ({
+      hasConflicts: false,
+      conflictType: ConflictType.NONE,
+      severity: ConflictSeverity.NONE,
+      affectedFiles: [],
+      resolutionStrategies: [],
+      recoveryCommands: [],
+      userGuidance: "",
+    });
+    await updateSessionImpl({ ...params, dryRun: true }, deps);
+    expect(begin).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  test("revalidates a no-op merge before releasing the update", async () => {
+    const { deps, complete } = workspace();
+    deps.gitService.smartSessionUpdate = async () => ({
+      workdir: WORKDIR,
+      updated: false,
+      skipped: true,
+      reason: "already in base",
+    });
+    const result = await updateSessionImpl(params, deps);
+    expect(result.setup?.ready).toBe(true);
+    expect(complete).toHaveBeenCalledWith(before);
+  });
+
+  test("checks the owner before mutation and verifies the merged HEAD on the same volume", async () => {
+    const { deps, verify, refresh } = workspace();
+    const result = await updateSessionImpl(params, deps);
+    const expected = { id: sessionId, repository, logicalPath: WORKDIR, branchName: branch };
+
+    expect(verify).toHaveBeenCalledWith({ ...expected, commit: before });
+    expect(verify).toHaveBeenCalledWith({ ...expected, commit: after });
+    expect(refresh).toHaveBeenCalledWith(
+      WORKDIR,
+      deps.gitService,
+      before,
+      undefined,
+      undefined,
+      deps.clove?.compare
+    );
+    expect(result.setup).toEqual({ source: "clove", ready: true, reason: "refreshed" });
+  });
+
+  test("withholds readiness when an update compiled only some sources", async () => {
+    const { deps } = workspace();
+    deps.compileCheckout = async () => ({
+      status: "compiled",
+      skippedSources: [{ kind: "rule", name: "incomplete", reason: "unreadable" }],
+    });
+
+    const result = await updateSessionImpl(params, deps);
+
+    expect(result.compile?.skippedSources).toHaveLength(1);
+    expect(result.setup).toEqual({ source: "clove", ready: false, reason: "compile" });
+  });
+
+  test("never merges into an unconfirmed owner", async () => {
+    const { deps, clove, merge } = workspace();
+    clove.verify = async () => {
+      throw new Error("incomplete");
+    };
+
+    await expect(updateSessionImpl(params, deps)).rejects.toThrow(/workspace/i);
+    expect(merge).not.toHaveBeenCalled();
+  });
+
+  test("stops if ownership is lost after the merge, before installation or compilation", async () => {
+    const { deps, refresh } = workspace();
+    if (!deps.clove) throw new Error("Missing workspace checks");
+    const compile = mock(async () => ({ status: "compiled" as const }));
+    deps.compileCheckout = compile;
+    const resume = mock(async () => undefined as string | undefined);
+    resume.mockImplementationOnce(async () => WORKDIR);
+    deps.clove.resume = resume;
+
+    await expect(updateSessionImpl(params, deps)).rejects.toThrow(/managed workspace/);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(compile).not.toHaveBeenCalled();
+  });
+
+  test.each(["compile", "verification", "install", "nested"])(
+    "retains the update and reports a failed %s check",
+    async (reason) => {
+      const { deps, verify, complete } = workspace();
+      if (reason === "compile") deps.compileCheckout = async () => ({ status: "failed" });
+      if (reason === "verification") {
+        verify
+          .mockImplementationOnce(async () => {})
+          .mockImplementationOnce(async () => {
+            throw new Error("wrong mount");
+          });
+      }
+      if (reason === "install" || reason === "nested") {
+        deps.refreshDependencies = async () => ({
+          checked: true,
+          changed: true,
+          installed: reason === "nested",
+          nestedFailedPaths: reason === "nested" ? [NESTED_REVIEWER_PATH] : undefined,
+        });
+      }
+      const result = await updateSessionImpl(params, deps);
+
+      expect(complete).not.toHaveBeenCalled();
+      expect(result.setup).toEqual({ source: "clove", ready: false, reason });
+      expect(result.compile?.status).toBe(reason === "compile" ? "failed" : "compiled");
+    }
+  );
+
+  test("returns the explicit compile result alongside an inconclusive refresh", async () => {
+    const { deps } = workspace();
+    deps.refreshDependencies = async () => ({ checked: false, changed: false, installed: false });
+
+    const result = await updateSessionImpl(params, deps);
+
+    expect(result.setup).toEqual({ source: "clove", ready: false, reason: "comparison" });
+    expect(result.compile?.status).toBe("compiled");
+  });
+
+  test("reuses a verified source-only change in place", async () => {
+    const { deps, installDependencies } = makeInstallDeps({});
+    const compare = mock(async () => "matching-inputs");
+    const result = await refreshDependenciesIfLockfileChanged(
+      WORKDIR,
+      git(),
+      before,
+      deps,
+      undefined,
+      compare
+    );
+
+    expect(compare).toHaveBeenCalledWith(WORKDIR, before, after);
+    expect(result).toEqual({ checked: true, changed: false, installed: false });
+    expect(installDependencies).not.toHaveBeenCalled();
+  });
+
+  test.each(["inputs-changed", "unsupported-install", "unsupported-tree"])(
+    "runs the normal install on the live path for %s and preserves the held compile",
+    async (reason) => {
+      const { deps, installDependencies } = makeInstallDeps({});
+      const env = { HELD: "1" };
+      const result = await refreshDependenciesIfLockfileChanged(
+        WORKDIR,
+        git(),
+        before,
+        deps,
+        env,
+        async () => reason
+      );
+
+      expect(result).toMatchObject({ checked: true, changed: true, installed: true });
+      expect(installDependencies).toHaveBeenCalledTimes(1);
+      expect(installDependencies).toHaveBeenCalledWith(WORKDIR, {
+        packageManager: "bun",
+        quiet: false,
+        env,
+      });
+    }
+  );
+
+  test.each(["git-read-failed", "invalid-revision", "profile-mismatch"])(
+    "never treats %s as a successful comparison",
+    async (reason) => {
+      const { deps, installDependencies } = makeInstallDeps({});
+      const result = await refreshDependenciesIfLockfileChanged(
+        WORKDIR,
+        git(),
+        before,
+        deps,
+        undefined,
+        async () => reason
+      );
+
+      expect(result.checked).toBe(false);
+      expect(installDependencies).not.toHaveBeenCalled();
+    }
+  );
+});
 
 describe("refreshDependenciesIfLockfileChanged", () => {
   test("no-op when preUpdateSha is undefined (could not be captured)", async () => {

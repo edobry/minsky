@@ -136,6 +136,14 @@ export const COMPUTED_LOADS: Readonly<Record<string, ComputedLoad>> = {
     data: ["packages/domain/src/rules/corpus/"],
     why: "both paths are the rule texts, from source and from the bundle",
   },
+  "packages/domain/src/session/clove/local-install.ts": {
+    places: 1,
+    why: "a child process probes native packages installed in the private worker copy",
+  },
+  "packages/domain/src/session/clove/local.ts": {
+    places: 1,
+    why: "checks its own location to reject a worker-supplied tool without loading another file",
+  },
   "packages/domain/src/setup/hook-provisioning.ts": {
     places: 2,
     why: "copies the hook files into a project at the moment it is asked to, and keeps nothing",

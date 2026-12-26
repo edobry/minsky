@@ -35,6 +35,7 @@ import {
   PROMPT_TYPE_TO_AGENT_TYPE,
 } from "../session/prompt-generation";
 import type { PromptType } from "../session/prompt-generation";
+import { CloveStartError, type ClovePilot, type WorkspaceSetup } from "../session/clove/workspace";
 import { SessionStatus } from "../session/types";
 import type { DirectionLines } from "../tasks/direction-lines";
 import { sessionStartBlockedReason } from "../session/session-startability";
@@ -90,6 +91,7 @@ export interface ClaudeHandoffInput {
 
 /** What a session start hands back to the handoff. */
 export interface HandoffStartedSession {
+  setup?: WorkspaceSetup;
   sessionId: string;
   dependencies?: HandoffDependencyOutcome;
   /**
@@ -110,7 +112,14 @@ export interface ClaudeHandoffDeps {
    * session id and dependency-install outcome; any progress output belongs on the
    * diagnostics sink, never in the result.
    */
-  startSession: (taskId: string) => Promise<HandoffStartedSession>;
+  startSession: (taskId: string, clove?: ClovePilot) => Promise<HandoffStartedSession>;
+  /** A trusted CLI adapter may supply this for one start only. */
+  clove?: ClovePilot;
+  verifyWorkerSetup?: (
+    id: string,
+    path: string,
+    setup?: WorkspaceSetup
+  ) => Promise<WorkspaceSetup | undefined>;
   resolveSessionDir: (sessionId: string) => Promise<string>;
   /** Whether the session workspace on disk is usable. */
   workspaceReady: (sessionDir: string) => Promise<boolean>;
@@ -151,6 +160,10 @@ export type ClaudeHandoffBlockReason =
   | "session-start-failed";
 
 export interface ClaudeHandoffBlocked {
+  sessionId?: string;
+  taskId?: string;
+  setup?: WorkspaceSetup;
+  allocation?: "retained" | "stopped";
   status: "blocked";
   reason: ClaudeHandoffBlockReason;
   message: string;
@@ -160,6 +173,7 @@ export interface ClaudeHandoffBlocked {
 }
 
 export interface ClaudeHandoffPrepared {
+  setup?: WorkspaceSetup;
   status: "prepared";
   caller: HandoffCaller;
   taskId: string;
@@ -313,6 +327,20 @@ export async function prepareClaudeHandoff(
   let reused = false;
   let recoveredFromPartialStart = false;
   let startError: string | null = null;
+  let setup: WorkspaceSetup | undefined;
+  function unready(id: string, reason: string): ClaudeHandoffBlocked {
+    return {
+      ...blocked(
+        "workspace-not-ready",
+        `Workspace ${id} for ${input.taskId} could not be verified.`,
+        "Inspect the existing workspace and repair its setup before retrying.",
+        reason
+      ),
+      taskId: input.taskId,
+      sessionId: id,
+      ...(setup && { setup: { ...setup, ready: false, reason } }),
+    };
+  }
   let dependencies: HandoffDependencyOutcome | undefined;
   let compile: CheckoutCompileOutcome | undefined;
 
@@ -356,11 +384,17 @@ export async function prepareClaudeHandoff(
   } else {
     let started: HandoffStartedSession | null = null;
     try {
-      started = await deps.startSession(input.taskId);
+      started = await deps.startSession(input.taskId, deps.clove);
+      setup = started.setup;
     } catch (err) {
+      if (err instanceof CloveStartError) {
+        return { ...unready(err.sessionId, err.reason), allocation: err.status };
+      }
       startError = errorMessage(err);
       note(`session start reported an error: ${startError}`);
     }
+    if (started && setup && !setup.ready) return unready(started.sessionId, setup.reason);
+    if (started && deps.clove && !setup) return unready(started.sessionId, "missing-setup");
     session = await deps.findSessionByTask(input.taskId);
     if (!session) {
       if (startError !== null) {
@@ -444,14 +478,24 @@ export async function prepareClaudeHandoff(
   let dependenciesOk = false;
   try {
     sessionDir = await deps.resolveSessionDir(session.sessionId);
+    const verified = await deps.verifyWorkerSetup?.(session.sessionId, sessionDir, setup);
+    if (setup?.source === "clove" && verified?.source !== "clove") {
+      return unready(session.sessionId, "verification");
+    }
+    setup = verified ?? setup;
+    if (setup && !setup.ready) return unready(session.sessionId, setup.reason);
     workspaceOk = await deps.workspaceReady(sessionDir);
     dependenciesOk = workspaceOk && (await deps.dependenciesReady(sessionDir));
   } catch (err) {
-    return blocked(
-      "session-unverified",
-      `Could not verify the workspace of session ${session.sessionId}: ${errorMessage(err)}`,
-      "Check session_get and session_dir for the task, then retry."
-    );
+    return {
+      ...blocked(
+        "session-unverified",
+        `Could not verify the workspace of session ${session.sessionId}: ${errorMessage(err)}`,
+        "Check session_get and session_dir for the task, then retry."
+      ),
+      sessionId: session.sessionId,
+      taskId: input.taskId,
+    };
   }
   if (!workspaceOk) {
     return blocked(
@@ -527,6 +571,7 @@ export async function prepareClaudeHandoff(
     reused,
     recoveredFromPartialStart,
     ...(dependencies ? { dependencies } : {}),
+    ...(setup && { setup }),
     ...(compile ? { compile } : {}),
     launchAgent,
     preparedAt: new Date(deps.now()).toISOString(),

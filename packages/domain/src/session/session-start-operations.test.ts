@@ -447,6 +447,269 @@ describe("startSessionImpl - --recover honors or refuses on every path (mt#3166)
 // guard by routing through deleteSessionImpl instead of the raw
 // sessionDB.deleteSession. deriveSessionLiveness (which classified the record
 // stale) is a pre-filter only, never the authorizer.
+describe("opted-in workspace startup", () => {
+  const repository = "https://github.com/edobry/minsky.git";
+  const branch = "task/md-999";
+  const commit = "c".repeat(40);
+  const task = "md#999";
+  const params = SessionStartParametersSchema.parse({ task, packageManager: "bun", quiet: true });
+  const prepared = "prepared";
+  const retained = "retained";
+  const ordinary = "ordinary";
+  const clove = "clove";
+  const nested = "nested";
+  const compile = "compile";
+  const failed = "failed";
+
+  function fixture() {
+    const deps = createDeps(repository);
+    const steps: string[] = [];
+    let allocated = false;
+    const rm = mock(async () => {});
+    const install = mock(async () => ({ success: true }));
+    deps.fs = { exists: (path) => allocated || path.endsWith("package.json"), rm };
+    deps.isManaged = () => allocated;
+    deps.gitService.execInRepository = async (_root, command) =>
+      command.includes("ls-remote") ? `${commit}\trefs/heads/${branch}\n` : repository;
+    deps.installDependencies = install;
+    deps.installNestedDependencies = async () => {
+      steps.push(nested);
+      return { attempted: 0, succeeded: 0, failed: 0, results: [] };
+    };
+    deps.snapshotWorktree = async () => {
+      steps.push("snapshot");
+      return new Map();
+    };
+    deps.compileCheckout = async () => {
+      steps.push(compile);
+      return { status: "compiled", changedFiles: ["generated.ts"] };
+    };
+    const verify = mock(async () => {
+      steps.push("verify");
+    });
+    const pilot: NonNullable<StartSessionDependencies["clove"]> = {
+      verify,
+      async publish() {
+        steps.push("publish");
+      },
+      async checkout(input) {
+        allocated = true;
+        return {
+          status: "checked-out",
+          target: {
+            ...input,
+            main: input.recoverFromRemoteBranch ? "a".repeat(40) : commit,
+            commit,
+          },
+          volume: {
+            id: input.id,
+            targetCommit: commit,
+            sourceCommit: commit,
+            generation: input.id,
+            profile: "profile",
+            recordPath: "/state/record",
+            mountPath: "/private/mount",
+            repoPath: "/private/mount/repo",
+            state: "mounted",
+            device: "device",
+            volumeUUID: input.id,
+            backingPath: "/state/backing",
+            backingId: "1:2",
+          },
+          async confirm() {
+            steps.push("confirm");
+          },
+          async prepare() {
+            steps.push(prepared);
+            return { status: prepared };
+          },
+        };
+      },
+    };
+    deps.clove = pilot;
+    return { deps, pilot, steps, rm, install, verify };
+  }
+
+  it("withholds readiness if durable publication fails", async () => {
+    const { deps, pilot } = fixture();
+    pilot.publish = async () => {
+      throw new Error("cannot persist");
+    };
+
+    const result = await startSessionImpl(params, deps);
+
+    expect(result.setup).toEqual({ source: clove, ready: false, reason: "verification" });
+  });
+
+  it.each(["prepare", nested, compile, "verify", "confirm"])(
+    "never publishes after a failed %s step",
+    async (stage) => {
+      const { deps, pilot, steps } = fixture();
+      const fail = async (): Promise<never> => {
+        throw new Error(stage);
+      };
+      if (stage === nested) deps.installNestedDependencies = fail;
+      if (stage === compile) deps.compileCheckout = fail;
+      if (stage === "verify") pilot.verify = fail;
+      if (stage === "confirm" || stage === "prepare") {
+        const checkout = pilot.checkout;
+        pilot.checkout = async (request, ref) => {
+          const result = await checkout(request, ref);
+          if (result.status !== "checked-out") throw new Error("unexpected checkout");
+          result[stage] = fail;
+          return result;
+        };
+      }
+      const result = await startSessionImpl(params, deps);
+      expect(result.setup?.ready).toBe(false);
+      expect(steps).not.toContain("publish");
+    }
+  );
+
+  it("reports a partial compile without issuing a ready worker", async () => {
+    const { deps } = fixture();
+    deps.compileCheckout = async () => ({
+      status: "compiled",
+      skippedSources: [{ kind: "rule", name: "incomplete", reason: "unreadable" }],
+    });
+
+    const result = await startSessionImpl(params, deps);
+
+    expect(result.compile.skippedSources).toHaveLength(1);
+    expect(result.setup).toEqual({ source: clove, ready: false, reason: compile });
+  });
+
+  it("pins the recovered tip and prepares a private checkout exactly once", async () => {
+    const { deps, steps, install, rm, verify } = fixture();
+    const result = await startSessionImpl({ ...params, recover: true }, deps);
+
+    expect(result.setup).toMatchObject({ source: clove, ready: true });
+    expect(result.dependencies).toEqual({ status: "installed", packageManager: "bun" });
+    expect(result.compile.changedFiles).toEqual(["generated.ts"]);
+    expect(steps).toEqual(["snapshot", prepared, nested, compile, "verify", "confirm", "publish"]);
+    expect(verify).toHaveBeenCalledWith({
+      id: result.sessionId,
+      logicalPath: expect.stringContaining(`/sessions/${result.sessionId}`),
+      branchName: branch,
+      repository,
+      commit,
+    });
+    expect(JSON.stringify(result)).not.toContain("/private/mount");
+    expect(deps.gitService.clone).not.toHaveBeenCalled();
+    expect(deps.gitService.branchWithoutSession).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+    expect(rm).not.toHaveBeenCalled();
+    expect(deps.addSessionSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["absent", "npm", "skipInstall"])("keeps %s profiles ordinary", async (profile) => {
+    const { deps, pilot, install } = fixture();
+    const checkout = mock(pilot.checkout);
+    pilot.checkout = checkout;
+    const result = await startSessionImpl(
+      {
+        ...params,
+        packageManager: profile === "npm" ? "npm" : undefined,
+        skipInstall: profile === "skipInstall",
+      },
+      deps
+    );
+
+    expect(checkout).not.toHaveBeenCalled();
+    expect(deps.gitService.clone).toHaveBeenCalledTimes(1);
+    expect(install).toHaveBeenCalledTimes(profile === "skipInstall" ? 0 : 1);
+    expect(result.setup?.source).toBe(ordinary);
+  });
+
+  it("does not issue a recovered checkout at a different advertised tip", async () => {
+    const { deps, pilot, install, rm } = fixture();
+    const checkout = pilot.checkout;
+    pilot.checkout = async (input, ref) => {
+      const result = await checkout(input, ref);
+      if (result.status !== "checked-out") throw new Error("expected private checkout");
+      const moved = "d".repeat(40);
+      result.target = { ...result.target, commit: moved };
+      result.volume = { ...result.volume, targetCommit: moved };
+      return result;
+    };
+
+    await expect(startSessionImpl({ ...params, recover: true }, deps)).rejects.toThrow("identity");
+    expect(deps.addSessionSpy).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+    expect(rm).not.toHaveBeenCalled();
+  });
+
+  it("preserves a pre-allocation refusal and installs normally", async () => {
+    const { deps, pilot, install } = fixture();
+    pilot.checkout = async () => ({ status: ordinary, reason: "image" });
+    const result = await startSessionImpl(params, deps);
+
+    expect(result.setup).toEqual({ source: ordinary, ready: true, reason: "image" });
+    expect(install).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["stopped", retained, "throws", "record"])(
+    "retains uncertain state on %s",
+    async (stage) => {
+      const { deps, pilot, rm } = fixture();
+      if (stage === "record") {
+        deps.sessionDB.addSession = async () => {
+          throw new Error("write failed");
+        };
+      } else {
+        pilot.checkout = async ({ id }) => {
+          if (stage === "throws") throw new Error("private diagnostics");
+          return stage === retained
+            ? { status: retained, id, reason: "checkout" }
+            : { status: "stopped", reason: "target" };
+        };
+      }
+
+      await expect(startSessionImpl(params, deps)).rejects.toThrow(/Clove.*workspace/i);
+      expect(deps.gitService.clone).not.toHaveBeenCalled();
+      expect(rm).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([nested, compile, "verification", "prepare"])(
+    "withholds readiness after %s failure",
+    async (stage) => {
+      const { deps, pilot, install, rm } = fixture();
+      if (stage === nested) {
+        deps.installNestedDependencies = async () => ({
+          attempted: 1,
+          succeeded: 0,
+          failed: 1,
+          results: [{ path: "services/worker", success: false }],
+        });
+      }
+      if (stage === compile)
+        deps.compileCheckout = async () => ({ status: failed, warning: "broken" });
+      if (stage === "verification")
+        pilot.verify = async () => {
+          throw new Error("owner");
+        };
+      if (stage === "prepare") {
+        const checkout = pilot.checkout;
+        pilot.checkout = async (input, ref) => {
+          const result = await checkout(input, ref);
+          if (result.status !== "checked-out") throw new Error("expected private checkout");
+          result.prepare = async () => ({ status: retained, id: input.id, reason: stage });
+          return result;
+        };
+      }
+
+      const result = await startSessionImpl(params, deps);
+
+      expect(result.setup).toEqual({ source: clove, ready: false, reason: stage });
+      if (stage === compile) expect(result.compile.status).toBe(failed);
+      else expect(result.dependencies.status).toBe(failed);
+      expect(install).not.toHaveBeenCalled();
+      expect(rm).not.toHaveBeenCalled();
+    }
+  );
+});
+
 describe("managed workspace startup exclusion", () => {
   const params = SessionStartParametersSchema.parse({ task: "md#999" });
   const repository = "https://github.com/owner/repo.git";

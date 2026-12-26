@@ -30,6 +30,7 @@
 
 import { describe, test, expect } from "bun:test";
 import type { AnyCommandDefinition } from "../../command-registry";
+import { verifyWorkerSetup } from "./local-clove";
 import type { LazySessionDeps } from "./types";
 
 import {
@@ -204,6 +205,54 @@ describe("session_* family: sessionId => task parity (mt#2816 sibling check)", (
  * mt#3212 — the assertion pins the state, it does not bless a change.
  */
 describe("session.start tool-boundary parameter surface (mt#3212)", () => {
+  test("accepts a Clove executable only as an explicit local CLI option", async () => {
+    const pilots: boolean[] = [];
+    const command = createSessionStartCommand(async () => ({}) as never, undefined, undefined, {
+      startSession: async (_deps, _args, pilot) => {
+        pilots.push(Boolean(pilot));
+        return { sessionId: "local-workspace" };
+      },
+    });
+    const params = { task: "mt#9001", cloveBinary: "/opt/clove" };
+    const cli = { interface: "cli" } as const;
+    expect(command.parameters?.cloveBinary).toMatchObject({ mcpHidden: true, required: false });
+    await expect(command.execute(params, { interface: "mcp" })).rejects.toThrow(/local CLI/);
+    await expect(command.execute(params, {})).rejects.toThrow(/local CLI/);
+    await expect(command.execute({ ...params, cloveBinary: "./clove" }, cli)).rejects.toThrow(
+      /absolute/
+    );
+    await command.execute(params, cli);
+    await command.execute({ task: params.task, clove: {} }, cli);
+    expect(pilots).toEqual([true, false]);
+  });
+
+  test("keeps the workspace and failed setup visible after an opted-in start", async () => {
+    const setup = { source: "clove", ready: false, reason: "compile" } as const;
+    const session = { sessionId: "local-workspace", setup };
+    const command = createSessionStartCommand(async () => ({}) as never, undefined, undefined, {
+      startSession: async () => session,
+    });
+    const result = await command.execute(
+      { task: "mt#9001", cloveBinary: "/opt/clove" },
+      { interface: "cli" }
+    );
+    expect(result).toMatchObject({ success: false, session });
+  });
+
+  test("uses live managed verification when a retry has no start metadata", async () => {
+    const verified: string[] = [];
+    const checks = {
+      managed: () => true,
+      verify: async (id: string, path: string) => {
+        verified.push(`${id}:${path}`);
+        throw new Error("Missing confirmation");
+      },
+    };
+    const result = await verifyWorkerSetup("worker", "/copy", undefined, checks);
+    expect(verified).toEqual(["worker:/copy"]);
+    expect(result).toEqual({ source: "clove", ready: false, reason: "verification" });
+  });
+
   test("declares sessionId and description OPTIONAL, independent of the domain schema", () => {
     const start = COMMANDS.find((c) => c.id === "session.start");
     const params = start?.parameters as Record<string, { required?: boolean }> | undefined;

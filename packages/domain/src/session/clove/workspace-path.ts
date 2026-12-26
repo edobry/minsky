@@ -1,0 +1,218 @@
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readlinkSync,
+  readSync,
+  realpathSync,
+} from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { getSessionsDir } from "@minsky/shared/paths";
+import {
+  CLOVE,
+  DELETING_SUFFIX,
+  SESSIONS,
+  isManagedPath,
+  localProbe,
+  workspaceId,
+} from "../../utils/managed-workspace-path";
+import { owned } from "./host";
+import { generationPaths } from "./seed";
+import { checkOwner } from "./storage";
+import { volumePaths } from "./volume";
+
+export type WorkspacePathMapper = (path: string, sessionsDir: string) => string | undefined;
+
+export interface WorkspacePathProbe {
+  reserved(logical: string, id: string, state: string): boolean;
+  directoryDevice(path: string): number;
+  read(path: string): string;
+  imageId(path: string): string;
+  link(path: string): string;
+  device(path: string): number;
+  exists(path: string): boolean;
+  canonical(path: string): string;
+  entryDevice(path: string): number | undefined;
+}
+
+// Only a control record or a Git pointer. Leave room for all absolute paths
+// in the owner schema (Darwin PATH_MAX is 1024) and the fixed metadata.
+const MAX_RECORD_BYTES = 16 * 1024;
+
+function readControl(path: string): string {
+  const expected = owned(path);
+  if (expected.size > MAX_RECORD_BYTES) throw new Error("Oversized workspace record");
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const file = fstatSync(fd);
+    if (!file.isFile() || file.dev !== expected.dev || file.ino !== expected.ino) {
+      throw new Error("Workspace record changed");
+    }
+    const buffer = Buffer.alloc(expected.size + 1);
+    if (readSync(fd, buffer, 0, buffer.length, 0) !== expected.size) {
+      throw new Error("Incomplete workspace record");
+    }
+    return buffer.toString("utf8", 0, expected.size);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+const entry = (path: string) => lstatSync(path, { throwIfNoEntry: false });
+const local: WorkspacePathProbe = {
+  reserved: (path, id, state) => isManagedPath(path, id, localProbe(state)),
+  directoryDevice: (path) => owned(path, "dir").dev,
+  read: readControl,
+  imageId(path) {
+    owned(path);
+    const { dev, ino } = lstatSync(path, { bigint: true });
+    return `${dev}:${ino}`;
+  },
+  link(path) {
+    const stat = lstatSync(path);
+    if (!stat.isSymbolicLink() || stat.uid !== process.getuid?.() || stat.nlink !== 1) {
+      throw new Error("Unverified workspace link");
+    }
+    return readlinkSync(path);
+  },
+  device(path) {
+    const stat = lstatSync(path);
+    if (process.platform !== "darwin" || !stat.isBlockDevice()) {
+      throw new Error("Expected the mounted Clove device");
+    }
+    return stat.rdev;
+  },
+  exists: (path) => entry(path) !== undefined,
+  canonical: realpathSync,
+  entryDevice: (path) => entry(path)?.dev,
+};
+
+/**
+ * Read-only attribution. No CLI, directory enumeration, mount or repair. Reuse the
+ * lifecycle's exact marker validation, then bind the link to the mounted device,
+ * backing inode and carrier registration. Never authorizes reuse or disposal.
+ */
+function mountedPath(
+  root: string,
+  id: string,
+  suffix: string,
+  probe: WorkspacePathProbe
+): string | undefined {
+  const { recordPath, repoPath, mountPath } = volumePaths(root, id);
+  for (const dir of [dirname(root), root, dirname(recordPath)]) probe.directoryDevice(dir);
+  const raw = probe.read(recordPath);
+  const owner = checkOwner(JSON.parse(raw), root, id);
+  const { logicalPath, profile, generation } = owner;
+  if (
+    owner.state !== "mounted" ||
+    probe.exists(`${recordPath}.next`) ||
+    probe.exists(`${recordPath}.released`)
+  ) {
+    return;
+  }
+  probe.directoryDevice(dirname(logicalPath));
+  const device = probe.device(owner.device);
+  const { carrier } = generationPaths(root, profile, generation);
+  if (
+    probe.exists(`${logicalPath}${DELETING_SUFFIX}`) ||
+    probe.link(logicalPath) !== repoPath ||
+    probe.canonical(logicalPath) !== repoPath ||
+    probe.directoryDevice(dirname(mountPath)) === device ||
+    probe.directoryDevice(mountPath) !== device ||
+    probe.directoryDevice(repoPath) !== device ||
+    probe.directoryDevice(join(repoPath, ".git")) !== device ||
+    probe.imageId(owner.backingPath) !== owner.backingId ||
+    probe.read(join(mountPath, ".git")) !== `gitdir: ${carrier}/.git/worktrees/clove-${id}\n`
+  ) {
+    return;
+  }
+
+  // New files need not exist yet. Their closest existing parent must still
+  // resolve to itself on the same volume, with no symlink crossing the boundary.
+  let candidate = repoPath + suffix;
+  let observed = probe.entryDevice(candidate);
+  while (observed === undefined && candidate !== repoPath) {
+    candidate = dirname(candidate);
+    observed = probe.entryDevice(candidate);
+  }
+  if (observed !== device || probe.canonical(candidate) !== candidate) return;
+  if (
+    probe.read(recordPath) !== raw ||
+    probe.directoryDevice(mountPath) !== device ||
+    probe.link(logicalPath) !== repoPath
+  ) {
+    return;
+  }
+  return logicalPath + suffix;
+}
+
+/** Preserve ordinary paths verbatim. Undefined means a managed alias failed proof. */
+export function mapWorkspacePath(
+  path: string,
+  sessionsDir: string = getSessionsDir(),
+  probe: WorkspacePathProbe = local
+): string | undefined {
+  const sessions = sessionsDir.replace(/\/+$/, "");
+  const state = dirname(sessions);
+  const root = join(state, CLOVE);
+  const mounts = `${root}/mounts/`;
+  const physical = path.startsWith(mounts);
+  const logical = path.startsWith(`${sessions}/`);
+  if (!physical && !logical) {
+    // Never turn a noncanonical spelling into an ordinary path, then normalize
+    // it into a managed workspace in a later consumer.
+    const lower = path.toLowerCase();
+    const value =
+      lower.startsWith("/") && (lower.includes("/.") || lower.includes("//"))
+        ? resolve(lower)
+        : lower;
+    if (
+      value.startsWith(mounts.toLowerCase()) ||
+      value.startsWith(`${sessions.toLowerCase()}/`) ||
+      value.includes("/minsky/clove/mounts/")
+    ) {
+      return;
+    }
+    return path;
+  }
+
+  try {
+    const rest = path.slice(physical ? mounts.length : sessions.length + 1);
+    const [id] = rest.split("/");
+    if (!id) return path === `${sessions}/` ? path : undefined;
+    if (id === "." || path.split("/").includes("..")) return;
+    const key = id.toLowerCase();
+    if (
+      key.endsWith(DELETING_SUFFIX) &&
+      workspaceId.safeParse(key.slice(0, -DELETING_SUFFIX.length)).success
+    ) {
+      return;
+    }
+    if (!workspaceId.safeParse(key).success) return physical ? undefined : path;
+    if (!physical && !probe.reserved(join(sessions, key), key, state)) return path;
+    if (id !== key || join(state, SESSIONS) !== sessions) return;
+    const prefix = physical ? volumePaths(root, id).repoPath : join(sessions, id);
+    const value = path.replace(/\/+$/, "");
+    if (resolve(value) !== value || (value !== prefix && !value.startsWith(`${prefix}/`))) return;
+    return mountedPath(root, id, value.slice(prefix.length), probe);
+  } catch {
+    // intentional-swallow: missing, unreadable or inconsistent evidence gives no identity.
+    return undefined;
+  }
+}
+
+/** Match the configured root on a component boundary, including legacy workspace names. */
+export function workspaceAt(
+  path: string,
+  sessionsDir: string = getSessionsDir(),
+  map: WorkspacePathMapper = mapWorkspacePath
+) {
+  const prefix = `${sessionsDir.replace(/\/+$/, "")}/`;
+  const logical = map(path, sessionsDir);
+  if (!logical?.startsWith(prefix)) return;
+  const id = logical.slice(prefix.length).split("/")[0];
+  if (!id || id === "." || id === "..") return;
+  return { id, root: prefix + id, path: logical };
+}

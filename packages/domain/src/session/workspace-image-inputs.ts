@@ -127,7 +127,7 @@ const settingsSchema = z.strictObject({
   }),
 });
 
-function parseInstall(lock: string, settings: string): Lockfile | undefined {
+export function parseInstall(lock: string, settings: string): Lockfile | undefined {
   try {
     if (!settingsSchema.safeParse(Bun.TOML.parse(settings)).success) return;
     // The pinned Bun declarations predate JSONC. Older runtimes must fail closed.

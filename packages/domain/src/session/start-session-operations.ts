@@ -29,6 +29,13 @@ import { validateQualifiedTaskId, formatTaskIdForDisplay } from "../tasks/task-i
 import { RepositoryBackendType } from "../repository";
 import { generateSessionId, taskIdToBranchName } from "../tasks/task-id";
 import { SessionStatus } from "./types";
+import {
+  CloveStartError,
+  selectWorkspace,
+  type ClovePilot,
+  type WorkspaceSetup,
+} from "./clove/workspace";
+import { commitId } from "./clove/volume";
 import type { ScopeResolverDb } from "../project/scope-resolver";
 import { sessionStartBlockedReason } from "./session-startability";
 import type { SessionLaunchIntent } from "./session-startability";
@@ -96,10 +103,14 @@ export type SessionDependencyOutcome =
 export type SessionStartResult = Session & {
   dependencies: SessionDependencyOutcome;
   compile: CheckoutCompileOutcome;
+  setup?: WorkspaceSetup;
 };
 
 export interface StartSessionDependencies {
   isManaged?: ManagedPathCheck;
+  clove?: ClovePilot;
+  workspacePath?: typeof getSessionDir;
+  installNestedDependencies?: typeof installNestedDependencies;
   sessionDB: SessionProviderInterface;
   gitService: GitServiceInterface;
   taskService: TaskServiceInterface;
@@ -178,6 +189,7 @@ interface ValidatedSessionContext {
    * (mt#3166).
    */
   recoverFromRemoteBranch: boolean;
+  expectedRemoteCommit?: string;
 }
 
 /**
@@ -197,12 +209,12 @@ interface ValidatedSessionContext {
  * into "nothing to recover" and refuse a recovery that should have succeeded, so
  * this throws instead of returning false.
  */
-async function remoteBranchExists(
+async function remoteBranchAdvertisement(
   deps: StartSessionDependencies,
   probeDir: string,
   repoUrl: string,
   branchName: string
-): Promise<boolean> {
+): Promise<string> {
   try {
     const output = await deps.gitService.execInRepository(
       probeDir,
@@ -210,7 +222,7 @@ async function remoteBranchExists(
     );
     // `ls-remote` exits 0 for BOTH present and absent refs — verified live
     // against this repo — so presence is decided by output, never exit status.
-    return output.trim().length > 0;
+    return output.trim();
   } catch (err) {
     throw new MinskyError(
       `Could not determine whether the remote branch '${branchName}' exists ` +
@@ -613,7 +625,7 @@ Navigate to your main workspace and try again:
   // refuse BEFORE the stale-record delete, not after.
   const existingSessions = taskId ? await deps.sessionDB.listSessions({ taskId }) : [];
   const taskSession = existingSessions[0];
-  const sessionDir = getSessionDir(sessionId);
+  const sessionDir = (deps.workspacePath ?? getSessionDir)(sessionId);
   assertOrdinaryWorkspace(sessionDir, sessionId, deps.isManaged);
   if (params.recover) {
     // Recovery is destructive for ordinary stale clones. A missing mount or a
@@ -643,6 +655,7 @@ Navigate to your main workspace and try again:
   // (b) would trap the operator: plain `session start` blocks on the abandoned
   // record, and `--recover` would decline to clear it.
   let recoverFromRemoteBranch = false;
+  let expectedRemoteCommit: string | undefined;
   if (params.recover) {
     if (!taskId) {
       throw new ValidationError(
@@ -652,7 +665,19 @@ Navigate to your main workspace and try again:
     }
 
     const probeDir = referenceRepo ?? localRepoDir;
-    const branchIsOnRemote = await remoteBranchExists(deps, probeDir, repoUrl, branchName);
+    const advertisement = await remoteBranchAdvertisement(deps, probeDir, repoUrl, branchName);
+    const branchIsOnRemote = advertisement.length > 0;
+    if (branchIsOnRemote && deps.clove && params.packageManager === "bun" && !params.skipInstall) {
+      const [sha, ref, extra] = advertisement.split("\t");
+      if (
+        ref !== `refs/heads/${branchName}` ||
+        extra !== undefined ||
+        !commitId.safeParse(sha).success
+      ) {
+        throw new CloveStartError(sessionId, "stopped", "target");
+      }
+      expectedRemoteCommit = sha;
+    }
 
     if (!branchIsOnRemote && !taskSession) {
       throw new MinskyError(
@@ -795,6 +820,7 @@ Navigate to your main workspace and try again:
     normalizedRepoName,
     sessionDir,
     recoverFromRemoteBranch,
+    expectedRemoteCommit,
   };
 }
 
@@ -953,77 +979,102 @@ async function executeMutations(
 
   checkTarget();
 
-  try {
-    const _gitCloneResult = await deps.gitService.clone({
-      repoUrl: cloneSource,
-      session: sessionId,
-      workdir: sessionDir,
-      referenceRepo,
-    });
-
-    checkTarget();
-    if (recoverFromRemoteBranch) {
-      // mt#3166: recovery bases the session on the task's EXISTING remote branch.
-      // `branchWithoutSession` is a bare `checkout -b`, which would branch off
-      // whatever the clone landed on (main) and silently discard the branch's
-      // work — the defect this task exists to remove.
-      //
-      // Fetch from `origin`, NOT from a raw URL (PR #2299 R1). The clone was made
-      // from `cloneSource`, so `origin` IS that source, and it carries whatever
-      // credentials the clone was performed with — an HTTPS fetch by bare URL
-      // would re-authenticate from scratch and fail on a private repo.
-      // (`referenceRepo` is only a `--reference` object-store optimization; it is
-      // not the origin, which is why the earlier by-URL rationale was wrong.)
-      //
-      // Neither call is wrapped in a local try/catch on purpose: a failed fetch
-      // or checkout MUST surface as an error. Falling through to main here is
-      // exactly the silent substitution being fixed. The outer catch below
-      // removes the half-built session and directory before rethrowing.
-      await deps.gitService.execInRepository(
-        sessionDir,
-        `git fetch origin ${safeShellQuote(`refs/heads/${branchName}:refs/remotes/origin/${branchName}`)}`
-      );
-      await deps.gitService.execInRepository(
-        sessionDir,
-        `git checkout -b ${safeShellQuote(branchName)} ${safeShellQuote(`origin/${branchName}`)}`
-      );
-      // Track the remote branch, so a later push/PR from this session targets the
-      // branch it was recovered from rather than erroring on a missing upstream.
-      await deps.gitService.execInRepository(
-        sessionDir,
-        `git branch --set-upstream-to=${safeShellQuote(`origin/${branchName}`)} ${safeShellQuote(branchName)}`
-      );
-      if (!quiet) {
-        log.cli(`Recovered session on existing branch ${branchName}.`);
-      }
-    } else {
-      const _branchResult = await deps.gitService.branchWithoutSession({
-        repoName: normalizedRepoName,
-        session: sessionId,
-        branch: branchName,
-      });
+  const checkout = await selectWorkspace(
+    deps.clove,
+    {
+      id: sessionId,
+      logicalPath: sessionDir,
+      repository: cloneSource,
+      branchName,
+      recoverFromRemoteBranch,
+      expectedRemoteCommit: ctx.expectedRemoteCommit,
+      skipInstall,
+      packageManager,
+    },
+    referenceRepo
+  );
+  const managed = checkout.status === "checked-out" ? checkout : undefined;
+  if (managed) {
+    // A reservation survives a failed insert. The ordinary rollback cannot own its cleanup.
+    try {
+      await deps.sessionDB.addSession(sessionRecord);
+    } catch {
+      throw new CloveStartError(sessionId, "retained", "registration");
     }
+  } else {
+    checkTarget();
+    try {
+      const _gitCloneResult = await deps.gitService.clone({
+        repoUrl: cloneSource,
+        session: sessionId,
+        workdir: sessionDir,
+        referenceRepo,
+      });
 
-    // The insert is the last operation here. A failed insert cannot prove we
-    // own a row to delete, particularly when two starts raced for the same id.
-    checkTarget();
-    await deps.sessionDB.addSession(sessionRecord);
-  } catch (gitError) {
-    const remains = await fsAdapter.exists(sessionDir);
-    checkTarget();
-    if (remains) {
-      try {
-        await fsAdapter.rm(sessionDir, { recursive: true, force: true });
-      } catch (cleanupError) {
-        log.error("Failed to cleanup session directory after git error", {
+      checkTarget();
+      if (recoverFromRemoteBranch) {
+        // mt#3166: recovery bases the session on the task's EXISTING remote branch.
+        // `branchWithoutSession` is a bare `checkout -b`, which would branch off
+        // whatever the clone landed on (main) and silently discard the branch's
+        // work — the defect this task exists to remove.
+        //
+        // Fetch from `origin`, NOT from a raw URL (PR #2299 R1). The clone was made
+        // from `cloneSource`, so `origin` IS that source, and it carries whatever
+        // credentials the clone was performed with — an HTTPS fetch by bare URL
+        // would re-authenticate from scratch and fail on a private repo.
+        // (`referenceRepo` is only a `--reference` object-store optimization; it is
+        // not the origin, which is why the earlier by-URL rationale was wrong.)
+        //
+        // Neither call is wrapped in a local try/catch on purpose: a failed fetch
+        // or checkout MUST surface as an error. Falling through to main here is
+        // exactly the silent substitution being fixed. The outer catch below
+        // removes the half-built session and directory before rethrowing.
+        await deps.gitService.execInRepository(
           sessionDir,
-          gitError: getLoggableErrorSummary(gitError),
-          cleanupError: getLoggableErrorSummary(cleanupError),
+          `git fetch origin ${safeShellQuote(`refs/heads/${branchName}:refs/remotes/origin/${branchName}`)}`
+        );
+        await deps.gitService.execInRepository(
+          sessionDir,
+          `git checkout -b ${safeShellQuote(branchName)} ${safeShellQuote(`origin/${branchName}`)}`
+        );
+        // Track the remote branch, so a later push/PR from this session targets the
+        // branch it was recovered from rather than erroring on a missing upstream.
+        await deps.gitService.execInRepository(
+          sessionDir,
+          `git branch --set-upstream-to=${safeShellQuote(`origin/${branchName}`)} ${safeShellQuote(branchName)}`
+        );
+        if (!quiet) {
+          log.cli(`Recovered session on existing branch ${branchName}.`);
+        }
+      } else {
+        const _branchResult = await deps.gitService.branchWithoutSession({
+          repoName: normalizedRepoName,
+          session: sessionId,
+          branch: branchName,
         });
       }
-    }
 
-    throw gitError;
+      // The insert is the last operation here. A failed insert cannot prove we
+      // own a row to delete, particularly when two starts raced for the same id.
+      checkTarget();
+      await deps.sessionDB.addSession(sessionRecord);
+    } catch (gitError) {
+      const remains = await fsAdapter.exists(sessionDir);
+      checkTarget();
+      if (remains) {
+        try {
+          await fsAdapter.rm(sessionDir, { recursive: true, force: true });
+        } catch (cleanupError) {
+          log.error("Failed to cleanup session directory after git error", {
+            sessionDir,
+            gitError: getLoggableErrorSummary(gitError),
+            cleanupError: getLoggableErrorSummary(cleanupError),
+          });
+        }
+      }
+
+      throw gitError;
+    }
   }
 
   // Install dependencies if not skipped. mt#5065: whatever happens here is
@@ -1036,7 +1087,25 @@ async function executeMutations(
   const beforeInstall = await snapshotWithoutThrowing(sessionDir, deps.snapshotWorktree);
 
   let dependencies: SessionDependencyOutcome = { status: "skipped", reason: "skipInstall" };
-  if (!skipInstall) {
+  let failure: string | undefined;
+  let preparationFailed = false;
+  if (managed) {
+    try {
+      const result = await managed.prepare();
+      if (result.status === "prepared") {
+        dependencies = { status: "installed", packageManager: "bun" };
+      } else {
+        failure = result.reason;
+      }
+    } catch {
+      // intentional-swallow: do not expose private installer output or continue with uncertain ownership.
+      failure = "prepare";
+    }
+    if (failure) {
+      preparationFailed = true;
+      dependencies = { status: "failed", error: "Private workspace preparation failed" };
+    }
+  } else if (!skipInstall) {
     // A workspace with no manifest has nothing to install. Running the manager
     // anyway produced `Bun could not find a package.json` on every shell/Go
     // project and reported it as a failure, when "nothing to do" is the honest
@@ -1088,7 +1157,9 @@ Error: ${getErrorMessage(installError)}`
         }
       }
     }
+  }
 
+  if (!skipInstall && !preparationFailed) {
     // Install nested workspace packages (mt#1379). Sessions clone the full
     // repo including nested packages under services/ and packages/ that
     // have their own package.json + lockfile and are NOT root workspaces.
@@ -1096,7 +1167,12 @@ Error: ${getErrorMessage(installError)}`
     // misleading "Cannot find module" errors. Best-effort: failures here
     // never fail session_start.
     try {
-      const summary = await installNestedDependencies(sessionDir, { quiet });
+      const installNested = deps.installNestedDependencies ?? installNestedDependencies;
+      const summary = await installNested(sessionDir, { quiet });
+      if (deps.clove && (summary.failed > 0 || summary.attempted !== summary.succeeded)) {
+        failure = "nested";
+        dependencies = { status: "failed", error: "Nested dependency installation failed" };
+      }
       if (summary.attempted > 0 && !quiet) {
         if (summary.failed === 0) {
           log.debug(
@@ -1113,6 +1189,10 @@ Error: ${getErrorMessage(installError)}`
         }
       }
     } catch (nestedError) {
+      if (deps.clove) {
+        failure = "nested";
+        dependencies = { status: "failed", error: "Nested dependency discovery failed" };
+      }
       // installNestedDependencies is contracted not to throw, but defend
       // against future changes — a thrown error here must not fail
       // session_start.
@@ -1130,10 +1210,42 @@ Error: ${getErrorMessage(nestedError)}`
   // have compiled already, but it exits 0 on a failure and its output is captured, so this call is
   // the one whose outcome the caller gets. With `skipInstall` it still runs: without dependencies
   // it fails, and the warning that the files may be out of date is then true.
-  const compile = await compileWithoutThrowing(sessionDir, deps.compileCheckout, {
-    baseline: beforeInstall,
-  });
+  const compile: CheckoutCompileOutcome = preparationFailed
+    ? { status: "skipped", reason: "Unconfirmed private checkout" }
+    : await compileWithoutThrowing(sessionDir, deps.compileCheckout, { baseline: beforeInstall });
   if (!quiet) describeCompileOutcome(compile).forEach((line) => log.cli(line));
+
+  let setup: WorkspaceSetup | undefined;
+  if (deps.clove) {
+    if (managed && !preparationFailed) {
+      try {
+        await managed.verify();
+        if (
+          !failure &&
+          dependencies.status === "installed" &&
+          compile.status === "compiled" &&
+          !compile.skippedSources?.length
+        ) {
+          await managed.publish();
+        }
+      } catch {
+        failure = "verification";
+        dependencies = { status: "failed", error: "Private workspace verification failed" };
+      }
+    }
+    if (failure === undefined && dependencies.status !== "installed") failure = "install";
+    if (
+      failure === undefined &&
+      (compile.status !== "compiled" || compile.skippedSources?.length)
+    ) {
+      failure = "compile";
+    }
+    setup = {
+      source: managed ? "clove" : "ordinary",
+      ready: failure === undefined,
+      reason: failure ?? (checkout.status === "ordinary" ? checkout.reason : "prepared"),
+    };
+  }
 
   // Transition task status to IN-PROGRESS. Valid precursors are kind-aware:
   // - implementation kind: READY (planning gate complete) or IN-PROGRESS (idempotent)
@@ -1197,6 +1309,7 @@ Error: ${getErrorMessage(nestedError)}`
     taskId,
     dependencies,
     compile,
+    ...(setup ? { setup } : {}),
   };
 }
 

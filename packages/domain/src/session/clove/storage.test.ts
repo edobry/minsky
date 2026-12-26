@@ -10,6 +10,7 @@ import {
 } from "./storage";
 import { isManagedPath, type PathProbe } from "../../utils/managed-workspace-path";
 import { generationPaths } from "./seed";
+import { mapWorkspacePath, type WorkspacePathProbe } from "./workspace-path";
 import { volumePaths } from "./volume";
 
 const STATE = "/state";
@@ -68,6 +69,92 @@ function paths() {
   };
   return { links, entries, probe };
 }
+
+describe("mounted workspace path lookup", () => {
+  const repo = MOUNT.repoPath;
+  const mounted = 2;
+  const probe: WorkspacePathProbe = {
+    reserved: () => true,
+    directoryDevice: (path) =>
+      path === MOUNT.mountPath || path.startsWith(`${MOUNT.mountPath}/`) ? mounted : 1,
+    read: (path) => {
+      if (path === MOUNT.recordPath) return JSON.stringify(MARKER);
+      if (path === `${MOUNT.mountPath}/.git`) {
+        return `gitdir: ${PATHS.carrier}/.git/worktrees/clove-${ID}\n`;
+      }
+      throw new Error("unexpected read");
+    },
+    imageId: () => MARKER.backingId,
+    link: () => repo,
+    device: () => mounted,
+    exists: () => false,
+    canonical: (path) => path.replace(LOGICAL, repo),
+    entryDevice: () => mounted,
+  };
+  const lookup = (path: string, override: Partial<WorkspacePathProbe> = {}) =>
+    mapWorkspacePath(path, SESSIONS, { ...probe, ...override });
+
+  test("maps a private checkout and descendants to the logical path in either spelling", () => {
+    expect(lookup(repo)).toBe(LOGICAL);
+    expect(lookup(`${repo}/web/src`)).toBe(`${LOGICAL}/web/src`);
+    expect(lookup(`${LOGICAL}/web/src`)).toBe(`${LOGICAL}/web/src`);
+    expect(lookup(LOGICAL, { reserved: () => false })).toBe(LOGICAL);
+  });
+
+  test("ignores unrelated projects and refuses a changed owner during verification", () => {
+    const ordinary = "/code/clove/mounts/example";
+    expect(lookup(ordinary)).toBe(ordinary);
+    let observations = 0;
+    expect(
+      lookup(repo, {
+        read: (path) => (path === MOUNT.recordPath && observations++ > 0 ? "" : probe.read(path)),
+      })
+    ).toBeUndefined();
+    expect(
+      lookup(repo, { exists: (path) => path === `${MOUNT.recordPath}.released` })
+    ).toBeUndefined();
+    expect(lookup(`${LOGICAL}/src`, { link: () => `${repo}/.` })).toBeUndefined();
+  });
+
+  test("refuses an invented root, noncanonical path, escape or nested mount", () => {
+    for (const path of [
+      MOUNT.mountPath,
+      `${repo}-old`,
+      `${repo}/../repo`,
+      `${repo}/sessions/../other`,
+      `${LOGICAL}/../${OTHER}`,
+      repo.replace(ID, OTHER),
+      repo.replace(ID, ID.toUpperCase()),
+      LOGICAL.replace(ID, ID.toUpperCase()),
+      `${LOGICAL}.deleting`,
+      repo.replace("/clove/", "/./clove/"),
+      LOGICAL.replace("/sessions/", "/./sessions/"),
+      `${LOGICAL}/./src`,
+    ]) {
+      expect(lookup(path)).toBeUndefined();
+    }
+    expect(lookup(`${repo}/link`, { canonical: () => "/elsewhere" })).toBeUndefined();
+    expect(lookup(`${repo}/nested`, { entryDevice: () => 9 })).toBeUndefined();
+  });
+
+  test("refuses missing, replaced, detached, transitioning or redirected ownership", () => {
+    const stale: Partial<WorkspacePathProbe>[] = [
+      { read: () => "" },
+      { read: () => JSON.stringify({ ...MARKER, state: "releasing" }) },
+      { imageId: () => "120:902" },
+      { device: () => 9 },
+      { directoryDevice: () => mounted },
+      { exists: (path) => path === `${MOUNT.recordPath}.next` },
+      { exists: (path) => path === `${LOGICAL}.deleting` },
+      { link: () => "/elsewhere" },
+      { canonical: (path) => (path === LOGICAL ? "/elsewhere" : path) },
+    ];
+    for (const override of stale) {
+      expect(lookup(repo, override)).toBeUndefined();
+      expect(lookup(LOGICAL, override)).toBeUndefined();
+    }
+  });
+});
 
 describe("Clove mountpoint identity", () => {
   const parent = { dev: 1n, ino: 7n, isDirectory: () => true };
