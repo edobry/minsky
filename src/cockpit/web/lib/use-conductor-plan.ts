@@ -7,7 +7,7 @@ export type PlanLoader = ((signal?: AbortSignal) => Promise<PlanReading>) | null
 const NO_ANSWER: PlanReading = { state: "cant-tell", reason: "network", detail: null };
 
 /**
- * The pace read for the plan view, asked again as often as the page's other readings.
+ * The pace read for the plan view runs on its own interval, independent of saved balances.
  * A reading that fails replaces the one before it: the view then says "can't tell" with the
  * reason, and never goes on showing numbers it can no longer vouch for.
  */

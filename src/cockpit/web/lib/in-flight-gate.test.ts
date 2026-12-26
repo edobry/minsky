@@ -24,7 +24,7 @@ describe("createInFlightGate (mt#3131 D4)", () => {
     let starts = 0;
     const d = deferred<void>();
 
-    gate.run("task-graph", () => {
+    const first = gate.run("task-graph", () => {
       starts += 1;
       return d.promise;
     });
@@ -39,9 +39,7 @@ describe("createInFlightGate (mt#3131 D4)", () => {
     expect(gate.isInFlight("task-graph")).toBe(true);
 
     d.resolve();
-    await d.promise;
-    // Let the .finally() microtask run.
-    await Promise.resolve();
+    await first;
     expect(gate.isInFlight("task-graph")).toBe(false);
   });
 
@@ -49,18 +47,12 @@ describe("createInFlightGate (mt#3131 D4)", () => {
     const gate = createInFlightGate();
     let starts = 0;
 
-    await new Promise<void>((resolveTest) => {
-      gate.run("task-graph", async () => {
-        starts += 1;
-      });
-      // Wait a tick for the first run to settle before firing the second.
-      setTimeout(() => {
-        gate.run("task-graph", async () => {
-          starts += 1;
-          resolveTest();
-        });
-      }, 0);
-    });
+    const start = async () => {
+      starts += 1;
+    };
+
+    await gate.run("task-graph", start);
+    await gate.run("task-graph", start);
 
     expect(starts).toBe(2);
   });
@@ -86,6 +78,46 @@ describe("createInFlightGate (mt#3131 D4)", () => {
     expect(gate.isInFlight("agents")).toBe(true);
   });
 
+  // mt#3159: a throw before the fetch returned a promise used to disable all later polls.
+  for (const failure of ["synchronous throw", "asynchronous rejection"]) {
+    test(`the caller sees the ${failure} and the next poll can start`, async () => {
+      const gate = createInFlightGate();
+      const key = "summary";
+      const error = new Error("fetch failed");
+
+      const result = gate.run(key, () => {
+        if (failure === "synchronous throw") throw error;
+        return Promise.reject(error);
+      });
+
+      await expect(result).rejects.toBe(error);
+      expect(gate.isInFlight(key)).toBe(false);
+
+      let starts = 0;
+      const start = async () => {
+        starts += 1;
+      };
+      const next = gate.run(key, start);
+      expect(gate.isInFlight(key)).toBe(true);
+      expect(gate.run(key, start)).toBeUndefined();
+      expect(starts).toBe(1);
+      await expect(next).resolves.toBeUndefined();
+      expect(gate.isInFlight(key)).toBe(false);
+    });
+  }
+
+  test("a polling tick can ignore a synchronous failure and run again", async () => {
+    const gate = createInFlightGate();
+    const key = "status";
+
+    gate.run(key, () => {
+      throw new Error("invalid widget");
+    });
+
+    await expect(gate.run(key, () => Promise.resolve())).resolves.toBeUndefined();
+    expect(gate.isInFlight(key)).toBe(false);
+  });
+
   test("a rejected operation still clears the in-flight flag (never leaves a key permanently stuck)", async () => {
     const gate = createInFlightGate();
     const d = deferred<void>();
@@ -93,7 +125,7 @@ describe("createInFlightGate (mt#3131 D4)", () => {
     gate.run("task-graph", () => d.promise);
     expect(gate.isInFlight("task-graph")).toBe(true);
 
-    d.resolve(); // resolve, but simulate a downstream .catch by rejecting instead below
+    d.resolve();
     await d.promise;
     await Promise.resolve();
     expect(gate.isInFlight("task-graph")).toBe(false);
@@ -101,11 +133,9 @@ describe("createInFlightGate (mt#3131 D4)", () => {
     // A genuinely rejecting operation must also clear the flag, not leave
     // the widget permanently un-pollable.
     let caught = false;
-    gate.run("task-graph", () => Promise.reject(new Error("network error")));
-    // gate.run swallows the rejection internally (mirrors App.tsx's existing
-    // .catch(() => {}) posture) — this just asserts it doesn't throw here.
     try {
-      await Promise.resolve();
+      // App.tsx deliberately ignores the returned promise.
+      gate.run("task-graph", () => Promise.reject(new Error("network error")));
     } catch {
       caught = true;
     }
