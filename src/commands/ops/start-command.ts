@@ -43,10 +43,14 @@ import { join } from "node:path";
 import { Command } from "commander";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { PersistenceUnavailableError } from "@minsky/domain/persistence/unconfigured-provider";
 import { log } from "@minsky/shared/logger";
+import { databaseWasTheReason } from "./database-wait";
 import {
   fetchRepoSourceSnapshot,
   checkCallsitesInSnapshot,
+  isAdoptionSource,
+  type SymbolKind,
   type SnapshotFetchResult,
 } from "./adoption-sweeper-callsite-check";
 import { envFlag, parsePositiveIntEnv } from "./env";
@@ -252,8 +256,8 @@ export type CallsiteCheckResult =
 export type ExecAsyncFn = (command: string) => Promise<{ stdout: string; stderr: string }>;
 
 /**
- * Run `git grep -l` for `pattern` against every `.ts` file under `src/`,
- * recursively, at `workspaceRoot`, and classify the outcome into exactly
+ * Use Git to select app and package source candidates at `workspaceRoot`.
+ * Check symbol references using the archive classifier. Report exactly
  * one of three buckets.
  *
  * This is the mt#3328 fix for the adoption sweeper's "container blindness"
@@ -294,34 +298,49 @@ export async function checkCallsites(
   execAsyncFn: ExecAsyncFn,
   workspaceRoot: string,
   pattern: string,
-  safeShellQuoteFn: (s: string) => string
+  safeShellQuoteFn: (s: string) => string,
+  symbolKind?: SymbolKind,
+  readSource: (path: string) => Promise<string> = (path) => Bun.file(path).text()
 ): Promise<CallsiteCheckResult> {
+  // Git can skip unreadable inputs and still report matches or a normal miss.
+  // Never expose stderr (it can include source paths and task-derived text).
+  const incomplete: CallsiteCheckResult = {
+    status: "unavailable",
+    reason: "Git reported an incomplete source search",
+  };
+  let stdout: string;
   try {
-    const { stdout } = await execAsyncFn(
-      `git -C ${safeShellQuoteFn(workspaceRoot)} grep -l -e ${safeShellQuoteFn(pattern)} -- 'src/**/*.ts'`
+    const result = await execAsyncFn(
+      `git -C ${safeShellQuoteFn(workspaceRoot)} grep -lz ${symbolKind ? "-F" : "-G"} ` +
+        `-e ${safeShellQuoteFn(pattern)} -- ':(glob)src/**/*.ts' ':(glob)src/**/*.tsx' ` +
+        `':(glob)packages/*/src/**/*.ts' ':(glob)packages/*/src/**/*.tsx'`
     );
-    const lines = stdout.trim().split("\n").filter(Boolean);
-    if (lines.length === 0) {
-      // Defensive: real `git grep -l` never resolves (exit 0) with empty
-      // output, but don't rely on that invariant holding for every possible
-      // execAsyncFn — an empty resolved result is a genuine zero-match, not
-      // a "found" with count 0.
-      return { status: "zero" };
-    }
-    return { status: "found", count: lines.length };
+    if (result.stderr.trim()) return incomplete;
+    stdout = result.stdout;
   } catch (err) {
-    const execErr = err as { code?: number; stderr?: string; message?: string };
-    if (execErr.code === 1) {
-      // git grep's "no lines matched" exit code: a genuine, successful
-      // zero-result — not an error.
+    if (
+      err !== null &&
+      typeof err === "object" &&
+      "code" in err &&
+      err.code === 1 &&
+      (!("stderr" in err) || err.stderr === "")
+    ) {
       return { status: "zero" };
     }
-    const reason =
-      (typeof execErr.stderr === "string" && execErr.stderr.trim()) ||
-      execErr.message ||
-      (err instanceof Error ? err.message : String(err));
-    return { status: "unavailable", reason };
+    return incomplete;
   }
+
+  const paths = stdout.split("\0").filter(isAdoptionSource);
+  if (paths.length === 0) return { status: "zero" };
+  if (!symbolKind) return { status: "found", count: paths.length };
+
+  const files = new Map<string, string>();
+  try {
+    for (const path of paths) files.set(path, await readSource(join(workspaceRoot, path)));
+  } catch {
+    return { status: "unavailable", reason: "Cannot read a matching production source" };
+  }
+  return checkCallsitesInSnapshot({ files }, pattern, symbolKind);
 }
 
 // ---------------------------------------------------------------------------
@@ -329,7 +348,10 @@ export async function checkCallsites(
 // ---------------------------------------------------------------------------
 
 /** A resolved callsite checker for the current tick: check one pattern, get one outcome. */
-export type CallsiteChecker = (pattern: string) => Promise<CallsiteCheckResult>;
+export type CallsiteChecker = (
+  pattern: string,
+  symbolKind?: SymbolKind
+) => Promise<CallsiteCheckResult>;
 
 export interface ResolveCallsiteCheckerDeps {
   execAsyncFn: ExecAsyncFn;
@@ -367,8 +389,14 @@ export async function resolveCallsiteChecker(
   const hasLocalRepo = deps.hasLocalRepoOverride ?? existsSync(join(deps.workspaceRoot, ".git"));
 
   if (hasLocalRepo) {
-    return (pattern: string) =>
-      checkCallsites(deps.execAsyncFn, deps.workspaceRoot, pattern, deps.safeShellQuoteFn);
+    return (pattern, symbolKind) =>
+      checkCallsites(
+        deps.execAsyncFn,
+        deps.workspaceRoot,
+        pattern,
+        deps.safeShellQuoteFn,
+        symbolKind
+      );
   }
 
   const fetchSnapshot = deps.fetchRepoSourceSnapshotFn ?? (() => fetchRepoSourceSnapshot());
@@ -380,7 +408,8 @@ export async function resolveCallsiteChecker(
   }
 
   const snapshot = result.snapshot;
-  return (pattern: string) => Promise.resolve(checkCallsitesInSnapshot(snapshot, pattern));
+  return (pattern, symbolKind) =>
+    Promise.resolve(checkCallsitesInSnapshot(snapshot, pattern, symbolKind));
 }
 
 // ---------------------------------------------------------------------------
@@ -718,6 +747,10 @@ export async function adoptionSweeperTick(
     sinceIso,
   });
 
+  let specsRead = 0;
+  let specsAbsent = 0;
+  let specReadFailures = 0;
+  let databaseReadFailed = false;
   let tasksWithSignals = 0;
   let totalGapsFiled = 0;
   let totalGapsProposed = 0;
@@ -732,7 +765,10 @@ export async function adoptionSweeperTick(
     await Promise.all(
       chunk.map(async (task) => {
         const taskId = task.id ?? (task as Record<string, unknown>)["taskId"];
-        if (!taskId || typeof taskId !== "string") return;
+        if (!taskId || typeof taskId !== "string") {
+          specReadFailures++;
+          return;
+        }
 
         try {
           // Fetch spec via domain service.
@@ -740,11 +776,18 @@ export async function adoptionSweeperTick(
           try {
             const specResult = await taskService.getTaskSpecContent(taskId);
             specText = specResult.content ?? "";
-          } catch {
-            // No spec: skip silently.
+          } catch (error) {
+            // Keep the retry decision even if the database recovers before the
+            // last batch. The original error and its cause can contain task data.
+            specReadFailures++;
+            databaseReadFailed ||= databaseWasTheReason(error);
             return;
           }
-          if (!specText) return;
+          if (!specText.trim()) {
+            specsAbsent++;
+            return;
+          }
+          specsRead++;
 
           // Extract adoption signals.
           const signals = extractAdoptionSignals(specText);
@@ -760,7 +803,10 @@ export async function adoptionSweeperTick(
               // that could not run is hard-skipped, never treated as "zero
               // callsites."
               const pattern = buildGrepPattern(signal);
-              const checkResult = await callsiteChecker(pattern);
+              const checkResult = await callsiteChecker(
+                pattern,
+                signal.kind === "function" || signal.kind === "class" ? signal.kind : undefined
+              );
 
               if (checkResult.status === "unavailable") {
                 callsiteCheckUnavailableCount++;
@@ -867,19 +913,25 @@ export async function adoptionSweeperTick(
   // an error, not a clean tick. Logging this as plain "run_completed" would
   // read as a clean run to anything grepping/dashboarding the logs, right
   // before that same tick surfaces as a loop error.
+  const coverage = { tasksFound: recentTasks.length, specsRead, specsAbsent, specReadFailures };
+  if (specReadFailures > 0) {
+    const event = "adoption_sweeper.spec_read_failed";
+    emitEvent("error", event, { event, ...coverage });
+  }
   const runCompletedEvent =
-    callsiteCheckUnavailableCount > 0 || followUpLookupUnavailableCount > 0
+    specReadFailures > 0 || callsiteCheckUnavailableCount > 0 || followUpLookupUnavailableCount > 0
       ? "adoption_sweeper.run_completed_degraded"
       : "adoption_sweeper.run_completed";
   log.info(runCompletedEvent, {
     event: runCompletedEvent,
     startedAt,
-    tasksChecked: recentTasks.length,
+    ...coverage,
+    tasksChecked: specsRead + specsAbsent,
     tasksWithSignals,
     totalGapsFiled,
     totalGapsProposed,
     dryRun,
-    errorCount: errors.length,
+    errorCount: errors.length + specReadFailures,
     callsiteCheckUnavailableCount,
     followUpLookupUnavailableCount,
   });
@@ -895,6 +947,11 @@ export async function adoptionSweeperTick(
   // control) must surface as a loop error via the ops loop registry
   // (OpsLoopSlot.errorCount/lastErrorAt), not a clean tick (mt#3328).
   const failures: string[] = [];
+  if (specReadFailures > 0) {
+    failures.push(
+      `spec read failed for ${specReadFailures} task${specReadFailures === 1 ? "" : "s"}`
+    );
+  }
   if (followUpLookupUnavailableCount > 0) {
     failures.push(
       `follow-up lookup unavailable for ${followUpLookupUnavailableCount} signal(s) this run — ` +
@@ -908,7 +965,9 @@ export async function adoptionSweeperTick(
     );
   }
   if (failures.length > 0) {
-    throw new Error(`adoption_sweeper: ${failures.join(". ")}`);
+    const message = `adoption_sweeper: ${failures.join(". ")}`;
+    if (databaseReadFailed) throw new PersistenceUnavailableError(message);
+    throw new Error(message);
   }
 }
 

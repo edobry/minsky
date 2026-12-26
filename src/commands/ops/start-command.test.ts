@@ -13,6 +13,7 @@ import { describe, expect, test, mock } from "bun:test";
 import path from "path";
 import { gzipSync } from "node:zlib";
 import {
+  checkCallsites,
   createOpsStartCommand,
   startHostedOps,
   parsePositiveIntEnv,
@@ -34,6 +35,8 @@ import {
   type RepoSourceSnapshot,
 } from "./adoption-sweeper-callsite-check";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import { createOpsLoopHost } from "./loop-host";
+import { ADOPTION, harness } from "./loop-host.fixture";
 
 /**
  * Test-local helper: build an `EmitEventFn` that records every call into
@@ -365,6 +368,107 @@ const CALLSITE_CHECK_UNAVAILABLE_EVENT = "adoption_sweeper.callsite_check_unavai
 const DRY_RUN_PROPOSED_FILING_EVENT = "adoption_sweeper.dry_run_proposed_filing";
 const POSITIVE_CONTROL_SOURCE = "positive_control";
 
+describe("adoptionSweeperTick spec coverage", () => {
+  function sweep(contents: Array<string | Error>) {
+    const events: Parameters<typeof collectingEmitEvent>[0] = [];
+    const tasks = contents.map((_, index) => ({ id: `mt#${index + 1}`, status: "DONE" }));
+    const container = makeFakeContainer({
+      getWorkspacePath: () => REPO_ROOT,
+      listTasks: () => tasks,
+      getTaskSpecContent: async (id: string) => {
+        const content = contents[tasks.findIndex((task) => task.id === id)];
+        if (content instanceof Error) throw content;
+        return { content };
+      },
+    });
+    const run = adoptionSweeperTick(container, {
+      executeOverride: false,
+      hasLocalRepoOverride: false,
+      fetchRepoSourceSnapshotFn: async () => ({
+        status: "ok",
+        snapshot: {
+          files: new Map([
+            ["src/canary.ts", `${ADOPTION_SWEEPER_POSITIVE_CONTROL_SIGNAL_NAME}();`],
+          ]),
+        },
+      }),
+      emitEvent: collectingEmitEvent(events),
+    });
+    return { run, events };
+  }
+
+  test("reports aggregate partial coverage across batches without exposing task data", async () => {
+    const failure = new Error("private read detail");
+    const { run, events } = sweep([failure, "", "private spec body", failure]);
+
+    await expect(run).rejects.toThrow(/^adoption_sweeper: spec read failed for 2 tasks$/);
+    const event = "adoption_sweeper.spec_read_failed";
+    expect(events).toEqual([
+      {
+        level: "error",
+        event,
+        payload: { event, tasksFound: 4, specsRead: 1, specsAbsent: 1, specReadFailures: 2 },
+      },
+    ]);
+  });
+
+  // mt#6516: the database can be back by the time the host sees the aggregate failure.
+  for (const [code, retry] of [
+    ["CONNECT_TIMEOUT", true],
+    ["28P01", false],
+  ] as const) {
+    test(`preserves the early retry decision for a spec read with ${code}`, async () => {
+      const h = harness();
+      const cause = Object.assign(new Error("private driver detail"), { code });
+      const failure = new Error("private query text", { cause });
+      const { run, events } = sweep([failure, "", "", "later readable spec"]);
+      const error = await run.catch((reason: unknown) => reason);
+      if (!(error instanceof Error)) throw new Error("Expected a failed spec read");
+      expect(error.message).toBe("adoption_sweeper: spec read failed for 1 task");
+      expect(error.cause).toBeUndefined();
+      expect(events).toHaveLength(1);
+      expect(events[0]?.payload).toEqual({
+        event: "adoption_sweeper.spec_read_failed",
+        tasksFound: 4,
+        specsRead: 1,
+        specsAbsent: 2,
+        specReadFailures: 1,
+      });
+
+      let attempts = 0;
+      const host = createOpsLoopHost({
+        ...h.options,
+        database: { away: () => false, answers: async () => true },
+        definitions: h.options.definitions.map((definition) =>
+          definition.name === ADOPTION
+            ? {
+                ...definition,
+                tick: async () => {
+                  if (++attempts === 1) throw error;
+                },
+              }
+            : definition
+        ),
+      });
+
+      expect(await host.attempt(ADOPTION)).toEqual({ ok: false });
+      const failedForDatabase = h.saved.state[ADOPTION]?.failedForDatabase;
+      if (retry) expect(failedForDatabase).toBe(true);
+      else expect(failedForDatabase).toBeUndefined();
+      await host.attempt(ADOPTION);
+      expect(attempts).toBe(retry ? 2 : 1);
+    });
+  }
+
+  test("finishes without a failure or proposal when a spec is absent", async () => {
+    const { run, events } = sweep([""]);
+
+    await run;
+
+    expect(events).toEqual([]);
+  });
+});
+
 describe("adoptionSweeperTick follow-up lookup", () => {
   const taskId = "mt#5544";
   const signalName = "firstExport";
@@ -480,6 +584,28 @@ describe("adoptionSweeperTick follow-up lookup", () => {
     expect(tasks).toHaveLength(0);
     expect(events.map((entry) => entry.event)).toEqual([DRY_RUN_PROPOSED_FILING_EVENT]);
   });
+
+  // mt#6516: a diagnostic means Git may have skipped an unreadable consumer.
+  for (const exitCode of [0, 1]) {
+    test(`dry-run skips an incomplete Git search with exit ${exitCode}`, async () => {
+      const { run, tasks, events } = fixture(async (command) => {
+        if (command.includes(ADOPTION_SWEEPER_POSITIVE_CONTROL_SIGNAL_NAME)) {
+          return { stdout: "src/canary.ts\0", stderr: "" };
+        }
+        const stderr = "error: cannot open private file";
+        if (exitCode === 1) throw Object.assign(new Error(stderr), { code: exitCode, stderr });
+        return { stdout: "src/only.test.ts\0", stderr };
+      });
+
+      await expect(run({ execute: false })).rejects.toThrow(/callsite check unavailable/);
+      expect(tasks).toEqual([]);
+      expect(events.map(({ event }) => event)).toEqual([CALLSITE_CHECK_UNAVAILABLE_EVENT]);
+      expect(events[0]?.payload.result).toEqual({
+        status: "unavailable",
+        reason: "Git reported an incomplete source search",
+      });
+    });
+  }
 
   test("dry-run rejects an unavailable lookup without proposing or writing", async () => {
     const { tasks, events, run } = fixture();
@@ -723,6 +849,138 @@ const NESTED_TS_PATH = "src/nested/bar.ts";
 const FAKE_INSTALLATION_TOKEN = "fake-installation-token";
 
 describe("checkCallsitesInSnapshot", () => {
+  const name = "sampleAction";
+  const usage = `${name}()`;
+
+  async function expectFunctionUsers(
+    files: Array<{ path: string; content: string }>,
+    expected: CallsiteCheckResult
+  ) {
+    const snapshot = extractTypeScriptSources(buildTestTarGz("repo", files));
+    expect(checkCallsitesInSnapshot(snapshot, name, "function")).toEqual(expected);
+    const result = await checkCallsites(
+      async () => ({ stdout: files.map(({ path }) => `${path}\0`).join(""), stderr: "" }),
+      "/repo",
+      name,
+      (text) => text,
+      "function",
+      async (path) => {
+        const file = files.find((entry) => path === `/repo/${entry.path}`);
+        if (!file) throw new Error("Unknown fixture");
+        return file.content;
+      }
+    );
+    expect(result).toEqual(expected);
+  }
+
+  test("host and archive count only production symbol users across both roots", async () => {
+    const user = "packages/domain/src/use.ts";
+    const fixtures = [
+      { path: "src/def.ts", content: "export function sampleAction() {}" },
+      { path: "src/example.test.ts", content: usage },
+      { path: "src/example.fixture.ts", content: usage },
+      { path: "src/utils/test-utils/example.ts", content: usage },
+      { path: "packages/domain/src/__tests__/other.ts", content: usage },
+      { path: "packages/shared/src/test-support/example.ts", content: usage },
+      { path: "src/__fixtures__/other.tsx", content: usage },
+      { path: "src/unrelated.ts", content: "// sampleAction()\n sampleActionLater()" },
+    ];
+    await expectFunctionUsers(fixtures, { status: "zero" });
+    await expectFunctionUsers([...fixtures, { path: user, content: usage }], {
+      status: "found",
+      count: 1,
+    });
+  });
+
+  test("host and archive ignore standalone and hyphenated test fixtures", async () => {
+    const fixtures = [
+      "src/mcp/boot-persistence-test-fixtures.ts",
+      "packages/domain/src/capacity/sign-in-fixtures.ts",
+      "packages/domain/src/principal-words/fixtures.ts",
+    ];
+
+    await expectFunctionUsers(
+      fixtures.map((path) => ({ path, content: usage })),
+      { status: "zero" }
+    );
+  });
+
+  test("host and archive exclude helpers that import Bun's test runtime", async () => {
+    const helpers = [
+      {
+        path: "packages/domain/src/tasks/mock-backend-factory.ts",
+        content: `import { mock } from "bun:test";\nexport const run = mock(() => ${usage});`,
+      },
+      {
+        path: "src/views/helpers.tsx",
+        content: `import {\n  expect as check\n} from 'bun:test';\ncheck(${usage}).toBe(1);`,
+      },
+    ];
+
+    await expectFunctionUsers(helpers, { status: "zero" });
+  });
+
+  test("host and archive keep production uses beside examples of test imports", async () => {
+    const example = 'import { mock } from "bun:test";';
+
+    await expectFunctionUsers(
+      [
+        { path: "src/mock-server.ts", content: `// ${example}\n${usage};` },
+        {
+          path: "packages/domain/src/guide.ts",
+          content: `const example = '${example}';\n${usage};`,
+        },
+      ],
+      { status: "found", count: 2 }
+    );
+  });
+
+  test("host and archive report an unavailable scan for unreadable imports", async () => {
+    const content = `${usage};\nimport { mock } from "bun:test`;
+
+    await expectFunctionUsers([{ path: "src/incomplete.ts", content }], {
+      status: "unavailable",
+      reason: "Cannot inspect a matching source's imports",
+    });
+  });
+
+  test("host and archive preserve a call after an escaped slash in a regex", async () => {
+    const condition = String.raw`if (/^origin\//.test(ref))`;
+
+    await expectFunctionUsers(
+      [
+        { path: "packages/domain/src/branches.ts", content: `${condition} ${usage}` },
+        { path: "src/comment.ts", content: `${condition} return; // ${usage}` },
+      ],
+      { status: "found", count: 1 }
+    );
+  });
+
+  test("an unreadable host candidate is unavailable without exposing failure details", async () => {
+    const result = await checkCallsites(
+      async () => ({ stdout: "src/unreadable.ts\0", stderr: "" }),
+      "/repo",
+      "missingCandidate",
+      (text) => text,
+      "function",
+      async () => {
+        throw Object.assign(new Error("private source path"), { code: 1 });
+      }
+    );
+    expect(result).toEqual({
+      status: "unavailable",
+      reason: "Cannot read a matching production source",
+    });
+  });
+
+  test("a class declaration alone is not a consumer but constructing it is", () => {
+    const files = new Map([["src/model.ts", "export class SampleRecord {}"]]);
+    const check = () => checkCallsitesInSnapshot({ files }, "SampleRecord", "class");
+    expect(check()).toEqual({ status: "zero" });
+    files.set("src/use.ts", "new SampleRecord()");
+    expect(check()).toEqual({ status: "found", count: 1 });
+  });
+
   function snapshotOf(files: Record<string, string>): RepoSourceSnapshot {
     return { files: new Map(Object.entries(files)) };
   }
@@ -793,6 +1051,24 @@ describe("extractTypeScriptSources", () => {
 });
 
 describe("fetchRepoSourceSnapshot", () => {
+  test("a partial archive containing the canary cannot authorize a zero result", async () => {
+    const canary = buildTarEntry(
+      "repo/src/canary.ts",
+      ADOPTION_SWEEPER_POSITIVE_CONTROL_SIGNAL_NAME
+    );
+    const user = buildTarEntry("repo/packages/domain/src/use.ts", "sampleAction()");
+    // A valid gzip envelope can still wrap a tar cut off before a consumer's body.
+    const truncated = gzipSync(concatUint8Arrays([canary, user.subarray(0, 512)]));
+    const fetchImpl = async () => new Response(new Uint8Array(truncated));
+
+    const result = await fetchRepoSourceSnapshot({
+      acquireTokenFn: async () => FAKE_INSTALLATION_TOKEN,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+
+    expect(result.status).toBe("unavailable");
+  });
+
   test("success: extracts a snapshot from a direct 200 response (no redirect)", async () => {
     const tarGz = buildTestTarGz("edobry-minsky-def5678", [
       { path: "src/foo.ts", content: SAMPLE_TS_CONTENT },
