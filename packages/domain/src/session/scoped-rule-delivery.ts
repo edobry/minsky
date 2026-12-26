@@ -14,8 +14,7 @@ import { join, resolve } from "node:path";
 import { log } from "@minsky/shared/logger";
 import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import { conversationIdFromAgentId, parseAgentId } from "../agent-identity/format";
-import { parseGlobsField } from "../rules/glob-matcher";
-import { FrontMatterRefusedError, parseFrontMatter } from "../text/front-matter";
+import { FrontMatterRefusedError } from "../text/front-matter";
 import { createRenewalSignals, type RenewedAt } from "./scoped-rule-renewal";
 import { createFileShownStore } from "./scoped-rule-shown-store";
 
@@ -28,9 +27,13 @@ import {
   type CompileResult,
 } from "../compile/run-checkout-compile";
 import {
+  RULES_DIR,
   RULE_SOURCES_DIR,
   defaultScopedRuleLoader,
+  readScopedRule,
+  scopedRulePath,
   toWorkspacePath,
+  type ParsedScopedRule,
   type ScopedRuleLoader,
 } from "./scoped-rules";
 
@@ -84,7 +87,6 @@ export const SCOPED_RULE_UNKNOWN_CALLER_TTL_MS = 60 * 60 * 1000;
 /** While this file exists in Minsky's state folder, no rule is delivered. */
 export const SCOPED_RULE_SWITCH_FILE = "scoped-rule-delivery.off";
 
-const RULES_DIR = ".claude/rules";
 const RULE_CACHE_MS = 5_000;
 const SENTENCE_MAX_CHARS = 200;
 
@@ -191,12 +193,9 @@ export interface ScopedRuleDelivery {
   workerStarting(sessionDir: string): void;
 }
 
-interface LoadedRule {
+interface LoadedRule extends ParsedScopedRule {
   name: string;
-  file: string;
-  patterns: string[];
-  globs: Bun.Glob[];
-  body: string;
+  path: string;
 }
 
 /** The first sentence of a rule's text, skipping headings, comments and tables. */
@@ -251,7 +250,12 @@ const WORKER_START_ENTRY = "start";
 const workerStartKey = (sessionDir: string) => `worker-start|${sessionDir}`;
 
 export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRuleDelivery {
-  const cache = new Map<string, { at: number; rules: LoadedRule[] }>();
+  interface CachedRules {
+    at: number;
+    rules: LoadedRule[];
+    note: string;
+  }
+  const cache = new Map<string, CachedRules>();
 
   /** The latest moment after which nothing shown before still counts. */
   function renewedAt(sessionDir: string, conversation: string | null): number {
@@ -351,31 +355,24 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
   }
 
   /** The workspace's rules, or `null` when its rules folder is absent. */
-  function loadRules(sessionDir: string): LoadedRule[] | null {
+  function loadRules(sessionDir: string): CachedRules | null {
     const cached = cache.get(sessionDir);
-    if (cached && deps.now() - cached.at < RULE_CACHE_MS) return cached.rules;
+    if (cached && deps.now() - cached.at < RULE_CACHE_MS) return cached;
 
-    const names = deps.loader.listRuleFiles(sessionDir);
+    const unread: string[] = [];
+    const names = deps.loader.listRuleFiles(sessionDir, unread);
     if (names === null) return null;
     const rules: LoadedRule[] = [];
     for (const file of names) {
       try {
-        const parsed = parseFrontMatter(
-          deps.loader.readRuleFile(sessionDir, file),
-          `${sessionDir}/${RULES_DIR}/${file}`
-        );
-        const patterns = parseGlobsField(parsed.data["paths"]);
-        if (patterns.length === 0) continue;
-        rules.push({
-          name: file.replace(/\.md$/, ""),
-          file,
-          patterns,
-          globs: patterns.map((pattern) => new Bun.Glob(pattern)),
-          body: parsed.content.trim(),
-        });
+        const path = scopedRulePath(file);
+        const rule = readScopedRule(deps.loader, sessionDir, file);
+        if (rule.patterns.length === 0) continue;
+        const name = typeof file === "string" ? file.replace(/\.mdc?$/, "") : file.id;
+        rules.push({ name, path, ...rule });
       } catch (error) {
-        // intentional-swallow: one unreadable rule must not cost the others, or the read;
-        // a refused one is named all the same
+        // The cache must retain failed reads as well as failed directory probes.
+        unread.push(scopedRulePath(file));
         if (error instanceof FrontMatterRefusedError) {
           (deps.reportRefused ?? ((message) => log.error(message)))(error.message);
         }
@@ -384,8 +381,10 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     // A workspace's rules are of use for five seconds: without this a server that
     // runs for weeks would keep the rule texts of every workspace it ever served.
     dropExpired(cache, deps.now(), RULE_CACHE_MS);
-    cache.set(sessionDir, { at: deps.now(), rules });
-    return rules;
+    const note = unread.length ? `${BLOCK_NOTE} Could not read: ${unread.join(", ")}` : BLOCK_NOTE;
+    const entry = { at: deps.now(), rules, note };
+    cache.set(sessionDir, entry);
+    return entry;
   }
 
   function deliverUnguarded(request: ScopedRuleRequest): ScopedRulesBlock | null {
@@ -404,9 +403,7 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     if (loaded === null) return notLoadedBlock(sessionDir);
     // The failed compile left no folder and one is there now: something else made it.
     if (attempt) attempts.delete(sessionDir);
-    const matching = loaded.filter((rule) =>
-      files.some((file) => rule.globs.some((glob) => glob.match(file)))
-    );
+    const matching = loaded.rules.filter((rule) => rule.matches(files));
     if (matching.length === 0) return null;
 
     const { key, ttl, conversation } = memoryOf(request.caller, sessionDir);
@@ -426,10 +423,10 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
       if (seen === "full") continue;
       const base = {
         name: rule.name,
-        path: `${RULES_DIR}/${rule.file}`,
+        path: rule.path,
         appliesTo: rule.patterns,
       };
-      const short = rule.body.length <= SCOPED_RULE_CHAR_LIMIT;
+      const short = !rule.pointerOnly && rule.body.length <= SCOPED_RULE_CHAR_LIMIT;
       const whole = request.mode === "full" && short && rule.body.length <= room;
       // A pointer is final only for a rule that never arrives whole.
       const final = request.mode === "full" && (whole || !short);
@@ -447,7 +444,7 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     // Remembered before the answer leaves: a store that cannot write shows nothing,
     // so a broken disk can never repeat every rule on every call.
     deps.store.put(key, live);
-    return { note: BLOCK_NOTE, rules: delivered };
+    return { note: loaded.note, rules: delivered };
   }
 
   return {

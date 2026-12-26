@@ -7,7 +7,9 @@ type Source = "Claude" | "Codex";
 type Receipt = {
   at: number;
   last?: Snapshot | null;
+  outlook?: ReadingResult["outlook"];
   refresh?: ReadingResult["refresh"];
+  resetOutlook?: ReadingResult["resetOutlook"];
   snapshot: Snapshot | null;
   reason: ReadingReason | null;
   checksStopped?: boolean;
@@ -55,6 +57,8 @@ export function useConductorReading(
           at,
           refresh: result.refresh,
           snapshot: parsed,
+          resetOutlook: source === "Codex" ? result.resetOutlook : undefined,
+          outlook: result.outlook,
           reason: null,
           checksStopped: source === "Claude" && result.checksStopped === true,
           ...(source === "Claude" && result.notice && { notice: result.notice }),
@@ -88,6 +92,8 @@ export function useConductorReading(
   }, [client, enabled, source, refetch]);
   return {
     refresh: query.data?.refresh,
+    resetOutlook: load && !query.isError ? query.data?.resetOutlook : undefined,
+    outlook: load && !query.isError ? query.data?.outlook : undefined,
     last: load && !query.isError ? query.data?.last : null,
     checksStopped: query.data?.checksStopped === true,
     notice: query.data?.notice ?? null,
