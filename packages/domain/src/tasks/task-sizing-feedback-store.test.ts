@@ -101,6 +101,25 @@ describe("stored sizing evidence", () => {
     expect(result.tasks[0]?.pulls.map((pr) => pr.number)).toEqual([opened.number]);
   });
 
+  test("a replayed close cannot overwrite a later reopen", async () => {
+    const close = { ...opened, action: "closed", delivery: "close" };
+    const reopen = { ...opened, action: "reopened", delivery: "reopen" };
+    const result = await readFeedbackTasks(project, async () => [
+      { ...row, receipts: [opened, close, reopen, close] },
+    ]);
+    expect(result.tasks[0]?.pulls[0]).toMatchObject({ closed: false, merged: false });
+  });
+
+  test("excludes truncated evidence instead of scoring a partial review history", async () => {
+    const excessive = Array.from({ length: 501 }, (_, i) => ({
+      number: 100,
+      disposition: String(i),
+    }));
+    const result = await readFeedbackTasks(project, async () => [{ ...row, findings: excessive }]);
+    expect(result.truncated).toBe(true);
+    expect(result.tasks[0]).toMatchObject({ incomplete: true, pulls: [] });
+  });
+
   test("a failed query rejects instead of returning a successful empty population", async () => {
     await expect(
       readFeedbackTasks(project, async () => {

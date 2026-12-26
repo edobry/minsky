@@ -2,7 +2,12 @@ import { sql, type SQL } from "drizzle-orm";
 import { DEFAULT_LIST_CAP } from "../utils/list-pagination";
 import type { FeedbackTask, Opening } from "./task-sizing-feedback";
 
+// In this project's archive one PR had up to 62 blockers, a task up to 19
+// deliveries, 18 reviews and 5 implementers. Fetch one extra to detect overflow.
+const EVIDENCE_CAP = 64;
+
 interface Receipt {
+  delivery?: string;
   number: number;
   at: number;
   repo: string;
@@ -29,6 +34,7 @@ type Query = (statement: SQL) => Promise<readonly FeedbackRow[]>;
  * applying the cohort limit. Only project and branch matched PR metadata is
  * returned, never webhook bodies, task prose or reviewer comments. */
 function history(project: string) {
+  const limit = EVIDENCE_CAP + 1;
   return sql`
     WITH earliest AS (
       SELECT DISTINCT ON (t.id) t.id, t.status, p.slug, t.project_id, e.created_at AS ready,
@@ -47,53 +53,67 @@ function history(project: string) {
       SELECT least(min(c.ready), min(s.created_at)) AS since
       FROM cohort c LEFT JOIN system_events s
         ON s.related_task_id = c.id AND s.event_type = 'session.started'
-    ), receipts AS MATERIALIZED (
-      SELECT c.id, w.received_at, w.body->>'action' AS action,
+    ), raw_receipts AS MATERIALIZED (
+      SELECT c.id, w.received_at, w.delivery_id AS delivery, w.body->>'action' AS action,
+        (w.body#>>'{pull_request,updated_at}')::timestamptz AS changed,
         w.body#>>'{repository,full_name}' AS repo, w.body#>>'{pull_request,head,repo,full_name}' AS head_repo,
         w.body#>>'{pull_request,head,ref}' AS branch, w.body#>>'{pull_request,head,sha}' AS head,
-        w.body#>'{pull_request,number}' AS number, w.body#>'{pull_request,changed_files}' AS files,
+        (w.body#>>'{pull_request,number}')::int AS number, w.body#>'{pull_request,changed_files}' AS files,
         w.body#>'{pull_request,merged}' AS merged,
         extract(epoch FROM (w.body#>>'{pull_request,created_at}')::timestamptz) * 1000 AS opened
       FROM reviewer_webhook_events w JOIN cohort c
         ON w.body#>>'{repository,full_name}' = c.slug
         AND w.body#>>'{pull_request,head,ref}' = c.branch
         AND w.body#>>'{pull_request,head,repo,full_name}' = c.slug
-      WHERE w.event_type = 'pull_request' AND w.received_at >= (SELECT since FROM window_start)
+      WHERE w.event_type = 'pull_request' AND w.outcome <> 'failed_at_signature'
+        AND w.received_at >= (SELECT since FROM window_start)
         AND w.body->>'action' IN ('opened','synchronize','closed','reopened')
+    ), receipts AS MATERIALIZED (
+      -- The webhook store enforces unique delivery IDs. Collapse repeated
+      -- payloads under new IDs as well, retaining the original event order.
+      SELECT DISTINCT ON (id, number, action, head, changed) * FROM raw_receipts
+      ORDER BY id, number, action, head, changed, received_at, delivery
+    ), first_pr AS (
+      SELECT DISTINCT ON (id) id, number FROM receipts WHERE action = 'opened'
+      ORDER BY id, opened, number
     )
     SELECT c.id AS "taskId", c.status, c.project_id AS project, c.slug AS repo,
       (extract(epoch FROM c.ready) * 1000)::double precision AS ready, c.forecast,
-      EXISTS (SELECT 1 FROM system_events e WHERE e.related_task_id = c.id AND e.created_at < c.ready
+      (EXISTS (SELECT 1 FROM receipts r WHERE r.id=c.id AND r.opened < extract(epoch FROM c.ready)*1000)
+      OR EXISTS (SELECT 1 FROM system_events e WHERE e.related_task_id = c.id AND e.created_at < c.ready
         AND (e.event_type = 'changeset.created' OR e.event_type = 'pr.merged'
-          OR (e.event_type = 'task.status_changed' AND e.payload->>'newStatus' IN ('IN-PROGRESS','IN-REVIEW','DONE')))) AS "priorWork",
-      COALESCE((SELECT jsonb_agg(jsonb_build_object(
+          OR (e.event_type = 'task.status_changed' AND e.payload->>'newStatus' IN ('IN-PROGRESS','IN-REVIEW','DONE'))))) AS "priorWork",
+      to_jsonb(ARRAY(SELECT jsonb_build_object(
         'id',e.payload->>'sessionId','owner',l.agent_session_id,
-        'started',extract(epoch FROM e.created_at)*1000) ORDER BY e.created_at)
+        'started',extract(epoch FROM e.created_at)*1000)
         FROM system_events e LEFT JOIN minsky_session_links l
           ON l.minsky_session_id = e.payload->>'sessionId' AND l.link_type = 'session_creator'
-        WHERE e.related_task_id = c.id AND e.event_type = 'session.started'), '[]') AS workspaces,
-      COALESCE((SELECT jsonb_agg(jsonb_build_object(
+        WHERE e.related_task_id = c.id AND e.event_type = 'session.started'
+        ORDER BY e.created_at, e.id LIMIT ${limit})) AS workspaces,
+      to_jsonb(ARRAY(SELECT jsonb_build_object(
         'agent',i.agent_session_id,'parent',i.parent_agent_session_id,'workspace',i.subagent_session_id,
         'started',extract(epoch FROM i.started_at)*1000,'ended',extract(epoch FROM i.ended_at)*1000)
-        ORDER BY i.started_at)
-        FROM subagent_invocations i WHERE i.task_id = c.id AND i.agent_type = 'implementer'), '[]') AS launches,
-      COALESCE((SELECT jsonb_agg(jsonb_build_object('repo',r.repo,'headRepo',r.head_repo,
-        'branch',r.branch,'head',r.head,'number',r.number,'action',r.action,
-        'files',r.files,'at',r.opened,'merged',r.merged) ORDER BY r.received_at)
-        FROM receipts r WHERE r.id=c.id), '[]') AS receipts,
-      COALESCE((SELECT jsonb_agg(jsonb_build_object('number',m.pr_number,'head',m.head_sha,
+        FROM subagent_invocations i WHERE i.task_id = c.id AND i.agent_type = 'implementer'
+        ORDER BY i.started_at,i.id LIMIT ${limit})) AS launches,
+      to_jsonb(ARRAY(SELECT jsonb_build_object('repo',r.repo,'headRepo',r.head_repo,
+        'branch',r.branch,'head',r.head,'number',r.number,'action',r.action,'delivery',r.delivery,
+        'files',r.files,'at',r.opened,'merged',r.merged)
+        FROM receipts r WHERE r.id=c.id AND r.number=pr.number
+        ORDER BY r.changed, r.received_at, r.delivery LIMIT ${limit})) AS receipts,
+      to_jsonb(ARRAY(SELECT jsonb_build_object('number',m.pr_number,'head',m.head_sha,
         'at',extract(epoch FROM m.created_at)*1000,'iteration',m.iteration_index,
-        'verdict',m.verdict,'blockers',m.new_blocker_count) ORDER BY m.created_at, m.id)
+        'verdict',m.verdict,'blockers',m.new_blocker_count)
         FROM reviewer_convergence_metrics m
         WHERE m.pr_owner=split_part(c.slug,'/',1) AND m.pr_repo=split_part(c.slug,'/',2)
-          AND m.pr_number IN (SELECT (r.number::text)::int FROM receipts r WHERE r.id=c.id AND r.action='opened')), '[]') AS reviews,
-      COALESCE((SELECT jsonb_agg(jsonb_build_object('number',f.pr_number,'disposition',f.disposition) ORDER BY f.created_at,f.id)
+          AND m.pr_number=pr.number ORDER BY m.created_at, m.id LIMIT ${limit})) AS reviews,
+      to_jsonb(ARRAY(SELECT jsonb_build_object('number',f.pr_number,'disposition',f.disposition)
         FROM reviewer_findings f
         WHERE f.pr_owner=split_part(c.slug,'/',1) AND f.pr_repo=split_part(c.slug,'/',2) AND f.severity='BLOCKING'
-          AND f.pr_number IN (SELECT (r.number::text)::int FROM receipts r WHERE r.id=c.id AND r.action='opened')), '[]') AS findings,
-      COALESCE((SELECT jsonb_agg(e.payload->'prNumber') FROM system_events e
-        WHERE e.related_task_id=c.id AND e.event_type='pr.merged' AND e.created_at >= c.ready), '[]') AS merged
-    FROM cohort c ORDER BY c.ready DESC, c.id
+          AND f.pr_number=pr.number ORDER BY f.created_at,f.id LIMIT ${limit})) AS findings,
+      to_jsonb(ARRAY(SELECT DISTINCT pr.number FROM system_events e
+        WHERE e.related_task_id=c.id AND e.event_type='pr.merged' AND e.created_at >= c.ready
+          AND e.payload->'prNumber'=to_jsonb(pr.number) LIMIT 1)) AS merged
+    FROM cohort c LEFT JOIN first_pr pr ON pr.id=c.id ORDER BY c.ready DESC, c.id
   `;
 }
 
@@ -130,7 +150,12 @@ function prEvidence(row: FeedbackRow) {
       });
     }
   }
+  const seen = new Set<string>();
   for (const receipt of row.receipts) {
+    if (receipt.delivery) {
+      if (seen.has(receipt.delivery)) continue;
+      seen.add(receipt.delivery);
+    }
     const pr = pulls.get(receipt.number);
     if (
       !pr ||
@@ -151,14 +176,14 @@ function prEvidence(row: FeedbackRow) {
 
 export async function readFeedbackTasks(project: string, query: Query) {
   const rows = (await query(history(project))).filter((row) => row.project === project);
-  const tasks: FeedbackTask[] = rows.slice(0, DEFAULT_LIST_CAP).map((row) => ({
-    taskId: row.taskId,
-    status: row.status,
-    ready: row.ready,
-    forecast: row.forecast,
-    launches: row.launches,
-    workspaces: row.workspaces,
-    ...prEvidence(row),
-  }));
-  return { tasks, truncated: rows.length > DEFAULT_LIST_CAP };
+  const tasks = rows.slice(0, DEFAULT_LIST_CAP).map((row): FeedbackTask => {
+    const { taskId, status, ready, forecast, launches, workspaces } = row;
+    const base = { taskId, status, ready, forecast };
+    const evidence = [launches, workspaces, row.receipts, row.reviews, row.findings, row.merged];
+    if (evidence.some((records) => records.length > EVIDENCE_CAP)) {
+      return { ...base, incomplete: true, launches: [], workspaces: [], pulls: [] };
+    }
+    return { ...base, launches, workspaces, ...prEvidence(row) };
+  });
+  return { tasks, truncated: rows.length > DEFAULT_LIST_CAP || tasks.some((t) => t.incomplete) };
 }

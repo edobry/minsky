@@ -39,6 +39,7 @@ export interface FeedbackTask {
   workspaces: WorkspaceLink[];
   launches: Launch[];
   priorWork?: boolean;
+  incomplete?: boolean;
 }
 
 export interface WorkerReading {
@@ -80,6 +81,11 @@ function observedPr(pr: Opening | undefined) {
   const first = reviews.find((r) => r.head === pr.head && r.iteration === 1);
   const decision =
     first?.verdict === changes || first?.verdict === "approve" ? first.verdict : null;
+  const earliestChange = reviews
+    .filter((r) => r.verdict === changes)
+    .reduce<
+      (typeof reviews)[number] | undefined
+    >((first, row) => (!first || first.at > row.at ? row : first), undefined);
   const reviewed = new Set(reviews.map((r) => r.head));
   const revisions = new Set([...pr.revisions, ...reviewed]);
   revisions.delete(pr.head);
@@ -101,9 +107,9 @@ function observedPr(pr: Opening | undefined) {
     },
     reviewedHeads: reviewed.size,
     revisions: revisions.size,
-    reviewedAfterChanges: reviews.some(
-      (r) => r.verdict === changes && reviews.some((next) => next.head !== r.head && next.at > r.at)
-    ),
+    reviewedAfterChanges:
+      !!earliestChange &&
+      reviews.some((r) => r.head !== earliestChange.head && r.at > earliestChange.at),
   };
 }
 
@@ -178,13 +184,19 @@ function evaluate(task: FeedbackTask, workers: WorkerReading[]) {
     (pr && pr.at < ready) ||
     task.launches.some((l) => l.started < ready) ||
     workers.some((w) => w.started < ready);
-  if (!parsed.success || started) {
+  if (!parsed.success || started || task.incomplete) {
     const abstained = z.object({ state: z.literal("abstained") }).safeParse(task.forecast).success;
     return {
       taskId,
       status,
       ready,
-      excluded: abstained ? "abstained" : started ? "afterStart" : "incompatible",
+      excluded: task.incomplete
+        ? "incomplete"
+        : abstained
+          ? "abstained"
+          : started
+            ? "afterStart"
+            : "incompatible",
       forecast: null,
       outcome: null,
       usage: observedUsage([], undefined, task),
@@ -368,6 +380,7 @@ export function buildSizingFeedback({ tasks, workers, issues, truncated }: Feedb
     claude: metered.filter((r) => r.usage.first?.source === "claude").length,
     noPr: eligible.filter((r) => !r.outcome).length,
     multipleWorkers: eligible.filter((r) => r.usage.observedWorkers > 1).length,
+    incomplete: cases.filter((r) => r.excluded === "incomplete").length,
     abstained: cases.filter((r) => r.excluded === "abstained").length,
     incompatible: cases.filter((r) => r.excluded === "incompatible").length,
     afterStart: cases.filter((r) => r.excluded === "afterStart").length,
@@ -394,8 +407,8 @@ export function buildSizingFeedback({ tasks, workers, issues, truncated }: Feedb
   const summary = {
     state: "available",
     version: SIZING_VERSION,
-    truncated,
-    issues,
+    truncated: truncated || coverage.incomplete > 0,
+    issues: coverage.incomplete ? [...issues, "evidence-truncated"] : issues,
     coverage,
     breadth,
     workload,

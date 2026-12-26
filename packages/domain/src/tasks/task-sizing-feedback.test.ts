@@ -53,6 +53,13 @@ function report(tasks: FeedbackTask[], workers: WorkerReading[] = []) {
 }
 
 describe("prospective task feedback", () => {
+  test("reports incomplete evidence separately from a forecast error or an unmetered success", () => {
+    const result = report([{ ...task, incomplete: true }]);
+    expect(result.cases[0]?.excluded).toBe("incomplete");
+    expect(result.summary.issues).toContain("evidence-truncated");
+    expect(result.summary.coverage).toMatchObject({ eligible: 0, incomplete: 1 });
+    expect(result.summary.breadth.n).toBe(0);
+  });
   test("uses the earliest forecast once, keeps an unobserved task and skips incompatible inputs", () => {
     const result = report([
       { ...task, ready: 15, forecast: { ...forecast, breadth: projection(15) } },

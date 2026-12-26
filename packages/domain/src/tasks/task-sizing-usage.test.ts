@@ -107,6 +107,12 @@ describe("Codex task usage", () => {
     expect(codex([header, scope, start, charge("one"), done])).toEqual([]);
   });
 
+  test("leaves a multi-task child unmetered even when only one workspace is known", () => {
+    const reading = codex([header, start, scope, tool("mt#203"), charge("first"), done]);
+    expect(reading).toHaveLength(1);
+    expect(reading[0]).toMatchObject({ taskId, state: "ambiguous", tokens: null, cached: null });
+  });
+
   test("two workspaces stay ambiguous and incomplete totals or unfinished turns cannot enter calibration", () => {
     const second = { ...task, taskId: "mt#203", workspaces: [{ id: next, owner, started: time }] };
     const linked = codex(

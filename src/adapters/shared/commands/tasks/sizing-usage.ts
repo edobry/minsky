@@ -61,7 +61,7 @@ async function codexWorkers(tasks: FeedbackTask[], root: string, fs: WorkerFiles
     for (const w of task.workspaces) {
       if (!w.owner) continue;
       owners.add(w.owner);
-      from = Math.min(from, Math.max(task.ready, w.started));
+      from = Math.min(from, w.started);
     }
   }
   if (!owners.size) return [];

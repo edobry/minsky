@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import type { FeedbackTask } from "@minsky/domain/tasks/task-sizing-feedback";
+import { buildSizingFeedback, type FeedbackTask } from "@minsky/domain/tasks/task-sizing-feedback";
+import { SIZING_VERSION } from "@minsky/domain/tasks/task-sizing-calibration";
 import { collectWorkerReadings, type WorkerFiles } from "./sizing-usage";
 
 const now = "2026-12-26T01:00:00.000Z";
@@ -80,8 +81,7 @@ test("filters on creator before opening worker bodies and handles a partial loca
   expect(JSON.stringify(missing)).not.toContain("private");
 });
 
-test("matches a worker by workspace and creator, without turning a pending dispatch into a second Claude worker", async () => {
-  const { fs, files } = io();
+function addWorker(files: Map<string, string>) {
   const record = (type: string, payload: object) => JSON.stringify({ type, payload });
   files.set(
     codexFile,
@@ -99,6 +99,45 @@ test("matches a worker by workspace and creator, without turning a pending dispa
       record("event_msg", { type: "task_complete" }),
     ].join("\n")
   );
+}
+
+test("excludes a READY forecast after its Codex worker started even with a later opening", async () => {
+  const { fs, files } = io();
+  addWorker(files);
+  const estimate = { low: 1, estimate: 2, high: 4 };
+  const tasks = [
+    {
+      ...task,
+      ready: start + 5,
+      forecast: {
+        version: SIZING_VERSION,
+        state: "estimated",
+        workload: { ...estimate, unit: "sonnet-input-equivalent" },
+        breadth: { ...estimate, unit: "opening-pr-files" },
+      },
+      pulls: [
+        {
+          number: 2,
+          at: start + 50,
+          files: 2,
+          head: "main",
+          closed: false,
+          merged: false,
+          revisions: [],
+          reviews: [],
+        },
+      ],
+    },
+  ];
+  const usage = await collectWorkerReadings(tasks, roots, fs);
+  const report = buildSizingFeedback({ ...usage, tasks, truncated: false });
+  expect(report.cases[0]?.excluded).toBe("afterStart");
+  expect(report.summary.breadth.n).toBe(0);
+});
+
+test("matches a worker by workspace and creator, without turning a pending dispatch into a second Claude worker", async () => {
+  const { fs, files } = io();
+  addWorker(files);
   const result = await collectWorkerReadings(
     [
       {

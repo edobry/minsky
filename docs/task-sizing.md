@@ -105,7 +105,10 @@ unresolved project returns `state: "unavailable"` and a reason.
 The comparison runs on read. There is no separate job to start. Later reviews, additional
 workers and closing events affect the next read. The fit stays fixed. The report keeps
 the **first recorded READY snapshot** per task, including abstentions. It selects the
-latest 500 such tasks, before exclusions, and flags a truncated population. An earlier
+latest 500 such tasks, before exclusions, and flags a truncated population. The reader
+deduplicates deliveries and considers the first observed opening. Per task it checks
+up to 64 records of each kind (workspaces, launches, PR events, reviews and findings).
+An overflow excludes the task from scoring and increments `coverage.incomplete`. An earlier
 implementation, PR or execution transition disqualifies a late snapshot. A closing or
 revision event can prove prior work even when the opening delivery is missing. Webhook
 history starts at the earliest snapshot or workspace in the sample, whichever came first.
@@ -156,7 +159,9 @@ title, a prompt or a conversation that created several workspaces is insufficien
 The [usage reader](../packages/domain/src/tasks/task-sizing-usage.ts) checks the owning
 thread, distinct response IDs, a finished turn, one model and agreement with the cumulative
 token counter. This avoids [recounting inherited history](https://github.com/ccusage/ccusage/issues/897).
-A different task outside the selected cohort or unrecorded side work can escape the check.
+A second explicit task reference disqualifies the child, even outside this cohort.
+This can exclude a worker that only cited another task. Unrecorded side work can still
+escape the check.
 Keep this evidence apart from a direct Claude invocation. Work done directly in a
 supervisor chat can have a PR and remain unmetered.
 

@@ -179,7 +179,7 @@ export function linkCodexWorkers(
     const matched = tasks.flatMap((t) =>
       t.workspaces.filter((w) => worker.ids.has(w.id)).map((w) => ({ taskId: t.taskId, ...w }))
     );
-    const ambiguous = new Set(matched.map((m) => m.id)).size > 1;
+    const ambiguous = worker.tasks.size !== 1 || new Set(matched.map((m) => m.id)).size > 1;
     for (const m of matched) {
       if (m.owner !== worker.owner || worker.started < m.started || !worker.tasks.has(m.taskId))
         continue;
