@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { codexRunout } from "./reset-meters";
+import type { RecentReading } from "./recent-history";
 import { WEEK_MINUTES } from "./reset-use";
 import { RESET_PACES, type ResetOffer } from "./reset-pace";
 import type { ResetJournal } from "./reset-cycle";
@@ -127,6 +129,67 @@ export function parseResetJournal(raw: unknown): ResetJournal {
   return value;
 }
 
+const supervisorPace = z
+  .strictObject({
+    binding: key,
+    post: id,
+    announcedAt: stamp,
+    deadline: stamp,
+    plan: z.string().trim().min(1).max(32),
+    resetAt: stamp,
+    confirmedAt: stamp,
+    until: stamp,
+    applied: pace,
+  })
+  .refine(
+    (r) =>
+      r.announcedAt <= r.confirmedAt &&
+      r.confirmedAt < r.until &&
+      r.until <= r.deadline &&
+      r.until <= r.resetAt
+  );
+
+export function parseSupervisorPace(raw: unknown) {
+  const parsed = supervisorPace.safeParse(raw);
+  if (!parsed.success) throw new Error("Invalid supervisor pace");
+  return parsed.data;
+}
+
+/** Only describe an instruction already issued. A receipt cannot change the recommendation. */
+export function withSupervisorPace(journal: ResetJournal, raw: unknown): ResetJournal {
+  const result = supervisorPace.safeParse(raw);
+  if (!result.success) return journal;
+  const r = result.data;
+  const { decision } = journal;
+  const { outlook: summary } = decision;
+  const frame = journal.frames.at(-1);
+  const week = journal.windows.find((w) => w.durationMinutes === WEEK_MINUTES);
+  if (
+    !frame ||
+    !week ||
+    decision.end ||
+    decision.stage === "ended" ||
+    (summary.status !== "scheduled" && summary.status !== "uncertain") ||
+    r.binding !== journal.binding ||
+    r.post !== journal.post ||
+    r.announcedAt !== summary.announcedAt ||
+    r.deadline !== summary.deadline ||
+    r.confirmedAt > summary.asOf ||
+    r.until < summary.expiresAt ||
+    r.plan !== frame.plan ||
+    r.resetAt !== frame.resetAt ||
+    r.resetAt !== week.resetAt ||
+    frame.passiveAt !== week.observedAt ||
+    week.usedPercent !== frame.usedPercent ||
+    ((r.applied === "push" || r.applied === "elevated") &&
+      (summary.status !== "scheduled" ||
+        summary.recommended !== r.applied ||
+        summary.usablePoints === null))
+  )
+    return journal;
+  return { ...journal, decision: { ...decision, outlook: { ...summary, applied: r.applied } } };
+}
+
 interface ViewerWindow {
   durationMinutes: number;
   usedPercent: number;
@@ -212,4 +275,32 @@ export function projectResetOutlook(
     return { ...outlook, expiresAt: Math.min(offer.verifiedUntil, outlook.expiresAt) };
   }
   return outlook;
+}
+
+/** The supervisor's fresh client reading and the latest passive frame can have
+ * different timestamps. Before suggesting additional work, both must still agree
+ * with the assessed balances, including any shorter limit. */
+export function supervisorOutlook(
+  journal: ResetJournal,
+  binding: string,
+  rows: readonly ViewerWindow[],
+  now: number,
+  offer: ResetOffer | null,
+  history: readonly RecentReading[] | null
+) {
+  const view = projectResetOutlook(journal, binding, rows, now, offer);
+  if (view?.recommended !== "elevated" && view?.recommended !== "push") return view;
+  if (!history?.length || view.status !== "scheduled" || !view.usablePoints) return undefined;
+  const latest = history.reduce((at, r) => Math.max(at, r.observedAt), 0);
+  const batch = history.filter((r) => r.observedAt === latest);
+  const current = batch.filter(
+    (r): r is RecentReading & { usedPercent: number } => r.usedPercent !== null
+  );
+  if (
+    batch.length !== current.length ||
+    !projectResetOutlook(journal, binding, current, now, offer)
+  )
+    return undefined;
+  const timing = codexRunout(current, history, now);
+  return timing && timing.windows.every((w) => w.kind !== "used-up") ? view : undefined;
 }

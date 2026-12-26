@@ -11,7 +11,7 @@ import { liveAccountDeps } from "@minsky/domain/capacity/live-account";
 import { withRecentHistory } from "@minsky/domain/capacity/recent-history";
 import { readResetHistory } from "@minsky/domain/capacity/reset-history";
 import { matchResetInterval } from "@minsky/domain/capacity/reset-interval";
-import { parseResetJournal } from "@minsky/domain/capacity/reset-journal";
+import { parseResetJournal, parseSupervisorPace } from "@minsky/domain/capacity/reset-journal";
 import { localAccount } from "../src/commands/ops/codex-identity";
 import { readPrivateReset, writePrivateReset } from "../src/commands/ops/reset-store";
 import { readResetCache } from "./codex-reset-io";
@@ -56,6 +56,7 @@ export function privateInputs(): ResetInputs {
     source: () => readResetCache(),
     previous: () => readPrivateReset("pace", parseResetJournal),
     review: () => readPrivateReset("review", parseReviewEvidence),
+    supervisor: () => readPrivateReset("applied", parseSupervisorPace),
     direct: localRead,
     passive: (key, interval) =>
       withRecentHistory((sql) => {

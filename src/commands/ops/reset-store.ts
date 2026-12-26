@@ -21,6 +21,7 @@ const MARKERS = {
   review: "codex-reset-review.json",
   notice: "codex-reset-notice.json",
   pace: "codex-reset-pace.json",
+  applied: "codex-reset-applied.json",
 } as const;
 type Purpose = keyof typeof MARKERS;
 const PRIVATE_MODE = 0o600;

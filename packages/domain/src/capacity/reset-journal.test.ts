@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import { assessResetCycle } from "./reset-cycle";
-import { parseResetJournal, projectResetOutlook } from "./reset-journal";
+import { parseResetJournal, projectResetOutlook, supervisorOutlook } from "./reset-journal";
 
 const NOW = Date.parse("2026-12-26T01:00:00Z");
 const MIN = 60_000;
@@ -60,6 +60,39 @@ function example(includeShort = false, passiveAt = NOW) {
 }
 
 describe("private pace journal", () => {
+  test("private advice needs the same complete limits even after a live account read", () => {
+    const { row, short, state } = example(true);
+    const journal = parseResetJournal({
+      ...state,
+      decision: {
+        ...state.decision,
+        outlook: { ...state.decision.outlook, recommended: "elevated", usablePoints: 1 },
+      },
+    });
+    const live = [row, short];
+    const next = NOW + 100;
+    const observed = { observedAt: next, receivedAt: next };
+    const newer = live.map((r) => ({ ...r, ...observed }));
+    const project = (history: typeof live | null) =>
+      supervisorOutlook(journal, KEY, live, next, liveOffer, history);
+    expect(project(newer)?.recommended).toBe("elevated");
+    for (const history of [
+      null,
+      [],
+      [row],
+      [row, short, { ...short, ...observed, usedPercent: 100 }],
+      [row, short, { ...row, ...observed }, { ...short, ...observed, usedPercent: 31 }],
+      [row, short, { ...short, observedAt: NOW - 1, receivedAt: NOW - 1, usedPercent: 100 }],
+      [row, { ...short, receivedAt: next + 1 }],
+      [row, short, { ...short, durationMinutes: 120 }],
+    ])
+      expect(project(history)).toBeUndefined();
+    expect(supervisorOutlook(state, KEY, live, next, liveOffer, null)).toEqual(
+      state.decision.outlook
+    );
+    expect(supervisorOutlook(journal, KEY, live, next, null, newer)).toBeUndefined();
+  });
+
   test("projects only the announced reset, only for the same fresh owner and week", () => {
     const { row, state } = example();
     const decoded = parseResetJournal(structuredClone(state));

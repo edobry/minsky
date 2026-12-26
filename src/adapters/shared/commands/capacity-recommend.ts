@@ -101,6 +101,13 @@ import {
   type ResetOfferReport,
 } from "@minsky/domain/capacity/reset-offer-reading";
 import { defaultCapacityStateDir } from "@minsky/domain/capacity/live";
+import { localAccount } from "../../../commands/ops/codex-identity";
+import { readPrivateReset, resetBinding } from "../../../commands/ops/reset-store";
+import { resetNoticeStateSchema } from "@minsky/domain/capacity/codex-reset-notice";
+import { currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
+import { parseResetJournal, supervisorOutlook } from "@minsky/domain/capacity/reset-journal";
+import { readResetHistory } from "@minsky/domain/capacity/reset-history";
+import type { ResetDecision } from "@minsky/domain/capacity/reset-pace";
 import type { VerifiedAccount } from "@minsky/domain/capacity/subscriptions";
 import type { CapacityState, Provider } from "@minsky/domain/capacity/types";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
@@ -111,6 +118,7 @@ import { CAPACITY_WAIT_COMMAND } from "./capacity-wait";
 export const CAPACITY_RECOMMEND_COMMAND_ID = "capacity.recommend";
 
 type Env = Readonly<Record<string, string | undefined>>;
+type KnownWindow = CachedReading & { readonly usedPercent: number };
 
 export interface RecommendCommandDeps {
   readonly codexClient?: ReturnType<typeof liveCodexClient>;
@@ -171,6 +179,11 @@ export interface RecommendCommandDeps {
    * chat that asks; the ranking and the reset strategy do not read it.
    */
   readonly resetOffers?: ResetOfferLookup;
+  /** Read only the account-bound assessment written by the local Conductor service. */
+  readonly resetAdvice?: (
+    account: string,
+    windows: readonly KnownWindow[]
+  ) => Promise<ResetDecision["outlook"] | undefined>;
   /**
    * The Claude chats and workers active on this machine (mt#5588). Optional: without it the
    * response carries no running-work block. A failure is reported as unknown running work.
@@ -699,6 +712,41 @@ export async function recommendFromLocal(
   return { ...response, telemetry };
 }
 
+async function readCodexAdvice(deps: RecommendCommandDeps, account: Gathered | undefined) {
+  if (!account || !deps.resetAdvice) return undefined;
+  const { snapshot, verified } = account;
+  if (
+    snapshot.provider !== "openai" ||
+    snapshot.kind !== "collected" ||
+    !verified.matches(snapshot.accountRef)
+  )
+    return undefined;
+  const windows = snapshot.readings.filter(
+    (row) => row.limitId === "codex" && row.scope === "none"
+  );
+  if (
+    !windows.length ||
+    !windows.every(
+      (row): row is KnownWindow =>
+        row.provider === "openai" &&
+        row.accountRef === snapshot.accountRef &&
+        row.usedPercent !== null &&
+        Number.isFinite(row.usedPercent) &&
+        row.usedPercent >= 0 &&
+        row.usedPercent <= 100
+    )
+  )
+    return undefined;
+  try {
+    const outlook = await deps.resetAdvice(snapshot.accountRef, windows);
+    const now = deps.now();
+    return outlook && outlook.asOf <= now && now < outlook.expiresAt ? outlook : undefined;
+  } catch {
+    // intentional-swallow: a local cache failure must neither expose paths nor veto ordinary work.
+    return undefined;
+  }
+}
+
 async function adviseFromLocal(
   input: Params,
   deps: RecommendCommandDeps,
@@ -879,17 +927,24 @@ async function adviseFromLocal(
   const detail = input.detail === true;
   const stored = await claudeResetOffers(deps, gathered, assessedAt);
   const resetOffers = stored === undefined || detail ? stored : summarizeResetOffers(stored);
-  const withPromotions = <T extends object>(r: T) => ({
-    ...(blocks === undefined ? r : { ...r, promotions: blocks }),
-    ...(resetOffers === undefined ? {} : { resetOffers }),
-    ...(pacePlan === undefined ? {} : { pacePlan }),
-  });
-  if (built.kind !== "recommendation") return { response: withPromotions(built), options: null };
+  const openai = gathered.find((g) => g.provider === "openai")?.value;
+  const withPromotions = async <T extends object>(r: T) => {
+    // Read last, after the optional running-work inspection. A decision can expire during it.
+    const resetOutlook = await readCodexAdvice(deps, openai);
+    return {
+      ...(resetOutlook === undefined ? {} : { resetOutlook }),
+      ...(blocks === undefined ? r : { ...r, promotions: blocks }),
+      ...(resetOffers === undefined ? {} : { resetOffers }),
+      ...(pacePlan === undefined ? {} : { pacePlan }),
+    };
+  };
+  if (built.kind !== "recommendation")
+    return { response: await withPromotions(built), options: null };
   const result = withWaitCommand(withResetHint(built, strategy));
   const runningWork = await runningWorkContext(deps, result, detail);
   return {
     response: {
-      ...withPromotions(detail ? result : conciseRecommendation(result)),
+      ...(await withPromotions(detail ? result : conciseRecommendation(result))),
       ...(waitsForClaude(result) ? { waitCommand: CAPACITY_WAIT_COMMAND } : {}),
       ...(strategy === null ? {} : { resetStrategy: strategy }),
       ...(runningWork === undefined ? {} : { runningWork }),
@@ -929,6 +984,27 @@ export const liveRecommendDeps = (): RecommendCommandDeps => {
  */
 const liveCommandDeps = (base: RecommendCommandDeps): RecommendCommandDeps => ({
   ...base,
+  resetAdvice: async (account, windows) => {
+    if ((await localAccount()) !== account) return undefined;
+    const journal = await readPrivateReset("pace", parseResetJournal);
+    if (!journal) return undefined;
+    const recommendation = journal.decision.outlook.recommended;
+    const history =
+      recommendation === "elevated" || recommendation === "push"
+        ? await withRecentHistory((sql) => readResetHistory(sql, account, base.now()))
+        : null;
+    const notice = await readPrivateReset("notice", (value) => resetNoticeStateSchema.parse(value));
+    if ((await localAccount()) !== account) return undefined;
+    const now = base.now();
+    return supervisorOutlook(
+      journal,
+      resetBinding(account),
+      windows,
+      now,
+      currentResetOffer(notice, now),
+      history
+    );
+  },
   resetOffers: (accountBinding) => fileResetOfferLookup(defaultCapacityStateDir())(accountBinding),
   runningWork: async () =>
     summarizeRunningWork(

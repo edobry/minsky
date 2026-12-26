@@ -138,3 +138,33 @@ or different reading, or exhaustion in any active window, hides the suggestion.
 If the database already contains a reading newer than the request's time, the
 Cockpit waits for the next refresh to compare the limits. The original balance
 and its observation time remain visible.
+
+## How to check the decision as the Conductor supervisor
+
+Use the existing private capacity recommendation with Codex enabled. The optional
+`resetOutlook` field comes from the enrolled service. Check `asOf` and
+`expiresAt`, compare the recent and target percentage points per hour, and use the
+stated deadline. Missing or expired advice gives no reason to add work. Leave
+ordinary work and its existing safeguards in place.
+
+The Conductor supervisor decides whether to change pace. A recommendation alone
+cannot show that anyone applied it. The check starts no new agent, sends no Desktop
+message and installs no timer. A supervisor that is not running sees the advice
+only on its next check.
+
+After applying a change, the Conductor supervisor can confirm it for the current
+announcement using `writePrivateReset("applied", receipt, parseSupervisorPace)`.
+Use the parser from `packages/domain/src/capacity/reset-journal.ts`. Include the
+owner binding, plan, weekly renewal, announcement ID, announcement time,
+deadline, confirmation time, the applied pace and the end of the instruction.
+Use the actual start of the instruction. Keep the end within the announced time.
+Replace the receipt when the instruction changes.
+
+The service reads this record alongside the current account readings. A receipt
+describes a decision the supervisor already communicated. It cannot grant extra
+work, change an account setting or establish how much work each chat completed.
+Without matching evidence the applied pace remains unconfirmed.
+
+For any suggestion to take on extra work the command also checks the latest
+passive limits against the local account. If they disagree or any limit is
+exhausted, the command omits the suggestion.
