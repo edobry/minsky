@@ -724,6 +724,17 @@ non-substantive ways:
   (with tool name), or no event (silent no-op when session resolves but no pending
   wakes). `no_session_id` is the v0-inadequacy signal feeding the `InterfaceBinding` model.
 
+Local and remote Cockpit answers and the `asks.respond` command use the same
+best-effort notification path. An Ask with a recorded filing conversation can deliver
+an `ask.answered` wake through a later eligible MCP tool response. The requester
+payload includes the Ask ID, responder and a bounded preview of the answer. The
+diagnostic wake log records the kind and Ask ID and omits the answer and responder.
+The separate activity event records the Ask ID, responder and channel.
+
+A wake does not launch a conversation, claim a receipt or grant permission. An eligible
+requester must still collect a blocking decision with its original receipt. If delivery
+fails, the saved answer remains authoritative.
+
 The session-resolver in v0 maps `args.session`/`args.sessionId` directly and
 `args.task`/`args.taskId` via the existing `sessionProvider.getSessionByTaskId`
 primitive. Tools without any of these args are out of v0's eligibility profile by
