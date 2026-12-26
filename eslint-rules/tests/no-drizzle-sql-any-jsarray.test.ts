@@ -39,6 +39,14 @@ describe("Drizzle ANY operands", () => {
 
   test.each([
     ["literal", "sql`id = ANY(${[1, 2]})`"],
+    ["escaped newline", "sql`id = ANY(\\n${[1, 2]})`"],
+    ["reassigned tag", `${DRIZZLE}let query = other; query = sql; query\`id = ANY(\${[1]})\``],
+    ["write in same block", `function f() { let ids; ids = [1]; return ${ANY_IDS}; }`],
+    ["reassigned to array", `let ids = sql.raw("x"); ids = [1]; ${ANY_IDS}`],
+    ["read before reassignment", `let ids = [1]; ${ANY_IDS}; ids = sql.raw("x");`],
+    ["identity alias", `type Id<T> = T; declare const ids: Id<number[]>; ${ANY_IDS}`],
+    ["nested alias", `type Id<T> = T; type A<T> = Id<T>; const ids: A<string[]> = f(); ${ANY_IDS}`],
+    ["default alias", `type Id<T = number[]> = T; declare const ids: Id; ${ANY_IDS}`],
     ["member, case and multiline whitespace", "db.sql`id = any \n (\n ${[...ids]} )`"],
     ["angle assertion", "sql`id = ANY(${<number[]>input})`"],
     ["satisfies", "sql`id = ANY(${[1] satisfies number[]})`"],
@@ -97,6 +105,20 @@ describe("Drizzle ANY operands", () => {
     ["scalar", `const ids = "a"; ${ANY_IDS}`],
     ["unrelated type", `declare const ids: Uint8Array; ${ANY_IDS}`],
     ["unknown binding", ANY_IDS],
+    ["replaced tag", `${DRIZZLE}let query = sql; query = other; query\`id = ANY(\${[1]})\``],
+    ["aliased scalar snapshot", `let x = sql.raw("x"); const ids = x; x = [1]; ${ANY_IDS}`],
+    [
+      "captured mutable value",
+      `let ids = [1]; const fn = () => ${ANY_IDS}; ids = sql.raw("x"); fn();`,
+    ],
+    ["reassigned to SQL", `let ids = [1]; ids = sql.raw("x"); ${ANY_IDS}`],
+    ["conditional write", `let ids = [1]; if (x) ids = sql.raw("x"); ${ANY_IDS}`],
+    ["conditional array", `let ids = sql.raw("x"); if (x) ids = [1]; ${ANY_IDS}`],
+    ["scalar alias", `type Id<T> = T; declare const ids: Id<string>; ${ANY_IDS}`],
+    [
+      "shadowed alias parameter",
+      `type T = number[]; type Id<T> = T; declare const ids: Id<string>; ${ANY_IDS}`,
+    ],
     ["cyclic declarations", `const ids = alias; const alias = ids; ${ANY_IDS}`],
   ])("leaves %s alone", (_name, code) => {
     expect(lint(code)).toEqual([]);

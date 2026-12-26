@@ -30,7 +30,7 @@ function isSqlTag(sourceCode, tag, seen = new Set()) {
   const binding = definitionOf(sourceCode, tag);
   if (!binding) return tag.name === "sql";
   if (binding.type === "Variable" && binding.node.id.type === "Identifier") {
-    return isSqlTag(sourceCode, unwrap(binding.node.init), seen);
+    return isSqlTag(sourceCode, unwrap(reachingValue(sourceCode, binding.node, tag)), seen);
   }
   // In particular, `const sql = postgres(url)` and a shadowing parameter are
   // different tags. A named Drizzle import may itself have been renamed.
@@ -41,18 +41,30 @@ function isSqlTag(sourceCode, tag, seen = new Set()) {
   );
 }
 
-function arrayAnnotation(sourceCode, type, seen = new Set()) {
+function arrayAnnotation(sourceCode, type, seen = new Set(), parameters = new Map()) {
   if (type?.type === "TSArrayType" || type?.type === "TSTupleType") return true;
   if (type?.type === "TSTypeOperator" && type.operator === "readonly") {
-    return arrayAnnotation(sourceCode, type.typeAnnotation, seen);
+    return arrayAnnotation(sourceCode, type.typeAnnotation, seen, parameters);
   }
   if (type?.type !== "TSTypeReference" || type.typeName.type !== "Identifier") return false;
   const name = type.typeName;
+  if (parameters.has(name.name)) return parameters.get(name.name);
   const alias = definitionOf(sourceCode, name)?.node;
   if (!alias) return name.name === "Array" || name.name === "ReadonlyArray";
   if (alias?.type !== "TSTypeAliasDeclaration" || seen.has(alias)) return false;
-  seen.add(alias);
-  return arrayAnnotation(sourceCode, alias.typeAnnotation, seen);
+  // Resolve arguments in the caller's scope, defaults in the alias's scope.
+  const local = new Map();
+  const nested = new Set(seen).add(alias);
+  for (const [index, param] of (alias.typeParameters?.params ?? []).entries()) {
+    const argument = type.typeArguments?.params[index];
+    local.set(
+      param.name.name,
+      argument
+        ? arrayAnnotation(sourceCode, argument, seen, parameters)
+        : arrayAnnotation(sourceCode, param.default, nested, local)
+    );
+  }
+  return arrayAnnotation(sourceCode, alias.typeAnnotation, nested, local);
 }
 
 function globalArray(sourceCode, expression) {
@@ -61,6 +73,34 @@ function globalArray(sourceCode, expression) {
     expression.name === "Array" &&
     !definitionOf(sourceCode, expression)
   );
+}
+
+// Only a direct assignment in the same statement list unambiguously
+// replaces an initializer. A conditional or nested write makes it uncertain.
+function reachingValue(sourceCode, node, read) {
+  const variable = sourceCode.getDeclaredVariables(node).find((v) => v.name === read.name);
+  let current = node.init;
+  const block = node.parent.parent;
+  const readScope = sourceCode.getScope(read).variableScope;
+  for (const ref of variable?.references ?? []) {
+    if (ref.init || !ref.isWrite()) continue;
+    // A closure may run after a later assignment, or write before an earlier read.
+    if (readScope !== variable.scope.variableScope || readScope !== ref.from.variableScope) {
+      return null;
+    }
+    if (ref.identifier.range[0] >= read.range[0]) continue;
+    const write = ref.identifier.parent;
+    const statement = write.parent;
+    current =
+      write.type === "AssignmentExpression" &&
+      write.operator === "=" &&
+      statement.type === "ExpressionStatement" &&
+      statement.parent === block &&
+      statement.range[1] <= read.range[0]
+        ? write.right
+        : null;
+  }
+  return current;
 }
 
 function isArray(sourceCode, value, seen = new Set()) {
@@ -112,7 +152,7 @@ function isArray(sourceCode, value, seen = new Set()) {
       return (
         binding.type === "Variable" &&
         node.id.type === "Identifier" &&
-        isArray(sourceCode, node.init, seen)
+        isArray(sourceCode, reachingValue(sourceCode, node, value), seen)
       );
     }
     default:
@@ -140,7 +180,8 @@ export default {
     return {
       TaggedTemplateExpression({ tag, quasi }) {
         quasi.expressions.forEach((node, index) => {
-          const prefix = quasi.quasis[index].value.raw;
+          const { cooked, raw } = quasi.quasis[index].value;
+          const prefix = cooked ?? raw;
           if (!BEFORE_OPERAND.test(prefix)) return;
           if (isSqlTag(sourceCode, unwrap(tag)) && isArray(sourceCode, node)) {
             report({ node, messageId: "arrayInAny" });
