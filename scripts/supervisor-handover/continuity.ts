@@ -32,6 +32,13 @@
  * work on this step since the boundary and on or after its latest contact, including
  * receipts in previous. A send receipt or tool call alone is insufficient. If timing
  * is unclear leave progress false. Scope waiting and executor to this step.
+ * For a running holder only, currentSleep: {"turn":"open-1","call":"sleep-1"}
+ * attests that the coordinator saw an outstanding voluntary clock.sleep in the
+ * open turn. Check the actual call ID, absence of a matching return and newer
+ * events immediately before use. Omit this field for a terminal or worker wait.
+ * Mark a quota hold as waiting. Review a separate eligible action with its own
+ * step and executor evidence. This field cannot authorize contact.
+ *
  * contacts lists all send turn IDs in chronological order since this step stalled,
  * including duplicates and ordinary replies without progress. Append new sends to
  * the receipts in previous. Conflicting order requires reconciliation. Keep a
@@ -72,6 +79,7 @@ const identity = {
 const observation = z.strictObject({
   ...identity,
   receiver: z.enum(["running", "idle", UNKNOWN]),
+  currentSleep: z.strictObject({ turn: id, call: id }).optional(),
   ordinary: id,
   automations: z.array(z.strictObject({ id, effect: z.enum(["status", PROGRESS, UNKNOWN]) })),
   eligibility: z.enum(["eligible", UNKNOWN, "waiting", "exhausted", "stop"]),
@@ -205,6 +213,18 @@ function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean)
   const positions = new Map(turns.map((turn, index) => [turn, index]));
   if (positions.size !== turns.length) return reject("conflicting turn IDs");
 
+  const { currentSleep } = row;
+  if (
+    currentSleep &&
+    (receiver !== "running" ||
+      positions.has(currentSleep.turn) ||
+      currentSleep.turn === old?.ordinary ||
+      !step ||
+      executor === UNKNOWN ||
+      eligibility === UNKNOWN)
+  ) {
+    return reject("unverified sleep or scope");
+  }
   if (receiver === UNKNOWN || automations.some((turn) => turn.effect === UNKNOWN)) {
     return reject("unverified receiver or automation");
   }
@@ -252,9 +272,11 @@ function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean)
     confirmedProgress(row, state.contacts) ||
     (sameStep && !!old?.progressed && sameContacts && (sameBoundary || state.contacts.length > 0));
   if (state.progressed) return result(QUIET, "confirmed progress");
-  if (receiver === "running" || executor === "active") return result(QUIET, "work active");
+  if (eligibility !== UNKNOWN && eligibility !== "eligible") return result(QUIET, eligibility);
+  if (executor === "active") return result(QUIET, "work active");
+  if (currentSleep) return result(REVIEW, "verify uncovered work during sleep");
+  if (receiver === "running") return result(QUIET, "turn open");
   if (eligibility === UNKNOWN) return result(REVIEW, "verify available work");
-  if (eligibility !== "eligible") return result(QUIET, eligibility);
   if (!step || executor !== "none") return result(UNCERTAIN, "unverified step or executor");
 
   const [contact] = state.contacts;

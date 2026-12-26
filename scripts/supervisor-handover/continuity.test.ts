@@ -39,6 +39,96 @@ function check(changes = {}, previous: unknown[] = []) {
   return checkContinuity(register, { observations: [{ ...current, ...changes }], previous });
 }
 
+describe("current supervisor waits", () => {
+  const running = { receiver: "running" };
+  const currentSleep = { turn: "open-turn", call: "sleep-call" };
+  const asleep = { ...running, currentSleep };
+  const review = "review";
+
+  test("reviews only the independent action left uncovered during the same sleep", () => {
+    const held = check({ ...asleep, eligibility: "waiting" });
+    expect(held).toMatchObject([{ decision: QUIET, reason: "waiting", newBoundary: false }]);
+
+    const step = "another-task";
+    const independent = check({ ...asleep, step }, held);
+    expect(independent).toMatchObject([
+      { decision: review, reason: "verify uncovered work during sleep", newBoundary: false },
+    ]);
+    expect(independent[0]).not.toHaveProperty("currentSleep");
+    const resumed = check({ ...running, step, progress: true }, independent);
+    expect(resumed).toMatchObject([{ decision: QUIET, reason: "confirmed progress" }]);
+  });
+
+  test("an open turn alone proves neither sleep nor progress", () => {
+    const open = check(running);
+    expect(open).toMatchObject([{ decision: QUIET, reason: "turn open", progressed: false }]);
+    expect(check({}, open)).toMatchObject([{ decision: CHECK, newBoundary: true }]);
+  });
+
+  test.each(["waiting", "stop", "exhausted"])("preserves the scoped reason %s", (eligibility) => {
+    for (const observation of [running, asleep]) {
+      expect(check({ ...observation, eligibility })).toMatchObject([
+        { decision: QUIET, reason: eligibility },
+      ]);
+    }
+  });
+
+  test("keeps a task covered by its own worker or terminal operation quiet", () => {
+    expect(check({ ...asleep, executor: "active" })).toMatchObject([
+      { decision: QUIET, reason: "work active" },
+    ]);
+  });
+
+  test.each([
+    { receiver: "idle" },
+    { fresh: false },
+    { holder: OTHER },
+    { step: undefined },
+    { executor: "unknown" },
+    { eligibility: "unknown" },
+    { currentSleep: { ...currentSleep, call: "" } },
+    { currentSleep: { ...currentSleep, turn: TURN } },
+    { currentSleep: { ...currentSleep, turn: WAKE }, automations: [STATUS] },
+  ])("rejects an unverified sleep or scope %j", (patch) => {
+    expect(check({ ...asleep, ...patch })).toMatchObject([
+      { decision: UNCERTAIN, newBoundary: false, progressed: false },
+    ]);
+  });
+
+  test("a prior completed turn cannot become the current sleep on a newer boundary", () => {
+    const observed = check({ ...running, ordinary: currentSleep.turn });
+    const contradicted = check(asleep, observed);
+    expect(contradicted).toMatchObject([
+      { decision: UNCERTAIN, newBoundary: false, ordinary: currentSleep.turn },
+    ]);
+  });
+
+  test("verified pickup stays quiet while a later wait is outstanding", () => {
+    expect(check({ ...asleep, progress: true })).toMatchObject([
+      { decision: QUIET, reason: "confirmed progress", progressed: true },
+    ]);
+  });
+
+  test("a sleep never spends or renews a contact allowance", () => {
+    const waiting = check({ ...asleep, ...absorbed });
+    expect(waiting).toMatchObject([
+      { decision: review, followed: false, contacts: [WAKE], progressed: false },
+    ]);
+    const away = check({ ...asleep, step: "other-step" }, waiting);
+    const back = check({ ...asleep, automations: [STATUS] }, away);
+    expect(back).toMatchObject([{ contacts: [WAKE], decision: review, followed: false }]);
+    const completed = check(absorbed, back);
+    expect(completed).toMatchObject([{ decision: "follow-up", followed: true }]);
+    expect(check(absorbed, completed)).toMatchObject([{ decision: review, followed: true }]);
+  });
+
+  test("a rejected sleep carrying a receipt keeps that history unresolved", () => {
+    const rejected = check({ ...asleep, ...absorbed, fresh: false });
+    expect(rejected).toMatchObject([{ contradictory: true, decision: UNCERTAIN }]);
+    expect(check({}, rejected)).toMatchObject([{ contradictory: true, decision: UNCERTAIN }]);
+  });
+});
+
 describe("idle work", () => {
   test("finds a new idle boundary without a subsequent call", () => {
     const first = check();
