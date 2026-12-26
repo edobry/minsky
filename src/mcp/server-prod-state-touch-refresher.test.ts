@@ -21,10 +21,7 @@
  * existing pattern for `createConfiguredServer`/`triggerStaleSignal`/etc. The dynamic import is
  * the REAL module (not mocked) — constructing a `ProdStateTouchRefresher` does no I/O itself
  * (only calling `.touch()` on it would), so this is safe and faithful without needing to fake
- * the import. One consequence of using the real import, confirmed empirically while writing
- * these tests: it resolves over several event-loop turns, not within a single microtask — so
- * every test below drives calls in a bounded loop with a real timer flush between attempts,
- * rather than assuming resolution within one `await`.
+ * the import. Await the real import promise before checking how persistence is retried.
  */
 import { describe, test, expect } from "bun:test";
 import { createTestServer } from "./test-support/create-test-server";
@@ -41,10 +38,16 @@ describe("getProdStateTouchRefresher (mt#4938 PR #3615 R3)", () => {
   }
 
   /** Minimal fake satisfying only the two container methods this method reads. */
-  function fakeContainer(has: () => boolean) {
-    return { has, get: () => ({}) } as unknown as Parameters<
-      Awaited<ReturnType<typeof makeServer>>["setContainer"]
-    >[0];
+  function fakeContainer(server: Awaited<ReturnType<typeof makeServer>>, availableAfter = 0) {
+    const calls = { has: 0, get: 0 };
+    server.setContainer({
+      has: () => ++calls.has > availableAfter,
+      get: () => {
+        calls.get += 1;
+        return {};
+      },
+    } as unknown as Parameters<typeof server.setContainer>[0]);
+    return calls;
   }
 
   function getRefresher(server: Awaited<ReturnType<typeof makeServer>>): RefresherHandle | null {
@@ -53,75 +56,70 @@ describe("getProdStateTouchRefresher (mt#4938 PR #3615 R3)", () => {
     ).getProdStateTouchRefresher();
   }
 
-  function getModulePromise(server: Awaited<ReturnType<typeof makeServer>>): unknown {
-    return (server as unknown as { prodStateBootRefreshModule: unknown })
+  function getModulePromise(server: Awaited<ReturnType<typeof makeServer>>): Promise<unknown> {
+    const loading = (server as unknown as { prodStateBootRefreshModule?: Promise<unknown> })
       .prodStateBootRefreshModule;
+    if (!loading) throw new Error("Missing prod-state refresher import");
+    return loading;
   }
 
-  /** One microtask/timer turn — enough for the real dynamic import to make progress. */
-  function flush(): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, 0));
+  async function loadRefresher(
+    server: Awaited<ReturnType<typeof makeServer>>,
+    calls: ReturnType<typeof fakeContainer>
+  ) {
+    // The first call starts the import. The server has already registered the
+    // callback which stores the resolved module when this await resumes.
+    expect(getRefresher(server)).toBeNull();
+    const loading = getModulePromise(server);
+    expect(loading).toBeDefined();
+    expect(calls).toEqual({ has: 0, get: 0 });
+    await loading;
+    expect(calls).toEqual({ has: 0, get: 0 });
   }
 
   test("persistence unavailable for the first two has() checks, available on the third: constructed exactly once, then cached", async () => {
     const server = await makeServer();
-    let hasCalls = 0;
-    server.setContainer(fakeContainer(() => (hasCalls += 1) > 2));
+    const calls = fakeContainer(server, 2);
 
-    // Drive calls until the refresher is built. Calls made before the dynamic import has
-    // resolved return null WITHOUT reaching has() at all (mod is checked first) — bounded at
-    // 20 iterations with a flush between each so the import gets real turns to settle.
-    let refresher: RefresherHandle | null = null;
-    let hasCallsAtConstruction = -1;
-    for (let i = 0; i < 20 && !refresher; i++) {
-      refresher = getRefresher(server);
-      if (refresher) {
-        hasCallsAtConstruction = hasCalls;
-      } else {
-        await flush();
-      }
-    }
+    await loadRefresher(server, calls);
+    expect(getRefresher(server)).toBeNull();
+    expect(calls.has).toBe(1);
+    expect(getRefresher(server)).toBeNull();
+    expect(calls).toEqual({ has: 2, get: 0 });
+    const refresher = getRefresher(server);
+    const hasCallsAtConstruction = calls.has;
 
     expect(refresher).not.toBeNull();
     expect(typeof refresher?.touch).toBe("function");
     // Exactly two FALSE has() checks preceded the TRUE one that triggered construction —
     // never cached as "unavailable", each call re-asked fresh.
     expect(hasCallsAtConstruction).toBe(3);
-    expect(hasCalls).toBe(3);
+    expect(calls).toEqual({ has: 3, get: 1 });
 
     // Cached from here on: the same reference comes back, and has() is not consulted again.
-    const hasCallsBeforeSecondCall = hasCalls;
+    const hasCallsBeforeSecondCall = calls.has;
     const second = getRefresher(server);
     expect(second).toBe(refresher);
-    expect(hasCalls).toBe(hasCallsBeforeSecondCall);
+    expect(calls).toEqual({ has: hasCallsBeforeSecondCall, get: 1 });
   });
 
   test("persistence available from the start: constructed once, on the first call after the import resolves", async () => {
     const server = await makeServer();
-    let hasCalls = 0;
-    server.setContainer(
-      fakeContainer(() => {
-        hasCalls += 1;
-        return true;
-      })
-    );
+    const calls = fakeContainer(server);
 
-    let refresher: RefresherHandle | null = null;
-    for (let i = 0; i < 20 && !refresher; i++) {
-      refresher = getRefresher(server);
-      if (!refresher) await flush();
-    }
+    await loadRefresher(server, calls);
+    const refresher = getRefresher(server);
 
     expect(refresher).not.toBeNull();
     // Exactly one has() check — true immediately, so the first call that reaches it (once
     // the import has resolved) constructs right away; no earlier calls ever reached has() at
     // all (mod was still unresolved), and no later call re-checks it once cached.
-    expect(hasCalls).toBe(1);
+    expect(calls).toEqual({ has: 1, get: 1 });
   });
 
   test("the module import is triggered at most once per server instance", async () => {
     const server = await makeServer();
-    server.setContainer(fakeContainer(() => true));
+    const calls = fakeContainer(server);
 
     getRefresher(server);
     const promiseAfterFirstCall = getModulePromise(server);
@@ -131,9 +129,11 @@ describe("getProdStateTouchRefresher (mt#4938 PR #3615 R3)", () => {
     getRefresher(server);
     expect(getModulePromise(server)).toBe(promiseAfterFirstCall);
 
-    await flush();
+    expect(calls).toEqual({ has: 0, get: 0 });
+    await promiseAfterFirstCall;
+    expect(calls).toEqual({ has: 0, get: 0 });
     // …and a call AFTER it has resolved (and the refresher is cached) must not either.
-    getRefresher(server);
+    expect(getRefresher(server)).not.toBeNull();
     expect(getModulePromise(server)).toBe(promiseAfterFirstCall);
   });
 });
