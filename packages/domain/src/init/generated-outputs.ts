@@ -572,6 +572,27 @@ export async function generateDeclaredOutputs(
       deps.fileSystem ?? createRealFs(),
       { ...deps, written: compile.filesWritten, incomplete: compile.status === "failed" }
     );
+    // A successful comparison predates this last ownership check. Never announce
+    // success for a guide that disappeared or changed owners in between.
+    if (
+      compile.status === "compiled" &&
+      compile.targets.includes("agents.md") &&
+      !fileOwnership.generatedFiles.includes(AGENTS_FILE)
+    ) {
+      const reason = fileOwnership.handWritten.includes(AGENTS_FILE)
+        ? "The guide is no longer managed by Minsky. Keep it, or move it aside before setup."
+        : "The generated guide disappeared before setup finished. Run setup again.";
+      const failed: DeclaredCompileOutcome = {
+        ...compile,
+        status: "failed",
+        failures: [{ subject: AGENTS_FILE, reason }],
+      };
+      return {
+        compile: failed,
+        fileOwnership,
+        lines: [...describeDeclaredCompile(failed), ...describeFileOwnership(fileOwnership)],
+      };
+    }
     return { compile, fileOwnership, lines: [...lines, ...describeFileOwnership(fileOwnership)] };
   } catch (error) {
     return {

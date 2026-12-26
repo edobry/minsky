@@ -292,6 +292,8 @@ describe("createScopedRuleLoader — the filesystem loader", () => {
 
   const project = `${ROOT}/.minsky/config.yaml`;
   const codex = "compile:\n  targets: [codex-skills, agents.md]\n";
+  const skillsOnly = "compile: {targets: [codex-skills]}";
+  const shortOnly = "compile: {targets: [agents.md], shortText: true}";
   const localRule = `${ROOT}/${sourceDir}/local.mdc`;
 
   test("a fresh Codex clone without the ignored guide still delivers selected file rules", () => {
@@ -329,9 +331,9 @@ describe("createScopedRuleLoader — the filesystem loader", () => {
 
   test("source delivery in a fresh clone requires an explicit Codex rules target", () => {
     for (const config of [
-      "compile: {targets: [codex-skills]}",
+      skillsOnly,
       "compile: {targets: [agents.md, claude-rules]}",
-      "compile: {targets: [agents.md], shortText: true}",
+      shortOnly,
       "compile: {targets: agents.md}",
       "compile: {targets: [agents.md, unknown]}",
       "compile: [broken",
@@ -358,11 +360,7 @@ describe("createScopedRuleLoader — the filesystem loader", () => {
     expect(findScopedRules(ROOT, [TEST_FILE], withGuide(codex))?.rules).toEqual([
       `${sourceDir}/local.mdc`,
     ]);
-    for (const config of [
-      `${codex}rules:\n  disabled: [local]\n`,
-      "compile: {targets: [codex-skills]}",
-      "compile: {targets: [agents.md], shortText: true}",
-    ]) {
+    for (const config of [`${codex}rules:\n  disabled: [local]\n`, skillsOnly, shortOnly]) {
       expect(findScopedRules(ROOT, [TEST_FILE], withGuide(config))?.rules ?? []).toEqual([]);
     }
   });
@@ -387,6 +385,107 @@ describe("createScopedRuleLoader — the filesystem loader", () => {
     expect(findScopedRules(ROOT, [TEST_FILE], loader)?.rules).toEqual([
       `${sourceDir}/ui tests.mdc`,
     ]);
+  });
+
+  test("a stale generated Claude rule cannot mask or restore a Codex-only rule", () => {
+    const claude = `${ROOT}/.claude/rules`;
+    const load = (config: string, pattern: string) =>
+      loaderOver(
+        {
+          [guide]: [MONOLITHIC_GENERATED_BANNER, heading, listed("local"), end].join("\n"),
+          [project]: config,
+          [localRule]: matching,
+          [`${claude}/local.md`]: ruleFile([pattern], `${MONOLITHIC_GENERATED_BANNER}\n\nStale`),
+          [`${claude}/manual.md`]: ruleFile([TEST_TS]),
+        },
+        [claude, `${ROOT}/${sourceDir}`]
+      );
+    const active = load(codex, "docs/**");
+    expect(findScopedRules(ROOT, [TEST_FILE], active)?.rules).toEqual([
+      ".claude/rules/manual.md",
+      `${sourceDir}/local.mdc`,
+    ]);
+    const disabled = load(`${codex}rules:\n  disabled: [local]\n`, TEST_TS);
+    expect(findScopedRules(ROOT, [TEST_FILE], disabled)?.rules).toEqual([
+      ".claude/rules/manual.md",
+    ]);
+  });
+
+  test("Codex-only output never falls back to old generated Claude files if sources disappear or short text is selected", () => {
+    const claude = `${ROOT}/.claude/rules`;
+    const old = ruleFile([TEST_TS], `${MONOLITHIC_GENERATED_BANNER}\n\nStale`);
+    const examples: Record<string, string>[] = [
+      { [project]: codex },
+      { [project]: shortOnly, [localRule]: matching },
+      { [project]: skillsOnly, [localRule]: matching },
+    ];
+    for (const files of examples) {
+      const loader = loaderOver(
+        {
+          ...files,
+          [`${claude}/local.md`]: old,
+          [`${claude}/kept.md`]: ruleFile([TEST_TS]),
+        },
+        [claude]
+      );
+      expect(findScopedRules(ROOT, [TEST_FILE], loader)?.rules).toEqual([".claude/rules/kept.md"]);
+    }
+  });
+
+  test("a handwritten override can quote the generated marker in its body", () => {
+    const claude = `${ROOT}/.claude/rules`;
+    const manual = ruleFile([TEST_TS], `# Example\n\n${MONOLITHIC_GENERATED_BANNER}\n`);
+    const loader = loaderOver(
+      {
+        [project]: codex,
+        [localRule]: matching,
+        [`${claude}/local.md`]: manual,
+      },
+      [claude]
+    );
+    expect(findScopedRules(ROOT, [TEST_FILE], loader)?.rules).toEqual([".claude/rules/local.md"]);
+  });
+
+  test("module pointers reject traversal, broken globs, missing and ambiguous sources", () => {
+    const entry = (name: string, patterns = JSON.stringify([TEST_TS])) =>
+      `- \`${sourceDir}/${name}/rule.ts\` globs \`${patterns}\``;
+    const files = {
+      [project]: codex,
+      [guide]: [
+        MONOLITHIC_GENERATED_BANNER,
+        heading,
+        entry(".."),
+        entry("bad", "[false]"),
+        entry("nested/bad"),
+        entry("gone"),
+        entry("local"),
+        entry("valid"),
+        end,
+      ].join("\n"),
+      [localRule]: matching,
+      ...Object.fromEntries(
+        ["..", "bad", "nested/bad", "local", "valid"].map((name) => [
+          `${ROOT}/${sourceDir}/${name}/rule.ts`,
+          "untrusted module",
+        ])
+      ),
+    };
+    const loader = loaderOver(files, []);
+    expect(findScopedRules(ROOT, [TEST_FILE], loader)?.rules).toEqual([
+      `${sourceDir}/valid/rule.ts`,
+    ]);
+  });
+
+  test("an indexed filename may include accents and spaces", () => {
+    const name = "café style";
+    const loader = loaderOver(
+      {
+        [guide]: [MONOLITHIC_GENERATED_BANNER, heading, listed(name), end].join("\n"),
+        [`${ROOT}/${sourceDir}/${name}.mdc`]: matching,
+      },
+      []
+    );
+    expect(findScopedRules(ROOT, [TEST_FILE], loader)?.rules).toEqual([`${sourceDir}/${name}.mdc`]);
   });
 
   test("an unrelated compiled rule does not hide a listed source", () => {

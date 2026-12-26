@@ -436,6 +436,30 @@ describe("init and setup in a made-up project", () => {
     TEST_LIMIT_MS
   );
 
+  test("a guide replaced after a successful check invalidates setup's success report", async () => {
+    const guide = join(project, AGENTS_FILE);
+    const mine = "# Project-owned replacement\n";
+    const setup = await generateDeclaredOutputs(project, {
+      readDeclared: async () => [AGENTS_TARGET],
+      compile: async (_repo, check) => {
+        if (!check) {
+          writeFileSync(guide, MONOLITHIC_GENERATED_BANNER);
+          return { filesWritten: [guide] };
+        }
+        expect(read(AGENTS_FILE)).toBe(MONOLITHIC_GENERATED_BANNER);
+        writeFileSync(guide, mine);
+        return { filesWritten: [], stale: false };
+      },
+    });
+
+    expect(setup.fileOwnership?.handWritten).toContain(AGENTS_FILE);
+    expect(setup.compile.status).toBe("failed");
+    expect(setup.lines.join("\n")).toContain("move it aside");
+    expect(setup.lines.join("\n")).not.toContain("Generated 1 file");
+    expect(read(AGENTS_FILE)).toBe(mine);
+    expect(git("check-ignore", "-q", "--", AGENTS_FILE).status).toBe(1);
+  });
+
   test("Codex init stops before changing a project with its own AGENTS.md", async () => {
     const mine = "# Project notes\n\nWritten by hand.\n";
     writeFileSync(join(project, AGENTS_FILE), mine);

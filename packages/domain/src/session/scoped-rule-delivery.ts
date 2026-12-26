@@ -30,7 +30,7 @@ import {
   RULES_DIR,
   RULE_SOURCES_DIR,
   defaultScopedRuleLoader,
-  parseScopedRule,
+  readScopedRule,
   scopedRulePath,
   toWorkspacePath,
   type ParsedScopedRule,
@@ -360,12 +360,10 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     for (const file of names) {
       try {
         const path = scopedRulePath(file);
-        const rule = parseScopedRule(
-          deps.loader.readRuleFile(sessionDir, file),
-          join(sessionDir, path)
-        );
+        const rule = readScopedRule(deps.loader, sessionDir, file);
         if (rule.patterns.length === 0) continue;
-        rules.push({ name: file.replace(/\.mdc?$/, ""), path, ...rule });
+        const name = typeof file === "string" ? file.replace(/\.mdc?$/, "") : file.id;
+        rules.push({ name, path, ...rule });
       } catch (error) {
         // intentional-swallow: one unreadable rule must not cost the others, or the read;
         // a refused one is named all the same
@@ -420,7 +418,7 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
         path: rule.path,
         appliesTo: rule.patterns,
       };
-      const short = rule.body.length <= SCOPED_RULE_CHAR_LIMIT;
+      const short = !rule.pointerOnly && rule.body.length <= SCOPED_RULE_CHAR_LIMIT;
       const whole = request.mode === "full" && short && rule.body.length <= room;
       // A pointer is final only for a rule that never arrives whole.
       const final = request.mode === "full" && (whole || !short);

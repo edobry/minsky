@@ -15,6 +15,11 @@ import {
 } from "./agents-md";
 import type { Rule } from "../../rules/types";
 import type { MinskyCompileFsDeps } from "../types";
+import { createScopedRuleLoader, findScopedRules } from "../../session/scoped-rules";
+import {
+  createMemoryShownStore,
+  createScopedRuleDelivery,
+} from "../../session/scoped-rule-delivery";
 // Imported, not re-typed: a hand-written banner literal here could drift from
 // the one the target emits and the ownership predicate reads, and the test
 // would keep passing while the invariant broke (mt#1798, mt#4986).
@@ -243,6 +248,67 @@ describe("agentsMdTarget (end-to-end via fake fs + .mdc sources)", () => {
     expect(first.definitionsIncluded).toEqual(["general"]);
     await target.compile({}, WORKSPACE, fakeFs);
     expect(await fakeFs.readFile(`${WORKSPACE}/AGENTS.md`, "utf-8")).toBe(first.content);
+  });
+
+  it("delivers TypeScript rule pointers from the guide without opening or running project code", async () => {
+    const modulePath = ".minsky/rules/backend/rule.ts";
+    const project = `${WORKSPACE}/.minsky/config.yaml`;
+    const files: FileMap = {
+      [project]: "compile:\n  targets: [agents.md]\n",
+      [`${WORKSPACE}/${modulePath}`]: "Must not be opened by file tools.",
+    };
+    const globs = ["src/**/*.ts", "!**/*.test.ts"];
+    const target = makeAgentsMdTarget(async () => ({
+      default: { name: "backend", description: "Backend files", globs, content: GLOB_RULE_CONTENT },
+    }));
+    const result = await target.compile({ dryRun: true }, WORKSPACE, makeFakeFs(files));
+    expect(result.content).toContain(modulePath);
+    expect(result.content).not.toContain(GLOB_RULE_CONTENT);
+    if (!result.content) throw new Error("Missing guide");
+    files[`${WORKSPACE}/AGENTS.md`] = result.content;
+    const reads: string[] = [];
+    const loader = createScopedRuleLoader({
+      existsSync: (path) => path in files || path === `${WORKSPACE}/.minsky/rules`,
+      readdirSync: () => ["backend"],
+      readTextFileSync(path) {
+        reads.push(path);
+        return files[path] ?? "";
+      },
+    });
+    const file = "src/app.ts";
+    expect(findScopedRules(WORKSPACE, [file], loader)?.rules).toEqual([modulePath]);
+    const delivery = createScopedRuleDelivery({
+      loader,
+      store: createMemoryShownStore(),
+      now: () => 100,
+      disabled: () => false,
+    });
+    const read = (path: string) =>
+      delivery.deliver({ sessionDir: WORKSPACE, caller: undefined, files: [path], mode: "full" });
+    expect(read("src/app.test.ts")).toBeNull();
+    expect(read("docs/README.md")).toBeNull();
+    const pointer = read(file)?.rules[0];
+    expect(pointer).toMatchObject({ path: modulePath, name: "backend", appliesTo: globs });
+    expect(pointer?.content).toBeUndefined();
+    expect(pointer?.omitted).toContain("Read");
+    expect(reads).not.toContain(`${WORKSPACE}/${modulePath}`);
+    files[project] += "rules:\n  disabled: [backend]\n";
+    expect(findScopedRules(WORKSPACE, [file], loader)?.rules ?? []).toEqual([]);
+  });
+
+  it("indexes accented names and rejects names that break the generated Markdown link", async () => {
+    const compile = (name: string) =>
+      makeAgentsMdTarget().compile(
+        { dryRun: true },
+        WORKSPACE,
+        makeFakeFs({
+          [`${WORKSPACE}/.minsky/config.yaml`]: "compile:\n  targets: [agents.md]\n",
+          [ruleMdcPath(name)]:
+            "---\ndescription: Accents\nglobs: ['**/*.ts']\nalwaysApply: false\n---\nBody\n",
+        })
+      );
+    expect((await compile("café style")).content).toContain(".minsky/rules/café style.mdc");
+    await expect(compile("bad`name")).rejects.toThrow("cannot be indexed");
   });
 
   it("respects a custom outputPath override", async () => {

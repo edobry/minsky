@@ -6,6 +6,7 @@
 
 import * as path from "path";
 import { readDeclaredCompileTargets } from "../compile/declared-targets";
+import { ruleTsPath } from "../compile/rule-sources";
 import {
   MONOLITHIC_TARGET_OUTPUTS,
   readMonolithicOwnership,
@@ -166,9 +167,12 @@ async function codexRulesIssue(
   const fs = { readFile: async (p: string) => deps.readTextFile(p) };
   const target = summary.targets.find((t) => t.target === CODEX_TARGET);
   try {
-    if (!deps.pathExists(source) || !deps.listDir(source).some((name) => name.endsWith(".mdc"))) {
-      return;
-    }
+    if (!deps.pathExists(source)) return;
+    // Match the compiler's two source layouts without importing any project code.
+    const hasRules = deps
+      .listDir(source)
+      .some((name) => name.endsWith(".mdc") || deps.pathExists(ruleTsPath(workspacePath, name)));
+    if (!hasRules) return;
     const owner = await readMonolithicOwnership(path.join(workspacePath, CODEX_OUTPUT), fs);
     if (owner === "unreadable") {
       return {

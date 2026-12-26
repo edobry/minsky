@@ -31,6 +31,7 @@ import {
   FILE_SPECIFIC_RULES_HEADING,
   MONOLITHIC_GENERATED_BANNER,
 } from "../../rules/compile/banner-constants";
+import { indexEntry } from "../scoped-rule-index";
 import { parseGlobsField } from "../../rules/glob-matcher";
 import { readDeclaredCompileTargets } from "../declared-targets";
 import { isForeignMonolith, monolithicSkipIfNotOurs } from "../monolithic-ownership";
@@ -170,8 +171,10 @@ function buildProjectInstructions(rules: Rule[], targets: string[] | undefined) 
   const remaining = rules.filter((rule) => rule.alwaysApply !== true);
   result.rulesSkipped = remaining.map((rule) => rule.id);
   const entries = remaining
-    .filter((rule) => rule.path.endsWith(".mdc") && parseGlobsField(rule.globs).length > 0)
-    .map((rule) => `- \`.minsky/rules/${rule.id}.mdc\``)
+    .flatMap((rule) => {
+      const globs = parseGlobsField(rule.globs);
+      return globs.length ? [indexEntry(rule.id, rule.path, globs)] : [];
+    })
     .sort();
   if (entries.length > 0) {
     result.content += [
@@ -180,6 +183,11 @@ function buildProjectInstructions(rules: Rule[], targets: string[] | undefined) 
       "",
       "Before editing a file, read the rules whose globs match its path.",
       "",
+      ...(remaining.some(
+        (rule) => rule.path.endsWith("/rule.ts") && parseGlobsField(rule.globs).length
+      )
+        ? ["Read matching TypeScript modules as text. Do not run them.", ""]
+        : []),
       ...entries,
       FILE_SPECIFIC_RULES_END,
       "",

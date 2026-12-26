@@ -58,6 +58,9 @@ export const MONOLITHIC_GENERATED_BANNER =
 export const FILE_SPECIFIC_RULES_HEADING = "## File-specific rules";
 export const FILE_SPECIFIC_RULES_END = "<!-- End of Minsky file-specific rules -->";
 
+/** A flat source name in the generated Markdown index, never a path or a second line. */
+export const INDEXED_MDC_FILE = /^[^/\\`\r\n]+\.mdc$/u;
+
 /**
  * Banner-detection patterns. Each entry has a regex matching one common
  * banner form used by code generators. The `check-generated-file-edit`

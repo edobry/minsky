@@ -30,10 +30,12 @@ const CLAUDE_RULES_DIR = path.join(WS, ".claude/rules");
 const CLAUDE_SKILLS_DIR = path.join(WS, ".claude/skills");
 
 /** A rule with a guard that runs through a dispatcher, and the hooks behind the rule. */
-const RULE = getEnforcedRules().find((rule) =>
+const foundRule = getEnforcedRules().find((rule) =>
   getChecksForRule(rule).some((c) => c.type === "claude-code-hook" && c.dispatcherGuard)
 );
-if (!RULE) throw new Error("the rule-to-check list has no guard that runs through a dispatcher");
+if (!foundRule)
+  throw new Error("the rule-to-check list has no guard that runs through a dispatcher");
+const RULE = foundRule;
 const HOOKS = getChecksForRule(RULE).flatMap((c) => (c.type === "claude-code-hook" ? [c] : []));
 const eventsOf = (name: string): string[] => (name.split(/[[:]/)[0] ?? "").split("/");
 const TABLE = path.posix.join(
@@ -93,7 +95,7 @@ async function doctor(
     tokenRepoAccess: async (repo) => ({ state: "push" as const, repo }),
     hookInstallDir: "/state/made-up/hooks",
     ruleCorpus: async () => [],
-    listDir: () => [`${RULE}.mdc`],
+    listDir: () => (path.join(RULE_DIR, RULE, "rule.ts") in files ? [RULE] : [`${RULE}.mdc`]),
     pathExists: (p) => folders.includes(p) || p in files,
     readTextFile: (p) => {
       const found = files[p];
@@ -200,6 +202,21 @@ describe("compiled outputs for a project that records Codex", () => {
     path.join(WS, ".agents/skills"),
   ];
   const managedFiles = () => ({ ...projectFiles(), [AGENTS]: GENERATED });
+
+  test("recognizes a TypeScript-only rule without executing it for a skills-only project", async () => {
+    const { compiled } = await doctor(
+      {
+        [path.join(RULE_DIR, RULE, "rule.ts")]: 'throw new Error("must not run")',
+        [CONFIG]: "compile:\n  targets: [codex-skills]\n",
+      },
+      RULES_AND_SKILLS,
+      { harness: PROJECT.harness, targets: [SKILLS] }
+    );
+    expect(compiled.status).toBe("warning");
+    expect(compiled.message).toContain(OUTPUT);
+    expect(compiled.message).toContain("missing");
+    expect(compiled.message).toContain("excludes");
+  });
 
   test("skills and Cursor rules cannot stand in for the missing Codex rules", async () => {
     const { compiled } = await doctor(projectFiles(), RULES_AND_SKILLS, {
