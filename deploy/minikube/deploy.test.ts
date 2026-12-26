@@ -24,6 +24,7 @@ function cluster(options: { replicas?: number; revision?: string } = {}) {
     restoredRevision: undefined as number | undefined,
     afterReplace: undefined as (() => void) | undefined,
     onAnswer: undefined as (() => void) | undefined,
+    deleting: false,
     observed: undefined as number | undefined,
     version: "v1",
     onTrial: undefined as (() => void) | undefined,
@@ -98,6 +99,7 @@ function cluster(options: { replicas?: number; revision?: string } = {}) {
               name: "reviewer",
               uid: s.uid,
               generation: s.generation,
+              deletionTimestamp: s.deleting ? "2026-12-25T12:00:00Z" : undefined,
               resourceVersion: `${s.version}-${s.generation}`,
             },
             annotations: {
@@ -321,6 +323,17 @@ test.each(["image", "uid", "generation", "observed", "readiness", "spec", "note"
     expect(lab.commands.some((line) => line.includes("minikube image"))).toBe(false);
   }
 );
+
+test("a ready Deployment marked for deletion during health cannot authorize cleanup", async () => {
+  const lab = cluster();
+  lab.onAnswer = () => {
+    lab.deleting = true;
+  };
+
+  await expect(lab.deploy()).rejects.toThrow(HEALTHY_DRIFT);
+  expect(lab.note?.image).toBe(NEW);
+  expect(lab.commands.some((line) => line.includes("minikube image"))).toBe(false);
+});
 
 test("a legacy retry must still belong to the original Deployment after health", async () => {
   const lab = await interruptedSwap(NEW);

@@ -393,6 +393,7 @@ export class Deploy {
       if (
         !active ||
         !healthy ||
+        ("deletionTimestamp" in healthy.metadata && healthy.metadata.deletionTimestamp != null) ||
         !Bun.deepEquals(world.unfinished(), expectedNote) ||
         differences(healthy.spec, next.spec).length > 0 ||
         !live.metadata.uid ||
