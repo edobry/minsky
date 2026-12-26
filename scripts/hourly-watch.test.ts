@@ -314,7 +314,7 @@ describe("selected Reviewer log", () => {
       };
       return {
         code: 0,
-        out: `${new Date(START).toISOString()} ${JSON.stringify(event)}\n`,
+        out: `${new Date(START + 1).toISOString()} ${JSON.stringify(event)}\n`,
         err: "",
       };
     };
@@ -385,8 +385,9 @@ describe("selected Reviewer log", () => {
           yield "  webhook secret: env";
           yield "  retrigger token: env";
           yield "Starting: bun run src/server.ts (port 3000)";
+          yield JSON.stringify({ timestamp: new Date(START).toISOString(), event: "ready" });
           yield JSON.stringify({
-            timestamp: new Date(START).toISOString(),
+            timestamp: new Date(START + 1).toISOString(),
             event: FALLBACK_EVENT,
             exhaustedProvider: "openai",
             nextProvider: "anthropic",
@@ -401,7 +402,7 @@ describe("selected Reviewer log", () => {
     expect(await selectedReviewer(config, START, START + HOUR, false, deps)).toMatchObject({
       ok: true,
       coverage: expect.stringContaining("native"),
-      value: [{ from: "openai", to: "anthropic", atMs: START }],
+      value: [{ from: "openai", to: "anthropic", atMs: START + 1 }],
     });
   });
 

@@ -424,17 +424,29 @@ export async function readReviewerFallbacks(
   let first = Infinity;
   let last = -Infinity;
   let partial = false;
+  let nativeGap = false;
+  let boundedTear = false;
+  let outOfOrder = false;
 
   function observe(text: string, source: string, offset: number) {
     const parsed = reviewerLine(text);
     if (!parsed) {
-      partial = true;
+      if (cluster || last >= sinceMs) partial = true;
+      else nativeGap = true;
       return;
     }
     const { atMs, fallback } = parsed;
+    // Only an ordered native prefix ending strictly before the requested
+    // interval can bound an undated tear. Keep conflicting segments partial.
+    if (atMs < last) outOfOrder = true;
+    if (nativeGap) {
+      if (atMs >= sinceMs) partial = true;
+      boundedTear = true;
+      nativeGap = false;
+    }
     first = Math.min(first, atMs);
     last = Math.max(last, atMs);
-    if (fallback && sinceMs <= atMs && atMs <= nowMs) observed.push({ fallback, source, offset });
+    if (fallback && sinceMs < atMs && atMs <= nowMs) observed.push({ fallback, source, offset });
   }
 
   let gap: string | undefined;
@@ -459,7 +471,8 @@ export async function readReviewerFallbacks(
       }
       if (changed < freshSinceMs) gap = "stale";
     }
-    if (partial) gap = "partial (malformed or conflicting records)";
+    if (partial || nativeGap || (boundedTear && outOfOrder))
+      gap = "partial (malformed or conflicting records)";
     else if (!Number.isFinite(first)) gap ??= "missing records";
     else if (last < freshSinceMs) gap = "stale";
     else if (first > sinceMs) gap = "partial (retention starts after the window began)";

@@ -197,8 +197,8 @@ describe("reading the reviewer's log", () => {
       new SubscriptionSignInError("openai", "HTTP 403", "access").message,
     ];
     const reading = await readReviewerFallbacks(
-      log(NOW, ...errors.map((error) => line(NOW, null, error))),
-      NOW,
+      log(NOW, line(NOW - 1, null), ...errors.map((error) => line(NOW, null, error))),
+      NOW - 1,
       NOW
     );
     const causes = reading.ok ? reading.value.map(({ cause }) => cause) : [];
@@ -227,7 +227,7 @@ describe("reading the reviewer's log", () => {
         record(2, cri(since - 1, line(since - 1, null)), "earlier"),
         record(3, cri(NOW + 1, line(NOW + 1, null))),
       ]),
-      since,
+      since - 1,
       NOW
     );
     expect(reading.ok && reading.value.map(({ atMs, to }) => [atMs, to])).toEqual([
@@ -268,8 +268,8 @@ describe("reading the reviewer's log", () => {
     const exhausted = record(1, cri(since, line(since, null)));
     const recovered = record(2, cri(since, line(since, "anthropic")));
     const reading = await readReviewerFallbacks(
-      retained([recovered, exhausted, recovered]),
-      since,
+      retained([recovered, exhausted, recovered, record(0, line(since - 1, null))]),
+      since - 1,
       NOW
     );
 
@@ -279,10 +279,41 @@ describe("reading the reviewer's log", () => {
   test("equally timed fallbacks from separate segments keep an ambiguous last provider unknown", async () => {
     const exhausted = record(1, cri(since, line(since, null)), "rotated");
     const recovered = record(0, cri(since, line(since, "anthropic")));
-    const reading = await readReviewerFallbacks(retained([recovered, exhausted]), since, NOW);
+    const reading = await readReviewerFallbacks(
+      retained([recovered, exhausted, record(2, line(since - 1, null), "older")]),
+      since - 1,
+      NOW
+    );
 
     expect(reading).toMatchObject({ ok: false, reason: expect.stringContaining("order") });
     expect(reading.coverage).toContain("2 observed");
+  });
+
+  test("a torn prefix stops invalidating a later fully covered native window", async () => {
+    const sample = log(NOW, "torn {", line(since - 1, null), line(NOW, null));
+    expect((await readReviewerFallbacks(sample, since - MINUTE, NOW)).ok).toBe(false);
+    const later = await readReviewerFallbacks(sample, since, NOW);
+    expect(later.ok && later.value.map((item) => item.atMs)).toEqual([NOW]);
+  });
+
+  test("an out-of-order native stream cannot establish the age of an undated tear", async () => {
+    const sample = log(
+      NOW,
+      "torn {",
+      line(since - 1, null),
+      line(since - 2, null),
+      line(NOW, null)
+    );
+    const reading = await readReviewerFallbacks(sample, since, NOW);
+    expect(reading).toMatchObject({ ok: false, reason: expect.stringContaining("partial") });
+  });
+
+  test("a fallback exactly at the saved cursor belongs only to the first look", async () => {
+    const sample = log(NOW, line(since - 1, null), line(since, null), line(NOW, null));
+    const first = await readReviewerFallbacks(sample, since - 1, since);
+    const second = await readReviewerFallbacks(sample, since, NOW);
+    expect(first.ok && first.value.map((item) => item.atMs)).toEqual([since]);
+    expect(second.ok && second.value.map((item) => item.atMs)).toEqual([NOW]);
   });
 
   test("a torn native line makes the sample incomplete even beside a real fallback", async () => {
