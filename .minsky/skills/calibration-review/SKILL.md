@@ -335,19 +335,27 @@ that is not the operator. Steps 1 and 1b both enroll by SUBSTRATE (a guard, a ho
 calibration log), so a domain function that disposes of a principal-bound decision appears in
 neither.
 
-- CLI: `bun scripts/review-disposers.ts --sql-only`
+- Preview the SQL with `bun scripts/review-disposers.ts --sql-only`. The default also previews.
+- With authorized read access and `DATABASE_URL` set to the review database, run
+  `bun scripts/review-disposers.ts --execute`. This reads the counts in one read-only
+  transaction. If it fails or only a preview is available, record that the counts were
+  not checked.
 
-It prints one panel per enrolled disposer — site, terminal states, event stream, and the
-population query — from `packages/domain/src/ask/disposer-registry.ts`. Read two things:
+Read each panel's event coverage and population separately. `NONE EMITTED` means there
+is no event stream for this path. Keep machine-filed commit authorizations
+(`metadata.commitMessage` present and non-null) separate from agent-authored decisions.
 
-- **`events: NONE EMITTED`** — the disposer runs and records nothing, so its population cannot
-  be reviewed from events at all. The declared `gap` says what is missing. As of 2026-09-10
-  this is **3 of 4** enrolled disposers; that is the finding, not a formatting artifact.
-- **The population query.** Run it against the review database and read the distribution. Every
-  query separates **machine-filed** (`Commit authorization:` titles) from **agent-authored**
-  rows, and that separation is load-bearing: measured 2026-09-10, the policy-closed population
-  is 1,714 machine-filed against 10 agent-authored, so a pooled rate overstates one by ~170x
-  and hides the other entirely.
+- **policy-first-route** is isolable for stored `authorization.approve` closes where both
+  routing target and responder are `policy`. The routing phase was retired. Read the
+  close and distinct citation counts for each population.
+- **advancement-expiry** is not isolable. Expiry has no sweep marker and historical
+  policy routing also ran at creation. Expiries with a missing responder are context only.
+- **close-as-resolved** is not isolable. It can preserve an earlier response and cancellation
+  metadata is best-effort. The current **stale-suspended-close** sweep uses this helper.
+  Its tagged quality-review closes are a subset. Historical expiries are not isolable by
+  responder. All 2,783 expired asks checked on 2026-09-11 had a null responder.
+
+Never use context-only counts as a disposer's total or as the denominator of a rate.
 
 **What the panel does NOT tell you, and must not be read as telling you.** Whether a citation
 actually GRANTS the action it was used to authorize is a judgement — yours. A word-level

@@ -28,6 +28,8 @@ const refreshName = "capacity-claude-refresh";
 const samplerName = "capacity-sampler";
 const calibrationName = "capacity-calibration";
 const noticesName = "capacity-notices";
+const resetsName = "capacity-codex-resets";
+const resetsScript = "check-codex-reset.ts";
 const nativeRole = "minsky_native_ops";
 const loopback = "127.0.0.1";
 const tray = { port: OPS_LOCAL_DAEMON_PORT, statePath: null };
@@ -78,12 +80,35 @@ describe("local Conductor enrollment", () => {
         [samplerName, { ...enrolledOn, intervalMs: 60_000 }],
         [calibrationName, { ...enrolledOn, intervalMs: 3_600_000 }],
         [noticesName, { ...enrolledOn, intervalMs: 60_000 }],
+        // Public reset notices have their own clock and never consume a sampler tick.
+        [resetsName, { ...enrolledOn, intervalMs: 60_000 }],
       ]);
     }
   });
 });
 
 describe("Conductor child lifecycle", () => {
+  test("the public reader reports failures and runs again without a database", async () => {
+    let publicChecks = 0;
+    const loops = conductorLoops(
+      tray,
+      () => enabled,
+      () => false,
+      () => null,
+      (argv) => {
+        if (argv[2]?.endsWith(`/${resetsScript}`)) publicChecks++;
+        return { exited: Promise.resolve(publicChecks === 1 ? 1 : 0), send() {}, kill() {} };
+      }
+    );
+    const resets = loops.find((loop) => loop.name === resetsName);
+    if (!resets) throw new Error("missing reset reader");
+    await expect(resets.tick({} as AppContainerInterface)).rejects.toThrow(
+      /^Conductor child failed$/
+    );
+    await resets.tick({} as AppContainerInterface);
+    expect(publicChecks).toBe(2);
+  });
+
   test("does not echo spawn errors or treat abnormal exit as success", async () => {
     const failed = createConductorTick(() => {
       throw new Error(sensitive);
@@ -286,6 +311,7 @@ describe("restricted database identity for scheduled children", () => {
       samplerName,
       calibrationName,
       noticesName,
+      resetsName,
       refreshName,
     ]);
     for (const loop of loops) await loop.tick({} as AppContainerInterface);
@@ -298,6 +324,8 @@ describe("restricted database identity for scheduled children", () => {
       { ...common, ...pair, CAPACITY_CLAUDE_DISABLED: "" },
       { ...common, ...pair },
       { ...common, ...pair },
+      // The public reader gets neither the database pair nor the private client pin.
+      common,
       // Refresh gets no database pair; only its per-tick usage wait is added.
       { ...common, [REFRESH_USAGE_ENV]: String(REFRESH_DEADLINES.usageMs) },
     ]);
@@ -310,6 +338,7 @@ describe("restricted database identity for scheduled children", () => {
       [...command("sample-capacity.ts"), ...pin],
       [...command("calibrate-capacity.ts"), "--evaluate", expect.stringMatching(/^\d+$/)],
       command("notice-capacity.ts"),
+      command(resetsScript),
       [...command("refresh-claude-usage.ts"), "--tick", ...pin],
     ]);
   });
@@ -360,6 +389,7 @@ describe("restricted database identity for scheduled children", () => {
       samplerName,
       calibrationName,
       noticesName,
+      resetsName,
       refreshName,
     ]);
     for (const { tick } of loops.slice(0, 3)) {
@@ -498,7 +528,7 @@ describe("Claude usage enrollment", () => {
         () => marker,
         () => true
       ).map((loop) => loop.name);
-    const passive = [samplerName, calibrationName, noticesName];
+    const passive = [samplerName, calibrationName, noticesName, resetsName];
     expect(names(enabled)).toEqual([...passive, refreshName]);
     expect(names(JSON.stringify({ enabled: true, disabled: "client-missing" }))).toEqual(passive);
     expect(

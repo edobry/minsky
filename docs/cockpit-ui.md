@@ -157,9 +157,12 @@ Same component, different render context — and the pane supplies the context:
 - **The pane owns the gutters.** `SheetBody` and `SheetHeader` carry matching
   horizontal padding, so no body has to remember to pad itself and none of them
   can disagree about where the column's left edge is.
-- **One scrollport per pane.** The pane scrolls; bodies do not scroll inside it.
-  A body that caps its own height and adds its own scrollbar produces a scrollbar
-  inside a scrollbar, with the outer one left almost nothing to move.
+- **The title and body scroll independently.** The title wraps up to six lines
+  or a quarter of the window height, whichever is smaller. Only a title that
+  overflows joins the Tab order. Swipe on it or press `Tab` to focus it and use
+  the arrow keys to scroll. Hold, Open as page and Close stay visible.
+  `SheetBody` provides the body’s single scrolling area. Content inside it
+  should never add a nested scrollbar.
 - **The pane is the frame.** A body drops its card border and background tint
   here — a second frame drawn a gutter's width inside the first reads as a
   mistake, and the pane already says where the content begins and ends.
