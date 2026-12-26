@@ -81,6 +81,21 @@ minsky session pr [session-name] [options]
 - `--no-status-update`: Skip updating task status
 - `--skip-conflict-check` skips the trial merge during the update before PR creation.
 
+**Remote checks during updates**
+
+`minsky session update` and the update inside `minsky session pr create` take
+the base branch from `origin`. Git must map that branch to its matching
+remote-tracking ref using the standard all-branches mapping or an exact
+branch mapping, without exclusions. This check also applies to `--dry-run`
+and `--no-push`. A forced update uses the local base branch instead.
+
+When the update can push, the destination remote must have one effective
+fetch URL and one identical push URL. Split URLs, multiple URLs and a custom
+`remote.<name>.push` mapping stop the update. Preview and `--no-push` skip
+these publication checks. A successful preview therefore does not guarantee
+that publication will succeed. If the remote tip changes before the push,
+inspect the new history and repeat the update with the current branch.
+
 **Conflict checks during updates**
 
 By default, `minsky session update` and the update inside `minsky session pr create`

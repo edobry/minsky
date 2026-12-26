@@ -65,6 +65,10 @@ import { ConflictType, ConflictSeverity } from "./conflict-detection-types";
 import type { PushWithConfirmationResult, PushWithConfirmationConfig } from "./push-operations";
 
 export class FakeGitService implements GitServiceInterface {
+  /** Distinct histories keep the merge source and the publication destination observable. */
+  static readonly destinationTip = "1".repeat(40);
+  static readonly originCommit = "2".repeat(40);
+  static readonly localCommit = "3".repeat(40);
   /** All commands passed to execInRepository, in order. */
   readonly recordedCommands: Array<{ workdir: string; command: string }> = [];
   /** All calls to push(), in order. */
@@ -226,10 +230,14 @@ export class FakeGitService implements GitServiceInterface {
     if (command === "git config --get-all remote.origin.fetch") {
       return "+refs/heads/*:refs/remotes/origin/*";
     }
-    const tip = "1".repeat(40);
+    const tip = FakeGitService.destinationTip;
     if (command.startsWith("git ls-remote --heads ")) {
       return `${tip}\trefs/heads/${this.defaultBranch}`;
     }
+    if (command.startsWith("git rev-parse --verify --end-of-options 'refs/heads/")) {
+      return FakeGitService.localCommit;
+    }
+    if (command === "git rev-parse HEAD") return "4".repeat(40);
     if (command.startsWith("git rev-parse --verify --end-of-options 'refs/remotes/")) return tip;
     // A branch with one commit of its own, whose content the base branch lacks.
     if (command.includes("rev-list --count")) return "1";
@@ -440,9 +448,13 @@ export class FakeGitService implements GitServiceInterface {
     _baseBranch: string,
     _options?: SmartUpdateOptions
   ): Promise<SmartUpdateResult> {
-    if (this.smartSessionUpdateOverride !== undefined) {
-      return this.smartSessionUpdateOverride;
-    }
-    return { workdir: this.mockWorkdir, updated: true, skipped: false };
+    return {
+      integrationCommit: FakeGitService.originCommit,
+      ...(this.smartSessionUpdateOverride ?? {
+        workdir: this.mockWorkdir,
+        updated: true,
+        skipped: false,
+      }),
+    };
   }
 }

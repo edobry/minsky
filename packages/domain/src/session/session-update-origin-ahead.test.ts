@@ -431,14 +431,18 @@ describe("updateSessionImpl — pre-push origin-ahead safety check (mt#1304)", (
 
 describe("workspace update with a separate push destination", () => {
   const remote = "mirror";
-  const originRange = `refs/remotes/${ORIGIN_BASE}..HEAD`;
+  // Publication and its deletion check compare the pinned commit, even if the ref moves.
+  const originRange = `${FakeGitService.originCommit}..HEAD`;
   const mirrorRange = "refs/remotes/mirror/main..HEAD";
-  const destinationRange = /rev-list --count '[0-9a-f]{40}\.\.HEAD'/;
+  const destinationTip = FakeGitService.destinationTip;
+  const destinationRange = `${destinationTip}..HEAD`;
 
   function fixture(upstream = "refs/remotes/origin/other") {
     const gitService = new FakeGitService({ defaultBranch: TOPIC, sessionWorkdir: WORKDIR });
     gitService.setCommandResponse(UPSTREAM_CMD, upstream);
+    gitService.setCommandResponse(HEAD_CMD, LOCAL_SHA);
     gitService.setCommandResponse(destinationRange, "2");
+    gitService.setCommandResponse(`${REMOTE_SHA}..HEAD`, "2");
     const sessionDB = new FakeSessionProvider({
       initialSessions: [makeSessionRecord()],
       sessionWorkdir: WORKDIR,
@@ -470,15 +474,54 @@ describe("workspace update with a separate push destination", () => {
     it(`checks the preview source for publication with force=${force}`, async () => {
       const { gitService, update, previews } = fixture();
       const source = force ? "main" : ORIGIN_BASE;
-      gitService.setCommandResponse(force ? "refs/heads/main..HEAD" : originRange, "0");
+      const ref = force ? "refs/heads/main" : `refs/remotes/${ORIGIN_BASE}`;
+      gitService.setCommandResponse(`${ref}..HEAD`, "0");
 
       const result = await update({ dryRun: true, force });
 
-      expect(previews).toEqual([source]);
+      // A short name can be a tag. Display the readable name, predict with the exact ref.
+      expect(previews).toEqual([ref]);
       expect(result.remoteState?.message).toContain(`needed: ${source} already has`);
       expect(gitService.pushedCalls).toHaveLength(0);
     });
   }
+
+  for (const failure of ["exception", "conflict"]) {
+    it(`preserves the local work and stops a forced update on merge ${failure}`, async () => {
+      const { gitService, update } = fixture();
+      const diagnostic = "private merge driver diagnostic";
+      gitService.mergeBranch = async (workdir) => {
+        if (failure === "exception") throw new Error(diagnostic);
+        return { workdir, merged: false, conflicts: true };
+      };
+
+      const error = await update({ force: true }).catch((cause: unknown) => cause);
+
+      expect(error).toBeInstanceOf(MinskyError);
+      expect((error as Error).message).toContain("Nothing was pushed");
+      expect((error as Error).message).toContain("git status");
+      expect((error as Error).message).not.toContain(diagnostic);
+      expect(gitService.pushedCalls).toHaveLength(0);
+      expect(gitService.commitCalls).toHaveLength(0);
+      expect(gitService.popStashCalls).toHaveLength(0);
+      expect(await gitService.execInRepository(WORKDIR, "git rev-parse HEAD")).toBe(LOCAL_SHA);
+    });
+  }
+
+  it("publishes a successful forced merge only to the checked destination", async () => {
+    const { gitService, update } = fixture();
+
+    const result = await update({ force: true });
+
+    expect(result.remoteState?.pushed).toBe(true);
+    expect(gitService.pushedCalls).toEqual([
+      {
+        repoPath: WORKDIR,
+        remote,
+        guardedUpdate: { branch: TOPIC, destinationTip, outgoingCommit: LOCAL_SHA },
+      },
+    ]);
+  });
 
   it("retains the local upstream namespace for a branch with slashes", async () => {
     const upstream = "refs/heads/team/main";
@@ -558,7 +601,14 @@ describe("workspace update with a separate push destination", () => {
     const result = await update();
 
     expect(result.remoteState).toMatchObject({ pushed: true, aheadCount: 2 });
-    expect(gitService.pushedCalls).toEqual([{ repoPath: WORKDIR, remote }]);
+    // The former repoPath/remote pair alone did not constrain what Git could publish.
+    expect(gitService.pushedCalls).toEqual([
+      {
+        repoPath: WORKDIR,
+        remote,
+        guardedUpdate: { branch: TOPIC, destinationTip: REMOTE_SHA, outgoingCommit: LOCAL_SHA },
+      },
+    ]);
   });
 
   it("does not substitute the integration count for an unreadable destination count", async () => {
@@ -607,7 +657,13 @@ describe("workspace update with a separate push destination", () => {
     const result = await update();
 
     expect(result.remoteState).toMatchObject({ pushed: true, aheadCount: 2 });
-    expect(gitService.pushedCalls).toEqual([{ repoPath: WORKDIR, remote }]);
+    expect(gitService.pushedCalls).toEqual([
+      {
+        repoPath: WORKDIR,
+        remote,
+        guardedUpdate: { branch: TOPIC, destinationTip, outgoingCommit: LOCAL_SHA },
+      },
+    ]);
   });
 
   it("holds a push when the destination exists but its tracking ref is missing", async () => {
@@ -674,7 +730,7 @@ describe("workspace update with a separate push destination", () => {
 
   it("uses local main for a forced merge even when both remotes lack the work", async () => {
     const { gitService, update } = fixture();
-    gitService.setCommandResponse("refs/heads/main..HEAD", "0");
+    gitService.setCommandResponse(`${FakeGitService.localCommit}..HEAD`, "0");
 
     const result = await update({ force: true });
 

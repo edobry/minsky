@@ -8,6 +8,7 @@
 import { safeShellQuote } from "@minsky/shared/exec";
 import { log } from "@minsky/shared/logger";
 import type { GitServiceInterface } from "../git";
+import { advertisedTip } from "../git/push-operations";
 import { getLoggableErrorSummary, MinskyError } from "../errors/index";
 
 /** Bound of the one network read here; the default of the git commands in `utils/git-exec.ts`. */
@@ -28,6 +29,8 @@ export interface UnpushedQuery {
   branch: string;
   baseBranch: string;
   force?: boolean;
+  /** Immutable source selected by the merge. Preview compares the qualified ref directly. */
+  integrationCommit?: string;
 }
 
 /** Match the source used by smart update or the forced local merge. */
@@ -53,8 +56,10 @@ export interface BranchState {
 type Git = Pick<GitServiceInterface, "execInRepository">;
 
 /** The update reads a tracking ref and pushes by name, so both must identify one repository. */
-export async function assertUpdateRemotes(query: UnpushedQuery, git: Git): Promise<void> {
-  const { workdir, remote, baseBranch, force } = query;
+async function assertPublicationRemote(
+  { workdir, remote }: UnpushedQuery,
+  git: Git
+): Promise<void> {
   const quoted = safeShellQuote(remote);
   // Ask Git for effective URLs (including rewrite rules). Never include URLs in diagnostics.
   const fetchUrls = await git.execInRepository(workdir, `git remote get-url --all -- ${quoted}`);
@@ -76,7 +81,16 @@ export async function assertUpdateRemotes(query: UnpushedQuery, git: Git): Promi
   if (keys.split("\0").includes(`remote.${remote}.push`)) {
     throw new MinskyError("Workspace updates require a remote without a custom push mapping.");
   }
+}
 
+/** Preview and merge-only updates still require a trustworthy integration source. */
+export async function assertUpdateRemotes(
+  query: UnpushedQuery,
+  git: Git,
+  mayPush: boolean
+): Promise<void> {
+  if (mayPush) await assertPublicationRemote(query, git);
+  const { force, workdir, baseBranch } = query;
   if (force) return;
   // A named fetch still writes only FETCH_HEAD when origin's configured mapping
   // excludes the base. Smart merge and prediction both read origin/<base>.
@@ -98,21 +112,6 @@ export async function assertUpdateRemotes(query: UnpushedQuery, git: Git): Promi
         "Use a standard branch mapping without exclusions before retrying."
     );
   }
-}
-
-/** ls-remote also matches a suffix. An absent branch and an unreadable listing differ. */
-function advertisedTip(listed: string | null, ref: string): string | null | undefined {
-  if (listed === null) return null;
-  if (!listed) return undefined;
-  let tip: string | undefined;
-  for (const line of listed.split("\n")) {
-    const match = /^([0-9a-f]{40}(?:[0-9a-f]{24})?)\t(\S+)$/.exec(line);
-    if (!match) return null;
-    if (match[2] !== ref) continue;
-    if (tip !== undefined) return null;
-    tip = match[1];
-  }
-  return tip;
 }
 
 export async function readBranchState(query: UnpushedQuery, gitService: Git): Promise<BranchState> {
@@ -142,7 +141,7 @@ export async function readBranchState(query: UnpushedQuery, gitService: Git): Pr
   const advertised = advertisedTip(listed, ref);
   const remoteBranchExists = advertised === null ? null : advertised !== undefined;
 
-  const base = integrationBase(query).ref;
+  const base = query.integrationCommit ?? integrationBase(query).ref;
   const ownCommits = await count(base);
   let addsToBase: boolean | null = ownCommits === null ? null : ownCommits > 0;
   if (addsToBase) {

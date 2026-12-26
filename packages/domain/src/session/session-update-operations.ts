@@ -412,7 +412,7 @@ export async function updateSessionImpl(
       force,
     };
     // Reject unsupported configurations before stashing, fetching or merging.
-    await assertUpdateRemotes(unpushedQuery, deps.gitService);
+    await assertUpdateRemotes(unpushedQuery, deps.gitService, !dryRun && !noPush);
 
     // mt#2821: capture the pre-update HEAD so refreshDependenciesIfLockfileChanged
     // can later diff the pulled range for bun.lock/package.json changes and
@@ -555,10 +555,16 @@ export async function updateSessionImpl(
     let remoteState: SessionRemoteState | undefined;
 
     const pushSessionBranch = async (tip: string): Promise<void> => {
+      const integrationCommit = unpushedQuery.integrationCommit;
+      if (!integrationCommit) {
+        throw new MinskyError("Cannot publish without the integration commit. Nothing was pushed.");
+      }
+      const outgoingCommit = (await deps.gitService.execInRepository(workdir, READ_HEAD)).trim();
+      const guardedUpdate = { branch: currentBranch, destinationTip: tip, outgoingCommit };
       // This push sends every waiting commit, also one that `session_commit` refused to push.
       await assertDeletionAllowedForPush(deps.gitService, workdir, {
         operation: "session_update",
-        destinationTip: tip,
+        update: { destinationTip: tip, integrationCommit, outgoingCommit },
         sessionId,
         taskId: sessionRecord.taskId,
       });
@@ -568,7 +574,7 @@ export async function updateSessionImpl(
       // the bound without bypassing the injected `gitService`. Reached from `session_update`
       // and, via STEP 6 of `session_pr_create` (`noPush: false`), on every PR creation.
       const pushOutcome = await deps.gitService.push(
-        { repoPath: workdir, remote: unpushedQuery.remote },
+        { repoPath: workdir, remote: unpushedQuery.remote, guardedUpdate },
         {
           ...(pushTimeoutMs !== undefined ? { pushTimeoutMs } : {}),
           ...(deps.callSignal ? { callSignal: deps.callSignal } : {}),
@@ -595,7 +601,7 @@ export async function updateSessionImpl(
 
       // Protect both the configured upstream and the branch push() writes. Only force
       // bypasses this guard for a real push.
-      if (!force && !noPush) {
+      if (!force && !noPush && !dryRun) {
         const upstream = (
           await deps.gitService.execInRepository(
             workdir,
@@ -667,9 +673,8 @@ export async function updateSessionImpl(
         // the caller opted out of prediction for a real update. Merge into the workspace.
         // smartSessionUpdate always refreshes and merges origin, even when the earlier
         // fetch and publish target another remote. Force merges the local branch instead.
-        const source = force
-          ? branchToMerge
-          : await (deps.fetchUpdateBase ?? fetchUpdateBase)(workdir, branchToMerge);
+        if (!force) await (deps.fetchUpdateBase ?? fetchUpdateBase)(workdir, branchToMerge);
+        const source = integrationBase(unpushedQuery).ref;
         const predictConflicts = deps.predictConflicts ?? ConflictDetectionService.predictConflicts;
         const conflictPrediction = await predictConflicts(workdir, source, currentBranch);
 
@@ -720,6 +725,7 @@ export async function updateSessionImpl(
           }
         );
 
+        unpushedQuery.integrationCommit = updateResult.integrationCommit;
         if (!updateResult.updated && updateResult.skipped) {
           log.cli(`✅ ${updateResult.reason}`);
 
@@ -862,15 +868,33 @@ export async function updateSessionImpl(
         log.debug("Enhanced merge completed successfully", { updateResult });
       } else {
         log.debug("Skipping conflict detection due to force flag", { force });
-        // When forced, perform a simple merge without conflict detection
+        // A tag can shadow the short local branch name. Pin the same ref as in preview.
+        const ref = integrationBase(unpushedQuery).ref;
+        const commit = await deps.gitService.execInRepository(
+          workdir,
+          `git rev-parse --verify --end-of-options ${safeShellQuote(`${ref}^{commit}`)}`
+        );
+        unpushedQuery.integrationCommit = commit.trim();
+        let conflicts: boolean;
         try {
-          await deps.gitService.mergeBranch(workdir, normalizedBaseBranch);
-          log.debug("Forced merge completed");
-        } catch (mergeError) {
-          log.debug("Forced merge failed, but continuing due to force flag", {
-            error: getLoggableErrorSummary(mergeError),
-          });
+          ({ conflicts } = await deps.gitService.mergeBranch(
+            workdir,
+            unpushedQuery.integrationCommit
+          ));
+        } catch {
+          // Merge drivers can include credentials in diagnostics. Keep the recovery local.
+          throw new MinskyError(
+            "Forced merge failed. Nothing was pushed. Check git status before retrying."
+          );
         }
+        if (conflicts) {
+          mergeInProgress = true;
+          throw new MinskyError(
+            "Forced merge has unresolved conflicts. Nothing was pushed. " +
+              "Check git status and resolve the conflicts before retrying."
+          );
+        }
+        log.debug("Forced merge completed");
       }
 
       // mt#2821: the merge/rebase above may have pulled in a bun.lock or

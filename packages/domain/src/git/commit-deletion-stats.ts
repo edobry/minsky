@@ -200,9 +200,9 @@ const PATH_NEW = "--no-renames --diff-filter=A";
 async function filesDeletedBesideMain(
   gitService: GitRunner,
   workdir: string,
-  commits: { base: string; since: string; main: string }
+  commits: { base: string; since: string; main: string; head: string }
 ): Promise<string[]> {
-  const { base, since, main } = commits;
+  const { base, since, main, head } = commits;
   const diff = (options: string, from: string, to: string) =>
     changedPaths(gitService, workdir, options, from, to);
 
@@ -220,7 +220,7 @@ async function filesDeletedBesideMain(
     "-C",
     "--diff-filter=DR",
     base,
-    HEAD
+    head
   );
   for (const line of lines(sinceBase)) {
     const [, path = "", movedTo] = line.split("\t");
@@ -228,7 +228,7 @@ async function filesDeletedBesideMain(
     const moved = movedTo !== undefined && !newOnMain.has(movedTo);
     if (!moved && !goneOnMain.has(path)) deleted.add(path);
   }
-  for (const path of await diff(DELETED, main, HEAD)) {
+  for (const path of await diff(DELETED, main, head)) {
     if (!deletedBefore.has(path)) deleted.add(path);
   }
   return [...deleted];
@@ -241,6 +241,7 @@ async function filesDeletedBesideMain(
 async function findDeletingCommits(
   gitService: GitRunner,
   workdir: string,
+  head: string,
   known: string[],
   deletedPaths: string[]
 ): Promise<DeletingCommit[]> {
@@ -258,7 +259,7 @@ async function findDeletingCommits(
     "--diff-filter=D",
     "--name-only",
     "--format=%x01%h%x01%s",
-    HEAD,
+    head,
     ...exclusions
   );
   const commits = new Map<string, DeletingCommit>();
@@ -277,30 +278,43 @@ async function findDeletingCommits(
     .sort((a, b) => b.deletionCount - a.deletionCount);
 }
 
+/** The exact three commits a workspace update checked before publishing. */
+export interface UpdatePublication {
+  destinationTip: string;
+  integrationCommit: string;
+  outgoingCommit: string;
+}
+
 /** Compute what a push of HEAD would delete. See the module comment for what is compared. */
 export async function computePushDeletionStats(
   gitService: GitRunner,
   workdir: string,
-  destinationTip?: string
+  update?: UpdatePublication
 ): Promise<PushDeletionStats> {
   // Updates have verified an exact remote commit. Other callers may be making a first push.
-  // The integration history is still origin's, even when publishing to a different remote.
-  const base = destinationTip ?? (await findPushedBase(gitService, workdir));
+  const head = update?.outgoingCommit ?? HEAD;
+  const base = update?.destinationTip ?? (await findPushedBase(gitService, workdir));
   if (base === null) return { deletionCount: 0, sampleDeletedPaths: [], deletingCommits: [] };
 
-  const main = await findMainInHead(gitService, workdir);
+  const main = update?.integrationCommit ?? (await findMainInHead(gitService, workdir));
   const since = main && (await mergeBase(gitService, workdir, base, main));
   const deletedPaths =
     main && since && since !== main
-      ? await filesDeletedBesideMain(gitService, workdir, { base, since, main })
-      : await changedPaths(gitService, workdir, DELETED, base, HEAD);
+      ? await filesDeletedBesideMain(gitService, workdir, { base, since, main, head })
+      : await changedPaths(gitService, workdir, DELETED, base, head);
 
   return {
     deletionCount: deletedPaths.length,
     sampleDeletedPaths: deletedPaths.slice(0, SAMPLE_PATH_LIMIT),
     deletingCommits:
       deletedPaths.length > 0
-        ? await findDeletingCommits(gitService, workdir, main ? [base, main] : [base], deletedPaths)
+        ? await findDeletingCommits(
+            gitService,
+            workdir,
+            head,
+            main ? [base, main] : [base],
+            deletedPaths
+          )
         : [],
   };
 }

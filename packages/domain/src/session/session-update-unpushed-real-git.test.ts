@@ -21,6 +21,7 @@ import { SessionStatus } from "./types";
 const SESSION_ID = "aaaaaaaa-bbbb-4ccc-8ddd-639600000001";
 const BRANCH = "task/mt-6396";
 const TIMEOUT = 30_000;
+const DRY_RUN_CONFLICT = "Dry run detected conflicts";
 const gitService = new GitService();
 
 const inheritedGit: Record<string, string> = {};
@@ -121,7 +122,7 @@ describe("a separate publication remote", () => {
 
   for (const force of [false, true]) {
     const source = force ? "local main" : "origin/main";
-    it(`previews and integrates ${source} with a different mirror base`, async () => {
+    it(`previews and integrates ${source} despite a shadowing tag and different mirror`, async () => {
       const mirror = addMirror(origin);
       const mirrorBefore = git(mirror, "rev-parse", BRANCH);
       // Only the selected publication remote can redirect this push.
@@ -133,6 +134,8 @@ describe("a separate publication remote", () => {
       const before = localHead();
       const expected = git(force ? repo : origin, "rev-parse", "main");
       expect(git(mirror, "rev-parse", "main")).not.toBe(expected);
+      // An abbreviated merge source resolves to this tag instead of the selected branch.
+      git(repo, "tag", force ? "main" : "origin/main", before);
 
       const preview = await checkedUpdate({ force, dryRun: true });
       expect(localHead()).toBe(before);
@@ -143,7 +146,41 @@ describe("a separate publication remote", () => {
       expect(git(repo, "rev-parse", "HEAD^2")).toBe(expected);
       expect(git(mirror, "rev-parse", BRANCH)).toBe(mirrorBefore);
     });
+
+    it(`predicts a conflict on ${source} even when a same-name tag is clean`, async () => {
+      addMirror(origin);
+      const file = "tracked.txt";
+      const other = join(root, "other");
+      commitFile(other, file, "base\n", "change the selected base");
+      if (force) git(repo, "fetch", other, "main:main");
+      else git(origin, "fetch", other, "main:main");
+      commitFile(repo, file, "topic\n", "change the same file");
+      const before = localHead();
+      git(repo, "tag", force ? "main" : "origin/main", before);
+
+      await expect(checkedUpdate({ force, dryRun: true })).rejects.toThrow(DRY_RUN_CONFLICT);
+
+      expect(localHead()).toBe(before);
+    });
   }
+
+  it("allows preview and merge without publication despite split URLs and a push mapping", async () => {
+    const mirror = addMirror(origin);
+    const before = localHead();
+    const published = remoteHead();
+    git(repo, "config", "remote.origin.pushurl", mirror);
+    git(repo, "config", "remote.origin.push", `refs/heads/${BRANCH}:refs/heads/other`);
+    advanceOrigin();
+    const service = new RefusePush();
+
+    await update({ dryRun: true }, service);
+    expect(localHead()).toBe(before);
+    await update({ noPush: true }, service);
+
+    expect(git(repo, "rev-parse", "HEAD^2")).toBe(git(origin, "rev-parse", "main"));
+    expect(remoteHead()).toBe(published);
+    expect(git(mirror, "branch", "--list", "other")).toBe("");
+  });
 
   it("reports a stale mirror tip even when its tracking ref equals HEAD", async () => {
     const mirror = addMirror(origin);
@@ -216,6 +253,23 @@ describe("a separate publication remote", () => {
   }
 
   const deletionRefusal = "deletes 101 tracked file(s)";
+
+  for (const force of [false, true]) {
+    const source = force ? "refs/heads/release" : "refs/remotes/origin/release";
+    it(`protects files introduced only on ${source} and dropped from the merge`, async () => {
+      const mirror = addMirror(origin);
+      const before = git(mirror, "rev-parse", BRANCH);
+      const other = join(root, "other");
+      addFiles(other);
+      git(force ? repo : origin, "fetch", other, "main:release");
+      if (!force) git(repo, "fetch", "origin");
+      git(repo, "merge", "--no-edit", "-s", "ours", source);
+
+      await expect(checkedUpdate({ branch: "release", force })).rejects.toThrow(deletionRefusal);
+
+      expect(git(mirror, "rev-parse", BRANCH)).toBe(before);
+    });
+  }
 
   it("protects files from origin/main that a merge dropped before publishing to a mirror", async () => {
     const mirror = addMirror(origin);
@@ -393,7 +447,7 @@ describe("merge prediction during an update", () => {
     commitFile(repo, file, "workspace\n", "change locally");
 
     await expect(update({ dryRun: true, force: true, noPush: true })).rejects.toThrow(
-      "Dry run detected conflicts"
+      DRY_RUN_CONFLICT
     );
   });
 
@@ -426,9 +480,7 @@ describe("merge prediction during an update", () => {
     const before = localHead();
     const options = { noPush: true, remote: "mirror" };
 
-    await expect(update({ ...options, dryRun: true })).rejects.toThrow(
-      "Dry run detected conflicts"
-    );
+    await expect(update({ ...options, dryRun: true })).rejects.toThrow(DRY_RUN_CONFLICT);
     expect(localHead()).toBe(before);
     await expect(update(options)).rejects.toThrow(file);
     expect(git(repo, "rev-parse", "MERGE_HEAD")).toBe(git(origin, "rev-parse", "main"));
@@ -468,6 +520,42 @@ describe("a dry run of an update", () => {
 });
 
 describe("AT4: an update of a branch that is ahead of its remote", () => {
+  for (const change of ["deleted", "advanced"]) {
+    it(`refuses a destination ${change} after the checks and before Git starts pushing`, async () => {
+      const before = remoteHead();
+      const intermediate = localHead();
+      git(origin, "fetch", repo, BRANCH);
+      commitFile(repo, "final.txt", "final", "advance beyond the intermediate tip");
+      const destination = `refs/heads/${BRANCH}`;
+      class RacingPush extends GitService {
+        override async push(...args: Parameters<GitService["push"]>) {
+          // The intermediate commit is an ancestor of the outgoing commit. A normal
+          // fast-forward check alone would accept both this advance and recreation.
+          if (change === "deleted") git(origin, "update-ref", "-d", destination, before);
+          else git(origin, "update-ref", destination, intermediate, before);
+          return super.push(...args);
+        }
+      }
+
+      await expect(update({}, new RacingPush())).rejects.toThrow("Failed to push");
+
+      if (change === "deleted") expect(onRemote()).toBe(false);
+      else expect(remoteHead()).toBe(intermediate);
+    });
+  }
+
+  it("still refuses a non-fast-forward with a matching destination and a forced merge", async () => {
+    const other = join(root, "other");
+    git(other, "checkout", BRANCH);
+    commitFile(other, "peer.txt", "other", "advance the remote branch independently");
+    git(other, "push", "origin", BRANCH);
+    const before = remoteHead();
+
+    await expect(update({ force: true })).rejects.toThrow("Failed to push");
+
+    expect(remoteHead()).toBe(before);
+  });
+
   it(
     "pushes the merge and says so",
     async () => {

@@ -119,13 +119,15 @@ function addPlainBareRemote(repoDir: string): string {
   return bareDir;
 }
 
-/**
- * A FakeGitService whose `push()` delegates to the REAL `pushWithConfirmation`
- * (real subprocess, real timeout race) instead of the fake's instant canned
- * `{pushed: true}` — every other method stays on the fast in-memory default.
- */
-function makeRealPushGitService(): FakeGitService {
-  const svc = new FakeGitService({ defaultBranch: "task/mt-3205" });
+/** Keep merge behavior simulated, but give the real push the disposable repository's exact refs. */
+function makeRealPushGitService(repoDir: string): FakeGitService {
+  const read = (command: string) => execSync(command, { cwd: repoDir }).toString().trim();
+  const defaultBranch = read("git branch --show-current");
+  const tip = read("git rev-parse HEAD^");
+  const svc = new FakeGitService({ defaultBranch });
+  svc.setCommandResponse("git ls-remote --heads ", `${tip}\trefs/heads/${defaultBranch}`);
+  svc.setCommandResponse("git rev-parse --verify --end-of-options", tip);
+  svc.setCommandResponse("git rev-parse HEAD", read("git rev-parse HEAD"));
   svc.push = async (options: PushOptions, config?: PushWithConfirmationConfig) =>
     pushWithConfirmation(options, { execAsync, claimPush: createPushClaimer(execAsync) }, config);
   return svc;
@@ -162,7 +164,7 @@ describe("updateSessionImpl push-timeout confirmation (mt#3205 AT1)", () => {
     tmpDirs.push(bareDir);
     execSync('git commit --allow-empty -m "pending change"', { cwd: repoDir, stdio: "ignore" });
 
-    const gitService = makeRealPushGitService();
+    const gitService = makeRealPushGitService(repoDir);
     const sessionDB = makeSessionDB(repoDir);
 
     const start = Date.now();
@@ -212,7 +214,7 @@ describe("updateSessionImpl push-timeout confirmation (mt#3205 AT1)", () => {
       stdio: "ignore",
     });
 
-    const gitService = makeRealPushGitService();
+    const gitService = makeRealPushGitService(repoDir);
     const sessionDB = makeSessionDB(repoDir);
 
     const result = await updateSessionImpl(makeBaseParams(repoDir), {

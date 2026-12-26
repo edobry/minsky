@@ -6,6 +6,7 @@ import { MinskyError } from "../errors/index";
 import {
   computePushDeletionStats,
   type DeletingCommit,
+  type UpdatePublication,
   DEFAULT_MASS_DELETION_THRESHOLD,
 } from "../git/commit-deletion-stats";
 import type { GitServiceInterface } from "../git/types";
@@ -68,11 +69,11 @@ export async function assertDeletionAllowedForPush(
     sessionId?: string;
     taskId?: string;
   } & (
-    | { operation: "session_update"; destinationTip: string }
-    | { operation: "session_commit" | "session_pr_create"; destinationTip?: never }
+    | { operation: "session_update"; update: UpdatePublication }
+    | { operation: "session_commit" | "session_pr_create"; update?: never }
   )
 ): Promise<void> {
-  const deletionStats = await computePushDeletionStats(gitService, workdir, context.destinationTip);
+  const deletionStats = await computePushDeletionStats(gitService, workdir, context.update);
   if (deletionStats.deletionCount <= DEFAULT_MASS_DELETION_THRESHOLD) return;
 
   const override = resolveDestructiveOverride(context.overrideReason);
@@ -92,7 +93,9 @@ export async function assertDeletionAllowedForPush(
       deletionStats.sampleDeletedPaths
     );
   }
-  const head = await gitService.execInRepository(workdir, "git rev-parse HEAD");
+  const head =
+    context.update?.outgoingCommit ??
+    (await gitService.execInRepository(workdir, "git rev-parse HEAD"));
   await recordDestructiveOverride({
     guard: "session-commit-mass-deletion",
     reason: override.reason,
