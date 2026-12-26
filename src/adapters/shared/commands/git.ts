@@ -1141,9 +1141,15 @@ async function resolveSessionToRepo(
   return repo;
 }
 
+function requireMergeTarget(target: string | undefined): asserts target is string {
+  if (!target?.trim()) {
+    throw new ValidationError("Name the repository to merge in: pass --repo or --session.");
+  }
+}
+
 type GitWriteCommands = Pick<
   typeof import("@minsky/domain/git"),
-  "commitChangesFromParams" | "pushFromParamsWithConfirmation"
+  "commitChangesFromParams" | "pushFromParamsWithConfirmation" | "mergeFromParams"
 >;
 
 /** Register the git commands without loading domain operations until execution. */
@@ -1291,14 +1297,18 @@ export function registerGitCommands(
     id: "git.merge",
     category: CommandCategory.GIT,
     name: "merge",
-    description: "Merge a branch with conflict detection",
+    description:
+      "Merge a branch in a named repository or workspace. Automatic deletion resolution requires a clean index and working tree and keeps our side of matching conflicts.",
     parameters: mergeCommandParams,
+    validate: async (params) => {
+      requireMergeTarget(params.repo ?? params.session);
+    },
     execute: async (params, context) => {
       log.debug("Executing git.merge command", { params });
-      const { mergeFromParams } = await import("@minsky/domain/git");
-
-      const repo = await resolveSessionToRepo(params.session, params.repo, container);
-
+      const repo = await resolveSessionToRepo(params.session?.trim(), params.repo, container);
+      // A valid selector can still resolve to an absent workspace.
+      requireMergeTarget(repo);
+      const { mergeFromParams } = await loadCommands();
       const result = await mergeFromParams({
         sourceBranch: params.branch,
         repo,
