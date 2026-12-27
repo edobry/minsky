@@ -13,16 +13,17 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 
 import {
-  ownerApp as APP,
-  ownerLabel as label,
+  APP,
+  label,
   readRegister,
+  registerPath,
   type Area,
-} from "@minsky/domain/capacity/area-register";
+} from "@minsky/domain/watch/supervisor-register";
 
 const target = { area: label, by: label };
 const mutation = { ...target, execute: z.boolean().optional() };
@@ -212,9 +213,7 @@ function localRegister(path: string): Register {
 }
 
 if (import.meta.main) {
-  const path =
-    process.env.OWNERS_FILE ??
-    join(homedir(), ".local", "share", "minsky", "supervisor-handover", "owners.json");
+  const path = registerPath(homedir(), process.env.OWNERS_FILE);
   try {
     console.log(await runOwner(Bun.argv.slice(2), localRegister(path)));
   } catch (error) {

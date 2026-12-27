@@ -58,6 +58,44 @@ run the generated command outside that profile. Treatment additionally uses isol
 hooks and a disposable MCP service restricted to rule listing, rule lookup, workspace
 file reads and search/replace. Each trial has a fresh home and synthetic client key.
 
+## Checking memory reads
+
+Only the trusted controller supplies a `MemoryTrial`. Use a separate trial for each
+Minsky probe and pass `exact_task=True, memory=trial` to `run_client` (or pass both
+through `run_entry`'s `client_extra`). Leave stock and ordinary probes unchanged.
+
+```python
+from agent.paired_client import FrozenPage, MemoryTrial, RankedHit
+
+# Use approved synthetic inputs for the probe. The caller verifies the snapshot
+# and supplies its authorized active Evidence records and frozen search ranks.
+page = FrozenPage(family, corpus_digest, query, limit, tuple(active), tuple(hits), issue)
+trial = MemoryTrial(manifest_text, pinned_digest, family, provider, position, page)
+```
+
+The manifest is the memory pilot's preregistration JSON. Supply the independently
+pinned SHA-256 of its original bytes. The launcher verifies the schedule, provider,
+one-based position, prompt digest and corpus identifier. The controller owns proof
+that the active set belongs to this corpus and contains only permitted revisions.
+Each `RankedHit(key, revision, score, description, outcome=None, note=None)` refers to
+one of those revisions. Use the page's original order, scores and partial-result
+issue. Provide at least two hits so the probe can open the second. Keep all inputs
+outside the workspace and the client's home.
+
+For A (memory off), supply `page=None`. E and the explicit part of Claude B add
+`memory_search` and `memory_get`. The relay accepts the frozen query and limit,
+then permits exact IDs from that page. It serves the results locally. The projected
+fields are ID, description, body, score and optional staleness outcome and note.
+The proof fails if either reply is missing or altered in the next scripted input.
+
+The generated stdio relay ignores a zero-length line at end of input and still rejects
+an empty HTTP request. For Claude, the one tracked `SessionStart` check at
+`scripts/ensure-compiled.ts` checks the trusted harness with a read-only checkout.
+It receives no candidate input. Missing compiled files, a repair message or failure
+invalidate the probe. The normal generated `session-start.ts` must also run successfully.
+`memory_delivered` records that check only. The probe cannot measure retrieval
+quality, automatic recall, inference or whether an agent made a better decision.
+
 ## Interpreting the result
 
 Check `status`, `reason` and `evidence`. Only `completed` confirms the protocol.

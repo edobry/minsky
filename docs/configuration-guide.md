@@ -942,8 +942,9 @@ What it relies on, verified in Tailscale's Serve source (`addTailscaleIdentityHe
 - **Nothing but the approved HTTPS Serve listener may target `backendPort`.** Local processes can
   reach it too, but they can already get full access through the loopback cookie, so this adds
   nothing for them.
-- Anyone signed in as `ownerLogin` on any device in the tailnet can answer asks and read the
-  host's Conductor readings. Keep that account and its devices protected.
+- Anyone signed in as `ownerLogin` on any device in the tailnet can answer asks, view the host's
+  Conductor readings and replace a project's saved area priorities. Keep that account and its
+  devices protected.
 
 Revoke by removing the `tailscaleIdentityApproval` block and restarting the daemon. This also closes
 the dedicated listener. To cut off one device, remove it from the tailnet or log it out. `tailscale

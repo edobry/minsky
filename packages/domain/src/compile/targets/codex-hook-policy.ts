@@ -218,6 +218,15 @@ export const CODEX_TURNED_ON: readonly TurnedOnEntry[] = [
     statusMessage: "Checking the task spec was read before advancing/binding/recommending...",
   },
   {
+    event: PRE,
+    script: "standing-goal",
+    claudeMatcher: "^(?:mcp__.+__session_start|mcp__.+__tasks_dispatch|Agent|Task)$",
+    // An opaque Codex agent prompt cannot tell us which task is starting.
+    leaveOut: ["Agent", "Task"],
+    timeout: 30,
+    statusMessage: "Checking for an unanswered main goal...",
+  },
+  {
     event: POST,
     script: "typecheck-on-edit",
     claudeMatcher:
@@ -289,6 +298,13 @@ export const CODEX_TURNED_ON: readonly TurnedOnEntry[] = [
     timeout: 5,
     statusMessage: "Recording 2-strikes streak...",
     edits: "no-path",
+  },
+  {
+    event: POST,
+    script: "standing-goal",
+    claudeMatcher: "mcp__.*",
+    timeout: 30,
+    statusMessage: "Checking for a main goal notice...",
   },
   { event: "SessionStart", script: "session-start" },
   {

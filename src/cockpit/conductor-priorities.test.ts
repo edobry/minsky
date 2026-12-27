@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { PersistenceUnavailableError } from "@minsky/domain/persistence/unconfigured-provider";
-import { ALL_PROJECTS } from "@minsky/domain/project/scope";
+import type { ScopeResolutionOutcome } from "@minsky/domain/project/scope-resolver";
 import { answerPriorities, type AreaPrioritySources } from "./conductor-priorities";
 
 const ID = "2a343824-e953-4099-8aaa-889c50ea7395";
@@ -12,7 +12,8 @@ const SAVE = { ...READ, action: "save", expected: CURRENT.token, order: [CORE, "
 
 function sources(): AreaPrioritySources {
   return {
-    resolve: async (project) => (project === PROJECT ? ID : ALL_PROJECTS),
+    resolve: async (slug) =>
+      slug === PROJECT ? { kind: "resolved", slug, projectId: ID } : { kind: "no-row", slug },
     areas: async () => [
       { key: CORE, phase: "active" },
       { key: "web", phase: "released" },
@@ -72,6 +73,38 @@ test("refuses unknown or all projects, malformed requests and unregistered addit
     expect((await answerPriorities(body, deps)).status).toBe(400);
   }
   expect(saves).toBe(0);
+});
+
+test("distinguishes a missing project from an unavailable lookup before opening the store", async () => {
+  const deps = sources();
+  let reads = 0;
+  deps.store.read = async () => {
+    reads++;
+    return CURRENT;
+  };
+  const failures: ScopeResolutionOutcome[] = [
+    { kind: "invalid-db-handle", slug: PROJECT, received: "null" },
+    { kind: "query-failed", slug: PROJECT, error: "private" },
+  ];
+  for (const request of [READ, SAVE]) {
+    deps.resolve = async (slug) => ({ kind: "no-row", slug });
+    expect(await answerPriorities(request, deps)).toEqual({
+      status: 400,
+      body: { status: "invalid" },
+    });
+    for (const failure of failures) {
+      deps.resolve = async () => failure;
+      expect(await answerPriorities(request, deps)).toEqual({
+        status: 503,
+        body: { status: "unavailable" },
+      });
+    }
+    deps.resolve = async () => {
+      throw new PersistenceUnavailableError("private");
+    };
+    expect((await answerPriorities(request, deps)).status).toBe(503);
+  }
+  expect(reads).toBe(0);
 });
 
 test("rejects a stale tab both before and during the write", async () => {

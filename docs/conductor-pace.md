@@ -85,12 +85,20 @@ The two Antigravity groups, Gemini and Other, each need room in both windows. Su
 additional starts rather than percentages. A stale reading makes that group ineligible.
 A simulated start consumes a place and both allowances for the chosen group.
 
+To pin an area's requests to a model, enter its name next to the group. In the allowances below,
+clear **reading missing or stale** for that model and enter its remaining starts for each window.
+If only one model window has a separate cap, use the group value for the other window. A pin waits
+while its limits are unknown. Starting it consumes both the model and group allowances. Areas
+using the same model name within a group share that limit, ignoring case and surrounding spaces.
+Model names are scenario inputs. Conductor never substitutes another model.
+
 Strict rank considers the highest eligible area first. Equal time chooses the least worker time
 already served or committed. Weighted time divides that total by the area's explicit weight.
 All weights start at one. Rank breaks ties. When an area is waiting, another can take its
 opening and finish. The original area competes again at the next opening. Existing workers
 finish even when starts are on hold. The bars count only time within the hour, while allocation
-charges the whole reservation immediately.
+charges the whole reservation immediately. For an area with work already in progress, each
+comparison separates minutes on its existing worker from minutes assigned to new starts.
 
 Open **Supervisor brief** and copy the assumptions and recommendations to the supervisor
 conversation to share exactly this comparison. Only the order persists. The preview observes

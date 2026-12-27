@@ -35,7 +35,7 @@ export class PriorityRequestError extends Error {
 }
 
 const REQUEST_TIMEOUT_MS = 10_000; // Same bound as the adjacent pace read.
-type Send = (route: string, init: RequestInit) => Promise<Response>;
+type Send = (route: string, init: RequestInit) => Promise<Pick<Response, "status" | "ok" | "json">>;
 
 export function priorityClient(send: Send): PriorityClient {
   return async (request, signal) => {

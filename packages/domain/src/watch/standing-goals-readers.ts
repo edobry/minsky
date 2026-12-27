@@ -12,6 +12,12 @@
 
 import { sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import {
+  readOwnersFile,
+  recentHookActivity,
+  resolveMarks,
+  supervisorCalls,
+} from "./standing-goals-owners";
 import { listLiveConversations } from "../conversation-run-state/claude-code-session-roster";
 import { getLoggableErrorSummary } from "../errors/index";
 import { TERMINAL_TASK_STATUS_VALUES } from "../tasks/workflows";
@@ -107,8 +113,8 @@ export interface GoalRows {
   }>;
   workspaces: Array<{ task: string; usedMs: number }>;
   claims: Array<{ task: string; atMs: number }>;
-  /** Open questions to the principal, by the task each was filed on, with when it was filed. */
-  asks: Array<{ task: string; id: string; createdMs?: number | null }>;
+  /** Open questions and the last closed question per task. Only the former are shown. */
+  asks: Array<{ task: string; id: string; createdMs?: number | null; closed?: boolean }>;
   /** 5-minute stretches of the last hour in which a chat or one of its ended workers called a tool. */
   toolCalls: Array<{ conversationId: string; stretch: number }>;
   /** Workers of the chats that still run, whatever their task: their tool calls are not filed yet. */
@@ -352,7 +358,9 @@ export function assembleGoals(
       blockedMs: blockedMs(task),
       openDependencies: needs.length,
       openDependencyIds: needs,
-      openAskIds: rows.asks.filter((ask) => ask.task === task.id).map((ask) => ask.id),
+      openAskIds: rows.asks
+        .filter((ask) => !ask.closed && ask.task === task.id)
+        .map((ask) => ask.id),
     };
   };
 
@@ -425,7 +433,7 @@ export function assembleGoals(
     // The goal's own questions first, then those of the tasks between and of the steps.
     const asked = [task, ...between, ...steps.map((entry) => entry.task)].flatMap((entry) =>
       rows.asks
-        .filter((ask) => ask.task === entry.id)
+        .filter((ask) => !ask.closed && ask.task === entry.id)
         .map((ask) => ({ id: ask.id, taskId: entry.id, createdMs: ask.createdMs ?? null }))
     );
     const lastStepClosedMs = latestOf(all.map(closedMs), nowMs);
@@ -450,6 +458,22 @@ export function assembleGoals(
         nowMs
       ),
       lastStepClosedMs,
+      waits: [task, ...all].flatMap((entry) => {
+        const atMs = latestOf(
+          [
+            ...rows.asks.filter((ask) => ask.task === entry.id).map((ask) => ask.createdMs),
+            ...eventsOf(entry.id)
+              .filter((event) => event.kind === "task.status_changed" && event.status === "BLOCKED")
+              .map((event) => event.latestMs),
+          ],
+          nowMs
+        );
+        return atMs === null ? [] : [{ id: entry.id, atMs }];
+      }),
+      completed: all.flatMap((child) => {
+        const atMs = closedMs(child);
+        return atMs === null ? [] : [{ id: child.id, atMs }];
+      }),
       chatRunning: mark.conversationId !== null,
       busyStretches: mark.conversationId === null ? null : busyStretches(mark.conversationId),
       explained: new Map(),
@@ -661,24 +685,44 @@ export async function queryMarkedTasks(db: PostgresJsDatabase): Promise<MarkedTa
 }
 
 /** The same eligibility rules for the hourly look, historical replay and the Home card. */
-async function openQuestions(tx: Queryable, scope: SQL, now: SQL): Promise<GoalRows["asks"]> {
-  // Commits and reviews make asks of their own, which a machine answers.
+async function questionRows(
+  tx: Queryable,
+  scope: SQL,
+  now: SQL,
+  view: "open" | "history" | { noticeMs: number }
+): Promise<GoalRows["asks"]> {
+  const open = sql`coalesce(responded_at, closed_at, 'infinity') > ${now}
+      and (state not in ('cancelled', 'expired') or closed_at > ${now})`;
+  const id = sql`coalesce(short_id, id::text)`;
+  // The hourly look keeps one timestamp per task for closed asks. An ask answered
+  // between looks cannot re-arm the pause. The Home refresh reads open asks only.
+  const history = view === "history";
+  const key = view === "open" ? id : sql`case when ${open} then ${id} end`;
+  // A hook needs only open questions and waits filed since this particular notice.
+  // Filter before the row budget, without grouping a long-lived goal's entire history.
+  const filter =
+    typeof view === "object"
+      ? sql`and (created_at >= to_timestamp(${view.noticeMs}::double precision / 1000) or (${open}))`
+      : history
+        ? sql`group by 1, 2`
+        : sql`and ${open}`;
+  const created = history ? sql`max(created_at)` : sql`created_at`;
   const asks = await rowsOf(
     tx,
     sql`
-    select parent_task_id as task, coalesce(short_id, id::text) as id,
-      (extract(epoch from created_at) * 1000)::bigint as created from asks
+    select parent_task_id as task, ${key} as id,
+      (extract(epoch from ${created}) * 1000)::bigint as created from asks
     where parent_task_id in (${scope}) and created_at <= ${now}
-      and coalesce(responded_at, closed_at, 'infinity') > ${now}
-      and (state not in ('cancelled', 'expired') or closed_at > ${now})
       and kind <> 'quality.review' and title not like 'Commit authorization:%'
+      ${filter}
     limit ${MAX_ROWS}::int`
   );
   // Let Postgres stop at the overflow limit. Only a complete list needs sorting.
   return asks
     .map((row) => ({
       task: String(row.task),
-      id: String(row.id),
+      id: row.id === null ? "" : String(row.id),
+      ...(row.id === null ? { closed: true } : {}),
       createdMs: nullableMs(row.created),
     }))
     .sort((a, b) => (a.createdMs ?? 0) - (b.createdMs ?? 0) || a.id.localeCompare(b.id));
@@ -738,7 +782,7 @@ export async function queryGoalQuestions(
     }
     if (!owners.size) return byGoal;
     // Supply task ids as values so the index on asks.parent_task_id is usable.
-    const asks = await openQuestions(tx, valuesOf([...owners.keys()]), now);
+    const asks = await questionRows(tx, valuesOf([...owners.keys()]), now, "open");
     for (const ask of asks) {
       for (const goal of owners.get(ask.task) ?? []) {
         const questions = byGoal.get(goal) ?? [];
@@ -758,7 +802,8 @@ export async function queryGoalRows(
   db: PostgresJsDatabase,
   goalIds: string[],
   conversationIds: string[],
-  nowMs: number
+  nowMs: number,
+  noticeMs?: number
 ): Promise<GoalRows> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`set transaction read only`);
@@ -780,7 +825,7 @@ export async function queryGoalRows(
       goalIds,
       sizes.map((row) => ({ goal: String(row.goal), tasks: Number(row.tasks) }))
     );
-    return { ...(await queryRowsOf(tx, read, conversationIds, nowMs)), tooLarge };
+    return { ...(await queryRowsOf(tx, read, conversationIds, nowMs, noticeMs)), tooLarge };
   });
 }
 
@@ -798,7 +843,8 @@ async function queryRowsOf(
   tx: Queryable,
   goalIds: string[],
   conversationIds: string[],
-  nowMs: number
+  nowMs: number,
+  noticeMs?: number
 ): Promise<GoalRows> {
   const goals = valuesOf(goalIds);
   const closed = listOf(TERMINAL_TASK_STATUS_VALUES);
@@ -901,7 +947,12 @@ async function queryRowsOf(
       from presence_claims c join tasks t on c.subject_id = replace(t.id, '#', '')
       where c.subject_kind = 'task' and ${inScope(sql`t.id`)} and c.last_refreshed_at <= ${now}
       group by 1 ${limit}`);
-    const asks = await openQuestions(tx, scope, now);
+    const asks = await questionRows(
+      tx,
+      scope,
+      now,
+      noticeMs === undefined ? "history" : { noticeMs }
+    );
     const toolCalls = await read(sql`
       select coalesce(w.parent_agent_session_id, p.agent_session_id) as conversation,
         floor(extract(epoch from p."timestamp") * 1000 / ${STRETCH_MS}::int)::bigint as stretch
@@ -973,12 +1024,16 @@ async function queryRowsOf(
 
 export interface GoalsQuery {
   nowMs: number;
+  /** Only a hook rechecking a specific delivered notice can bound the wait history. */
+  noticeMs?: number;
   /** Marks to use in place of the tags, for a replay of a day on which no mark stood. */
   marks?: Mark[];
 }
 
 /** What {@link readGoals} needs from outside; tests pass their own. */
 export interface GoalsSources {
+  register?: () => Promise<string | null>;
+  activity?: () => Promise<string>;
   marks: () => Promise<Mark[]>;
   conversations: (
     now: Date
@@ -986,12 +1041,19 @@ export interface GoalsSources {
     | { ok: true; conversations: Array<{ conversationId: string; name: string | null }> }
     | { ok: false; reason: string }
   >;
-  rows: (goalIds: string[], conversationIds: string[], nowMs: number) => Promise<GoalRows>;
+  rows: (
+    goalIds: string[],
+    conversationIds: string[],
+    nowMs: number,
+    noticeMs?: number
+  ) => Promise<GoalRows>;
   /** Tasks a chat said something waits for, with the time it said so. */
   explained: (conversationId: string) => Promise<ReadonlyMap<string, number>>;
 }
 
 export const DEFAULT_GOALS_SOURCES: GoalsSources = {
+  register: readOwnersFile,
+  activity: recentHookActivity,
   marks: async () => {
     const terminal = new Set(TERMINAL_TASK_STATUS_VALUES);
     const marked = await withDatabase("the marked tasks", queryMarkedTasks);
@@ -1000,9 +1062,9 @@ export const DEFAULT_GOALS_SOURCES: GoalsSources = {
       .map((task) => ({ taskId: task.id, chat: task.chat }));
   },
   conversations: (now) => listLiveConversations(undefined, now),
-  rows: (goalIds, conversationIds, nowMs) =>
+  rows: (goalIds, conversationIds, nowMs, noticeMs) =>
     withDatabase("the goals and their steps", (db) =>
-      queryGoalRows(db, goalIds, conversationIds, nowMs)
+      queryGoalRows(db, goalIds, conversationIds, nowMs, noticeMs)
     ),
   explained: async (conversationId) =>
     (await DEFAULT_CHATS_SOURCES.record(conversationId)).explained,
@@ -1020,41 +1082,47 @@ export async function readGoals(
 
     const roster = await sources.conversations(new Date(query.nowMs));
     if (!roster.ok) return { ok: false, reason: `the list of running chats: ${roster.reason}` };
-    // Absent names have no entry. Once distinct ids share a name, it stays ambiguous.
-    const byName = new Map<string, string | null>();
-    for (const { name, conversationId } of roster.conversations) {
-      if (!name) continue;
-      const previous = byName.get(name);
-      if (previous === undefined) byName.set(name, conversationId);
-      else if (previous !== conversationId) byName.set(name, null);
-    }
-    const resolved: ResolvedMark[] = marks.map((mark) => ({
-      taskId: mark.taskId,
-      chat: mark.chat,
-      conversationId: mark.conversationId ?? byName.get(mark.chat) ?? null,
-    }));
+    const resolved = await resolveMarks(marks, roster.conversations, sources.register, query.nowMs);
+    const bindings = new Map(resolved.map((mark) => [mark.taskId, mark]));
+    const codex = resolved.flatMap((m) => (m.owner?.app === "codex" ? [m.owner] : []));
     const conversationIds = [...new Set(resolved.flatMap((mark) => mark.conversationId ?? []))];
 
     what = "the goals and their steps";
     const rows = await sources.rows(
       resolved.map((mark) => mark.taskId),
       conversationIds,
+      query.nowMs,
+      query.noticeMs
+    );
+    const calls =
+      sources.activity && codex.length > 0
+        ? supervisorCalls(await sources.activity(), codex, STRETCH_MS, query.nowMs)
+        : [];
+    const goals = assembleGoals(
+      resolved,
+      { ...rows, toolCalls: [...rows.toolCalls, ...calls] },
       query.nowMs
     );
-    const goals = assembleGoals(resolved, rows, query.nowMs);
 
     // What a chat said is in its transcript, and only a running chat's statement is asked for.
     what = "what the chats said";
     const said = new Map<string, ReadonlyMap<string, number>>();
-    for (const conversationId of query.marks ? [] : conversationIds)
-      said.set(conversationId, await sources.explained(conversationId));
+    for (const conversationId of query.marks ? [] : conversationIds) {
+      if (!codex.some((owner) => owner.holder === conversationId))
+        said.set(conversationId, await sources.explained(conversationId));
+    }
     return {
       ok: true,
       value: goals.map((goal) => {
-        if (goal.conversationId === null || goal.conversationId === undefined) {
-          return byName.get(goal.chat) === null ? { ...goal, ambiguousChat: true } : goal;
-        }
-        return { ...goal, explained: said.get(goal.conversationId) ?? goal.explained };
+        const mark = bindings.get(goal.id);
+        if (mark?.unreadable) return { ...goal, unreadable: mark.unreadable };
+        if (mark?.ambiguousChat) return { ...goal, ambiguousChat: true };
+        if (!goal.conversationId) return goal;
+        return {
+          ...goal,
+          ...(mark?.owner ? { owner: mark.owner } : {}),
+          explained: said.get(goal.conversationId) ?? goal.explained,
+        };
       }),
     };
   } catch (error) {

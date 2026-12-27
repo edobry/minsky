@@ -520,6 +520,8 @@ export interface CockpitServerOptions {
    * state. Never set in production.
    */
   overrideConductorAssess?: () => Promise<ProviderAssessment>;
+  /** Test-only, together with a synthetic assessment. */
+  overrideConductorRefresh?: () => Promise<void>;
   overrideConductorCodex?: typeof liveCodexReading;
   overrideConductorUsage?: typeof readAntigravityUsage;
   /**
@@ -734,7 +736,9 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
       });
       mountConductorClaudeReadingRoute(app, {
         identityPolicy,
-        ...(opts.overrideConductorAssess ? { assess: opts.overrideConductorAssess } : {}),
+        ...(opts.overrideConductorAssess
+          ? { assess: opts.overrideConductorAssess, requestRefresh: opts.overrideConductorRefresh }
+          : {}),
       });
       mountConductorPriorities(app, { identityPolicy }, opts.overrideAreaPriorities);
       // The pace plan in force and the forecast, as one read for the same page (mt#6285).

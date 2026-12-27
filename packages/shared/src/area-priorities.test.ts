@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   isAreaOrder,
+  modelKey,
   previewAreas,
   trialFor,
   type TrialArea,
@@ -11,6 +12,8 @@ const CORE = "core";
 const WEB = "web";
 const DOCS = "docs";
 const rank = "rank";
+const CLAUDE = "Claude";
+const FABLE = "Fable";
 const first = (trial: AreaTrial) => previewAreas(trial, rank).rows[0];
 function scenario(...requests: Partial<TrialArea>[]): AreaTrial {
   const trial = trialFor([CORE, WEB, DOCS].slice(0, requests.length));
@@ -80,6 +83,54 @@ describe("advisory allocation for the next hour", () => {
     const { rows } = previewAreas(trial, rank);
     expect(rows[0]).toMatchObject({ starts: [], reason: "unknown" });
     expect(rows[1]?.starts).toEqual([0]);
+  });
+
+  test("leaves an exhausted model pinned while ordinary work can use the same group", () => {
+    const trial = scenario({ group: CLAUDE, model: FABLE }, { group: CLAUDE });
+    const key = modelKey(CLAUDE, FABLE);
+    expect(first(trial)).toMatchObject({ model: FABLE, starts: [], reason: "modelUnknown" });
+    trial.models.set(key, { short: 5, week: 0 });
+    for (const policy of [rank, "equal", "weighted"] as const) {
+      const { rows } = previewAreas(trial, policy);
+      expect(rows[0]).toMatchObject({ starts: [], reason: "modelWeek", eligibleWait: 0 });
+      expect(rows[1]?.starts).toEqual([0]);
+    }
+    trial.models.set(key, { short: 0, week: 1 });
+    expect(first(trial)?.reason).toBe("modelShort");
+  });
+
+  test("charges both ceilings once and shares a model allowance across areas within its group", () => {
+    const trial = scenario(
+      { group: CLAUDE, model: FABLE },
+      { group: CLAUDE, model: " fable " },
+      { group: "Other", model: FABLE }
+    );
+    trial.slots = 3;
+    trial.models.set(modelKey(CLAUDE, FABLE), { short: 1, week: 2 });
+    trial.models.set(modelKey("Other", FABLE), { short: 1, week: 1 });
+    const { rows } = previewAreas(trial, rank);
+    expect(rows.map((r) => r.starts)).toEqual([[0], [], [0]]);
+    expect(rows[1]?.reason).toBe("modelShort");
+    expect(trial.models.get(modelKey(CLAUDE, FABLE))).toEqual({ short: 1, week: 2 });
+
+    trial.pools.Claude = { short: 8, week: 1 };
+    expect(previewAreas(trial, rank).rows[1]?.reason).toBe("week");
+    trial.pools.Claude = null;
+    expect(first(trial)?.reason).toBe("unknown");
+  });
+
+  test("counts only the part of an existing reservation inside the hour and separates new work", () => {
+    const trial = scenario({ running: 20 }, { running: 90 });
+    trial.hold = 60;
+    expect(previewAreas(trial, rank).rows).toMatchObject([
+      { starts: [], workerMinutes: 20, runningMinutes: 20 },
+      { starts: [], workerMinutes: 60, runningMinutes: 60 },
+    ]);
+    expect(first(scenario({ running: 20 }))).toMatchObject({
+      starts: [20],
+      workerMinutes: 30,
+      runningMinutes: 20,
+    });
   });
 
   test("weights are inputs, not derived from rank, and charge time rather than starts", () => {

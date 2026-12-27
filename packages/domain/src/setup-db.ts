@@ -34,6 +34,7 @@ import { loadConfiguration } from "./configuration/loader";
 import { getUserConfigDir } from "./configuration/sources/user";
 import { join } from "path";
 import { provisionProjectRow } from "./project/provision";
+import { safeShellQuote } from "@minsky/shared/exec";
 import { log } from "@minsky/shared/logger";
 
 /** Re-exported so callers (adapter, tests) keep importing it from `@minsky/domain/setup-db`. */
@@ -42,6 +43,9 @@ export { maskConnectionString };
 /** The config key paths the wizard writes (backend FIRST — the schema requires it). */
 export const PERSISTENCE_BACKEND_KEY = "persistence.backend";
 export const PERSISTENCE_CONNECTION_STRING_KEY = "persistence.postgres.connectionString";
+
+const POSTGRES_PORT = 5432;
+const DOCKER_POSTGRES_ENDPOINT = `127.0.0.1:${POSTGRES_PORT}`;
 
 /**
  * Validate that a string is a usable Postgres connection URL.
@@ -98,8 +102,8 @@ export function validatePostgresConnectionString(
 export function buildDockerPostgresOneLiner(password: string): string {
   return (
     `docker run -d --name minsky-pg ` +
-    `-e POSTGRES_PASSWORD=${password} ` +
-    `-p 5432:5432 ` +
+    `-e POSTGRES_PASSWORD=${safeShellQuote(password)} ` +
+    `-p ${DOCKER_POSTGRES_ENDPOINT}:${POSTGRES_PORT} ` +
     `-v minsky-pgdata:/var/lib/postgresql/data ${PGVECTOR_DOCKER_IMAGE}`
   );
 }
@@ -109,7 +113,7 @@ export function buildDockerPostgresOneLiner(password: string): string {
  * Offered as the default prompt value in the Docker branch.
  */
 export function dockerLocalConnectionString(password: string): string {
-  return `postgresql://postgres:${password}@localhost:5432/postgres`; // gitleaks:allow — ${password} is a template variable, not a committed secret
+  return `postgresql://postgres:${encodeURIComponent(password)}@${DOCKER_POSTGRES_ENDPOINT}/postgres`; // gitleaks:allow — password is a parameter, not a committed secret
 }
 
 /** Injectable dependencies — defaults wire the real persistence/config stack. */

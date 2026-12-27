@@ -1,7 +1,8 @@
-import { afterAll, afterEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { AreaPriorities } from "@minsky/domain/capacity/area-priorities";
+import { startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
 import { ConductorPage } from "./ConductorPage";
 import { CLAUDE_NOW, codexSample } from "../lib/conductor-reading.fixtures";
 import { ConductorPriorities } from "./ConductorPriorities";
@@ -37,16 +38,14 @@ const BASE: AreaPriorities = {
 };
 
 const clients: QueryClient[] = [];
-// Wait for happy-dom to finish the final render's own pending task notification.
-afterAll(() =>
-  (
-    window as unknown as { happyDOM: { waitUntilComplete(): Promise<void> } }
-  ).happyDOM.waitUntilComplete()
-);
+
+// Only advance this panel’s timers. Other files can still have work in the shared window.
+beforeEach(startFakeClock);
 
 afterEach(() => {
   cleanup();
   for (const cache of clients.splice(0)) cache.clear();
+  stopFakeClock();
 });
 function start(initial = BASE, override?: PriorityClient) {
   const writes: PriorityRequest[] = [];

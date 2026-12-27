@@ -128,7 +128,7 @@ describe("Conductor area preferences through the assembled server", () => {
     let reads = 0;
     let writes = 0;
     const overrideAreaPriorities = {
-      resolve: async () => projectId,
+      resolve: async (slug: string) => ({ kind: "resolved" as const, slug, projectId }),
       areas: async () => [{ key: "web", phase: "active" }],
       tasks: async () => [],
       store: {

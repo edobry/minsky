@@ -1,11 +1,14 @@
 import { memo, useId, useState } from "react";
 import {
   MODEL_GROUPS,
+  modelKey,
   TRIAL_MINUTES,
   previewAreas,
   trialFor,
   type AreaTrial,
   type TrialArea,
+  type TrialBudget,
+  type ModelGroup,
   type TrialResult,
   type WaitReason,
 } from "@minsky/shared/area-priorities";
@@ -34,6 +37,9 @@ const reason: Record<WaitReason, string> = {
   short: "Five-hour limit",
   week: "Weekly limit",
   unknown: "Reading missing or stale",
+  modelUnknown: "Model reading missing or stale",
+  modelShort: "Model five-hour limit",
+  modelWeek: "Model weekly limit",
   machine: "Machine limit",
   slots: "Slots occupied",
   start: "Eligible",
@@ -105,6 +111,17 @@ function Demand({ area, update }: { area: TrialArea; update: (next: TrialArea) =
             ))}
           </SelectContent>
         </Select>
+        <label className="min-w-0 text-xs">
+          Pinned model
+          <input
+            type="text"
+            aria-label={`${area.key} pinned model`}
+            className="mt-1 block h-9 w-40 max-w-full rounded border bg-card px-2 text-sm focus-visible:ring-2 focus-visible:ring-ring"
+            placeholder="Any in group"
+            value={area.model}
+            onChange={(e) => update({ ...area, model: e.currentTarget.value })}
+          />
+        </label>
         <label className="inline-flex items-center gap-2 text-sm">
           <Checkbox
             checked={area.paused}
@@ -143,6 +160,10 @@ function timing(row: TrialResult) {
   return `${reason[row.reason]} · ${end}`;
 }
 
+function splitMinutes(r: TrialResult) {
+  return `${r.runningMinutes} min already running · ${r.workerMinutes - r.runningMinutes} min from new starts`;
+}
+
 function Results({ title, rows }: { title: string; rows: TrialResult[] }) {
   const total = rows.reduce((sum, r) => sum + r.workerMinutes, 0);
   return (
@@ -153,7 +174,10 @@ function Results({ title, rows }: { title: string; rows: TrialResult[] }) {
         {rows.map((r) => (
           <li key={r.key} className="text-xs">
             <div className="flex flex-wrap justify-between gap-1 tabular-nums">
-              <code className="break-all">{r.key}</code>
+              <code className="break-all">
+                {r.key}
+                {r.model && ` · ${r.model}`}
+              </code>
               <span>
                 {r.workerMinutes} min · {r.eligibleWait} wait
               </span>
@@ -165,6 +189,7 @@ function Results({ title, rows }: { title: string; rows: TrialResult[] }) {
               />
             </div>
             <span className={muted}>{timing(r)}</span>
+            {r.runningMinutes > 0 && <p className={muted}>{splitMinutes(r)}</p>}
           </li>
         ))}
       </ul>
@@ -176,25 +201,31 @@ function compare(trial: AreaTrial) {
   return policies.map(([id, title]) => ({ title, ...previewAreas(trial, id) }));
 }
 
-function brief(trial: AreaTrial, results: ReturnType<typeof compare>) {
+function groupLabel(area: TrialArea) {
+  return area.model.trim() ? `${area.group} / ${area.model.trim()}` : area.group;
+}
+
+function limitLine(label: string, budget: TrialBudget | null | undefined) {
+  return budget
+    ? `${label} · five-hour ${budget.short}, weekly ${budget.week}`
+    : `${label} · reading unavailable`;
+}
+
+function brief(trial: AreaTrial, results: ReturnType<typeof compare>, pins: Map<string, string>) {
   return [
     "Illustration only · next 60 minutes · no permission to start",
     `Slots ${trial.slots}, machine limit ${trial.machine}, hold ${trial.hold} min. Budgets in new starts, no refills.`,
-    ...MODEL_GROUPS.map((group) => {
-      const b = trial.pools[group];
-      return b
-        ? `${group} · five-hour ${b.short}, weekly ${b.week}`
-        : `${group} · reading unavailable`;
-    }),
+    ...MODEL_GROUPS.map((group) => limitLine(group, trial.pools[group])),
+    ...Array.from(pins, ([id, label]) => limitLine(label, trial.models.get(id))),
     ...trial.areas.map(
       (a, i) =>
-        `${i + 1}. ${a.key} · ${a.group} · ${a.paused ? "paused" : "open"} · ${a.jobs} × ${a.minutes} min · ready +${a.readyAt}, gap ${a.gap}, running ${a.running}, past ${a.recent}, weight ${a.weight}`
+        `${i + 1}. ${a.key} · ${groupLabel(a)} · ${a.paused ? "paused" : "open"} · ${a.jobs} × ${a.minutes} min · ready +${a.readyAt}, gap ${a.gap}, running ${a.running}, past ${a.recent}, weight ${a.weight}`
     ),
     ...results.flatMap(({ title, rows }) => [
       title,
       ...rows.map(
         (r) =>
-          `${r.key} · ${reason[r.reason]} · start minutes ${r.starts.join(", ") || "none"} · ${r.workerMinutes} worker-min · ${r.eligibleWait} eligible wait`
+          `${r.key} · ${reason[r.reason]} · start minutes ${r.starts.join(", ") || "none"} · ${r.workerMinutes} worker-min · ${splitMinutes(r)} · ${r.eligibleWait} eligible wait`
       ),
     ]),
     "Check live holds, provider limits and machine capacity before each start. No rerouting.",
@@ -210,9 +241,56 @@ export const ConductorTrial = memo(function ConductorTrial({
   const [limits, setLimits] = useState(sample);
   const [stale, setStale] = useState<string[]>([]);
   const areas = trialFor(order).areas.map((a) => custom.get(a.key) ?? a);
-  const trial = { ...limits, areas, pools: { ...limits.pools } };
+  const pins = new Map<string, string>();
+  for (const area of areas) {
+    if (area.model.trim()) pins.set(modelKey(area.group, area.model), groupLabel(area));
+  }
+  const trial: AreaTrial = { ...limits, areas, pools: { ...limits.pools }, models: new Map() };
+  for (const id of pins.keys()) {
+    trial.models.set(id, stale.includes(id) ? null : (limits.models.get(id) ?? null));
+  }
   for (const group of MODEL_GROUPS) if (stale.includes(group)) trial.pools[group] = null;
   const results = compare(trial);
+  function budgetFields(id: string, label: string, group?: ModelGroup) {
+    const pool = group ? limits.pools[group] : limits.models.get(id);
+    const missing = !pool || stale.includes(id);
+    function change(value: TrialBudget) {
+      setLimits(
+        group
+          ? { ...limits, pools: { ...limits.pools, [group]: value } }
+          : { ...limits, models: new Map(limits.models).set(id, value) }
+      );
+    }
+    return (
+      <fieldset key={id} className="min-w-0 border-t pt-2">
+        <legend className="max-w-full break-all pr-2 text-xs font-semibold">{label}</legend>
+        <label className="mb-2 flex items-center gap-2 break-words text-xs">
+          <Checkbox
+            checked={missing}
+            onCheckedChange={(v) => {
+              if (!v && !pool) change({ short: 0, week: 0 });
+              setStale(v ? [...stale, id] : stale.filter((g) => g !== id));
+            }}
+          />
+          <span className="min-w-0 break-all">{label} reading missing or stale</span>
+        </label>
+        {pool && !missing && (
+          <div className="grid grid-cols-2 gap-2">
+            <Amount
+              name={`${label} five-hour`}
+              value={pool.short}
+              set={(short) => change({ ...pool, short })}
+            />
+            <Amount
+              name={`${label} weekly`}
+              value={pool.week}
+              set={(week) => change({ ...pool, week })}
+            />
+          </div>
+        )}
+      </fieldset>
+    );
+  }
   return (
     <details className="mt-4">
       <summary className={disclosure}>Compare schedules</summary>
@@ -244,7 +322,8 @@ export const ConductorTrial = memo(function ConductorTrial({
           Try up to 60 requests per area. Use minutes for durations. Ready after delays work for a
           dependency. Start gap spaces new starts. Running time left keeps one worker busy, even
           during a hold. Past minutes count toward fair shares. A weight of 2 targets twice the
-          worker time of 1.
+          worker time of 1. An optional model name pins that area’s requests to the model in the
+          selected group.
         </p>
         {areas.map((a) => (
           <Demand
@@ -256,46 +335,13 @@ export const ConductorTrial = memo(function ConductorTrial({
         <h4 className="text-sm font-medium">Additional starts by model group</h4>
         <p className={muted}>
           Enter how many new starts each window could cover after existing commitments. Both limits
-          must allow the start. Assume no refills or model changes during this hour.
+          must allow the start. Assume no refills or model changes during this hour. A pinned model
+          also needs its own limits below. Clear “reading missing or stale” to enter them. Areas
+          using the same name in one group share those limits.
         </p>
         <div className="my-3 grid gap-x-6 gap-y-3 sm:grid-cols-2">
-          {MODEL_GROUPS.map((group) => {
-            const pool = limits.pools[group];
-            if (!pool) return null;
-            const change = (key: "short" | "week", n: number) =>
-              setLimits({
-                ...limits,
-                pools: { ...limits.pools, [group]: { ...pool, [key]: n } },
-              });
-            return (
-              <fieldset key={group} className="min-w-0 border-t pt-2">
-                <legend className="pr-2 text-xs font-semibold">{group}</legend>
-                <label className="mb-2 flex items-center gap-2 text-xs">
-                  <Checkbox
-                    checked={stale.includes(group)}
-                    onCheckedChange={(v) =>
-                      setStale(v ? [...stale, group] : stale.filter((g) => g !== group))
-                    }
-                  />
-                  {group} reading missing or stale
-                </label>
-                {!stale.includes(group) && (
-                  <div className="grid grid-cols-2 gap-2">
-                    <Amount
-                      name={`${group} five-hour`}
-                      value={pool.short}
-                      set={(n) => change("short", n)}
-                    />
-                    <Amount
-                      name={`${group} weekly`}
-                      value={pool.week}
-                      set={(n) => change("week", n)}
-                    />
-                  </div>
-                )}
-              </fieldset>
-            );
-          })}
+          {MODEL_GROUPS.map((group) => budgetFields(group, group, group))}
+          {Array.from(pins, ([id, label]) => budgetFields(id, label))}
         </div>
         <Button
           size="sm"
@@ -335,7 +381,7 @@ export const ConductorTrial = memo(function ConductorTrial({
           className="w-full rounded border bg-muted p-3 font-mono text-xs"
           rows={8}
           onFocus={(e) => e.currentTarget.select()}
-          value={brief(trial, results)}
+          value={brief(trial, results, pins)}
         />
       </details>
     </details>

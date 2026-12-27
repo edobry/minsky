@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { isAreaOrder } from "@minsky/shared/area-priorities";
-import { readRegister, type Area } from "./area-register";
+import { readRegister, type Area } from "../watch/supervisor-register";
 
 const TAG_PREFIX = "area:";
 export const areaOrderSchema = z.custom<string[]>(isAreaOrder);

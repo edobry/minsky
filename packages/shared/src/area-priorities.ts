@@ -22,6 +22,8 @@ export type AllocationPolicy = "rank" | "equal" | "weighted";
 export interface TrialArea {
   key: string;
   group: ModelGroup;
+  /** Optional explicit model within the group. An empty name uses group limits alone. */
+  model: string;
   weight: number;
   /** Minutes already served before this trial. */
   recent: number;
@@ -38,6 +40,11 @@ export interface TrialBudget {
   short: number;
   week: number;
 }
+/** Model caps are shared by name within a group, never between subscriptions. */
+export function modelKey(group: ModelGroup, model: string): string {
+  return `${group}/${model.trim().toLowerCase()}`;
+}
+
 export interface AreaTrial {
   slots: number;
   machine: number;
@@ -45,6 +52,7 @@ export interface AreaTrial {
   areas: TrialArea[];
   /** null means no usable reading. No assumed replenishment inside the trial. */
   pools: Record<ModelGroup, TrialBudget | null>;
+  models: Map<string, TrialBudget | null>;
 }
 
 export type WaitReason =
@@ -56,12 +64,18 @@ export type WaitReason =
   | "short"
   | "week"
   | "unknown"
+  | "modelUnknown"
+  | "modelShort"
+  | "modelWeek"
   | "machine"
   | "slots"
   | "start";
 
 export interface TrialResult {
   key: string;
+  model: string;
+  /** Minutes contributed by the worker already running at the beginning of the trial. */
+  runningMinutes: number;
   /** Why the area does or does not start now, after other allocations in the same minute. */
   reason: WaitReason;
   starts: number[];
@@ -79,9 +93,11 @@ export function trialFor(order: readonly string[]): AreaTrial {
     machine: 2,
     hold: 0,
     pools: { Codex: allowance(), Claude: allowance(), Gemini: allowance(), Other: allowance() },
+    models: new Map(),
     areas: order.map((key) => ({
       key,
       group: "Codex",
+      model: "",
       jobs: 3,
       minutes: 20,
       gap: 0,
@@ -96,21 +112,28 @@ export function trialFor(order: readonly string[]): AreaTrial {
 
 interface Queue {
   input: TrialArea;
+  /** Undefined for an unpinned request. Null for a pin without a usable reading. */
+  modelLimit: TrialBudget | null | undefined;
   result: TrialResult;
   charged: number;
   next: number;
   left: number;
 }
 
-function queueFor(input: TrialArea): Queue {
+function queueFor(input: TrialArea, models: AreaTrial["models"]): Queue {
+  const model = input.model.trim();
+  const runningMinutes = Math.min(input.running, TRIAL_MINUTES);
   return {
     input,
+    modelLimit: model ? (models.get(modelKey(input.group, model)) ?? null) : undefined,
     result: {
       key: input.key,
+      model,
+      runningMinutes,
       reason: "empty",
       starts: [],
       eligibleWait: 0,
-      workerMinutes: Math.min(input.running, TRIAL_MINUTES),
+      workerMinutes: runningMinutes,
     },
     charged: input.recent + input.running,
     next: 0,
@@ -132,6 +155,11 @@ function ineligible(
   if (!pool) return "unknown";
   if (pool.short <= 0) return "short";
   if (pool.week <= 0) return "week";
+  if (queue.modelLimit === null) return "modelUnknown";
+  if (queue.modelLimit) {
+    if (queue.modelLimit.short <= 0) return "modelShort";
+    if (queue.modelLimit.week <= 0) return "modelWeek";
+  }
   return null;
 }
 
@@ -142,7 +170,8 @@ function score(queue: Queue, policy: AllocationPolicy): number {
 
 /** On ties the earlier area wins. An idle area's place is open to any eligible borrower. */
 export function previewAreas(trial: AreaTrial, policy: AllocationPolicy): { rows: TrialResult[] } {
-  const queues = trial.areas.map(queueFor);
+  const models = structuredClone(trial.models);
+  const queues = trial.areas.map((input) => queueFor(input, models));
   const pools = structuredClone(trial.pools);
   const limit = Math.min(trial.slots, trial.machine);
   let ends = queues.map(({ input }) => input.running);
@@ -162,6 +191,10 @@ export function previewAreas(trial: AreaTrial, policy: AllocationPolicy): { rows
       // Reserve the full job before awarding another place, even at the same minute.
       pool.short--;
       pool.week--;
+      if (winner.modelLimit) {
+        winner.modelLimit.short--;
+        winner.modelLimit.week--;
+      }
       winner.charged += input.minutes;
       winner.left--;
       winner.next = minute + input.gap;
