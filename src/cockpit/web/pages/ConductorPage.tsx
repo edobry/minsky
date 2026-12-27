@@ -2,6 +2,7 @@ import { Activity } from "lucide-react";
 import { checkGroups, ConductorAllowance, type GroupLoader } from "./ConductorAllowance";
 import { ConductorBrief, NumberField } from "./ConductorBrief";
 import { ConductorWindows } from "./ConductorWindows";
+import { ConductorPriorities, type PriorityProject } from "./ConductorPriorities";
 import { ConductorPlan } from "./ConductorPlan";
 import { fetchPaceRead } from "../lib/conductor-plan";
 import { useConductorPlan, type PlanLoader } from "../lib/use-conductor-plan";
@@ -592,7 +593,9 @@ export function ConductorPage({
   loadAntigravity = checkGroups,
   loadPlan = (signal) => fetchPaceRead(fetch, signal),
   refreshMs,
+  priorityProject,
 }: {
+  priorityProject?: PriorityProject;
   now?: () => number;
   loadClaude?: Loader;
   loadCodex?: Loader;
@@ -678,6 +681,12 @@ export function ConductorPage({
             <ConductorPlan reading={plan.reading} loading={plan.loading} nowMs={time} />
           </div>
         </details>
+      )}
+      {priorityProject && (
+        <ConductorPriorities
+          project={priorityProject}
+          notes={plan.reading?.state === "read" ? plan.reading.read.recentPlans : []}
+        />
       )}
       {!snapshots.length && !loading && (
         <p className={small}>

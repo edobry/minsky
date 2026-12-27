@@ -875,6 +875,14 @@ describe("buildPaceRead across a renewal", () => {
 });
 
 describe("buildPaceRead with more than one plan", () => {
+  test("an earlier priority note stays with its plan when the current one has none", () => {
+    const priority = ["first note", "second note"];
+    const { recentPlans } = read({
+      plans: [stored(1, hours(-30), { priority }), stored(2, hours(-12), { priority: [] })],
+    });
+    expect(recentPlans.map((item) => item.priority)).toEqual([[], priority]);
+  });
+
   test("the newest plan is in force and the earlier one is in the history", () => {
     const plans = [
       stored(1, hours(-30), { name: "Fast, with savings", strategy: "full-speed" }),

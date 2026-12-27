@@ -1445,9 +1445,10 @@ machine can reach loopback, DNS-rebinding can drive a victim browser at `localho
   mutation fetches work with zero URL/localStorage plumbing. A `?token=<t>` query-param bootstrap
   is also accepted on any GET (validates, sets the cookie, redirects to strip the param) for a
   future non-loopback opt-in consumer.
-- **One opt-in exception to the token rule: Tailscale identity for five exact POST routes.** When
-  `cockpit.tailscaleIdentityApproval` is configured (off by default), only the ask-resolve route
-  (`POST /api/asks/<id>/resolve`) and the four read-only Conductor POST routes
+- **Tailscale identity can authorize six exact POST routes.** When
+  `cockpit.tailscaleIdentityApproval` is configured (off by default), only ask resolution
+  (`POST /api/asks/<id>/resolve`), the project priority read and save
+  (`POST /api/conductor/area-priorities`) and the four read-only Conductor POST routes
   (`/api/conductor/claude-reading`, `/api/conductor/codex-reading`,
   `/api/conductor/antigravity-reading` and `/api/conductor/pace`) also accept this identity
   when all of these conditions hold. The request arrives on a dedicated loopback listener (`127.0.0.1:<backendPort>`) that only
@@ -1456,9 +1457,9 @@ machine can reach loopback, DNS-rebinding can drive a victim browser at `localho
   `Host`. Headers alone cannot say which Serve listener delivered a request, so the dedicated port
   is the provenance signal. It is refused on a routable `--host` bind. Identity never authenticates
   the WebSocket (the dedicated listener carries the same token-authenticated WS handler as the
-  main port) or any other route. A valid token alone never authorizes any Conductor reading on the
+  main port) or any other route. A valid token alone never authorizes any Conductor read or edit on the
   dedicated listener: its handler re-checks the verified owner, so a non-owner holding the token
-  is refused there. On the ordinary listener each Conductor reading needs the token or cookie plus
+  is refused there. On the ordinary listener each Conductor request needs the token or cookie plus
   a loopback request with no proxy or Tailscale headers, and a public deployment does not serve it.
   Cookie bootstrap never runs on the dedicated listener, whatever
   its `Host`, and the token is never revealed. Setup, assumptions and revocation: `docs/configuration-guide.md`;

@@ -640,6 +640,9 @@ The plan view shows what was decided, the pace, and when the allowance runs out.
 requested every 30 seconds while visible. Open **Forecast assumptions and history** for the underlying
 decision, budget, usage rate, reset assumptions and earlier plans.
 
+The separate [Area priorities](conductor-pace.md#area-priorities) panel below the forecast
+stores a project's order and compares hypothetical schedules. It does not change the account plan.
+
 - **Failures.** Unlike the Claude reading, a plan read that fails is not kept.
   The view then says "Can't tell" with the reason (the cockpit did not answer,
   this device may not read it, the account is signed out, or the answer has a

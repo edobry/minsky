@@ -17,32 +17,13 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 
-const APP = z.enum(["claude", "antigravity", "codex"]);
-const label = z
-  .string()
-  .min(1)
-  .refine((s) => s.trim() === s && !/[\r\n\0]/.test(s));
-const successor = z.object({ id: label, app: APP });
-const areaSchema = z
-  .object({
-    holder: label.nullable(),
-    app: APP.nullable(),
-    phase: z.enum(["active", "preparing", "released"]),
-    next: successor.optional(),
-    note: label.optional(),
-    since: label,
-    log: z.array(z.string()),
-  })
-  .refine((area) => {
-    if (area.phase === "released") {
-      return area.holder === null && area.app === null && !!area.next && !!area.note;
-    }
-    if (!area.holder || !area.app) return false;
-    if (area.phase === "active") return !area.next;
-    return !!area.next && area.next.id !== area.holder;
-  });
+import {
+  ownerApp as APP,
+  ownerLabel as label,
+  readRegister,
+  type Area,
+} from "@minsky/domain/capacity/area-register";
 
-type Area = z.infer<typeof areaSchema>;
 const target = { area: label, by: label };
 const mutation = { ...target, execute: z.boolean().optional() };
 const nomination = { ...mutation, to: label, app: APP };
@@ -90,28 +71,6 @@ export interface Register {
   tryLock(): boolean;
   wait(): Promise<void>;
   unlock(): void;
-}
-
-function readRegister(contents: string): Record<string, Area> {
-  let data: unknown;
-  try {
-    data = JSON.parse(contents);
-  } catch {
-    throw new Error("Invalid ownership register JSON.");
-  }
-  if (
-    !data ||
-    typeof data !== "object" ||
-    Array.isArray(data) ||
-    !Object.keys(data).length ||
-    Object.entries(data).some(
-      ([key, row]) => !label.safeParse(key).success || !areaSchema.safeParse(row).success
-    )
-  ) {
-    throw new Error("Invalid ownership register. Check the holder, successor and phase.");
-  }
-  // Validate in place so older or newer writers' additional fields survive a round trip.
-  return data as Record<string, Area>;
 }
 
 function requireHolder(area: Area, by: string): void {

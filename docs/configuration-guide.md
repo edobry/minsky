@@ -878,7 +878,7 @@ The backend cannot tell from headers which Serve listener delivered a request: `
 through and `X-Forwarded-Proto` is not stripped on plain-HTTP listeners. The dedicated port is what
 proves the request came through the HTTPS listener.
 
-The verified owner can use these five POST routes.
+The verified owner can use these six POST routes.
 
 - `POST /api/asks/<id>/resolve` answers an ask.
 - `POST /api/conductor/claude-reading` is read-only and returns the host's current Claude limits
@@ -905,8 +905,12 @@ The verified owner can use these five POST routes.
   and Claude/GPT groups, with weekly and five-hour windows. Concurrent authorized requests
   share one check. The server retains no completed result for the next request.
 - `POST /api/conductor/pace` returns the pace plan and forecast.
+- `POST /api/conductor/area-priorities` reads or replaces the [area order](conductor-pace.md#area-priorities)
+  for one project. This lets the configured owner edit the same order from a phone. The response
+  includes registered area keys, handover phases and task counts. It omits chat IDs and task text.
+  Saving changes only this preference. It cannot transfer an area or start work.
 
-Disabling owner access withdraws all four remote Conductor reads. Direct loopback access still
+Disabling owner access withdraws all remote Conductor reads and edits. Direct loopback access still
 requires the local Cockpit credential.
 
 A request is accepted only when ALL of these hold:
