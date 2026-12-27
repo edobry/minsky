@@ -71,7 +71,8 @@ function observation({ provider, limitId, scope, durationMinutes, observedAt }: 
   return { provider, limitId, scope, durationMinutes, observedAt };
 }
 
-export function projectPromotions(history: PromotionHistory): PromotionProjection {
+/** Check private history at both ingress points, including callers without a file store. */
+export function validatePromotionHistory(history: PromotionHistory) {
   const entries = new Map<string, ReadonlyMap<string, PromotionEntry>>();
   for (const [binding, changes] of history.events) {
     checkPromotionBinding(binding);
@@ -84,6 +85,11 @@ export function projectPromotions(history: PromotionHistory): PromotionProjectio
     }
     markSchema.parse(observation(mark));
   }
+  return entries;
+}
+
+export function projectPromotions(history: PromotionHistory): PromotionProjection {
+  const entries = validatePromotionHistory(history);
   const { windows, marks } = effectivePromotions(entries, history.marks);
   const body = evidence.parse({
     version: 1,

@@ -69,23 +69,7 @@ describe("file promotion store", () => {
     expect(await store.events(A)).toEqual([]);
   });
 
-  test("marks are idempotent and released with the whole history", async () => {
-    const store = createFilePromotionStore(tempDir());
-    const mark = {
-      recordId: "boost-1",
-      provider: "anthropic",
-      limitId: "claude",
-      scope: "all",
-      durationMinutes: 10_080,
-      observedAt: NOW,
-    };
-    expect(await store.mark(A, [mark, mark])).toBe(1);
-    expect(await store.mark(A, [mark])).toBe(0);
-    expect((await store.everything()).marks).toEqual([{ ...mark, binding: A }]);
-  });
-
-  test("calibration reads each binding in sequence order alongside its own marks", async () => {
-    const store = createFilePromotionStore(tempDir());
+  function boostFixture() {
     if (record.action !== "record") throw new Error("expected a record");
     const id = "boost-1";
     const boost = promotionChangeSchema.parse({
@@ -106,9 +90,6 @@ describe("file promotion store", () => {
       },
     });
     const withdraw = promotionChangeSchema.parse({ action: "withdraw", id });
-    await store.apply(B, NOW, () => ({ value: null, change: boost }));
-    await store.apply(A, NOW, () => ({ value: null, change: boost }));
-    await store.apply(B, NOW + 1, () => ({ value: null, change: withdraw }));
     const mark = {
       recordId: id,
       provider: "anthropic",
@@ -117,6 +98,56 @@ describe("file promotion store", () => {
       durationMinutes: 10_080,
       observedAt: NOW,
     };
+    return { boost, withdraw, mark };
+  }
+
+  test("marks are idempotent and released with the whole history", async () => {
+    const store = createFilePromotionStore(tempDir());
+    const { boost, mark } = boostFixture();
+    // A sampler mark refers to the boost already recorded for this account.
+    await store.apply(A, NOW, () => ({ value: null, change: boost }));
+    expect(await store.mark(A, [mark, mark])).toBe(1);
+    expect(await store.mark(A, [mark])).toBe(0);
+    expect((await store.everything()).marks).toEqual([{ ...mark, binding: A }]);
+  });
+
+  test("rejects a withdrawal without a prior offer during grouped read", async () => {
+    const store = createFilePromotionStore(tempDir());
+    const { withdraw } = boostFixture();
+    await store.apply(A, NOW, () => ({ value: null, change: withdraw }));
+
+    await expect(store.everything()).rejects.toThrow("invalid promotion history");
+  });
+
+  test.each([
+    { recordId: "unrecorded" },
+    { provider: "openai" },
+    { scope: "unrecognized" },
+    { durationMinutes: 0 },
+  ])("rejects an inconsistent or malformed mark during grouped read: %j", async (damage) => {
+    const store = createFilePromotionStore(tempDir());
+    const { boost, mark } = boostFixture();
+    await store.apply(A, NOW, () => ({ value: null, change: boost }));
+    await store.mark(A, [{ ...mark, ...damage }]);
+
+    await expect(store.everything()).rejects.toThrow();
+  });
+
+  test("a boost recorded on a different account cannot validate a mark", async () => {
+    const store = createFilePromotionStore(tempDir());
+    const { boost, mark } = boostFixture();
+    await store.apply(B, NOW, () => ({ value: null, change: boost }));
+    await store.mark(A, [mark]);
+
+    await expect(store.everything()).rejects.toThrow("invalid promotion mark");
+  });
+
+  test("calibration reads each binding in sequence order alongside its own marks", async () => {
+    const store = createFilePromotionStore(tempDir());
+    const { boost, withdraw, mark } = boostFixture();
+    await store.apply(B, NOW, () => ({ value: null, change: boost }));
+    await store.apply(A, NOW, () => ({ value: null, change: boost }));
+    await store.apply(B, NOW + 1, () => ({ value: null, change: withdraw }));
     await store.mark(A, [mark]);
     const { events, marks } = await store.everything();
     const first = { seq: 1, appliedAt: NOW, change: boost };

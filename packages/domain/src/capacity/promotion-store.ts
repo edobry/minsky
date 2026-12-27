@@ -14,6 +14,7 @@
  */
 import type { Database } from "bun:sqlite";
 import { hasTable, privateSqliteFile } from "./private-sqlite-file";
+import { validatePromotionHistory } from "./promotion-projection";
 import {
   checkPromotionBinding as checkBinding,
   promotionChangeSchema,
@@ -177,7 +178,9 @@ function readHistory(db: Database): PromotionHistory {
     group.push(toEvent(row));
     events.set(row.binding, group);
   }
-  return { events, marks: marks.map(toMark) };
+  const history = { events, marks: marks.map(toMark) };
+  validatePromotionHistory(history);
+  return history;
 }
 
 /** SQLite-backed store under an owner-only state directory. Throws when unusable. */
