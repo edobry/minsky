@@ -47,21 +47,41 @@ function openingKey(outcome: MeasuredOutcome) {
   return JSON.stringify([meterOf(outcome), outcome.workUnit, outcome.outcomeId, outcome.before]);
 }
 
-/** Freeze the split on each opening's first result. Keep ties for duplicate screening. */
+function workIdentity({ startedAt, endedAt, model, kind, size }: MeasuredOutcome) {
+  return JSON.stringify([startedAt, endedAt, model, kind, size]);
+}
+
+/** Freeze the split before later receipts can dispute an earlier job. */
 export function initialDemandCohort(rows: readonly unknown[], now: number) {
-  const first = new Map<string, number>();
+  const firstById = new Map<string, number>();
+  const firstByUnit = new Map<string, { at: number; identity: string | null }>();
   const closes = rows.map((row) => {
     const outcome = bracket.safeParse(row).data?.outcome;
     if (!outcome) return null;
-    const key = openingKey(outcome);
+    const { outcomeId } = outcome;
+    const unit = unitOf(outcome);
+    const identity = workIdentity(outcome);
     const at = Math.max(outcome.endedAt, outcome.after.observedAt);
-    first.set(key, Math.min(first.get(key) ?? Infinity, at));
-    return { key, at };
+    firstById.set(outcomeId, Math.min(firstById.get(outcomeId) ?? Infinity, at));
+    const prior = firstByUnit.get(unit);
+    if (!prior || at < prior.at) {
+      firstByUnit.set(unit, { at, identity });
+    } else if (at === prior.at && identity !== prior.identity) {
+      // Simultaneous conflicting receipts have no preferred winner.
+      prior.identity = null;
+    }
+    return { outcomeId, unit, identity, at };
   });
+
   let revisedAt = Infinity;
   const initial = rows.filter((_, index) => {
     const close = closes[index];
-    if (!close || close.at === first.get(close.key)) return true;
+    if (!close) return true;
+    // Different meters can finish observing the same job at different times.
+    // Keep those observations and all ties for the ordinary dispute screen.
+    const first = firstByUnit.get(close.unit);
+    const changedJob = first && first.at < close.at && first.identity !== close.identity;
+    if (!changedJob && close.at === firstById.get(close.outcomeId)) return true;
     revisedAt = Math.min(revisedAt, close.at);
     return false;
   });
@@ -102,9 +122,9 @@ function indexBrackets(rows: readonly unknown[], now: number, reject: Reject) {
     }
     closed.add(key);
     const extra = evidence.safeParse(row).data;
-    const { outcomeId, startedAt, endedAt, model, kind, size } = outcome;
+    const { outcomeId } = outcome;
     const unit = unitOf(outcome);
-    const identity = JSON.stringify([startedAt, endedAt, model, kind, size]);
+    const identity = workIdentity(outcome);
     if (work.has(unit) && work.get(unit) !== identity) conflictingUnits.add(unit);
     work.set(unit, identity);
 

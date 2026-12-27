@@ -151,6 +151,45 @@ describe("offline demand report", () => {
     expect(result.forecasts.test).toBe(0);
   });
 
+  test("a new opening cannot retroactively erase a completed training job", () => {
+    const data = exampleDemandReplay();
+    const training = data.rows[FIRST_HELD_OUT - 2];
+    if (!training) throw new Error("missing training row");
+    const { outcome } = training;
+    const at = data.now - HOUR;
+    for (const identity of [
+      {},
+      { workUnit: "different-job" },
+      { outcomeId: "different-receipt" },
+    ]) {
+      const disputed = {
+        ...training,
+        outcome: {
+          ...outcome,
+          ...identity,
+          before: { ...outcome.before, observedAt: at },
+          startedAt: at + MINUTE,
+          endedAt: at + 10 * MINUTE,
+          after: { ...outcome.after, observedAt: at + 11 * MINUTE },
+        },
+      };
+      for (const rows of [
+        [disputed, ...data.rows],
+        [...data.rows, disputed],
+      ]) {
+        const result = demandReport({ ...data, rows });
+        if (result.kind !== "reported") throw new Error("missing report");
+        expect(result.meter.eligible).toBe(9);
+        expect(result.choices).toMatchObject({ replayed: 3, estimated: 3, abstained: 0 });
+        expect(result.forecasts).toMatchObject({
+          train: 6,
+          test: 3,
+          methods: { model: { answered: 3 }, tokenWeighted: { answered: 3 } },
+        });
+      }
+    }
+  });
+
   test("a disputed second allowance only affects forecasts made after the dispute", () => {
     const data = exampleDemandReplay();
     const training = data.rows[FIRST_HELD_OUT - 2];
