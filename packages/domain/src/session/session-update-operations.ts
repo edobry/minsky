@@ -565,7 +565,7 @@ export async function updateSessionImpl(
       await assertDeletionAllowedForPush(deps.gitService, workdir, {
         operation: "session_update",
         update: {
-          destinationRemote: unpushedQuery.remote,
+          integratedFromDestination: !force && unpushedQuery.remote === "origin",
           destinationTip: tip,
           integrationCommit,
           outgoingCommit,

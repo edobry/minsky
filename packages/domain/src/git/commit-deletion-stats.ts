@@ -2,8 +2,9 @@
  * What a push of HEAD would delete: the count the mass-deletion sanity gate thresholds against
  * (mt#3021 SC3, mt#6371).
  *
- * The rule: a file counts when HEAD lacks it although the remote branch had it or main still has
- * it. It does not count when main itself no longer has it.
+ * A file counts when HEAD lacks it although the remote branch had it or main still has
+ * it. A workspace update exempts removals already made on the destination's own base.
+ * A forced local merge or a push to a different remote still checks all destination losses.
  *
  * Every commit the push would send is covered, not only the newest one: a commit the gate refused
  * stays in the branch, and the next commit's push would carry it along. The count is the NET
@@ -280,7 +281,8 @@ async function findDeletingCommits(
 
 /** The exact three commits a workspace update checked before publishing. */
 export interface UpdatePublication {
-  destinationRemote: string;
+  /** Only a verified base fetched from this destination can justify its own removals. */
+  integratedFromDestination: boolean;
   destinationTip: string;
   integrationCommit: string;
   outgoingCommit: string;
@@ -304,9 +306,9 @@ export async function computePushDeletionStats(
     const beside = await filesDeletedBesideMain(gitService, workdir, { base, since, main, head });
     for (const path of beside) deleted.add(path);
   }
-  // A mirror may still depend on files already removed upstream. Count its net
-  // losses independently and count each path only once across the two checks.
-  if (!main || !since || since === main || (update && update.destinationRemote !== "origin")) {
+  // A local base can contain unpublished removals. A mirror can retain files that
+  // origin removed. Count destination losses independently in both cases.
+  if (!main || !since || since === main || (update && !update.integratedFromDestination)) {
     const net = await changedPaths(gitService, workdir, DELETED, base, head);
     for (const path of net) deleted.add(path);
   }

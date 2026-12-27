@@ -285,6 +285,42 @@ describe("a separate publication remote", () => {
     expect(git(mirror, "rev-parse", BRANCH)).toBe(before);
   });
 
+  function publishFilesAndAdvanceTopic(): string {
+    const other = join(root, "other");
+    addFiles(other);
+    git(origin, "fetch", other, "main:main");
+    git(repo, "fetch", "origin");
+    git(repo, "merge", "--no-edit", "origin/main");
+    git(origin, "fetch", repo, `${BRANCH}:${BRANCH}`);
+    git(other, "add", "-u");
+    git(other, "commit", "-m", "remove the files from main");
+    commitFile(repo, "topic.txt", "independent", "advance topic");
+    return other;
+  }
+
+  it("protects origin when a forced update imports deletions from unpublished local main", async () => {
+    const other = publishFilesAndAdvanceTopic();
+    const before = remoteHead();
+    git(repo, "fetch", other, "main:main");
+
+    await expect(checkedUpdate({ remote: "origin", force: true })).rejects.toThrow(deletionRefusal);
+
+    expect(remoteHead()).toBe(before);
+  });
+
+  it("allows an ordinary update to bring origin's own removals back to origin", async () => {
+    const other = publishFilesAndAdvanceTopic();
+    const before = remoteHead();
+    git(origin, "fetch", other, "main:main");
+
+    // The injected push stops the update after both checks allow publication.
+    await expect(checkedUpdate({ remote: "origin" })).rejects.toThrow(
+      "Unexpected publication attempt"
+    );
+
+    expect(remoteHead()).toBe(before);
+  });
+
   it("protects the mirror when origin removed the files after the mirror forked", async () => {
     const other = join(root, "other");
     addFiles(other);
