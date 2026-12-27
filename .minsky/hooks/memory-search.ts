@@ -11,7 +11,7 @@
 //   - Skips trivial prompts (length < 50 chars, or single-word affirmatives).
 //   - Pipes up to 500 UTF-16 units into `minsky memory search - --query-stdin --limit K`.
 //     The configured embedding provider still receives the query to compute its vector.
-//   - Warns on a degraded provider. Skips silently on empty results or a failed CLI.
+//   - Reports a degraded search without guessing its cause. Skips silently on empty results or a failed CLI.
 //   - Token-budgets injection: rank results by score desc, accumulate greedily up
 //     to ~800 tokens, stop on overflow. Single oversized hit gets truncated with
 //     a marker. (See `buildInjection` for full algorithm + what it does NOT do.)
@@ -47,6 +47,7 @@ import {
   unlinkSync,
   readFileSync,
 } from "node:fs";
+import type { MemorySearchIssue } from "../../packages/domain/src/memory/types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 
 // ---------------------------------------------------------------------------
@@ -93,6 +94,26 @@ export interface MemorySearchResponseLite {
   results: MemorySearchResultLite[];
   backend: "embeddings" | "lexical" | "none";
   degraded: boolean;
+  issue?: MemorySearchIssue;
+}
+
+// The hook runs standalone. Use the service type at compile time, and admit only
+// these keys from untrusted CLI output. Never echo its error text to the user.
+const ISSUE_MESSAGES = {
+  unsupported: "This installation does not support the requested memory search.",
+  "source-not-found": "The source memory could not be found.",
+  "source-unindexed": "The source memory has no usable embedding.",
+  "embedding-unavailable": "The embedding provider could not supply a usable query vector.",
+  "storage-unavailable": "The memory store could not complete the search.",
+  "candidate-limit": "Only part of the memory index was searched.",
+  "index-gap": "Some memories have no usable embedding.",
+  "eligibility-changed": "The set of eligible memories changed during search.",
+} satisfies Record<MemorySearchIssue, string>;
+
+function knownIssue(value: unknown): MemorySearchIssue | undefined {
+  return typeof value === "string" && Object.hasOwn(ISSUE_MESSAGES, value)
+    ? (value as MemorySearchIssue)
+    : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -193,7 +214,7 @@ const LOG_ROTATE_BYTES = 1_000_000;
  * load-bearingness budget signal in the spec) to the correct hook version.
  * Pure cosmetic for log readers — runtime behavior is unaffected.
  */
-export const HOOK_VERSION = "3";
+export const HOOK_VERSION = "4";
 
 // ---------------------------------------------------------------------------
 // Trivial-prompt heuristic
@@ -317,6 +338,7 @@ export function parseSearchOutput(stdout: string): MemorySearchResponseLite | nu
   const results = Array.isArray(obj["results"]) ? (obj["results"] as unknown[]) : [];
   const backend = typeof obj["backend"] === "string" ? (obj["backend"] as string) : "none";
   const degraded = obj["degraded"] === true;
+  const issue = knownIssue(obj["issue"]);
 
   // Validate each result shape; drop entries that don't conform
   const validResults: MemorySearchResultLite[] = [];
@@ -365,6 +387,7 @@ export function parseSearchOutput(stdout: string): MemorySearchResponseLite | nu
     results: validResults,
     backend: backend === "embeddings" || backend === "lexical" ? backend : "none",
     degraded,
+    ...(issue && { issue }),
   };
 }
 
@@ -515,6 +538,7 @@ export interface LogEntry {
   injectedTokens?: number;
   injectedCount?: number;
   degraded?: boolean;
+  issue?: MemorySearchIssue;
   backend?: MemorySearchResponseLite["backend"];
   latencyMs?: number;
   exitCode?: number;
@@ -533,6 +557,7 @@ const LOG_FIELDS: (keyof LogEntry)[] = [
   "injectedTokens",
   "injectedCount",
   "degraded",
+  "issue",
   "backend",
   "latencyMs",
   "exitCode",
@@ -655,7 +680,10 @@ export function writeLog(
 ): void {
   if (!rotateLogIfNeeded(path, LOG_ROTATE_BYTES, fs)) return;
   try {
-    const line = JSON.stringify({ ...entry, v: HOOK_VERSION }, LOG_FIELDS);
+    const line = JSON.stringify(
+      { ...entry, v: HOOK_VERSION, issue: knownIssue(entry.issue) },
+      LOG_FIELDS
+    );
     fs.appendFileSync(path, `${line}\n`, { encoding: "utf8", mode: PRIVATE_FILE });
   } catch {
     // intentional-swallow: diagnostics must never block delivery of a prompt.
@@ -726,6 +754,7 @@ export async function emitBraintrust(entry: LogEntry, emit = emitBraintrustEvent
       minPromptLength: MIN_PROMPT_LENGTH,
       latencyMs: entry.latencyMs,
       hookVersion: HOOK_VERSION,
+      issue: knownIssue(entry.issue),
       warning: entry.warning,
       exitCode: entry.exitCode,
       source: "minsky.hooks.memory-search",
@@ -1032,13 +1061,11 @@ export async function handlePrompt(
     });
   }
 
-  const measurements = { backend: response.backend, latencyMs, warning };
+  const { backend, issue } = response;
+  const measurements = { backend, latencyMs, warning, issue };
   if (response.degraded) {
-    const degradedWarning =
-      `[memory-search] Embeddings subsystem is degraded (backend: ${response.backend ?? "none"}). ` +
-      `Memory search returned no results because the embedding provider is unavailable. ` +
-      `This may be caused by OpenAI API quota exhaustion. ` +
-      `Run \`minsky config doctor\` or check \`debug_systemInfo\` → embeddingsHealth for details.`;
+    const reason = issue ? ISSUE_MESSAGES[issue] : "Memory search is unavailable.";
+    const degradedWarning = `[memory-search] ${reason}`;
     return finish(
       { ...measurements, skipped: true, skipReason: "degraded", degraded: true },
       degradedWarning

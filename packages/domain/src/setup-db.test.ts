@@ -121,10 +121,18 @@ describe("maskConnectionString", () => {
 describe("buildDockerPostgresOneLiner / dockerLocalConnectionString", () => {
   test("one-liner embeds the password and pins the pgvector image", () => {
     const line = buildDockerPostgresOneLiner("hunter2");
-    expect(line).toContain("POSTGRES_PASSWORD=hunter2");
+    // Quote the value so a shell preserves the supplied password as one argument.
+    expect(line).toContain("POSTGRES_PASSWORD='hunter2'");
     expect(line).toContain(PGVECTOR_DOCKER_IMAGE);
-    expect(line).toContain("-p 5432:5432");
     expect(line).toContain("minsky-pgdata");
+  });
+
+  test("publishes only one port on IPv4 loopback", () => {
+    const line = buildDockerPostgresOneLiner("synthetic");
+    // The old unqualified mapping relied on the Docker daemon's default bind address.
+    const args = line.split(/\s+/);
+    expect(args.filter((arg) => /^(-[pP]|--publish)/.test(arg))).toEqual(["-p"]);
+    expect(args[args.indexOf("-p") + 1]).toBe("127.0.0.1:5432:5432");
   });
 
   // mt#5016. The assertion that matters is the NEGATIVE one: a plain
@@ -139,9 +147,29 @@ describe("buildDockerPostgresOneLiner / dockerLocalConnectionString", () => {
   });
 
   test("local connection string matches the one-liner password", () => {
+    // Use the published IPv4 address because localhost can resolve to IPv6.
     expect(dockerLocalConnectionString("hunter2")).toBe(
-      "postgresql://postgres:hunter2@localhost:5432/postgres"
+      "postgresql://postgres:hunter2@127.0.0.1:5432/postgres"
     );
+  });
+
+  const punctuation = "a'b%# @:/?";
+
+  test("quotes punctuation as part of the same shell argument", () => {
+    const line = buildDockerPostgresOneLiner(punctuation);
+
+    expect(line.includes("POSTGRES_PASSWORD='a'\\''b%# @:/?' ")).toBe(true);
+  });
+
+  test("connects to the published port and preserves reserved URL characters", () => {
+    const connection = dockerLocalConnectionString(punctuation);
+    expect(connection.includes(punctuation)).toBe(false);
+    const url = new URL(connection);
+    expect(url.hostname).toBe("127.0.0.1");
+    expect(url.port).toBe("5432");
+    expect(decodeURIComponent(url.password) === punctuation).toBe(true);
+    const line = buildDockerPostgresOneLiner(punctuation);
+    expect(line.includes(`-p ${url.host}:${url.port} `)).toBe(true);
   });
 });
 
