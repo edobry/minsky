@@ -2321,6 +2321,38 @@
           "description": "Create a subtask, start a session, and generate a subagent prompt — all in one call",
           "options": [
             {
+              "flags": ["--json"],
+              "description": "Output the full handoff as JSON. Forward only the prompt field."
+            },
+            {
+              "flags": ["--target-client"],
+              "description": "Prepare a worker for claude-code, codex or antigravity. Pin model. Preparation never launches a worker. Check the returned handoff before launch.",
+              "takesValue": true,
+              "values": ["claude-code", "codex", "antigravity"]
+            },
+            {
+              "flags": ["--reasoning-effort"],
+              "description": "Exact Codex effort from the worker picker. Antigravity effort is part of its model name.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--worker-context"],
+              "description": "Use project for a workspace worker. Choose synthetic only for an isolated read-only Gemini review or audit with approved public text safe to expose in process arguments. Forward only prompt as directed by handoff.launch.",
+              "takesValue": true,
+              "values": ["project", "synthetic"]
+            },
+            {
+              "flags": ["--worker-catalog"],
+              "description": "For remote MCP, supply a JSON array from the worker host, e.g. [{\"model\":\"<id>\",\"efforts\":[]}]. A reported list is for preparation in an existing workspace only. Verify it again before launch.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--billing-route"],
+              "description": "Explicit worker requests require existing subscription authority. No paid fallback.",
+              "takesValue": true,
+              "values": ["subscription"]
+            },
+            {
               "flags": ["--title"],
               "description": "Title for a new subtask. Required unless `taskId` is provided (existing-task mode). The new task is walked to READY and dispatched; if anything fails after it is created, it is closed and the error names it.",
               "takesValue": true
@@ -2364,7 +2396,7 @@
             },
             {
               "flags": ["--model"],
-              "description": "Dispatch model (mt#3043) — which model the subagent should run on. One of the dispatch-model registry ids (sonnet | opus | haiku | fable; see packages/domain/src/ai/dispatch-models.ts, the same registry the cockpit launch picker uses). Returned to the caller as `suggestedModel` so it can be passed as the harness Agent-spawn `model` arg. Omitted → the registry default. An unrecognized id is REJECTED rather than silently defaulting, so a typo never quietly downgrades the dispatch.",
+              "description": "With targetClient, use an exact worker model and an existing taskId. Otherwise, select a legacy Claude model. One of the dispatch-model registry ids (sonnet | opus | haiku | fable; see packages/domain/src/ai/dispatch-models.ts, the same registry the cockpit launch picker uses). Returned to the caller as `suggestedModel` so it can be passed as the harness Agent-spawn `model` arg. Omitted → the registry default. An unrecognized id is REJECTED rather than silently defaulting, so a typo never quietly downgrades the dispatch.",
               "takesValue": true
             },
             {
@@ -2604,6 +2636,10 @@
               "flags": ["--repo"],
               "description": "Project repository path or owner/name",
               "takesValue": true
+            },
+            {
+              "flags": ["--direct"],
+              "description": "With --history, also read local transcripts for individually attributable responses"
             },
             {
               "flags": ["--history"],
@@ -3434,7 +3470,7 @@
             },
             {
               "flags": ["--branch"],
-              "description": "Branch to update from",
+              "description": "Base branch. Even preview and --no-push need a standard origin fetch mapping without exclusions unless --force selects the local base. Updates that can push require one matching fetch and push URL and no custom push mapping.",
               "takesValue": true
             },
             {
@@ -3795,7 +3831,7 @@
                 },
                 {
                   "flags": ["--push-timeout-ms"],
-                  "description": "Override the push-phase wall-clock bound in milliseconds for the session update this command performs before opening the PR. Defaults to 15 minutes, sized to clear the pre-push tests on a busy machine. Raise it when pushes from this workspace are legitimately slow — see the pushTimedOut/elapsedMs fields (mt#3480).",
+                  "description": "Override the push-phase wall-clock bound in milliseconds for the session update this command performs before opening the PR. Defaults to 15 minutes, sized to clear the pre-push tests on a busy machine. Raise it when pushes from this workspace are legitimately slow — see the pushTimedOut/elapsedMs fields (mt#3480). The update requires a standard origin fetch mapping without exclusions, one matching fetch and push URL and no custom push mapping.",
                   "takesValue": true
                 }
               ],
@@ -4628,6 +4664,43 @@
           "name": "generate_prompt",
           "description": "Generate a complete subagent prompt for session work",
           "options": [
+            {
+              "flags": ["--json"],
+              "description": "Output the full handoff as JSON. Forward only the prompt field."
+            },
+            {
+              "flags": ["--target-client"],
+              "description": "Prepare a worker for claude-code, codex or antigravity. Pin model. Preparation never launches a worker. Check the returned handoff before launch.",
+              "takesValue": true,
+              "values": ["claude-code", "codex", "antigravity"]
+            },
+            {
+              "flags": ["--reasoning-effort"],
+              "description": "Exact Codex effort from the worker picker. Antigravity effort is part of its model name.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--worker-context"],
+              "description": "Use project for a workspace worker. Choose synthetic only for an isolated read-only Gemini review or audit with approved public text safe to expose in process arguments. Forward only prompt as directed by handoff.launch.",
+              "takesValue": true,
+              "values": ["project", "synthetic"]
+            },
+            {
+              "flags": ["--worker-catalog"],
+              "description": "For remote MCP, supply a JSON array from the worker host, e.g. [{\"model\":\"<id>\",\"efforts\":[]}]. A reported list is for preparation in an existing workspace only. Verify it again before launch.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--billing-route"],
+              "description": "Explicit worker requests require existing subscription authority. No paid fallback.",
+              "takesValue": true,
+              "values": ["subscription"]
+            },
+            {
+              "flags": ["--model"],
+              "description": "Pin an exact worker model with targetClient. Choose a listed model or a registered Claude alias.",
+              "takesValue": true
+            },
             {
               "flags": ["--type"],
               "description": "Prompt type: implementation, refactor, review, cleanup, or audit",
@@ -5954,7 +6027,7 @@
             },
             {
               "name": "respond",
-              "description": "Respond to any suspended Ask (mt#1458, ADR-008). An answer closes the Ask, so nobody can answer it again. v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. Pre-suspended (detected/classified/routed) and terminal (closed/cancelled/expired) states are rejected with a clear error. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). An answer the operator typed in a chat: pass `chat` (its id), `quote` (some of his exact words) and, when the ask has options, `option`. Minsky finds the message in the chat's file, among those a person sent after the ask, and reads the whole message. If it clearly answers the ask, the answer is recorded as the operator's, with the question and his message side by side, and he need not answer on the ask again. Otherwise (not found, a question, a no or a condition on an approval, a part of the message that is not known, no option named) nothing is recorded, the ask stays open and the result says why; then ask him once more, in one line. A reply with numbered parts (\"1. Yes. 2. No.\") is split at its numbers: record each ask with a call of its own. Only the part whose number is that of the chat's numbered question naming this ask (by a link, its short number or its exact title) is read, alone and by the same rules. If that tie is not certain, or words before the first number or after the last answer may be meant for every part, nothing is recorded. Without `chat` and `quote`, an agent's answer is recorded under the agent's own id, never as the operator's, and opens no guard; from the chat that filed the ask for the operator it is refused and nothing is recorded. This refusal works only when Minsky stored which chat filed the ask. An ask without that, as one filed in a terminal, is not protected: a plain answer from the filing chat closes it under the agent's id.",
+              "description": "Respond to any suspended Ask (mt#1458, ADR-008). An answer closes the Ask, so nobody can answer it again. v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. Pre-suspended (detected/classified/routed) and terminal (closed/cancelled/expired) states are rejected with a clear error. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). For Codex Desktop, require current capture of the stored transcript. Show the exact question with its Ask link alone, then quote the whole direct composer reply. Only one simple answer to an unchanged Ask with options can count. Queued, relayed or unverified input leaves the Ask open. Without that evidence, show the original Ask in Cockpit. Do not retry without `chat` and `quote`, answer as the agent or file another Ask. For a Claude reply, pass `chat` (its id), `quote` (some of his exact words) and, when the ask has options, `option`. Minsky finds the message in the chat's file, among those a person sent after the ask, and reads the whole message. If it clearly answers the ask, the answer is recorded as the operator's, with the question and his message side by side, and he need not answer on the ask again. Otherwise (not found, a question, a no or a condition on an approval, a part of the message that is not known, no option named) nothing is recorded, the ask stays open and the result says why. For `no-chat-file`, show the operator the Cockpit link in the notice. A reply with numbered parts (\"1. Yes. 2. No.\") is split at its numbers: record each ask with a call of its own. Only the part whose number is that of the chat's numbered question naming this ask (by a link, its short number or its exact title) is read, alone and by the same rules. If that tie is not certain, or words before the first number or after the last answer may be meant for every part, nothing is recorded. Without `chat` and `quote`, an agent's answer is recorded under the agent's own id, never as the operator's, and opens no guard; from the chat that filed the ask for the operator it is refused and nothing is recorded. This refusal works only when Minsky stored which chat filed the ask. An ask without that, as one filed in a terminal, is not protected: a plain answer from the filing chat closes it under the agent's id.",
               "options": [
                 {
                   "flags": ["--message"],
@@ -5963,12 +6036,12 @@
                 },
                 {
                   "flags": ["--chat"],
-                  "description": "Id of the Claude chat in which the operator typed the answer. Give it with `quote`: Minsky then finds his words in that chat's file and records the answer as his.",
+                  "description": "ID of the Claude chat or stored Codex Desktop conversation. Give it with `quote`. Codex requires current capture and a verified direct composer reply.",
                   "takesValue": true
                 },
                 {
                   "flags": ["--quote"],
-                  "description": "Some of the operator's exact words from that chat, in whole words. They only find his message, which must be newer than the ask and its last change. Whether it answers the ask is read from the whole message, not from this part.",
+                  "description": "Give the whole Codex reply or some exact words from Claude, in whole words. They only find his message, which must be newer than the ask and its last change. Whether it answers the ask is read from the whole message, not from this part.",
                   "takesValue": true
                 },
                 {
@@ -6618,7 +6691,7 @@
         },
         {
           "name": "reviewer-cost",
-          "description": "Report reviewer LLM spend from `review_timing`: total and per-day cost, the R1 vs R>=2 split, median input and uncached-input tokens, cache-hit ratio, and how many calls terminated at the tool-loop round cap. Reads through the daemon's existing database connection — no credential is passed by the caller and none appears in the output. Rows with iteration_index = 0 (pre-model skip paths) are excluded from every statistic and counted separately; rows with a null cached_tokens are counted separately because their cost is mis-priced (mt#3665) and a window containing them is not comparable.",
+          "description": "Report reviewer token coverage and recorded cost estimates from review_timing, including the round split, cache-hit ratio, tool-loop cap and active days. Calls have recorded input tokens. A missing count or estimate means unknown. Pre-model skips are counted separately. Uses the daemon's database connection.",
           "options": [
             {
               "flags": ["--since"],
@@ -6690,7 +6763,7 @@
           "subcommands": [
             {
               "name": "assess",
-              "description": "Assess capacity for one provider from the signed-in local client: sanitized observations, fit for the stated estimates, a suggested action and an explanation, or an explicit unknown reason. Advisory only; changes no settings. Local CLI or stdio MCP only.",
+              "description": "Assess capacity for one provider from the signed-in local client: sanitized observations, fit for the stated estimates, a suggested action and an explanation, or an explicit unknown reason. Advisory only; changes no settings. Local CLI, stdio MCP or authenticated personal daemon.",
               "options": [
                 {
                   "flags": ["--model"],
@@ -6724,7 +6797,7 @@
             },
             {
               "name": "recommend",
-              "description": "Recommend an account and model for a proposed worker from the signed-in local clients: assign, wait with a next check, or say what evidence is missing. Uses a reading up to 30 minutes old; with no cost estimate it ranks by the room left. Ranks by fit, preference and renewal, not by percent alone. Advisory only; dispatches nothing. Local CLI or stdio MCP only.",
+              "description": "Recommend an account and model for a proposed worker from the signed-in local clients: assign, wait with a next check, or say what evidence is missing. Uses a reading up to 30 minutes old; with no cost estimate it ranks by the room left. Ranks by fit, preference and renewal, not by percent alone. Advisory only; dispatches nothing. Local CLI, stdio MCP or authenticated personal daemon.",
               "options": [
                 {
                   "flags": ["--workers"],
@@ -6871,7 +6944,7 @@
             },
             {
               "name": "plans",
-              "description": "Say which AI plan or metered key each program on this Mac uses, how that is known and how old it is, or why it is unknown. Selecting or recording Antigravity asks agy for live limits. Local CLI or stdio MCP only.",
+              "description": "Say which AI plan or metered key each program on this Mac uses, how that is known and how old it is, or why it is unknown. Selecting or recording Antigravity asks agy for live limits. Local CLI, stdio MCP or authenticated personal daemon.",
               "arguments": [
                 {
                   "name": "program",
@@ -6945,7 +7018,7 @@
             },
             {
               "name": "pace",
-              "description": "One read of where the Claude week stands: the pace plan in force, the shared week, Fable and five-hour levels with their age, the measured pace, today's share, the recorded reset and a forecast of when each line is reached, as ranges. Unknown values carry their reason. Reads stored readings only; asks no provider. Changes nothing. Local only.",
+              "description": "One read of where the Claude week stands: the pace plan in force, the shared week, Fable and five-hour levels with their age, the measured pace, today's share, the recorded reset and a forecast of when each line is reached, as ranges. Unknown values carry their reason. Reads stored readings only; asks no provider. Changes nothing. Includes authenticated personal daemon access.",
               "options": [
                 {
                   "flags": ["--json"],

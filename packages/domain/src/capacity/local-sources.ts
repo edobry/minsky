@@ -123,7 +123,8 @@ function pickActiveSegment(entries: readonly DirEntry[], sessionId: string): str
   return newest.entry.name;
 }
 
-async function findSessionFile(
+/** The new or resumed segment whose first UUID names the conversation. */
+export async function findCodexRollout(
   root: string,
   sessionId: string,
   fs: LocalFs,
@@ -378,7 +379,7 @@ export function createCodexSessionReader(options: {
   const { sessionsRoot, fs } = options;
   const located = new Map<string, Promise<string>>();
   const locate = (sessionId: string, signal: AbortSignal) => {
-    const known = located.get(sessionId) ?? findSessionFile(sessionsRoot, sessionId, fs, signal);
+    const known = located.get(sessionId) ?? findCodexRollout(sessionsRoot, sessionId, fs, signal);
     located.set(sessionId, known);
     return known;
   };

@@ -212,6 +212,10 @@ A manual retrigger using another spelling can leave evidence outside those looku
 The page follows the tracked Changesets refresh. It withdraws current claims on a failed
 refresh or when a snapshot reaches 15 seconds, including time spent fetching it. Expiry
 uses the query's stale notification and does not request another read.
+The queue spends at most the first half of that window waiting for optional pass details.
+If the base read finishes later, it skips the lookup. If the lookup stalls, the response
+keeps the base rows and marks pass evidence unavailable. The list slot stays occupied
+until the outstanding read settles.
 The oldest-work control scrolls to the PR and places keyboard focus on its link.
 
 To load details, supply `repository=owner/repo`, `pr` and the full `sha` together. The route
@@ -232,8 +236,20 @@ project and period. Trends keeps the full period totals. Open a record for its s
 and link to the PR in that repository. Only a timing record uniquely matched to a post outside
 the period shows that post’s verdict in the inspector. It does not count toward posted totals.
 Unmatched or ambiguous timings show an unknown outcome. Skips are labeled separately.
-**Refresh history** reloads the period and returns to page one with the applied filters.
+**Refresh history** reloads the period and returns to page one with the applied search fields.
 If the evidence changes between pages, use **Restart history** to start again from page one.
+
+Select a posting bar to see just those verdicts in History. Arrow keys move between bars.
+Enter selects the focused interval. **Clear interval** keeps the other applied filters.
+Changing period or refreshing clears the interval because the bucket boundaries can move.
+Search can match part of a recorded branch name, ignoring case. Historical titles are
+unavailable. Current titles in the queue cover only open PRs.
+
+Timing labels can reflect configuration. History shows recorded calls separately. Expand a
+record to see each pass, including its role, provider, model, lens, scope, calls and retries.
+Delivery counts the diff or chunks supplied to a pass. One truncated diff out of one is still
+partial. Omitted counts require a known total. No field measures what the model inspected.
+The same rules apply in the queue.
 
 `GET /api/reviewer/history` accepts `project=owner/repo` (omitted or `all` for all projects).
 An unresolved explicit project returns 503. Optional `repository`, `pr`, `sha` (full lowercase SHA),
@@ -242,11 +258,27 @@ An unresolved explicit project returns 503. Optional `repository`, `pr`, `sha` (
 (default) or `30d`. The interval includes `from` and excludes `until` (ISO UTC, at most now).
 Buckets start at `from` and span one hour for 24h or one day otherwise.
 
+Send `passes=1` to request pass evidence. `branch` searches the recorded head ref.
+`observedProvider`, `observedModel` and `lens` (`initial` or `verification`) must all
+match the same pass with a recorded call. `provider` and `model` still match timing labels.
+Passes match by owner, repository, PR, full head SHA and positive iteration. History requires
+the same stored repository spelling. The queue uses GitHub’s case-insensitive identity.
+A missing or ambiguous match leaves the field unknown. Extra passes and retries never add verdicts.
+
+`postedFrom` must equal a bucket start. Send the same `until` to hold the window fixed.
+This narrows `rows` and `total` to posted verdicts in that half-open interval. It leaves
+the aggregates for the whole filtered period. On a direct selection from the unfiltered
+chart, send its snapshot as `overview` to reject changes since the chart loaded. A search
+with additional filters has its own population and token.
+
 Request `limit` (1–100, default 50) rows, newest first with ID breaking ties. For subsequent
 pages send the same filters, the returned `until` and `snapshot`, and an `offset` equal to the
 number of rows already read. The server compares the selected evidence on each read. On 409
-(`history_changed`), discard prior pages and restart. Invalid inputs return 400. A busy reader
-or a read exceeding the status widget’s 15-second budget returns 503.
+(`history_changed`), discard prior pages and restart. For a selected bar, reload the overview
+at its original `until`, keep the filters and fetch the same interval with fresh tokens.
+Invalid inputs return 400. A busy reader or an unfinished base query at the status widget’s
+15-second deadline returns 503. If only the optional pass lookup is still running, the reader
+returns the base history with passes unavailable and holds the slot until the query settles.
 
 `total` counts evidence rows before paging. `totals` and `buckets` describe the full selection.
 A unique match on repository, PR, SHA and iteration combines timing and post evidence.
@@ -261,6 +293,19 @@ Check `status` and `unavailable` before charting. A failed query or more than 10
 in a source marks that source unavailable. Missing attempts suppress totals. Missing findings
 or failures produce partial data. A missing finding count can also mean no evidence was
 recorded. Use sample counts to distinguish missing evidence from measured zero.
+
+When requested, `enrichment.passes` reports `available`, `missing`, `error`, `invalid` or
+`overflow`. A missing table, unreadable batch, invalid data or overflow leaves ordinary
+history usable. A search requiring unavailable pass evidence returns unknown totals.
+When the lookup succeeds but some records lack the selected labels, the response is partial
+even if all the selected postings have labels. After the other filters, `enrichment.periodUnclassified`
+counts these records across the full period used for `totals` and `buckets`.
+`enrichment.unclassified` counts those in the current list selection before pagination.
+The server omits each count when it is zero. `total` and period aggregates count confirmed
+matches only. A pass that contradicts a selected label cannot qualify, even if it lacks another label.
+The reader checks table availability before a bounded batch lookup. Both queries follow
+the three ordinary history reads. Older servers omit `enrichment`, so the page keeps the
+original search controls and rejects results for unsupported filters.
 
 ## Widgets
 
@@ -1445,9 +1490,10 @@ machine can reach loopback, DNS-rebinding can drive a victim browser at `localho
   mutation fetches work with zero URL/localStorage plumbing. A `?token=<t>` query-param bootstrap
   is also accepted on any GET (validates, sets the cookie, redirects to strip the param) for a
   future non-loopback opt-in consumer.
-- **One opt-in exception to the token rule: Tailscale identity for five exact POST routes.** When
-  `cockpit.tailscaleIdentityApproval` is configured (off by default), only the ask-resolve route
-  (`POST /api/asks/<id>/resolve`) and the four read-only Conductor POST routes
+- **Tailscale identity can authorize six exact POST routes.** When
+  `cockpit.tailscaleIdentityApproval` is configured (off by default), only ask resolution
+  (`POST /api/asks/<id>/resolve`), the project priority read and save
+  (`POST /api/conductor/area-priorities`) and the four read-only Conductor POST routes
   (`/api/conductor/claude-reading`, `/api/conductor/codex-reading`,
   `/api/conductor/antigravity-reading` and `/api/conductor/pace`) also accept this identity
   when all of these conditions hold. The request arrives on a dedicated loopback listener (`127.0.0.1:<backendPort>`) that only
@@ -1456,9 +1502,9 @@ machine can reach loopback, DNS-rebinding can drive a victim browser at `localho
   `Host`. Headers alone cannot say which Serve listener delivered a request, so the dedicated port
   is the provenance signal. It is refused on a routable `--host` bind. Identity never authenticates
   the WebSocket (the dedicated listener carries the same token-authenticated WS handler as the
-  main port) or any other route. A valid token alone never authorizes any Conductor reading on the
+  main port) or any other route. A valid token alone never authorizes any Conductor read or edit on the
   dedicated listener: its handler re-checks the verified owner, so a non-owner holding the token
-  is refused there. On the ordinary listener each Conductor reading needs the token or cookie plus
+  is refused there. On the ordinary listener each Conductor request needs the token or cookie plus
   a loopback request with no proxy or Tailscale headers, and a public deployment does not serve it.
   Cookie bootstrap never runs on the dedicated listener, whatever
   its `Host`, and the token is never revealed. Setup, assumptions and revocation: `docs/configuration-guide.md`;

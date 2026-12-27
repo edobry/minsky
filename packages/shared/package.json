@@ -41,6 +41,7 @@
     "./fs": "./src/fs.ts",
     "./constants": "./src/constants.ts",
     "./work-outlook": "./src/work-outlook.ts",
+    "./area-priorities": "./src/area-priorities.ts",
     "./array-safety": "./src/array-safety.ts",
     "./cold-start-profile": "./src/cold-start-profile.ts",
     "./ask-approval": "./src/ask-approval.ts",

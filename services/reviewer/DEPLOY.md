@@ -78,8 +78,8 @@ CLI still applies migrations. Leave `MINSKY_AUTO_MIGRATE` unset because a
 shared migration opt-in conflicts with verification. With the Reviewer
 variable unset, startup applies migrations. On a live database it refuses to start
 the new version while a pending migration lacks the operator's yes. In the local cluster
-the old version has ended by then, see `deploy/minikube/DEPLOY.md`. The rule and how to get
-the yes:
+a Job applies the migrations before the swap, so the old version keeps running when one is
+refused, see `deploy/minikube/DEPLOY.md`. The rule and how to get the yes:
 [local migration workflow](../../docs/local-migration-workflow.md).
 
 For rollback, keep verification enabled on compatible builds. They accept

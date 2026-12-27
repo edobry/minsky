@@ -30,12 +30,18 @@ describe("ConflictDetectionService Integration", () => {
   });
 
   it("skips the update when the workspace is two commits ahead and none behind", async () => {
+    // Pin the tracking ref once so the comparison still uses the same commit after a fetch.
+    const integrationCommit = "a".repeat(40);
     const replies = new Map([
-      ["rev-list --left-right --count 'origin/main...feature'", "0\t2"],
-      ["merge-base 'origin/main' 'feature'", "abc123"],
-      ["rev-list 'origin/main..feature'", "def456\n123456"],
+      [
+        "rev-parse --verify --end-of-options 'refs/remotes/origin/main^{commit}'",
+        integrationCommit,
+      ],
+      [`rev-list --left-right --count '${integrationCommit}...feature'`, "0\t2"],
+      [`merge-base '${integrationCommit}' 'feature'`, "abc123"],
+      [`rev-list '${integrationCommit}..feature'`, "def456\n123456"],
       ["rev-parse 'feature^{tree}'", "aaaaaa"],
-      ["rev-parse 'origin/main^{tree}'", "bbbbbb"],
+      [`rev-parse '${integrationCommit}^{tree}'`, "bbbbbb"],
     ]);
     const unexpected: string[] = [];
     const result = await ConflictDetectionService.smartSessionUpdate(
@@ -64,6 +70,7 @@ describe("ConflictDetectionService Integration", () => {
     expect(result).toMatchObject({
       skipped: true,
       updated: false,
+      integrationCommit,
       divergenceAnalysis: {
         divergenceType: "ahead",
         aheadCommits: 2,

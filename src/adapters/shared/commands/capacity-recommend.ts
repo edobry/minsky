@@ -4,10 +4,8 @@
  *
  * CLI: `minsky observability capacity recommend`. MCP: the `capacity.recommend` tool, `reads`.
  *
- * Reads the caller's own signed-in client state, so like `capacity.assess` it serves only a
- * caller whose local context this process can vouch for: the CLI, or MCP in a process serving
- * stdio and nothing else. Any process serving HTTP is refused before a probe or a read, so a
- * remote caller receives no balance. The command recommends only: it dispatches, schedules,
+ * Read the host's signed-in clients through a verified host route, as for
+ * `capacity.assess`. The command recommends only: it dispatches, schedules,
  * spends and switches nothing, and it records nothing but the private snapshot cache that
  * `capacity.assess` also refreshes.
  *
@@ -111,7 +109,7 @@ import type { ResetDecision } from "@minsky/domain/capacity/reset-pace";
 import type { VerifiedAccount } from "@minsky/domain/capacity/subscriptions";
 import type { CapacityState, Provider } from "@minsky/domain/capacity/types";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
-import { liveCodexClient, readClaudeVersion, resolveCallerTrust } from "./capacity";
+import { liveCodexClient, readClaudeVersion, resolveHostReadTrust } from "./capacity";
 import { WAIT_NOT_SHORT_BELOW } from "@minsky/domain/capacity/capacity-wait";
 import { CAPACITY_WAIT_COMMAND } from "./capacity-wait";
 
@@ -349,8 +347,7 @@ function untrusted(deps: RecommendCommandDeps) {
     reason: "untrusted-caller" as const,
     assessedAt: deps.now(),
     explanation:
-      "A recommendation reads the caller's own signed-in clients, so it is only served to a " +
-      "local CLI or a local stdio MCP caller; this caller is not one.",
+      "Reading host capacity requires local stdio MCP, the authenticated personal daemon or a local CLI.",
   };
 }
 
@@ -676,7 +673,7 @@ function assertKnownModels(wanted: readonly string[], codex: readonly string[] |
 export async function recommendFromLocal(
   input: Params,
   deps: RecommendCommandDeps,
-  caller: ReturnType<typeof resolveCallerTrust>
+  caller: ReturnType<typeof resolveHostReadTrust>
 ) {
   if (caller.kind !== "local") return untrusted(deps);
   const codex = await codexCatalog(deps);
@@ -1039,12 +1036,12 @@ export function registerCapacityRecommendCommand(
       "assign, wait with a next check, or say what evidence is missing. Uses a reading up to 30 " +
       "minutes old; with no cost estimate it ranks by the room left. Ranks by fit, " +
       "preference and renewal, not by percent alone. Advisory only; dispatches nothing. " +
-      "Local CLI or stdio MCP only.",
+      "Local CLI, stdio MCP or authenticated personal daemon.",
     requiresSetup: false,
     parameters: params,
     async execute(given, context) {
       const deps = buildDeps?.() ?? liveCommandDeps(baseDeps());
-      const caller = resolveCallerTrust(context.interface, deps.transports(), deps.env());
+      const caller = resolveHostReadTrust(context.interface, deps.transports(), deps.env());
       return recommendFromLocal(given, deps, caller);
     },
   });

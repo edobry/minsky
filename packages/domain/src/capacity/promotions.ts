@@ -206,10 +206,33 @@ export function earliestStart({ start, observedAt }: PromotionRecord): number {
   );
 }
 
-export function foldPromotions(events: readonly PromotionEvent[]): Map<string, PromotionEntry> {
+export function checkPromotionBinding(binding: string): void {
+  if (typeof binding !== "string" || !/^[0-9a-f]{16}$/.test(binding)) {
+    throw new Error("invalid binding");
+  }
+}
+
+const appliedEvent = z.strictObject({
+  seq: z.int().positive(),
+  appliedAt: z.int().min(EARLIEST_MS).lt(LATEST_MS),
+  change: promotionChangeSchema,
+});
+
+export function foldPromotions(
+  events: readonly PromotionEvent[],
+  { verifyHistory = false }: { verifyHistory?: boolean } = {}
+): Map<string, PromotionEntry> {
   const out = new Map<string, PromotionEntry>();
-  for (const event of [...events].sort((a, b) => a.seq - b.seq)) {
+  const ordered = verifyHistory ? events : [...events].sort((a, b) => a.seq - b.seq);
+  for (const [i, raw] of ordered.entries()) {
+    const event = verifyHistory ? appliedEvent.parse(raw) : raw;
     const { change } = event;
+    // At the export boundary a gap or impossible transition invalidates the entire snapshot.
+    if (
+      verifyHistory &&
+      (event.seq !== i + 1 || planPromotionChange(out, change, event.appliedAt).kind !== "apply")
+    )
+      throw new Error("invalid promotion history");
     const prior = out.get(change.action === "record" ? change.record.id : change.id);
     if (change.action === "record") {
       const version = (prior?.version ?? 0) + 1;
@@ -648,7 +671,9 @@ export interface PromotionMark extends ObservationKey {
   readonly recordId: string;
 }
 
-const inWindow = (row: ObservationKey, w: IsolationWindow): boolean =>
+type EffectiveWindow = Omit<IsolationWindow, "recordId">;
+
+export const inPromotionWindow = (row: ObservationKey, w: EffectiveWindow): boolean =>
   row.provider === w.provider && row.observedAt >= w.from && row.observedAt < w.to;
 
 /** Marks the sampler retains for one account's rows. */
@@ -659,7 +684,7 @@ export function promotionMarksFor(
   const marks: PromotionMark[] = [];
   for (const row of rows) {
     for (const w of windows) {
-      if (!inWindow(row, w)) continue;
+      if (!inPromotionWindow(row, w)) continue;
       marks.push({
         provider: row.provider,
         limitId: row.limitId,
@@ -689,19 +714,35 @@ export function promotionalIsolator(
   entriesByBinding: ReadonlyMap<string, ReadonlyMap<string, PromotionEntry>>,
   marks: readonly (PromotionMark & { readonly binding: string })[]
 ): (row: ObservationKey) => boolean {
+  return isolateObservations(effectivePromotions(entriesByBinding, marks));
+}
+
+/** Resolve each mark against its own account before dropping account and record identity. */
+export function effectivePromotions(
+  entriesByBinding: ReadonlyMap<string, ReadonlyMap<string, PromotionEntry>>,
+  marks: readonly (PromotionMark & { readonly binding: string })[]
+) {
   const windows = new Map<string, IsolationWindow>();
   for (const [binding, entries] of entriesByBinding) {
     for (const w of isolationWindows(entries)) windows.set(`${binding}|${w.recordId}`, w);
   }
-  const marked = new Set(
-    marks
-      .filter((m) => {
-        const w = windows.get(`${m.binding}|${m.recordId}`);
-        return w !== undefined && inWindow(m, w);
-      })
-      .map((m) => keyOf(m))
-  );
-  const unmarkable = (row: ObservationKey, w: IsolationWindow): boolean =>
+  const retained = marks.filter((m) => {
+    const w = windows.get(`${m.binding}|${m.recordId}`);
+    return w !== undefined && inPromotionWindow(m, w);
+  });
+  return { windows: [...windows.values()], marks: retained };
+}
+
+/** The same receipt and interval rules for local history and portable evidence. */
+export function isolateObservations({
+  windows,
+  marks,
+}: {
+  readonly windows: readonly EffectiveWindow[];
+  readonly marks: readonly ObservationKey[];
+}): (row: ObservationKey) => boolean {
+  const marked = new Set(marks.map(keyOf));
+  const unmarkable = (row: ObservationKey, w: EffectiveWindow): boolean =>
     row.receivedAt === null ||
     // The sampler marks on receipt, against the version in force by then.
     !w.markable.some(
@@ -710,6 +751,6 @@ export function promotionalIsolator(
         row.observedAt < m.to &&
         (row.receivedAt ?? row.observedAt) < m.until
     );
-  const all = [...windows.values()];
-  return (row) => marked.has(keyOf(row)) || all.some((w) => inWindow(row, w) && unmarkable(row, w));
+  return (row) =>
+    marked.has(keyOf(row)) || windows.some((w) => inPromotionWindow(row, w) && unmarkable(row, w));
 }

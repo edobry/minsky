@@ -14,6 +14,7 @@ import {
   type SizingCalibration,
   type ReferenceFeatures,
 } from "@minsky/domain/tasks/task-sizing-model";
+import { codexCharge } from "@minsky/domain/tasks/task-sizing-receipts";
 import { isSizingSignal } from "@minsky/domain/tasks/task-sizing-features";
 
 import {
@@ -30,10 +31,7 @@ const input = z
   .object({
     day: date,
     closed: date,
-    model: z
-      .string()
-      .refine((id) => Object.hasOwn(MODEL_PRICES, id))
-      .optional(),
+    model: z.string().optional(),
     family: z.number().int().nonnegative(),
     features: z.object({
       titleLength: z.number().int().positive(),
@@ -56,12 +54,18 @@ const input = z
   })
   .refine((r) => r.day <= r.closed);
 
-export function readCases(value: unknown, files = false) {
+export function readCases(value: unknown, files = false, codex = false) {
+  if (files && codex) throw new Error("Choose one replay target");
   return z
     .array(
-      input.refine((r) =>
-        files ? r.model === undefined && Number.isSafeInteger(r.units) : r.model !== undefined
-      )
+      input.refine((r) => {
+        if (files) return r.model === undefined && Number.isSafeInteger(r.units);
+        if (codex)
+          return (
+            codexCharge.shape.model.safeParse(r.model).success && Number.isSafeInteger(r.units)
+          );
+        return r.model !== undefined && Object.hasOwn(MODEL_PRICES, r.model);
+      })
     )
     .min(1)
     .parse(value);
@@ -279,19 +283,22 @@ if (import.meta.main) {
   const [file, day, ...options] = Bun.argv.slice(2);
   const until = options.find((s) => s.startsWith("--until="))?.slice(8);
   const rolling = options.includes("--rolling");
+  const codex = options.includes("--codex");
   const invalid =
+    (codex && options.includes("--files")) ||
     (rolling && !until) ||
     options.some(
-      (s) => !["--rolling", "--files", "--exclude-families", `--until=${until}`].includes(s)
+      (s) =>
+        !["--rolling", "--files", "--codex", "--exclude-families", `--until=${until}`].includes(s)
     );
   if (!file || !day || invalid) {
     console.error(
-      "Usage: bun scripts/evaluate-task-sizing.ts cases.json YYYY-MM-DD [--exclude-families] [--files] [--rolling] [--until=YYYY-MM-DD]"
+      "Usage: bun scripts/evaluate-task-sizing.ts cases.json YYYY-MM-DD [--exclude-families] [--files|--codex] [--rolling] [--until=YYYY-MM-DD]"
     );
     process.exitCode = 1;
   } else {
     try {
-      const cases = readCases(await Bun.file(file).json(), options.includes("--files"));
+      const cases = readCases(await Bun.file(file).json(), options.includes("--files"), codex);
       console.log(
         JSON.stringify(
           rolling && until
@@ -299,7 +306,9 @@ if (import.meta.main) {
                 ...rollingSizing(cases, day, until),
                 target: options.includes("--files")
                   ? "opening-pr-files"
-                  : "first-claude-implementer",
+                  : codex
+                    ? "first-codex-raw-tokens"
+                    : "first-claude-implementer",
                 inputSha256: new Bun.CryptoHasher("sha256")
                   .update(JSON.stringify(cases))
                   .digest("hex"),

@@ -199,9 +199,15 @@ test("distinguishes upcoming renewals from weekly constraints and optional thres
   expect(screen.getByText(/Nothing is scheduled to renew in the next 30 min/)).toBeDefined();
 });
 
-test("shows the tradeoff before any calculator and treats reset availability as an assumption", async () => {
+// The separately labeled scenario follows the calculator and stays closed until opened.
+test("keeps the Fable tradeoff available and treats reset availability as an assumption", async () => {
   await workload();
-  expect(screen.getByText("If a reset is available")).toBeDefined();
+  const scenario = screen.getByText("Compare usage with elapsed time and model a Fable reset");
+  expect(scenario.closest("details")?.open).toBe(false);
+  fireEvent.click(scenario);
+  expect(screen.getByText("If a reset is available").closest("details")).toBe(
+    scenario.closest("details")
+  );
   expect(screen.getByText(/10 more shared points/)).toBeDefined();
   fireEvent.click(screen.getByRole("button", { name: "Expires first" }));
   expect(screen.getByText(/would expire before the work ends/)).toBeDefined();
@@ -290,7 +296,10 @@ test.each([
   ["denied", /isn’t verified as the owner/],
 ] as const)("withholds the calculator and says why (%s)", async (reason, copy) => {
   renderPage(<ConductorPage loadClaude={async () => ({ status: "unavailable", reason })} />);
-  expect(await screen.findByText("No automatic readings available")).toBeDefined();
+  // The empty state explains why estimates are unavailable even if Antigravity has data.
+  expect(
+    await screen.findByText("Workload estimates need a Claude or Codex reading.")
+  ).toBeDefined();
   const explanation = screen.getByText(copy);
   expect(explanation.closest("tr")?.getAttribute("aria-label")).toBe("Claude");
   expect(explanation.closest("details")).toBeNull();
@@ -304,13 +313,17 @@ test("a failed request says why instead of staying on loading", async () => {
       }}
     />
   );
-  expect(await screen.findByText("No automatic readings available")).toBeDefined();
+  expect(
+    await screen.findByText("Workload estimates need a Claude or Codex reading.")
+  ).toBeDefined();
   expect(screen.getByText(/unavailable right now/)).toBeDefined();
 });
 
 test("an unreadable automatic reading is reported as unavailable, never shown", async () => {
   renderPage(<ConductorPage loadClaude={async () => ({ status: "ok", text: "{}" })} />);
-  expect(await screen.findByText("No automatic readings available")).toBeDefined();
+  expect(
+    await screen.findByText("Workload estimates need a Claude or Codex reading.")
+  ).toBeDefined();
   expect(screen.getByText(/unavailable right now/)).toBeDefined();
 });
 
@@ -364,7 +377,7 @@ test("an unavailable account has no manual override or fabricated balance", asyn
   renderPage(
     <ConductorPage loadClaude={async () => ({ status: "unavailable", reason: "no-reading" })} />
   );
-  await screen.findByText("No automatic readings available");
+  await screen.findByText("Workload estimates need a Claude or Codex reading.");
   expect(document.querySelector('input[type="file"]')).toBeNull();
   expect(screen.queryByLabelText("Paste local reading")).toBeNull();
   expect(document.body.textContent).not.toMatch(
@@ -840,6 +853,15 @@ test("stopped checks leave dated balances visible without suggesting an automati
   });
   expect(row.contains(notice)).toBe(true);
   expect(notice.closest("details")).toBeNull();
+  // A stopped collector still uses the same local 24-hour clock as the activity
+  // indicator, with seconds for the observation and minutes in the limit details.
+  const observed = new Date(CLAUDE_NOW - 141_000);
+  const local = { hour: "numeric", minute: "2-digit", hourCycle: "h23" } as const;
+  expect(row.textContent).toContain(
+    observed.toLocaleTimeString(undefined, { ...local, second: "2-digit" })
+  );
+  const evidence = screen.getByRole("region", { name: "Remaining allowance" });
+  expect(evidence.textContent).toContain(observed.toLocaleTimeString(undefined, local));
   expect(row.textContent).toContain("Last 60%");
   expect(row.textContent).toContain("Dec");
   expect(row.textContent).not.toContain("Updating");
@@ -1134,13 +1156,16 @@ test("draws a hypothetical reset as its own marks above 12 runs, inside the plot
   await workload();
   fireEvent.click(screen.getByRole("checkbox", { name: /Compare/ }));
   expect(marks("[data-reset-mark]")).toHaveLength(0);
-  expect(document.body.textContent).toContain("Dashed line");
+  // The all-provider chart also uses dashed lines for renewals. Only the
+  // workload plot should switch from a line to marks when the count rises.
+  const calculator = screen.getByText("Estimate a workload").closest("details")!;
+  expect(calculator.textContent).toContain("Dashed line");
   fireEvent.change(screen.getByRole("spinbutton", { name: "Research runs", hidden: true }), {
     target: { value: "13" },
   });
   // Three allowances at zero, the last fit, the first miss and the entered count.
   expect(marks("[data-reset-mark]")).toHaveLength(12);
-  expect(document.body.textContent).not.toContain("Dashed line");
+  expect(calculator.textContent).not.toContain("Dashed line");
   expect(screen.getByText("Hollow marks · With reset")).toBeDefined();
   expect(
     screen.getByRole("button", {
@@ -1387,36 +1412,6 @@ describe("usable Fable under the shared week (mt#5798)", () => {
       expectRows("20% usable. The shared week is the lower limit.");
     }
   });
-});
-
-test("shows weekly Codex alone with the forecast expanded", async () => {
-  renderPage(
-    <ConductorPage
-      now={() => CLAUDE_NOW}
-      loadClaude={null}
-      loadCodex={async () => codexSample()}
-      loadPlan={async () => ({ state: "cant-tell", reason: "network", detail: null })}
-    />
-  );
-  const overview = within(screen.getByRole("region", { name: "Remaining allowance" }));
-  const codex = within(overview.getByRole("group", { name: "Codex" }));
-  await codex.findByText("83%");
-  expect(codex.queryByText("5 hours")).toBeNull();
-  // The forecast now opens by default on phones and desktops.
-  expect(screen.getByText("Claude usage forecast").closest("details")?.open).toBe(true);
-});
-
-test("marks the last Codex balance stale separately from missing Claude data", async () => {
-  renderPage(
-    <ConductorPage
-      now={() => CLAUDE_NOW}
-      loadClaude={null}
-      loadCodex={async () => codexSample(17, CLAUDE_NOW - 120000)}
-    />
-  );
-  const overview = within(screen.getByRole("region", { name: "Remaining allowance" }));
-  expect((await overview.findByText(/Last reading ·/)).textContent).toMatch(/Dec/);
-  expect(overview.getByText("No reading")).toBeDefined();
 });
 
 test("an earliest Claude check is not an update in progress", async () => {

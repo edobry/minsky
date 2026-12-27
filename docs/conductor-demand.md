@@ -378,6 +378,90 @@ ineligible); the attestation step is covered by automated tests only.
 bun test --preload ./tests/setup.ts packages/domain/src/capacity/worker-intervals.test.ts
 ```
 
+## Would a model-specific estimate have changed the choice?
+
+Run the offline comparison with invented work on two models sharing a week.
+
+```bash
+bun --no-env-file scripts/compare-capacity-demand.ts --synthetic
+```
+
+Ten measured jobs give seven for training and three for comparison. The suggested
+order changes once. One job that was expected to fit ends at 100% used. The report
+can show that the other model would have ranked first. How that job would have
+turned out on the other model remains unknown. The report makes no change to routing.
+
+To reproduce the same case through the input path, pipe the fixture into the reader.
+
+```bash
+bun --no-env-file -e 'import { exampleDemandReplay } from "./packages/domain/src/capacity/demand-report-fixtures"; console.log(JSON.stringify(exampleDemandReplay()))' | bun --no-env-file scripts/compare-capacity-demand.ts --stdin
+```
+
+### Supplying aggregate evidence
+
+Use a local file of approved anonymous aggregates with
+`bun --no-env-file scripts/compare-capacity-demand.ts --stdin < aggregates.json`.
+The command reads a single JSON object. It neither opens a transcript nor contacts
+a provider. Keep identities, prompts, credentials and individual messages out of
+the input. Replace identities consistently with local labels. All instants are
+Unix milliseconds. The fixture above is a complete example.
+
+- `now` is the cutoff for the report. `rows` holds one record per job and
+  allowance. Put the measured outcome described above in `outcome`. Include
+  `complete` and `promotion` booleans. Optional `samples` hold intermediate
+  `observedAt` and `usedPercent` pairs in order. Give every row its own
+  `outcomeId`. Reuse the same `workUnit` for that job across its allowances.
+- Each entry in `decisions` supplies `id`, `at`, `workload` (kind and size),
+  the original eligible `options` in order, and `observed`. Include the original
+  priority, difficulty, pin, estimates, bounds, `workers`, `resetBacked` choices
+  and room policy where used. Preserve the original expiry of each reading. If
+  the decision used an older balance, supply `lastReading` with `maxAgeMs` and
+  `unknownPacePerHour` along with any known `recentPace`. Replay uses the age
+  and the rate available at the decision to project the balance.
+  Each option gives the account label, provider, subscription label, plan period
+  (`planEpoch`), model, preference and measured windows at that instant. Supply
+  only the pinned option for a pinned choice.
+- Record a wait as `{"kind":"wait"}` and a missing outcome as `{"kind":"unknown"}`.
+  A run has `kind` equal to `ran`, account, model and work unit. Give the
+  `accepted`, `intervened` and `retried` flags only when observed. Missing flags
+  stay out of their respective denominators.
+- Optional pace uses points per hour for `account|scope/durationMinutes` and the
+  intended runtime. For token comparisons, `tokenPlan` and `tokenReceipt` each
+  need `knownAt`, `input` (uncached), `cacheWrite`, `cacheRead` and `output`.
+  Only a plan known before the decision can predict cost. Only earlier training
+  receipts calibrate it. Weights assume the dated Anthropic standard rates and
+  five-minute cache writes. Missing or ambiguous prices leave the comparison open.
+
+See `demand-records.ts`, `demand-meter.ts` and `demand-estimate.ts` in
+`packages/domain/src/capacity/` for the exact input fields and validation.
+
+### Reading the comparison
+
+The split starts at 70% of eligible rows in time order. Jobs tied at the boundary
+and all measurements of a held-out job stay together. Earlier jobs that cross the
+boundary are set aside. Training also stops at breaks in the evidence, including
+a changed plan, renewal, promotion or a drop seen during a wait. A flat or partial
+measurement may hide consumption. The report counts these as censored. It counts
+each observed upward change once even when the change spans several points.
+Overlapping allowances keep separate errors and share a work count.
+
+`cohort` counts every valid decision, including waits before the first measured
+job. Measured runs, waits and unknowns add up to the number replayed. Missing
+or censored readings count as unknown outcomes.
+
+`choices` compares the original ranking with one that fills missing estimates
+from similar jobs on each model. It preserves explicit estimates and pins.
+`observed` counts the documented outcomes for that comparison. Both cover the
+held-out period when a split exists and the whole cohort when no readings
+qualify. `forecasts` scores only attributable held-out measurements. Each
+`paired` comparison uses the same jobs on both sides for errors, undershoots
+and false fits. Check the coverage and independent interval counts. `mae` is the mean absolute error in points of one allowance.
+The baseline uses the median for the same model across workload kinds and sizes.
+An undershoot means actual use exceeded the upper estimate. A false fit means
+the estimate fit in the remaining points but the reading reached 100%. Its rate
+uses predicted fits as the denominator. A null rate has no denominator. The
+report never declares a winner from a change in ranking alone.
+
 ## Token use from local transcripts
 
 Reports how many tokens each main chat and each worker on this machine used, by model and over

@@ -1,3 +1,5 @@
+import type { Pass } from "../reviewer-queue/activity";
+
 type Raw = Record<string, unknown>;
 type Join = "matched" | "ambiguous" | "unmatched" | "head-only";
 type Verdict = "approve" | "request_changes" | "comment";
@@ -20,6 +22,7 @@ function row(r: Raw, join: Join, outcome: Outcome, timing?: Raw, findings?: numb
   return {
     id: String(r.id),
     repository: `${r.owner}/${r.repo}`,
+    branch: r.source === "post" && typeof r.branch === "string" && r.branch ? r.branch : null,
     pr: Number(r.pr),
     sha: String(r.sha),
     iteration: join === "head-only" ? null : optional(r.iteration),
@@ -39,7 +42,10 @@ function row(r: Raw, join: Join, outcome: Outcome, timing?: Raw, findings?: numb
     estimatedUsd: optional(timing?.cost),
   };
 }
-export type HistoryRow = ReturnType<typeof row>;
+export type HistoryRow = Omit<ReturnType<typeof row>, "branch"> & {
+  branch?: string | null;
+  passes?: Pass[] | null;
+};
 
 // Keep the two streams separate when the same iteration has multiple candidates.
 // Rows are evidence records, not a count of distinct runs.
@@ -49,7 +55,7 @@ export function historyRows(
   failures: Raw[],
   from: string,
   until: string
-) {
+): HistoryRow[] {
   const groups = new Map<string, { posts: Raw[]; timings: Raw[] }>();
   for (const r of records) {
     const id = key(r);

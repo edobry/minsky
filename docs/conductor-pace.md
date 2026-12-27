@@ -17,7 +17,8 @@ minsky observability capacity pace-plan '<plan as JSON>'            # preview, w
 minsky observability capacity pace-plan '<plan as JSON>' --execute  # records it
 ```
 
-Over MCP the tool is `capacity_pace-plan` with the same `plan` and `execute`.
+Over standalone stdio MCP the tool is `capacity_pace-plan` with the same `plan` and `execute`.
+The personal daemon's capacity read permission does not authorize this operation.
 
 Without `--execute` the command prints the plan as it would be stored and the plan it would
 replace, and writes nothing. With it, the plan is added to the history and becomes the plan in
@@ -54,13 +55,71 @@ A day in `course` ends at the time the plan states. The read does no time-zone a
 own: "today" is the course day that covers the present moment, and with no course there is no
 "today".
 
+## Area priorities
+
+Open **Conductor → Area priorities** below the Claude forecast. If the shell shows all projects,
+choose one in the panel. **Set order** or **Edit order** opens a draft. Add areas, move them with
+the arrow buttons, remove one or clear the list. The buttons also work with Tab and Enter.
+**Undo** steps back through the draft. **Review changes** shows what the new order would mean.
+Only **Save order** changes the stored preference. If another tab saved first, compare your
+draft with the new order before replacing it.
+
+The current order belongs to the project on this host. The private SQLite file that stores pace
+plans keeps one row per project and no edit history. The project ID and a change counter guard
+against stale writes. The exact `POST /api/conductor/area-priorities` path accepts a read or a
+conditional replacement from a local, authenticated browser or the [configured
+owner](configuration-guide.md). Neither a new provider plan nor a supervisor transfer changes
+the rank. Earlier `priority` notes appear separately when available.
+
+The handover register supplies area keys. The editor counts Minsky tasks marked ready, in
+progress or blocked in this project. One `area:<key>` tag assigns the task for counting.
+Topic tags grant no membership or authority. Missing, unrecognized and conflicting tags appear
+as gaps. An in-progress task can have zero or several workers. A missing register or unreadable
+task source leaves the saved order intact and counts unavailable.
+
+### Comparing possible starts
+
+**Compare schedules** uses the displayed order, including unsaved changes. Use **Edit
+assumptions** to set hypothetical requests, job lengths, existing work, model groups and
+eligibility. The comparison covers one hour. It assumes no replenishment within that hour.
+The two Antigravity groups, Gemini and Other, each need room in both windows. Supply estimated
+additional starts rather than percentages. A stale reading makes that group ineligible.
+A simulated start consumes a place and both allowances for the chosen group.
+
+To pin an area's requests to a model, enter its name next to the group. In the allowances below,
+clear **reading missing or stale** for that model and enter its remaining starts for each window.
+If only one model window has a separate cap, use the group value for the other window. A pin waits
+while its limits are unknown. Starting it consumes both the model and group allowances. Areas
+using the same model name within a group share that limit, ignoring case and surrounding spaces.
+Model names are scenario inputs. Conductor never substitutes another model.
+
+Strict rank considers the highest eligible area first. Equal time chooses the least worker time
+already served or committed. Weighted time divides that total by the area's explicit weight.
+All weights start at one. Rank breaks ties. When an area is waiting, another can take its
+opening and finish. The original area competes again at the next opening. Existing workers
+finish even when starts are on hold. The bars count only time within the hour, while allocation
+charges the whole reservation immediately. For an area with work already in progress, each
+comparison separates minutes on its existing worker from minutes assigned to new starts.
+
+Open **Supervisor brief** and copy the assumptions and recommendations to the supervisor
+conversation to share exactly this comparison. Only the order persists. The preview observes
+no live worker queue. It cannot see or control manual starts, external agents or background
+services. Supervisors must check actual capacity, holds, dependencies, model restrictions and
+machine load before starting work.
+
+Before testing live scheduling, compare the same eligible requests including refusals, count
+commitments only once, and measure wait by area, completions through review and unused
+allowance. Decide how unassigned work and long waits should be treated. A live allocator would
+also need to coordinate simultaneous requests for the last place.
+
 ## The read
 
 ```bash
 minsky observability capacity pace --json
 ```
 
-Over MCP the tool is `capacity_pace`. The Cockpit serves the same payload at
+Use `capacity_pace` over standalone stdio MCP or the authenticated personal MCP daemon.
+It reads the provider signed in on the Mac. The Cockpit serves the same payload at
 `POST /api/conductor/pace` (body `{}`, `Content-Type: application/json`), under the same rule as the
 Conductor readings: a direct local request or the verified owner over Tailscale, never cached. It
 answers 200 with the read, 503 when the read cannot be put together, 403 when the request is

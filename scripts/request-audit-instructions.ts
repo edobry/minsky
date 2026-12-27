@@ -9,6 +9,11 @@ ahead" is judged together with it: the item is what he approved, and "proposal" 
 chat asked or warned him there and he passed over it, add that as an item too. "from": "chat" is
 something a chat told him that he never answered.
 
+"from": "unverified" means a Codex input could be a queued send or a paste. Read it and
+account for any request. A label, matching text or timing alone cannot establish the sender.
+Keep disputed work visible as a gap when needed. Never cite this input as his approval,
+withdrawal or standing direction.
+
 Every item has a kind. Ask first whether it is standing.
 
 standing: what he wants to reach, or how he wants things done: a goal, a strategy, a principle, or a

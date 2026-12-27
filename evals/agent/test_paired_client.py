@@ -11,6 +11,69 @@ from paired_client_boundary import changed, Invalid
 
 
 class ClientTests(unittest.TestCase):
+    def test_relay_sends_each_message_once_and_no_empty_request_at_eof(self):
+        import subprocess
+        from paired_client_boundary import BUN
+        from paired_client_hooks import RELAY
+
+        # The stdio loop is Bun code embedded in the generated script. Exercise
+        # the actual pipe boundary against a private echo endpoint.
+        harness = """
+const server = Bun.serve({
+  hostname: "127.0.0.1", port: 0,
+  async fetch(req) {
+    const body = await req.text();
+    return body ? Response.json(JSON.parse(body)) : new Response(null, {status: 400});
+  }
+});
+const endpoint = "http://127.0.0.1:" + server.port + "/";
+"""
+        messages = [dict(id=1, method="tools/list"), dict(id=2, method="ping")]
+        script = harness + RELAY + "\nserver.stop(true);"
+        result = subprocess.run([BUN, "--no-install", "--no-env-file", "-e", script],
+                                input="".join(json.dumps(m) + "\n" for m in messages),
+                                text=True, capture_output=True, timeout=10, env={})
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual([json.loads(line) for line in result.stdout.splitlines()], messages)
+
+    def test_only_the_exact_compiler_check_is_recognized_outside_the_hook_directory(self):
+        from paired_client_hooks import ROOT, hook_source
+        command = "$CLAUDE_PROJECT_DIR/scripts/ensure-compiled.ts"
+        expected = ROOT / "scripts/ensure-compiled.ts"
+        self.assertEqual(hook_source(command, "SessionStart", True), expected)
+        regular = "$CLAUDE_PROJECT_DIR/.claude/hooks/session-start.ts"
+        self.assertEqual(hook_source(regular, "SessionStart", True), ROOT / regular.split("/", 1)[1])
+        for invalid, event, claude in (
+                (command, "SessionStart", False), (command, "PreToolUse", True),
+                (command + " --run", "SessionStart", True), (str(expected), "SessionStart", True),
+                (command.replace("ensure-compiled", "other"), "SessionStart", True),
+                (regular.replace("session-start", "../../scripts/ensure-compiled"),
+                 "SessionStart", True)):
+            with self.assertRaises(Invalid):
+                hook_source(invalid, event, claude)
+
+    def test_compiler_check_has_no_candidate_input_or_write_access(self):
+        from paired_client_hooks import ROOT, hook_execution
+        home, workspace = Path("/private/home"), Path("/candidate")
+        body = json.dumps(dict(hook_event_name="SessionStart", cwd=str(workspace), data="private"))
+        cwd, payload, writes = hook_execution(ROOT / "scripts/ensure-compiled.ts", home, workspace, body)
+        self.assertEqual((cwd, writes), (ROOT, [home]))
+        self.assertEqual(json.loads(payload), dict(hook_event_name="SessionStart", cwd=str(ROOT)))
+        ordinary = ROOT / ".claude/hooks/session-start.ts"
+        self.assertEqual(hook_execution(ordinary, home, workspace, body),
+                         (workspace, body, [home, workspace]))
+
+    def test_a_successful_compiler_check_cannot_mask_a_failed_startup_hook(self):
+        from paired_client_protocol import verify_start
+        bootstrap = dict(event="SessionStart", name="ensure-compiled.ts", rc=0)
+        startup = dict(event="SessionStart", name="session-start.ts", rc=0)
+        verify_start([startup], claude=False)
+        verify_start([bootstrap, startup], claude=True)
+        for hooks in ([bootstrap], [startup], [bootstrap, dict(startup, rc=2)],
+                      [startup, dict(bootstrap, rc=2)]):
+            with self.assertRaises(Invalid):
+                verify_start(hooks, claude=True)
+
     def test_explicit_hold_and_invalid_modes_do_not_launch(self):
         for mode in ["live", "score", "", None]:
             result = run_client(workspace=Path("."), root=Path("."), prompt="no",
@@ -96,7 +159,7 @@ class ClientTests(unittest.TestCase):
                                                     output="Process running with session ID 9")]}))
 
     def test_optional_discovery_does_not_advertise_unfiltered_service(self):
-        svc = Service(None, Path("."), "local", "synthetic", {})
+        svc = Service(None, Path("."), "local", "synthetic", {}, Path("private"))
         def ask(method):
             return svc.forward(dict(id=7, method=method))
         self.assertEqual(ask("server/discover")["error"]["code"], -32601)

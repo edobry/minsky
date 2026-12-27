@@ -9,10 +9,11 @@
  * created, and nothing about the row or the types showed it.
  */
 
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, mock } from "bun:test";
 import { FakeAskRepository, type CreateAskInput } from "./repository";
 import type { PageMessage, PrincipalPageDeps } from "./principal-page";
-import { dispatchPrincipalPage } from "./principal-page-dispatch";
+import type { SystemEventInput } from "../storage/schemas/system-events-schema";
+import { buildPageDeps, dispatchPrincipalPage } from "./principal-page-dispatch";
 
 const NOW = new Date("2026-09-02T08:00:00.000Z");
 
@@ -137,5 +138,75 @@ describe("dispatchPrincipalPage (mt#2719)", () => {
     // ask IS the decision record, and losing it to a broken notification would
     // be strictly worse than losing the notification.
     expect(dispatchPrincipalPage(repo, ask, deps)).resolves.toBeUndefined();
+  });
+});
+
+// mt#6709: createAsk can reach the production defaults with a fake repository.
+// Record the effects before they open the channel or the shared event provider.
+describe("severity page effects", () => {
+  const error = "send-failed: connection refused";
+
+  function setup(environment: string, delivered = false) {
+    const send = mock(async () => (delivered ? { delivered } : { delivered, error }));
+    const report = mock((_failure: Record<string, unknown>) => undefined);
+    const publish = mock(async (_event: SystemEventInput) => undefined);
+    const deps = buildPageDeps(environment, { send, report, publish, now: () => NOW });
+    return { send, report, publish, deps };
+  }
+
+  it("reports suppression locally without contacting the channel or event provider", async () => {
+    const repo = new FakeAskRepository();
+    const ask = await repo.create(incidentInput());
+    const { deps, report, publish, send } = setup("test");
+
+    await dispatchPrincipalPage(repo, ask, deps);
+
+    expect(send).not.toHaveBeenCalled();
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(report).toHaveBeenCalledWith({
+      askId: ask.id,
+      shortId: ask.shortId,
+      error: expect.stringContaining("suppressed-in-test"),
+    });
+    expect(await repo.countPrincipalPagesSince(new Date(0))).toBe(1);
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it("keeps other failure reports local in tests too", async () => {
+    const repo = new FakeAskRepository();
+    const ask = await repo.create(incidentInput());
+    const { deps, report, publish } = setup("test");
+    await deps.recordFailure(ask, "rate-limit count failed");
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it("publishes one failed delivery with the claimed Ask and its parent", async () => {
+    const repo = new FakeAskRepository();
+    const parentTaskId = "mt#42";
+    const ask = await repo.create(incidentInput({ parentTaskId }));
+    const { deps, report, publish, send } = setup("production");
+    await dispatchPrincipalPage(repo, ask, deps);
+    await dispatchPrincipalPage(repo, ask, deps);
+
+    expect(send).toHaveBeenCalledTimes(1);
+    const payload = { askId: ask.id, shortId: ask.shortId, error };
+    expect(report).toHaveBeenCalledWith(payload);
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(publish).toHaveBeenCalledWith({
+      eventType: "ask.page_failed",
+      payload,
+      relatedTaskId: parentTaskId,
+    });
+  });
+
+  it("publishes no failure for a delivered page", async () => {
+    const repo = new FakeAskRepository();
+    const ask = await repo.create(incidentInput());
+    const { deps, report, publish, send } = setup("production", true);
+    await dispatchPrincipalPage(repo, ask, deps);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(report).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
   });
 });

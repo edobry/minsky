@@ -338,70 +338,109 @@ instance-wide status whatever project filter is active, and says so while a
 specific project is selected. Credentials and the cockpit's own system info stay
 on `/settings`.
 
+## Answering asks (`/asks`)
+
+Choose an option in the inbox or open the ask to write your reply. Select **Add note**
+to give the requester context. Enter starts a new line in the note. **Remove note**
+keeps your answer. Choose **Send** when both are ready. A suggested response has the
+same note field before you confirm it. Credential and app access panels let you
+add a note to a decline. Keep passwords and keys out of notes.
+
+Each note follows the question and the chosen option in this tab. Switching between
+options keeps their drafts separate. Erasing a written reply discards the associated
+note. A failed send leaves the draft available to retry. To read the result, open
+the ask or expand its row in **Resolved**. The saved note appears with the recorded
+answer. It can explain the limits of permission and cannot grant permission itself.
+
 ## Messages (`/messages`)
 
-Cross-session peer messages, both halves against each other: what this project's
-conversations **sent** (a `SendMessage` tool call) and what they **received** (a
-delivered message carrying the harness's structured `origin` envelope). Reached
-via the **Messages** entry in the rail, between Agents and Asks. It is a read
-surface over transcripts already ingested — nothing here binds a socket or
-intercepts a message in flight; driving a conversation through that socket is a separate concern from this page.
+Open **Messages** from the navigation rail to see sends and receipts in the
+selected project's transcripts. This read-only feed uses records already
+imported on this machine. It never opens a socket or intercepts a message.
 
-A top-level route rather than a tab under `/conversation/:id`, because the
-question it answers — "did that message land, and what else has been passing
-between my sessions" — is about the traffic BETWEEN conversations and has no
-single conversation to hang off.
+The feed starts with the latest 50 rows. Use **Show 50 older rows** (or the
+remaining count) for the next batch, or **Show all** to display everything
+returned for this project. **Show latest 50** returns to the short list.
+The counts and matching use the full result even when older rows are hidden.
+
+### Reading the network
+
+Open **Messages → Network** to see conversations linked by matched receipts.
+**Feed** is the default. Return to it to see both rows or investigate traffic
+outside the map. Switching views preserves the selected project.
+
+Each circle represents a conversation. Activity determines its size. An arrow
+runs from the sending conversation to the receiving one and grows thicker with
+the count in that direction. One paired send and receipt count as **one**
+message. Repeated deliveries count separately. A two-way pair has traffic in
+both directions, which by itself says nothing about replies or work completed.
+
+The date picker uses the **UTC date of the receipt**. A send just before
+midnight can appear on the following day. Choose **All receipt dates** to
+include undated receipts. The counts outside the map cover the entire feed even
+when a day is selected. Unmatched, ambiguous, incomplete and same-conversation
+records stay out of the graph. Native Codex and Antigravity routes are outside
+this feed.
+
+Select a circle or search the directory by name or ID. The contact list breaks
+down sent and received counts by sender kind. **Unknown kind** means the feed
+could not identify a sender type. **Agent (uncertain)** means the feed called
+a sender an agent but recorded an address that could belong to a Desktop chat.
+The map keeps the reported conversation IDs in both cases. A name is a label
+observed on a receipt and does not authenticate the sender.
+
+Choose a contact to narrow the evidence to that pair. **See matching receipts**
+jumps to timestamps, sender kinds, message text and links to both conversations.
+**All conversations** returns to the directory with your search intact.
 
 ### Reading a row
 
-Each row carries its direction (**SENT** / **RECEIVED**), when it happened, and
-how its counterpart resolved. A paired row links **both** conversations: its own
-and the one at the other end.
+A **Sent** row records a `SendMessage` call. A **Received** row records a
+delivery, either on a regular turn or in a command queued while the receiver
+was busy. A matched exchange links both conversations. Its two rows count as
+one matched receipt.
 
-Received rows additionally show whether the peer was a **session peer** (another
-Claude Code session on this machine, over a Unix socket) or an **in-session
-agent** (a teammate or subagent inside one session). The harness marks both as
-`peer`, so merging them would present a subagent's message as though it came
-from another of your terminals. Receiver-side facts — the socket path, the
-sender's pid, `msg_id` — are shown as facts; none of them is the join key,
-because the sender's record carries none of them.
+The sender label describes the address the receiving chat recorded.
 
-### What "no delivery record found" means, and does not
+- **Chat peer** means a Claude Desktop chat address (`local_` followed by a
+  UUID) or a Unix socket address.
+- **Agent** means a worker name within a conversation.
+- **Sender type unknown** means the address format was unrecognized.
 
-Correlation is on exact message text within a five-minute window (the harness's
-own `dialogExpiry`), because the two sides share no identifier. So:
+These labels are unverified. A sender address, process ID or message ID alone
+cannot establish who sent a message or match it to a send.
 
-- A **paired** row means a send and a delivery were matched one-to-one.
-- **"ambiguous"** means the text matched more than one candidate. The page says
-  so and declines to pick; identical messages sent in the same instant are a real
-  property of the data, not a corner case.
-- **"no delivery record found"** on a send means exactly that — no delivery was
-  FOUND. It is not a claim that the message failed. A send to a subagent lands in
-  that subagent's transcript, and the vendor documentation additionally describes
-  held, refused, expired, over-size, burst-refused and loop-throttled outcomes.
-  The page therefore never totals sends-minus-deliveries into an "undelivered"
-  count, and you should not read it as one.
+### How messages are counted
+
+A queued receipt can appear again as a regular turn. Copies within the same
+receiving chat from the same sender count once when they share a record or
+message ID and their text agrees. The feed prefers a readable regular record.
+It keeps separate messages with conflicting text or without a shared ID.
+
+Matching requires the exact text and a recorded delivery time between the
+start of the sending turn and five minutes after it ended. Each recorded
+copy's time can supply evidence. If more than one send or receipt fits, the
+feed says **ambiguous** and leaves the counterpart open.
+
+**No delivery record found** means that the feed found no matching receipt.
+The receiver may be outside the imported transcripts. A held, refused or
+expired message may also leave only a send. The difference between sent and
+received counts cannot tell you how many messages failed.
 
 ### Coverage limits, stated on the page
 
-The page renders what it cannot see, in every state including the empty one —
-an empty feed is exactly when you need to know whether that means no traffic or
-no coverage:
-
-- **Local transcripts only.** A message appears only if at least one endpoint is
-  a conversation ingested on this machine; two remote or cloud sessions messaging
-  each other are invisible.
-- **Not real-time.** Latency is the transcript watcher's debounce plus ingest.
-- **Held and refused messages never arrive at all** — they exist only on the
-  sender's side.
-
-Two further gaps appear as counts when non-zero: deliveries whose raw envelope is
-not indexed in `transcript_lines` (not backfilled yet), and turns the
-tool-call index named that carry no send when read — the index drifting from the
-transcripts it derives from. The second is reported as a floor, not a
-measurement: sends the index failed to name are not detectable from this view.
-
-**An empty page is the expected state for most projects.**
+- Only local, imported transcripts are visible. Recent messages may still be
+  waiting for import. Incoming records require a conversation indexed by a
+  regular peer turn or a queued peer record.
+- Coverage counts missing transcript lines and unreadable senders separately
+  for regular turns and queued records, per receiving conversation. A copy
+  in one chat cannot fill a gap in another. These counts can appear even in
+  an empty feed.
+- The sender lookup reads the newest 500 indexed send records before filtering
+  by project. A notice appears when the scan reaches that limit. **Show all**
+  reveals the full returned feed within that limit.
+- The page counts indexed turns where the transcript has no send. It cannot
+  count sends absent from the index entirely.
 
 ## Driven sessions (`/driven/:id`)
 
@@ -877,10 +916,16 @@ does not exist. On success: `{ old: MemoryRecord, replacement: MemoryRecord }`
 `sourceAgentId`/`sourceSessionId` are not accepted in the request body at
 all — a request that includes either is rejected `400` as an unknown field —
 and every replacement record's `sourceAgentId` is unconditionally set
-server-side to the fixed `COCKPIT_OPERATOR_SOURCE_AGENT_ID` constant. This
-matches the ask-resolve route: `POST /api/asks/:id/resolve` reads only
-`payload` from the body, stores the answer as `operator`, and records which way
-the request came in as `answeredVia` (`cockpit-local` or `cockpit-remote`).
+server-side to the fixed `COCKPIT_OPERATOR_SOURCE_AGENT_ID` constant.
+
+### `POST /api/asks/:id/resolve`
+
+Cockpit reads the answer from `payload` and accepts an optional plain-text `note`
+beside it. A note needs a separate choice or written reply. Blank notes are omitted.
+The server records the responder as `operator` and sets `answeredVia` to
+`cockpit-local` or `cockpit-remote` from the request channel. Only the structured
+answer participates in the approval check. Read `response.note` for context and
+observe any limits before acting.
 
 After saving the answer, Cockpit acknowledges it without waiting for notifications.
 The winning request attempts an `ask.answered` activity event with the saved Ask ID,
