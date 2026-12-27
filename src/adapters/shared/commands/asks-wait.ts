@@ -149,6 +149,9 @@ async function mayActOn(
   }
   switch (result.status) {
     case "answered": {
+      if (result.approved && result.response.note) {
+        return "Claimed approval. Read the operator's note and respect any limits before acting once.";
+      }
       if (result.approved) return APPROVED;
       const ask = await readAsk(id, repo);
       return ask?.kind === "authorization.approve" ? NOT_A_YES : CLAIMED_ANSWER;

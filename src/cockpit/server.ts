@@ -1004,6 +1004,18 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   if (!opts.dev) {
     const embedded = opts.overrideWebDistDir === undefined && getNativeAssetRoot() !== undefined;
 
+    // Vite copies the icon beside the index. Keep a missing icon out of the SPA fallback.
+    const icon = path.join(webDistDir, "favicon.svg");
+    app.get("/favicon.svg", (_req, res) => {
+      if (!fs.existsSync(icon)) {
+        res.status(404).json({ error: "Icon not found" });
+      } else if (embedded) {
+        res.type("image/svg+xml").send(fs.readFileSync(icon));
+      } else {
+        res.sendFile(icon);
+      }
+    });
+
     /** GET /assets/* — served from web/dist/assets */
     mountWebFiles(app, webDistDir, "assets", embedded);
 
