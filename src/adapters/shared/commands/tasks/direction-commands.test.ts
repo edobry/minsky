@@ -103,6 +103,65 @@ describe("tasks.spec.get", () => {
       MCP
     );
 
+  describe("reading a complete specification in pages", () => {
+    // mt#6596: a bounded read must surface the original long spec without repeating it.
+    const caller = "conv:spec-pages";
+    const taskId = child.id;
+    type PageAnswer = Answer & {
+      task: { id: string };
+      content: string;
+      page: { number: number; total: number; sha256: string };
+    };
+    const request = (
+      body: string,
+      page: number,
+      opts: { json?: boolean; section?: string; callerActorId?: string } = {}
+    ) => {
+      const fake = () =>
+        new FakeTaskService({ initialTasks: [umbrella, { ...child, spec: body }] });
+      const command = new TasksSpecCommand(undefined, fake, () => graph);
+      return command.execute(
+        { taskId, json: true, callerActorId: caller, page, ...opts } as InferParams<
+          typeof tasksSpecParams
+        >,
+        MCP
+      ) as Promise<PageAnswer>;
+    };
+
+    test("preserves the entire Unicode text and directions without echoing the spec on every page", async () => {
+      const original = `## Summary\n${"a".repeat(4083)}${'🌊水\n"\\\r\t'.repeat(4100)}END\n`;
+      const first = await request(original, 1);
+      expect(first.directions?.lines).toEqual([D2, D1]);
+      expect(first).toHaveProperty("page");
+      expect(first.page.total).toBeGreaterThan(1);
+      const pieces: string[] = [];
+      const digest = new Bun.CryptoHasher("sha256").update(original).digest("hex");
+      for (let number = 1; number <= first.page.total; number++) {
+        const answer = number === 1 ? first : await request(original, number);
+        expect(answer.task.id).toBe(taskId);
+        expect(answer.task).not.toHaveProperty("spec");
+        expect(answer.page).toEqual({ number, total: first.page.total, sha256: digest });
+        expect(Buffer.byteLength(JSON.stringify(answer.content))).toBeLessThanOrEqual(4098);
+        expect(answer.content).not.toContain("�");
+        if (number > 1) expect(answer).not.toHaveProperty("directions");
+        expect(answer.content.length).toBeGreaterThan(0);
+        pieces.push(answer.content);
+      }
+      expect(pieces.join("")).toBe(original);
+    });
+
+    test("rejects nonexistent pages, sections and plain text before returning a fragment", async () => {
+      const body = "## Summary\nOnly one page.\n";
+      const invalid = { callerActorId: "conv:invalid-pages" };
+      for (const page of [0, -1, 1.5, 2])
+        await expect(request(body, page, invalid)).rejects.toThrow(/page/i);
+      await expect(request(body, 1, { ...invalid, json: false })).rejects.toThrow(/json/i);
+      await expect(request(body, 1, { ...invalid, section: "Summary" })).rejects.toThrow(
+        /section/i
+      );
+    });
+  });
+
   test("the structured answer carries the lines once per conversation", async () => {
     const first = (await spec("conv:spec-once")) as Answer & { content: string };
     expect(first.content).toBe("## Summary\n");
