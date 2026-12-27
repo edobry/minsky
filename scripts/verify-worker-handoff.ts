@@ -13,8 +13,12 @@ import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provide
 import { SessionStatus } from "@minsky/domain/session/types";
 import type { WorkerClient, WorkerModel } from "@minsky/domain/session/worker-preparation";
 import { checkWorkerReceipt, textDigest } from "@minsky/domain/session/worker-receipt";
-import { probeChild } from "./worker-handoff/probe";
-import type { preparedWorker } from "../src/adapters/shared/commands/session/worker-handoff";
+import { probeAgyTransport, probeChild } from "./worker-handoff/probe";
+import { decodeAgyInput } from "./worker-handoff/agy-fixture";
+import {
+  buildAgyInput,
+  type preparedWorker,
+} from "../src/adapters/shared/commands/session/worker-handoff";
 import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
 import { TASK_STATUS } from "@minsky/domain/tasks/taskConstants";
 import { createSessionGeneratePromptCommand } from "../src/adapters/shared/commands/session/prompt-command";
@@ -89,6 +93,7 @@ function checkLaunch(result: PreparedResult, client: WorkerClient, model: string
   const isolated = prepared.target.workerContext === "synthetic";
   const expectedTool = { codex: "spawn_agent", "claude-code": "Agent", antigravity: "agy" }[client];
   if (launch.tool !== expectedTool) throw new Error("Unexpected launch tool");
+  if (prepared.promptDigest !== textDigest(result.prompt)) throw new Error("Prompt changed");
   if (launch.tool === "agy") {
     const args = launch.args;
     if (
@@ -99,6 +104,10 @@ function checkLaunch(result: PreparedResult, client: WorkerClient, model: string
     ) {
       throw new Error("Invalid Antigravity arguments");
     }
+    const channel = isolated ? ("public-synthetic" as const) : ("project" as const);
+    const input = buildAgyInput(result, channel);
+    if (decodeAgyInput(input, channel) !== result.prompt) throw new Error("Incorrect agy input");
+    return { input, channel };
   } else if (
     launch.model !== model ||
     (launch.tool === "spawn_agent" &&
@@ -106,13 +115,19 @@ function checkLaunch(result: PreparedResult, client: WorkerClient, model: string
   ) {
     throw new Error("Invalid native model selection");
   }
-  if (prepared.promptDigest !== textDigest(result.prompt)) throw new Error("Prompt changed");
+  return undefined;
 }
 
 // The child actually reads the fixture and uses MCP. Only the route, billing and
 // provider start in the receipt are simulated. Never count this as a model run.
-async function checkChild(result: PreparedResult) {
+async function checkChild(result: PreparedResult, transport: ReturnType<typeof checkLaunch>) {
   const { prepared } = result.handoff;
+  if (
+    transport &&
+    (await probeAgyTransport(transport.input, transport.channel)) !== prepared.promptDigest
+  ) {
+    throw new Error("Different prompt received via agy transport");
+  }
   const { client, model, reasoningEffort: effort } = prepared.target;
   const isolated = prepared.target.workerContext === "synthetic";
   const child = await probeChild(client, result.prompt, isolated ? "restricted" : "project");
@@ -210,6 +225,7 @@ async function exercise(targetClient: WorkerClient, rows: WorkerModel[], project
           answer.taskId !== taskId ||
           answer.sessionId !== sessionId ||
           answer.handoff.target.client !== targetClient ||
+          answer.handoff.target.workerContext !== (restricted ? "synthetic" : "project") ||
           answer.handoff.target.model !== row.model ||
           answer.handoff.target.reasoningEffort !== reasoningEffort ||
           (restricted ? answer.prompt !== instructions : !answer.prompt.includes(sessionId)) ||
@@ -222,11 +238,11 @@ async function exercise(targetClient: WorkerClient, rows: WorkerModel[], project
           throw new Error("Unexpected handoff");
         }
         prepared++;
-        checkLaunch(answer, targetClient, row.model, reasoningEffort);
+        const transport = checkLaunch(answer, targetClient, row.model, reasoningEffort);
         const entry = "task" in fields ? "direct" : "dispatch";
         const key = `${entry}/${answer.handoff.prepared.promptDigest}`;
         if (!checked.has(key)) {
-          await checkChild(answer);
+          await checkChild(answer, transport);
           checked.add(key);
         }
       }

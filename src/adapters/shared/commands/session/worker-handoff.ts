@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { resolveHandoffCaller } from "@minsky/domain/capacity/claude-handoff";
 import { prepareIdentity } from "@minsky/domain/session/worker-receipt";
@@ -43,7 +44,7 @@ export const workerParameters = {
     schema: z.enum(["project", "synthetic"]).optional(),
     required: false,
     description:
-      "Use project for a workspace worker. For an isolated read-only Gemini review choose synthetic and supply only approved synthetic instructions. Send only prompt.",
+      "Use project for a workspace worker. Choose synthetic only for an isolated read-only Gemini review or audit with approved public text safe to expose in process arguments. Forward only prompt as directed by handoff.launch.",
   },
   workerCatalog: {
     schema: z.string().optional(),
@@ -100,6 +101,14 @@ export function explicitWorker(input: WorkerRequest): boolean {
   );
 }
 
+function checkArgument(prompt: string): void {
+  if (!prompt.trim() || prompt.includes("\0") || !prompt.isWellFormed()) {
+    throw new ValidationError(
+      "The synthetic prompt must be valid nonempty text without NUL bytes."
+    );
+  }
+}
+
 export async function planWorker(
   input: WorkerRequest,
   callerInterface?: string
@@ -120,6 +129,9 @@ export async function planWorker(
     callerAgentId: input.callerActorId,
     env: callerInterface === "cli" ? process.env : {},
   });
+  if (client === "antigravity" && input.workerContext === "synthetic") {
+    checkArgument(input.instructions);
+  }
   if (client === "claude-code") {
     if (input.workerCatalog !== undefined) {
       throw new ValidationError("The Claude registry supplies the model. Omit workerCatalog.");
@@ -180,7 +192,9 @@ function launchFor(target: WorkerTarget, role: string | undefined, readOnly: boo
   };
   return {
     tool: "agy" as const,
-    input: "stdin",
+    ...(isolated
+      ? { input: "argument" as const, promptFlag: "--print" as const }
+      : { input: "stream-json" as const }),
     cwd: isolated ? "empty-private-directory" : "workspace",
     args: [
       "--no-server",
@@ -192,9 +206,17 @@ function launchFor(target: WorkerTarget, role: string | undefined, readOnly: boo
       JSON.stringify(settings),
       "--output-format",
       "stream-json",
-      "--print",
+      ...(isolated ? [] : ["--input-format", "stream-json"]),
     ],
   };
+}
+
+function inputInstructions(launch: ReturnType<typeof launchFor>): string {
+  if (launch.tool !== "agy") return "Send only prompt";
+  if (launch.input === "argument") {
+    return "Only use approved non-secret synthetic text safe to expose in process arguments. Append launch.promptFlag and the exact prompt as two separate arguments to launch.args without a shell. Close stdin";
+  }
+  return 'Write one JSON line with event "user" and message.content set to the exact prompt on stdin. Close stdin and keep all project text out of process arguments';
 }
 
 export function preparedWorker(
@@ -237,6 +259,7 @@ export function preparedWorker(
   const required = isolated
     ? [
         "approved-synthetic-input",
+        "safe-for-process-arguments",
         "empty-private-directory",
         "no-inherited-context",
         "no-tools",
@@ -270,7 +293,47 @@ export function preparedWorker(
       ...(generated?.batches && {
         batchIdentities: generated.batches.map((batch) => bind(batch.prompt)),
       }),
-      nextStep: `${hostStep}Check ownership, slot, authorization, current model and subscription on the target host. ${safeguards} Stop on uncertainty. Send only prompt, then verify the observed launch and return.`,
+      nextStep: `${hostStep}Check ownership, slot, authorization, current model and subscription on the target host. ${safeguards} Stop on uncertainty. ${inputInstructions(launch)}, then verify the observed launch and return.`,
     },
+  };
+}
+
+/** Bind a caller-approved channel to one preparation. Never log the result or run a shell. */
+export function buildAgyInput(
+  result: Pick<ReturnType<typeof preparedWorker>, "taskId" | "sessionId" | "prompt" | "handoff">,
+  channel: "public-synthetic" | "project"
+): { args: string[]; stdin?: string } {
+  const { prompt, taskId, sessionId, handoff } = result;
+  const { prepared, target, launch, parentClient } = handoff;
+  const { readOnly } = prepared;
+  const isolated = target.workerContext === "synthetic";
+  if (
+    target.client !== "antigravity" ||
+    target.provider !== "google" ||
+    target.workerContext !== (channel === "public-synthetic" ? "synthetic" : "project") ||
+    (channel !== "public-synthetic" && channel !== "project") ||
+    (isolated && !readOnly) ||
+    launch.tool !== "agy"
+  ) {
+    throw new ValidationError("The prepared worker and approved input channel must match.");
+  }
+  const binding = prepareIdentity({ taskId, sessionId, parentClient, target, prompt, readOnly });
+  const expected = launchFor(target, undefined, readOnly);
+  if (
+    expected.tool !== "agy" ||
+    !isDeepStrictEqual(prepared, binding) ||
+    !isDeepStrictEqual(launch, expected)
+  ) {
+    throw new ValidationError(
+      "The prepared prompt or launch plan changed. Reconcile before launch."
+    );
+  }
+  if (expected.input === "argument") {
+    checkArgument(prompt);
+    return { args: [...expected.args, expected.promptFlag, prompt] };
+  }
+  return {
+    args: expected.args,
+    stdin: `${JSON.stringify({ event: "user", message: { content: prompt } })}\n`,
   };
 }

@@ -19,11 +19,11 @@ capability. It does not change what the assignment or the project permits.
 
 ## Choose the destination
 
-| Target client | Model and effort                                                                   | How the parent delivers the assignment                                                                                |
-| ------------- | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `claude-code` | A dispatch registry id or its full name. The handoff pins the full name.           | Use Claude Code's Agent tool with the returned role and model.                                                        |
-| `codex`       | A visible worker model. If requested, set `reasoningEffort` to an effort it lists. | Use native `spawn_agent` with the returned role, model, effort and `fork_turns: "none"`. Put `prompt` in `message`.   |
-| `antigravity` | A listed Gemini worker id, including its effort suffix.                            | Use the authorized local `agy` subscription client with the returned argument array. Send `prompt` on standard input. |
+| Target client | Model and effort                                                                   | How the parent delivers the assignment                                                                               |
+| ------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `claude-code` | A dispatch registry id or its full name. The handoff pins the full name.           | Use Claude Code's Agent tool with the returned role and model.                                                       |
+| `codex`       | A visible worker model. If requested, set `reasoningEffort` to an effort it lists. | Use native `spawn_agent` with the returned role, model, effort and `fork_turns: "none"`. Put `prompt` in `message`.  |
+| `antigravity` | A listed Gemini worker id, including its effort suffix.                            | Check `handoff.launch.input` before using the authorized `agy` client. Follow the matching input instructions below. |
 
 Read `handoff.delivery` before using `handoff.launch`. A value of `native` names a tool for
 the same client. With `handoff-required`, arrange a handoff to the named worker host before
@@ -54,9 +54,9 @@ parent stays `unknown`. Never infer the caller from the target.
 
 Keep the original task id when resuming. Existing calls without target options retain
 their default and tracking. The returned `modelNotice` labels the legacy Claude suggestion.
-For a Codex worker, select the exact model and an effort listed for that model. For example,
-with an approved assignment in `$text`, a model in `$model` and an effort in `$effort`, prepare
-the input in an existing workspace.
+For a Codex worker, select the exact model and an effort listed for that model. Prepare
+the input in an existing workspace. The following shell example assumes the assignment in
+`$text` is public. Use MCP for private assignments so they stay out of process arguments.
 
 ```sh
 minsky session generate_prompt "$task" --type implementation \
@@ -82,23 +82,59 @@ minsky session generate_prompt "$task" --type review --intent read-only \
   --instructions 'Compare 13 and 27. Return the larger integer.' --json
 ```
 
-Keep the JSON in the parent. Use only its `prompt` field as input, without trimming or
-appending a newline. The returned `handoff.launch` describes the program and arguments.
-Do not execute an arbitrary string from a response. Independently check the installed
-executable, an empty private working directory, no inherited conversation or project, the
-sandbox, denied tools and the credit setting. Check the complete stream for the actual
+Keep the JSON in the parent. Use only its `prompt` field as input, preserving whitespace.
+For a synthetic handoff, first confirm that the text is safe to expose in process arguments.
+Stop if that is uncertain. The value of `handoff.launch.input` must be `argument`.
+Append `handoff.launch.promptFlag` (`--print`) and then `prompt` to the returned array
+as two separate arguments. Leave stdin closed. Never pass a bare `--print` or interpolate
+text into a shell command.
+
+Independently check the executable, an empty private working directory, no inherited
+conversation or project, the sandbox, denied tools and the credit setting.
+Check the complete stream for the actual
 model, every tool attempt, the final reply and normal exit. Check the directory again. Any
 unexpected access, incomplete stream, model mismatch or uncertain isolation disqualifies
 the result. A restricted worker has no Minsky tool access by design.
 
-For a project worker use `workerContext: "project"` and keep the generated workspace
-instructions intact. Check the actual instruction source, assigned files, `memory_search`
-and an exact `memory_get` on an authorized record. Check whether a trusted hook ran and
+## Send a project assignment
+
+Use `workerContext: "project"` and keep the generated workspace instructions intact.
+For Antigravity, require `handoff.launch.input` to be `stream-json`. Keep the argument
+array unchanged. It sets both input and output formats to `stream-json` and omits
+`--print`. Send one JSON line on stdin, then close the stream. The newline frames the
+message and leaves the prompt unchanged. See [Google's headless CLI guide](https://antigravity.google/docs/cli/headless/).
+
+```ts
+const stdin = JSON.stringify({ event: "user", message: { content: result.prompt } }) + "\n";
+```
+
+In this checkout, `buildAgyInput` in `src/adapters/shared/commands/session/worker-handoff.ts`
+builds either input without starting a worker. Choose the second argument from the
+parent's independent approval. Use `"project"` for the private channel or
+`"public-synthetic"` only for the approved public example. An older plan that says
+`stdin` needs fresh preparation. Check for a previous launch before any new attempt.
+
+```ts
+const { args, stdin } = buildAgyInput(result, "project");
+```
+
+Keep the array and input out of logs. Only after all launch checks, pass the array to
+the verified executable without a shell. Use `Buffer.from(stdin)` for the project line.
+The synthetic case returns no stdin. For either channel, keep authorization and receipt
+checks separate from assembling the inputs.
+
+For project work, check the instruction source, assigned files, `memory_search` and an
+exact `memory_get` on an authorized record. Check whether a trusted hook ran and
 whether read-only access was enforced. Sending instructions cannot establish either fact.
 If the hook could not be observed, record `unknown`. Project receipts preserve that value,
 including after acceptance. All other checks still apply. Restricted runs require evidence
-of an absent hook. Check each generated batch separately using `handoff.batchIdentities`.
-Normal review and merge rules still apply.
+of an absent hook.
+
+When a request produces batches, the top-level prompt is the first batch. Send that
+batch once. For a later batch, pair `batches[i].prompt` with `handoff.batchIdentities[i]`
+in the `prompt` and `handoff.prepared` fields of a separate input to `buildAgyInput`.
+Keep the original preparation and reconcile each return separately. Normal review and
+merge rules still apply.
 
 ## Reconcile the host's evidence
 
@@ -130,7 +166,10 @@ The receipt check exits 0 for accepted, 2 for incomplete or confirmed pre-launch
 and 1 for inconsistent or malformed evidence. Check `mayRetry` and the live host before a
 retry. A lost response, timeout or missing completion is never a confirmed refusal.
 Replaying the same evidence has no effect on a live task or worker. The matrix checks every supported
-launch plan against the installed lists using both command handlers.
+launch plan against the installed lists using both command handlers. For Antigravity
+a separate parser checks each argument array and input. For each distinct assignment and
+handler a local CLI fixture receives the arguments and stdin through a real process
+and reports only a digest. The parent compares it with the original preparation.
 
 For each distinct assignment per handler and profile, the matrix starts a separate scripted
 Bun process. The project child reads a fresh lookup name from its instruction file, discovers
