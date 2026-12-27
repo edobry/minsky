@@ -34,6 +34,7 @@ import {
   demandInterval,
 } from "../packages/domain/src/capacity/claude-refresh";
 import { CLAUDE_PLAN_FILE, claudePlanFor } from "../packages/domain/src/capacity/claude-plan";
+import { PRIVATE, refreshClientProgram } from "../src/utils/test-utils/refresh-client";
 import { clockShiftSource } from "../tests/clock-shift";
 
 const REQUIRES_DIAGNOSIS = "requires-diagnosis";
@@ -45,8 +46,6 @@ const TOOL = resolve(import.meta.dir, "refresh-claude-usage.ts");
 const BUILT_FILE = "checker.js";
 const FAKE_FILE = "fake-claude";
 const ACCOUNT = "abcdabcd-0000-4000-8000-00000000ffff";
-const PRIVATE = "fixture-private";
-const OTHER = "abcdabcd-0000-4000-8000-00000000dddd";
 
 // The checker compares times this file writes with times that it and the fake client read, so all
 // three need one clock. A process started here does not load the preload, and the fake client gets
@@ -55,83 +54,6 @@ const SHIFT_CLOCK = clockShiftSource();
 // How a child loads the checker from its source file. The import is dynamic so that the shift is
 // already installed when the checker's modules are evaluated.
 const LOAD_SOURCE = `const { runRefresh } = await import(${JSON.stringify(TOOL)});`;
-
-// The fake client: `auth status` signs in; usage behaves per the `mode` file.
-const FAKE = `
-import { appendFileSync, existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-const h = process.env.HOME;
-appendFileSync(h + "/launches", "1\\n");
-const argv = process.argv.slice(2);
-// The version this program reports: the "version" file, or the lowest accepted one.
-if (argv[0] === "--version") {
-  let version = "2.1.353";
-  try { version = readFileSync(h + "/version", "utf8").trim(); } catch {}
-  let how = "";
-  try { how = readFileSync(h + "/mode", "utf8").trim(); } catch {}
-  // "version-slow": the first start of a new file takes longer than the read waits.
-  if (how === "version-slow") {
-    // A private ready signal for the test. The version command stays silent on stdout.
-    writeFileSync(2, "V");
-    await Bun.sleep(30000);
-  }
-  // "version-crash": the program ends abnormally, as a half-written file can.
-  if (how === "version-crash") process.exit(7);
-  // "version-repoint": the install changes its link once more while the version is read.
-  if (how === "version-repoint") { rmSync(h + "/claude"); symlinkSync(h + "/client-next", h + "/claude"); }
-  console.log(version + " (Claude Code)");
-  process.exit(0);
-}
-// Optional synthetic plan tier reported by "auth status".
-let planTier;
-try { planTier = readFileSync(h + "/tier", "utf8").trim(); } catch {}
-const mode = readFileSync(h + "/mode", "utf8").trim();
-// Another client signed in to the same account refreshes the shared usage cache.
-const otherClientWrites = (at) => {
-  const path = h + "/.claude.json";
-  const next = JSON.parse(readFileSync(path, "utf8"));
-  next.cachedUsageUtilization.fetchedAtMs = at;
-  writeFileSync(path, JSON.stringify(next));
-};
-if (argv[0] === "auth") {
-  // "self-update": the install re-points its link at a newer program during the sign-in check.
-  if (mode === "self-update") { rmSync(h + "/claude"); symlinkSync(h + "/client-next", h + "/claude"); }
-  if (mode === "interactive") otherClientWrites(Date.now());
-  // Newer than the cache the check started from, but from before the check.
-  if (mode === "interactive-before") otherClientWrites(Date.now() - 60_000);
-  console.log(JSON.stringify({ loggedIn: mode !== "signout", authMethod: "claude.ai", apiProvider: "firstParty", planTier, email: "${PRIVATE}" }));
-  // "switch": another account signs in between "auth status" and "/usage".
-  if (mode === "switch") {
-    const path = h + "/.claude.json";
-    const next = JSON.parse(readFileSync(path, "utf8"));
-    next.oauthAccount.accountUuid = next.cachedUsageUtilization.accountUuid = "${OTHER}";
-    writeFileSync(path, JSON.stringify(next));
-  }
-  process.exit(0);
-}
-if (argv.at(-1) !== "/usage" || !argv.includes("--max-turns") || argv[argv.indexOf("--tools") + 1] !== "") process.exit(9);
-if (mode === "hang") await Bun.sleep(30000);
-// "delay:<ms>": the usage command is slow to produce its first output.
-if (mode.startsWith("delay:")) await Bun.sleep(Number(mode.slice(6)));
-const config = h + "/.claude.json";
-const body = JSON.parse(readFileSync(config, "utf8"));
-if (mode !== "invalid") body.cachedUsageUtilization.fetchedAtMs = Date.now();
-// "foreign": another account signs in while the usage command runs.
-if (mode === "foreign") body.oauthAccount.accountUuid = body.cachedUsageUtilization.accountUuid = "${OTHER}";
-writeFileSync(config, JSON.stringify(body));
-if (mode === "invalid") { console.log("${PRIVATE} rendered text"); process.exit(0); }
-const result = { type: "result", subtype: "success", is_error: false, num_turns: mode === "model" ? 1 : 0,
-  total_cost_usd: 0, modelUsage: {}, usage: { input_tokens: 0, output_tokens: 0 }, duration_api_ms: 0,
-  local_command: "usage", result: "${PRIVATE}", session_id: "${PRIVATE}" };
-if (mode === "drift") { delete result.local_command; result.localCommand = "usage"; }
-console.log(JSON.stringify(result));
-// "linger": the result is complete, then the client does not exit until it is let go. The end of
-// the wait is there only so that no client outlives a test that went wrong.
-if (mode === "linger") {
-  const giveUpAt = performance.now() + 30000;
-  while (!existsSync(h + "/let-go") && performance.now() < giveUpAt) await Bun.sleep(5);
-}
-process.exit(mode === "nonzero" ? 3 : 0);
-`;
 
 let root: string;
 let state: string;
@@ -173,7 +95,7 @@ function seedCache(ageMs: number) {
   );
 }
 function setMode(mode: string) {
-  writeFileSync(join(root, "mode"), mode);
+  writeFileSync(join(root, "mode"), `${mode}\n`);
 }
 function launches(): number {
   const path = join(root, "launches");
@@ -386,7 +308,7 @@ let enabledHome: string | undefined;
 function newHome(): string {
   if (base === undefined) {
     base = mkdtempSync(join(tmpdir(), "claude-refresh-test-"));
-    writeFileSync(join(base, FAKE_FILE), `#!${process.execPath}\n${SHIFT_CLOCK}${FAKE}`, {
+    writeFileSync(join(base, FAKE_FILE), refreshClientProgram(process.execPath, SHIFT_CLOCK), {
       mode: 0o700,
     });
     const built = Bun.spawnSync(

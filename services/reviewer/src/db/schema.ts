@@ -15,7 +15,10 @@ import * as inflightReviewsSchema from "./schemas/inflight-reviews-schema";
 import * as reviewTimingSchema from "./schemas/review-timing-schema";
 import * as findingsSchema from "./schemas/findings-schema";
 
+import * as evidenceSchema from "./schemas/review-evidence-schema";
+
 export const reviewerSchema = {
+  ...evidenceSchema,
   ...convergenceMetricsSchema,
   ...webhookEventsSchema,
   ...inflightReviewsSchema,

@@ -109,11 +109,48 @@ function workerEvidenceColumns(fromCreation: boolean) {
         ${fromCreation ? sql`AND e.created_at BETWEEN c.ready AND c.through` : sql``}
         ORDER BY e.created_at, e.id LIMIT ${limit})) AS workspaces,
       to_jsonb(ARRAY(SELECT jsonb_build_object(
-        'agent',i.agent_session_id,'parent',i.parent_agent_session_id,'workspace',i.subagent_session_id,
-        'started',extract(epoch FROM i.started_at)*1000,'ended',extract(epoch FROM i.ended_at)*1000)
-        FROM subagent_invocations i WHERE i.task_id = c.id AND i.agent_type = 'implementer'
-        ${fromCreation ? sql`AND i.started_at BETWEEN c.ready AND c.through` : sql``}
-        ORDER BY i.started_at,i.id LIMIT ${limit})) AS launches`;
+        'agent',a.agent,'parent',a.parent,'workspace',a.workspace,'spawnTool',a.tool,
+        'started',extract(epoch FROM a.started)*1000,'ended',extract(epoch FROM a.ended)*1000)
+        FROM (
+          SELECT i.agent_session_id AS agent, i.parent_agent_session_id AS parent,
+            i.subagent_session_id AS workspace, NULL::text AS tool, i.started_at AS started,
+            i.ended_at AS ended, i.id::text AS tie
+          FROM subagent_invocations i WHERE i.task_id=c.id AND i.agent_type='implementer'
+          ${fromCreation ? sql`AND i.started_at BETWEEN c.ready AND c.through` : sql``}
+          UNION ALL
+          -- The stop hook can only see the caller's working directory. Independently
+          -- resolve the dispatch via the workspace in the prompt, then require the
+          -- same native tool, child, actual tool use and completion on the local host.
+          SELECT DISTINCT substring(s.child_agent_session_id FROM 7),s.parent_agent_session_id,
+            l.minsky_session_id,s.parent_tool_use_id,s.spawned_at,receipt.ended_at,
+            s.child_agent_session_id
+          FROM system_events e JOIN minsky_session_links l
+            ON l.minsky_session_id=e.payload->>'sessionId' AND l.link_type='subagent_spawn'
+          JOIN agent_spawns s ON s.child_agent_session_id=l.agent_session_id
+          JOIN minsky_session_links creator ON creator.minsky_session_id=l.minsky_session_id
+            AND creator.link_type='session_creator' AND creator.agent_session_id=s.parent_agent_session_id
+          LEFT JOIN subagent_invocations receipt
+            ON receipt.parent_agent_session_id=s.parent_agent_session_id
+            AND receipt.parent_tool_use_id=s.parent_tool_use_id
+            AND receipt.agent_session_id=substring(s.child_agent_session_id FROM 7)
+            AND receipt.task_id='unknown'
+          WHERE e.related_task_id=c.id AND e.event_type='session.started'
+            AND s.agent_kind='implementer' AND s.child_agent_session_id ~ '^agent-[a-f0-9]{1,64}$'
+            AND s.parent_tool_use_id IS NOT NULL AND s.spawned_at>=e.created_at
+            ${fromCreation ? sql`AND e.created_at>=c.ready AND s.spawned_at<=c.through` : sql``}
+            AND NOT EXISTS (SELECT 1 FROM minsky_session_links other
+              WHERE other.agent_session_id=l.agent_session_id AND other.link_type='subagent_spawn'
+                AND other.minsky_session_id<>l.minsky_session_id)
+            AND NOT EXISTS (SELECT 1 FROM subagent_invocations known
+              WHERE known.parent_agent_session_id=s.parent_agent_session_id
+                AND (known.parent_tool_use_id=s.parent_tool_use_id
+                  OR known.agent_session_id=substring(s.child_agent_session_id FROM 7))
+                AND (known.task_id IS DISTINCT FROM 'unknown'
+                  OR (known.subagent_session_id IS NOT NULL
+                    AND known.subagent_session_id<>l.minsky_session_id)
+                  OR (known.agent_session_id IS NOT NULL
+                    AND known.agent_session_id<>substring(s.child_agent_session_id FROM 7))))
+        ) a ORDER BY a.started,a.tie LIMIT ${limit})) AS launches`;
 }
 
 /** One database snapshot. Select the FIRST recorded forecast per task before

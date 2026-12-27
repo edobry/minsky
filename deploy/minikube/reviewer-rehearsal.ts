@@ -24,14 +24,15 @@
  * It also brings a new image in with deploy.ts, while a review is running.
  *
  * Changed from the chart: a test certificate authority in the image, and one replica. The
- * database holds only the Reviewer's own tables, which the pod's `migrate` container creates,
- * so the jobs that need Minsky's tables report errors here. The full rehearsal of the move
+ * database holds only the Reviewer's own tables, which the Job of migration-job.ts creates, so
+ * the jobs that need Minsky's tables report errors here. The full rehearsal of the move
  * covers them.
  */
 import { generateKeyPairSync } from "node:crypto";
 import { writeSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { migration } from "./migration";
+import { migrationStep } from "./migration-job";
 import { event, type State } from "./reviewer-standin";
 
 const NAMESPACE = "local-minsky";
@@ -325,6 +326,8 @@ apply(
 );
 kubectl(["wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/grant", "--timeout=180s"]);
 kubectl(["wait", "--for=condition=Ready", "pod/postgres", "--timeout=180s"]);
+apply(...migrationStep("reviewer", deployment).items);
+kubectl(["wait", "--for=condition=Complete", "job", "--all", "--timeout=180s"]);
 kubectl(["scale", "deployment/reviewer", "--replicas=1"]);
 
 const logs = () => kubectl(["logs", "deployment/reviewer", "--tail=-1"]);
