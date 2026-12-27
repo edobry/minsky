@@ -14,7 +14,8 @@ const SIGNED_IN = JSON.stringify({ loggedIn: true, ...AUTH, email: PRIVATE });
  */
 export function refreshClientProgram(bun: string, clockShift: string): string {
   return `#!/bin/sh
-if [ "$1" = auth ] && [ ! -e "$HOME/tier" ] && IFS= read -r mode < "$HOME/mode"; then
+# The read is only a probe. Redirect it before opening mode so only the client reports errors.
+if [ "$1" = auth ] && [ ! -e "$HOME/tier" ] && IFS= read -r mode 2>/dev/null < "$HOME/mode"; then
   case "$mode" in
     normal|model|nonzero|invalid|drift|hang|linger|foreign|delay:*)
       printf '1\\n' >> "$HOME/launches" || exit 1
