@@ -117,10 +117,10 @@ After pushing a follow-up commit that addresses BLOCKING findings, \`minsky-revi
 5. **Read the reviewer's delivery record — the authoritative rung (mt#4118). Do not skip it to reach the bypass.**
 
    \`\`\`
-   mcp__minsky__observability_reviewer-events(owner: "<owner>", repo: "<repo>", pr: <n>, json: true)
+   mcp__minsky__observability_reviewer-events(owner: "<owner>", repo: "<repo>", pr: <n>)
    \`\`\`
 
-   It reads \`reviewer_webhook_events\`, the service's per-delivery outcome record, and returns a \`verdict\` plus the classified rows, the repo-wide failure classes, and the coverage bounds. **\`verdict.isSilence\` is true for exactly two values — \`no-record\` and \`not-a-review-trigger\`, the two readings under which no reviewer-triggering delivery arrived at all. Every other verdict means the service received one and acted on it, so this section's webhook-miss class does not apply and this ladder stops.** Read the field rather than the kind. Silence never permits a merge.
+   In Codex replace the hyphen in the tool name with an underscore. It reads \`reviewer_webhook_events\`, the service's per-delivery outcome record, and returns a \`verdict\` plus the classified rows, the repo-wide failure classes, and the coverage bounds. **\`verdict.isSilence\` is true for exactly two values — \`no-record\` and \`not-a-review-trigger\`, the two readings under which no reviewer-triggering delivery arrived at all. Every other verdict means the service received one and acted on it, so this section's webhook-miss class does not apply and this ladder stops.** Read the field rather than the kind. Silence never permits a merge.
 
    | \`verdict.kind\` | What happened | What to do |
    | --- | --- | --- |
@@ -136,7 +136,7 @@ After pushing a follow-up commit that addresses BLOCKING findings, \`minsky-revi
 
    **\`ran-and-failed\` is what this rung exists for, and it routes AWAY from merging.** Read \`repoWideFailures\` in the same result: the same message class across several PRs is a service-side outage — mt#3852 was 32 submit-path 422s repo-wide, every affected PR permanently unmergeable — and bypassing one PR treats a systemic failure as a per-PR anomaly. One PR with one message is a PR-specific cause (mt#4879: one oversized diff, provider 400). Either way the reviewer is not silent: fix the cause, or leave the PR unmerged and report it, per §8's zero-review terminal state.
 
-   **Read \`bounds\` before treating \`no-record\` as absence.** Three cases produce an empty result while the reviewer did run: a retrigger-initiated review writes no row at all (measured: 0 of 36,609 rows carry a \`retrigger-\` delivery id, and \`reviewer_retrigger\` is the rung right before this one); the window is bounded (default 7 days — pass \`since\` to widen); and rows are pruned at 90 days. Past that horizon the reviewer's own log is the fallback: ask the Local production chat for the cluster's log.
+   **Read \`bounds\` before treating \`no-record\` as absence.** Three cases produce an empty result while the reviewer did run: a retrigger-initiated review writes no row at all (measured: 0 of 36,609 rows carry a \`retrigger-\` delivery id); the window is bounded (default 7 days — pass \`since\` to widen); and rows are pruned at 90 days. Past that horizon the reviewer's own log is the fallback: ask the Local production chat for the cluster's log.
 6. Wait at most 5 minutes. Do not loop indefinitely.
 
 **Unblock options** (in preference order):
@@ -229,7 +229,7 @@ mcp__minsky__session_pr_merge(task: "mt#<id>", forceBypass: true,
 
 \`forceBypass\` requires a non-empty \`bypassReason\` and a present \`CHANGES_REQUESTED\` review, refuses on failing status checks or other merge blockers, dismisses the blocking review, writes the canonical audit signature into the merge-commit body, and always uses \`merge_method=merge\`. Condition 2 leaves no verdict to override: leave the PR unmerged and report it. \`gh api PUT .../merge\` is refused for agents. Nobody waives a silent reviewer. For an outdated review use a new commit or a retrigger.
 
-**Reachability first — at ZERO reviews, nothing below is reachable (mt#4266).** The \`R ≥ 1\` precondition fails outright, so none of the conditions can be reached either. \`forceBypass\` needs a present \`CHANGES_REQUESTED\`, and \`gh api PUT .../merge\` is refused for agents. If the reviewer never posted, stop here and follow \`/implement-task\` §9's zero-review branch: confirm via a direct \`get_reviews\`, retrigger once (plus the bot's own \`/review\` retry if its status comment names one), diagnose the service, record on mt#1697, and leave the PR unmerged. That is the terminal state, not a failure to find the right flag.
+**Reachability first — at ZERO reviews, nothing below is reachable (mt#4266).** The \`R ≥ 1\` precondition fails outright, so none of the conditions can be reached either. \`forceBypass\` needs a present \`CHANGES_REQUESTED\`, and \`gh api PUT .../merge\` is refused for agents. With no review, follow the zero-review branch of \`/implement-task\` §9. Check the current head, reviews, check run and delivery record first. Wait on a pending dispatch. Only consider a retry under that branch’s silence checks. Diagnose unresolved cases, record them on mt#1697 and leave the PR unmerged.
 
 **Before any override** (see mem#287, mem#288): R ≥ 1 substantive review rounds have completed, and **the fired condition is verified against its precise definition** in the numbered step above — a name-level match to "self-reversal" or "CoT-leakage" is not sufficient; the mt#2477 originating incident (PR #1688 add-then-revert churn) was reviewing genuinely different commit states across rounds, which fails the same-artifact-state check and is NOT self-reversal.
 
