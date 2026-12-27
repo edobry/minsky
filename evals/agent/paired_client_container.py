@@ -72,13 +72,15 @@ def verify_processes(rows, ev):
     require({r["Uid"] for r in seen.values()} == {main["Uid"]} and not left, "worker processes")
 
 
-def run_native(docker, plan, prompt, process, root, ev, seconds, begun):
+def run_native(docker, plan, prompt, process, root, ev, seconds, begun, *, before_native=None):
     """The client itself, for `seconds` at most. `process` launches it, with the prompt as the last argument of the
     command. `begun` is when the trial's setup began."""
     watcher = sp.Popen([*docker.command, *plan.watch()], env=docker.env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL)
     try:
         with docker.deadline(SETUP, watcher):
             require(watcher.stdout.readline() == b"ready\n", "the process watcher did not start")
+        if before_native is not None:
+            before_native()  # Waiting for permission counts against setup, never the measured client time.
         started = time.monotonic()
         require(started - begun <= SETUP, "the setup took too long, so the client was not started")
         with process([*docker.command, *plan.client(), "--", prompt], root, docker.env, stdin=sp.DEVNULL, stdout=sp.PIPE,
@@ -123,7 +125,8 @@ def start(docker, plan, job, trusted, files, empty, case):
     return skip
 
 
-def run(*, workspace, root, prompt, dev, exact_task, provider, model, effort, arm, settings, process, evidence, make_docker=Docker):
+def run(*, workspace, root, prompt, dev, exact_task, provider, model, effort, arm, settings, process, evidence,
+        make_docker=Docker, before_native=None):
     """One trial. Raises Invalid with the reason, or leaves the client's change in `workspace`."""
     case, trusted, claude, full = settings.case, settings.trusted, provider == "claude", arm == "minsky"
     require(exact_task and not dev, "a contained run uses the frozen prompt and offers no ./dev helper")
@@ -151,7 +154,8 @@ def run(*, workspace, root, prompt, dev, exact_task, provider, model, effort, ar
         with trusted_side(docker, plan.serve(), root / "trusted.stderr", limits.trusted) as (receive, send):
             message = receive(SETUP)
             if message.get("ready"):
-                result = run_native(docker, plan, prompt, process, root, evidence, limits.agent, begun)
+                result = run_native(docker, plan, prompt, process, root, evidence, limits.agent, begun,
+                                    before_native=before_native)
                 sessions = [] if claude else list(tree.unpack(docker.read(*plan.export_sessions(), limit=SESSIONS_LIMIT)).values())
                 (root / "sessions.jsonl").write_bytes(b"".join(data for data, _ in sessions))
                 after = tree.unpack(docker.read(*plan.export_tree(skip), limit=tree.LIMIT))

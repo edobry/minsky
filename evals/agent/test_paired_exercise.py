@@ -7,6 +7,7 @@ import json
 import os
 import socket
 import threading
+import time
 import tempfile
 import unittest
 from pathlib import Path
@@ -36,6 +37,7 @@ class Exercise(unittest.TestCase):
         self.controls = GOOD
         self.native_prompt = PROMPT
         self.launch = True
+        self.setup_ns = self.starts = 0
         self.client_raises = False
         self.seals = []
         self.real_process = paired_client.process
@@ -132,16 +134,20 @@ class Exercise(unittest.TestCase):
 
     @contextlib.contextmanager
     def native(self, command):
+        self.starts += 1
         self.assertIs(paired_client.process, self.real_process)
         self.assertEqual(command[:2], ["synthetic-client", "--"])
         if self.client_raises:
             raise RuntimeError("synthetic launch failed")
         yield None
 
-    def client(self, launcher, *, prompt, provider, model, effort, arm, mode, exact_task, **kw):
+    def client(self, launcher, *, prompt, provider, model, effort, arm, mode, exact_task, before_native=None, **kw):
         self.launches.append((provider, model, effort, arm, mode, exact_task, paired_client.CONTAINER.get().agent_seconds))
         self.assertEqual(prompt, PROMPT)
         if self.launch:
+            self.setup_ns += 31 * 10**9  # Container setup can outlast its 30-second decision.
+            if before_native:
+                before_native()
             with launcher(["synthetic-client", "--", self.native_prompt]):
                 pass
         return dict(status="completed")
@@ -215,7 +221,7 @@ class Exercise(unittest.TestCase):
         requests, errors = [], []
         fd = worker.detach()
         os.set_inheritable(fd, True)
-        self.supervisor = ex.Gate
+        self.supervisor = lambda *a, **kw: ex.Gate(*a, **kw, clock=lambda: time.monotonic_ns() + self.setup_ns)
 
         def serve():
             try:
@@ -249,7 +255,7 @@ class Exercise(unittest.TestCase):
         code, evidence, requests = self.exchange()
         self.assertEqual(code, 0)
         expected = (["preflight", "load", "post_load", "measure", "measure"] +
-                    ["arm", "client", "grade"] * 4 + ["cleanup", "handback"])
+                    ["arm", "client", "native", "grade"] * 4 + ["cleanup", "handback"])
         self.assertEqual([item["phase"] for item in requests], expected)
         self.assertEqual([item["status"] for item in evidence["checks"]], ["accepted"] * len(expected))
         self.assertEqual(evidence["supervision"]["pins"], requests[0]["pins"])
@@ -260,6 +266,14 @@ class Exercise(unittest.TestCase):
             self.assertEqual(item["commit"], evidence["revision"]["commit"])
         for label in ["codex", "claude", "stock", "minsky", "synthetic", "candidate", *evidence["probes"]["outcomes"]]:
             self.assertNotIn(label, json.dumps(requests))
+
+    def test_cancellation_after_setup_never_invokes_the_native_launcher(self):
+        code, evidence, requests = self.exchange(cancelled="native")
+        self.assertEqual((self.starts, len(self.entries), len(self.seals)), (0, 1, 0))
+        self.assertEqual((code, evidence["admission"]), (1, "cancelled"))
+        self.assertEqual([r["phase"] for r in requests[-4:]], ["client", "native", "cleanup", "handback"])
+        self.assertGreater(requests[-3]["requested_ns"] - requests[-4]["requested_ns"], 30 * 10**9)
+        self.assertEqual(evidence["recovery"]["state"], "retired")
 
     def test_a_stale_reading_before_measuring_aborts_without_a_client(self):
         code, evidence, requests = self.exchange(stale="measure")

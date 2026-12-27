@@ -245,6 +245,20 @@ class HostSide(unittest.TestCase):
         self.assertEqual(launched[-2:], ["--", PROMPT])
         self.assertTrue(launched[-3].endswith("/launch.py"))
 
+    def test_refusal_after_watcher_readiness_stops_launch_and_cleans_up(self):
+        ready = []
+
+        def refuse():
+            ready.append(self.log()[-1][-1].endswith("/watch.py"))
+            raise Invalid("native permission withdrawn")
+
+        result = self.refused("native permission withdrawn", launcher=paired_client.process, before_native=refuse)
+        self.assertEqual(ready, [True])
+        self.assertTrue(result["evidence"]["removed"])
+        self.assertNotIn("seconds", result["evidence"])
+        self.assertFalse([a for a in self.log() if "--" in a])
+        self.assertFalse([p for k in ("containers", "volumes") for p in (self.fake / k).iterdir()])
+
     def test_nothing_from_the_task_reaches_a_docker_command_except_the_prompt_argument(self):
         self.after["p/$(touch x);--privileged"] = (b"", False)
         self.say["trusted"][1]["changed"] = self.verified()

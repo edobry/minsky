@@ -51,7 +51,7 @@ MAX_DESCRIPTOR = 2**31 - 1
 TASKS = frozenset(("F1", "F2", "F3", "F4", "F6", "F8"))
 RECOVERY_PHASES = frozenset(("cleanup", "handback"))
 ASSET_PHASES = RECOVERY_PHASES | {"load", "post_load"}
-CLIENT_PHASES = frozenset(("arm", "client"))
+CLIENT_PHASES = frozenset(("arm", "client", "native"))
 PHASES = ASSET_PHASES | CLIENT_PHASES | {
     "preflight", "capacity", "measure", "prepare", "reference", "control_grade", "grade",
 }
@@ -192,11 +192,11 @@ class Gate:
             self.events.append({**event, "status": refusal.status})
             raise
         self.events.append({**event, "status": "accepted"})
-        if phase in ASSET_PHASES:
+        if phase in ASSET_PHASES or phase == "native":
             self._pending = (phase, request["requested_ns"])
 
     def consume(self, phase):
-        """Expire late approvals after the final engine read, just before acting."""
+        """Expire late approvals at the final engine or native launch boundary."""
         pending, self._pending = self._pending, None
         try:
             if not pending or pending[0] != phase:

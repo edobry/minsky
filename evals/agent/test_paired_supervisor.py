@@ -228,6 +228,14 @@ class GateTests(unittest.TestCase):
             gate.check("preflight")
             self.assert_refused("denied", lambda: gate.check("client"))
 
+    def test_native_start_needs_full_headroom_and_a_current_single_use_decision(self):
+        with self.exchange(with_observation(guest_available_bytes=16 * GIB)) as gate:
+            self.assert_refused("denied", lambda: gate.check("native"))
+        with self.exchange(receipt) as gate:
+            gate.check("native")
+            gate.consume("native")
+            self.assert_refused("invalid", lambda: gate.consume("native"))
+
     def test_load_space_and_independent_approval(self):
         for changes in (
             {"loader_approved": False},

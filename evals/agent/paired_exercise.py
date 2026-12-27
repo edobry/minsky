@@ -215,6 +215,7 @@ def probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args, man
         """Reject a completed client whose actual native prompt differs from the frozen bytes, before grading."""
         @contextlib.contextmanager
         def record(command, *args, **options):
+            gate.consume('native')
             prompt = command[-1].encode()
             argv_prompts[blind_id] = dict(
                 sha256=bh.sha256(prompt), length=len(prompt), afterSeparator=command[-2] == '--')
@@ -222,7 +223,7 @@ def probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args, man
                 yield running
 
         gate.check('client')
-        result = dependencies.client(record, **kwargs)
+        result = dependencies.client(record, before_native=functools.partial(gate.check, 'native'), **kwargs)
         if result.get('status') == 'completed' and argv_prompts.get(blind_id, {}).get('sha256') != frozen_sha:
             return dict(result, status='invalid', reason='native task argument differs from the frozen bytes')
         return result

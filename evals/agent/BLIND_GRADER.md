@@ -169,16 +169,18 @@ Cache verification and the disk helper require loader clearance. Loading require
 at least the greater of 74.2 GiB and the latest tested restore size plus 22 GiB,
 growth, overhead and the full compressed and unpacked overlap. Growth and overhead
 each have a 1.5 GiB minimum. Later steps keep at least 50 GiB and the restore reserve
-plus growth. Guest memory must exceed production headroom plus 14 GiB for an arm
-or client and 8 GiB otherwise. Require normal host pressure, flat paging counters
+plus growth. Guest memory must exceed production headroom plus 14 GiB for an arm,
+client setup or native client launch and 8 GiB otherwise. Require normal host pressure, flat paging counters
 and zero guest swap. The loader has no demonstrated memory cap. Increase margins
 or refuse the step whenever the measured host or the approved window requires it.
 
 The driver reads verified local layers only, using per-file cache control on macOS.
 It checks again after load, before measurements, preparation, reference runs and
 whole-submission patch construction and each control grade, then before each arm,
-client and independent grade. These
-decisions do not extend the client's deadline. The guarded loader always keeps
+client setup, native launch and independent grade. A `client` decision covers setup.
+Once the trusted side and process watcher are ready, a separate `native` decision
+must still be fresh at launch. Time spent waiting for that decision counts toward
+the setup limit. The client's measured time starts afterward. The guarded loader always keeps
 its source layers, including with `--keep-image`. It retires only the new exact
 tag after checking the full inventory, with no force or pruning.
 
