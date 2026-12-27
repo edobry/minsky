@@ -27,6 +27,11 @@ export interface PinnedTarget extends CheckoutRequest {
   commit: string;
 }
 
+export interface FallbackPin {
+  target: PinnedTarget;
+  confirm(): Promise<void>;
+}
+
 type WorkerStep = (volume: CloveVolume, target: PinnedTarget) => Promise<void>;
 
 export interface CheckoutDependencies {
@@ -52,7 +57,8 @@ export interface CheckoutDependencies {
 type Retained = { status: typeof RETAINED; id: string; reason: string };
 
 export type CheckoutResult =
-  | { status: typeof ORDINARY | typeof STOP; reason: string }
+  | { status: typeof ORDINARY; reason: string; pin?: FallbackPin }
+  | { status: typeof STOP; reason: string }
   | Retained
   | {
       status: "checked-out";
@@ -104,7 +110,22 @@ export async function checkoutCloveWorkspace(
   const { host } = deps;
   let reserved = false;
   let reason = "ownership";
-  let eligibleForFallback = false;
+  let eligibleForFallback: FallbackPin | undefined;
+  const ordinary = async (pin: FallbackPin): Promise<CheckoutResult> => {
+    try {
+      if (!(await deps.unreserved(id))) return retained(reason);
+    } catch {
+      // intentional-swallow: ambiguous ownership blocks all further allocation.
+      return retained("ownership");
+    }
+    try {
+      await pin.confirm();
+      return { status: ORDINARY, reason, pin };
+    } catch {
+      // intentional-swallow: a changed or unreadable remote cannot authorize a clone.
+      return { status: STOP, reason: "target" };
+    }
+  };
   try {
     if (!(await deps.unreserved(id))) return retained(reason);
     reason = "target";
@@ -115,10 +136,9 @@ export async function checkoutCloveWorkspace(
         throw new Error("Clove target moved");
       }
     };
+    const fallback = { target, confirm: checkTarget };
     reason = "missing-reference-object";
-    if (!(await deps.available(target))) {
-      return (await deps.unreserved(id)) ? { status: ORDINARY, reason } : retained(reason);
-    }
+    if (!(await deps.available(target))) return ordinary(fallback);
     reason = "profile-lock";
     const guarded: CloveHost = {
       root: host.root,
@@ -126,7 +146,7 @@ export async function checkoutCloveWorkspace(
       lock: () => host.lock(),
       async inspect() {
         reason = "image";
-        eligibleForFallback = true;
+        eligibleForFallback = fallback;
         const state = await host.inspect();
         if (state.main !== target.main) {
           reason = "unpublished-local-main";
@@ -187,14 +207,7 @@ export async function checkoutCloveWorkspace(
   } catch {
     // intentional-swallow: only the stage and recoverable workspace id may leave the provider.
     if (reserved) return retained(reason);
-    if (eligibleForFallback) {
-      try {
-        return (await deps.unreserved(id)) ? { status: ORDINARY, reason } : retained(reason);
-      } catch {
-        // intentional-swallow: ambiguous ownership blocks all further allocation.
-        return retained("ownership");
-      }
-    }
+    if (eligibleForFallback) return ordinary(eligibleForFallback);
     return { status: STOP, reason };
   }
 }

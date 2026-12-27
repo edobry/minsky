@@ -28,6 +28,7 @@ import {
 
 const NOW = Date.UTC(2026, 11, 20, 12, 0, 0);
 const R_UNVERIFIED = "session-unverified";
+const R_NOT_READY = "workspace-not-ready";
 const R_DEPS = "dependencies-failed";
 const R_START_FAILED = "session-start-failed";
 const TASK = "mt#9001";
@@ -481,7 +482,7 @@ describe("prepareClaudeHandoff — startability, liveness and recovery safety", 
     expect(first).toMatchObject({ status: "blocked", reason: R_START_FAILED });
     for (let i = 0; i < 2; i++) {
       const again = await prepareClaudeHandoff(input(), h.deps);
-      expect(again).toMatchObject({ status: "blocked", reason: "workspace-not-ready" });
+      expect(again).toMatchObject({ status: "blocked", reason: R_NOT_READY });
     }
     h.state.workspaceReady = true;
     expect((await prepareClaudeHandoff(input(), h.deps)).status).toBe("prepared");
@@ -493,7 +494,7 @@ describe("prepareClaudeHandoff — startability, liveness and recovery safety", 
     const ws = harness({ sessions, workspaceReady: false });
     expect(await prepareClaudeHandoff(input(), ws.deps)).toMatchObject({
       status: "blocked",
-      reason: "workspace-not-ready",
+      reason: R_NOT_READY,
     });
     const deps = harness({ sessions, dependenciesReady: false });
     expect(await prepareClaudeHandoff(input(), deps.deps)).toMatchObject({
@@ -649,6 +650,31 @@ describe("prepareClaudeHandoff — managed setup", () => {
       taskId: TASK,
       allocation: "retained",
       detail: "registration",
+    });
+    expect(result).not.toHaveProperty("prompt");
+  });
+
+  test("a blocked start preserves the installer and compiler outcomes without a prompt", async () => {
+    const setup = { source: "clove", ready: false, reason: "install" } as const;
+    const dependencies = { status: "failed", error: "Nested install unavailable" } as const;
+    const compile: CheckoutCompileOutcome = {
+      status: "failed",
+      warning: compileWarning("Compiler could not import a workspace dependency"),
+    };
+    const h = harness({
+      startImpl: async () => ({ sessionId: SESSION_ID, setup, dependencies, compile }),
+    });
+
+    const result = await prepareClaudeHandoff(input(), h.deps);
+
+    expect(result).toMatchObject({
+      status: "blocked",
+      reason: R_NOT_READY,
+      taskId: TASK,
+      sessionId: SESSION_ID,
+      setup,
+      dependencies,
+      compile,
     });
     expect(result).not.toHaveProperty("prompt");
   });

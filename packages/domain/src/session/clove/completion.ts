@@ -1,5 +1,14 @@
+import { constants } from "node:fs";
+import { open, readdir } from "node:fs/promises";
+import { join } from "node:path";
 import { z } from "zod";
-import { compareWorkspaceImageInputs, MINSKY_INSTALL } from "../workspace-image-inputs";
+import {
+  checkedWorkspaceInstallInputs,
+  compareWorkspaceImageInputs,
+  isWorkspaceInstallInput,
+  isWorkspacePackageRoot,
+  MINSKY_INSTALL,
+} from "../workspace-image-inputs";
 import { BUN_VERSION, checkTree, GIT, runChecked } from "./seed";
 import { commitId, workspaceId, type CloveVolume } from "./volume";
 import type { WorkspaceIdentity } from "./workspace";
@@ -48,13 +57,80 @@ export function firstCompletion(owner: Owner, input: WorkspaceIdentity) {
   });
 }
 
+interface InputDisk {
+  entries(directory: string): Promise<{ name: string; kind: string }[]>;
+  read(path: string): Promise<{ bytes: Uint8Array; mode: number }>;
+}
+
+const localInputs: InputDisk = {
+  async entries(directory) {
+    const entries = await readdir(directory, { withFileTypes: true });
+    return entries.map((entry) => ({
+      name: entry.name,
+      kind: entry.isDirectory() ? "directory" : entry.isFile() ? "file" : "other",
+    }));
+  },
+  async read(path) {
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || stat.nlink !== 1) throw new Error("Unsafe install input");
+      return { bytes: await file.readFile(), mode: stat.mode };
+    } finally {
+      await file.close();
+    }
+  },
+};
+
+/** Read actual bytes, including ignored files. A clean Git index cannot prove what Bun will read. */
+async function confirmInstallInputs(
+  repo: string,
+  commit: string,
+  git: (...args: string[]) => Promise<string>,
+  disk: InputDisk
+) {
+  const tree = await git("ls-tree", "-rz", "--full-tree", commit);
+  checkTree(tree);
+  const remaining = checkedWorkspaceInstallInputs(tree, await git("ls-files", "--stage", "-z"));
+  const directories = [""];
+  for (const directory of directories) {
+    for (const { name, kind } of await disk.entries(join(repo, directory))) {
+      const path = join(directory, name);
+      if (!directory && name === ".git") continue;
+      if (name === "node_modules") continue;
+      if (kind === "directory") {
+        if (isWorkspaceInstallInput(path, true)) throw new Error("Directory at install input");
+        directories.push(path);
+        continue;
+      }
+      if (kind !== "file" && isWorkspacePackageRoot(path))
+        throw new Error("Unsafe install input directory");
+      if (!isWorkspaceInstallInput(path)) continue;
+      const expected = remaining.get(path);
+      if (!expected || kind !== "file") throw new Error("Unexpected install input");
+
+      // Hash the unfiltered bytes with Git's blob header. No clean filter or stat cache participates.
+      const { bytes, mode } = await disk.read(join(repo, path));
+      const oid = new Bun.CryptoHasher("sha1")
+        .update(`blob ${bytes.byteLength}\0`)
+        .update(bytes)
+        .digest("hex");
+      if (oid !== expected.oid || (mode & 0o100 ? "100755" : "100644") !== expected.mode)
+        throw new Error("Changed install input");
+      remaining.delete(path);
+    }
+  }
+  if (remaining.size) throw new Error("Missing install input");
+}
+
 /** Writes require the exact head. Reuse permits the worker's own edits and source-only commits. */
 export async function confirmRevision(
   repo: string,
   expected: Pick<WorkspaceIdentity, "branchName" | "repository" | "commit">,
   reuse = false,
   git = (...args: string[]) => runChecked({ executable: GIT, args, cwd: repo, home: EMPTY_HOME }),
-  compare = compareLiveCloveInputs
+  compare = compareLiveCloveInputs,
+  disk: InputDisk = localInputs
 ) {
   const head = commitId.parse((await git("rev-parse", "--verify", "HEAD")).trimEnd());
   if (
@@ -63,10 +139,13 @@ export async function confirmRevision(
     (await git("remote", "get-url", "--push", "--all", "origin")) !== `${expected.repository}\n`
   )
     throw new Error("Unexpected live workspace identity");
-  if (head === expected.commit) return;
-  if (!reuse || (await compare(repo, expected.commit, head)) !== "matching-inputs") {
+  if (
+    head !== expected.commit &&
+    (!reuse || (await compare(repo, expected.commit, head)) !== "matching-inputs")
+  ) {
     throw new Error("Unconfirmed install at this revision");
   }
+  await confirmInstallInputs(repo, expected.commit, git, disk);
 }
 
 /** Use the image's complete input definition, but read both commits from the live private clone. */

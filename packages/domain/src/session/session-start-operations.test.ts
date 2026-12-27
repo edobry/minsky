@@ -456,6 +456,7 @@ describe("opted-in workspace startup", () => {
   const prepared = "prepared";
   const retained = "retained";
   const ordinary = "ordinary";
+  const unsupportedRepository = "unsupported-repository";
   const clove = "clove";
   const nested = "nested";
   const compile = "compile";
@@ -526,8 +527,20 @@ describe("opted-in workspace startup", () => {
         };
       },
     };
+    const records = new Map<string, string>();
+    deps.fallbackFiles = {
+      read: (path) => records.get(path),
+      create(path, contents) {
+        if (records.has(path)) throw new Error("Unexpected prior setup");
+        records.set(path, contents);
+      },
+      replace(path, expected, next) {
+        if (records.get(path) !== JSON.stringify(expected)) throw new Error("Changed setup");
+        records.set(path, JSON.stringify(next));
+      },
+    };
     deps.clove = pilot;
-    return { deps, pilot, steps, rm, install, verify };
+    return { deps, pilot, steps, rm, install, verify, records };
   }
 
   it("withholds readiness if durable publication fails", async () => {
@@ -637,6 +650,188 @@ describe("opted-in workspace startup", () => {
     expect(deps.addSessionSpy).not.toHaveBeenCalled();
     expect(install).not.toHaveBeenCalled();
     expect(rm).not.toHaveBeenCalled();
+  });
+
+  function fallbackFixture(recover: boolean, changed = "") {
+    const value = fixture();
+    const { deps, pilot } = value;
+    const main = recover ? "a".repeat(40) : commit;
+    const moved = "d".repeat(40);
+    pilot.checkout = async (input) => ({
+      status: ordinary,
+      reason: "image",
+      pin: {
+        target: { ...input, main, commit },
+        async confirm() {
+          if (changed === "advertisement") throw new Error("Moved target");
+        },
+      },
+    });
+    deps.gitService.execInRepository = async (_dir, command) => {
+      if (command.includes("ls-remote")) return `${commit}\trefs/heads/${branch}\n`;
+      if (command.startsWith("git remote get-url"))
+        return changed === "origin" ? "/other" : repository;
+      if (command.startsWith("git symbolic-ref")) return `refs/heads/${branch}`;
+      if (command.startsWith("git rev-parse")) {
+        if (command.includes("origin/main")) return changed === "main" ? moved : main;
+        if (command.includes(`origin/${branch}`)) return changed === "branch" ? moved : commit;
+        if (command.includes("HEAD")) return changed === "head" ? moved : commit;
+      }
+      if (/^git (fetch|checkout|branch) /.test(command)) return "";
+      throw new Error("Unexpected checkout operation");
+    };
+    return value;
+  }
+
+  it.each([false, true])("installs the checked ordinary pin (recover %s)", async (recover) => {
+    const { deps, install, records } = fallbackFixture(recover);
+    const started = await startSessionImpl({ ...params, recover }, deps);
+    expect(started.setup).toEqual({ source: ordinary, ready: true, reason: "image" });
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(records.size).toBe(1);
+    expect(JSON.parse([...records.values()].join(""))).toMatchObject({
+      id: started.sessionId,
+      ready: true,
+    });
+  });
+
+  it.each(["main", "branch", "head", "origin", "advertisement"])(
+    "refuses a moved %s between fallback selection and recovery checkout",
+    async (changed) => {
+      const { deps, install } = fallbackFixture(true, changed);
+      await expect(startSessionImpl({ ...params, recover: true }, deps)).rejects.toThrow("target");
+      expect(deps.addSessionSpy).not.toHaveBeenCalled();
+      expect(install).not.toHaveBeenCalled();
+    }
+  );
+
+  it("refuses a fresh fallback whose cloned HEAD differs from pinned main", async () => {
+    const { deps, install } = fallbackFixture(false, "head");
+    await expect(startSessionImpl(params, deps)).rejects.toThrow("target");
+    expect(deps.addSessionSpy).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+  });
+
+  it.each(["head", "advertisement"])(
+    "preserves a recovery tip known before the provider declines the repository (%s)",
+    async (changed) => {
+      const { deps, pilot, install } = fallbackFixture(true, changed);
+      pilot.checkout = async () => ({ status: ordinary, reason: unsupportedRepository });
+      const git = deps.gitService.execInRepository.bind(deps.gitService);
+      let advertised = false;
+      deps.gitService.execInRepository = async (dir, command) => {
+        if (command.includes("ls-remote")) {
+          if (advertised && changed === "advertisement") return "";
+          advertised = true;
+        }
+        return git(dir, command);
+      };
+      await expect(startSessionImpl({ ...params, recover: true }, deps)).rejects.toThrow("target");
+      expect(install).not.toHaveBeenCalled();
+      expect(deps.addSessionSpy).not.toHaveBeenCalled();
+    }
+  );
+
+  it("withholds readiness when the advertised pin moves during ordinary setup", async () => {
+    const { deps, pilot, records } = fallbackFixture(false);
+    const checkout = pilot.checkout;
+    let moved = false;
+    pilot.checkout = async (input, ref) => {
+      const result = await checkout(input, ref);
+      if (result.status !== ordinary || !result.pin) throw new Error("Missing pin");
+      result.pin.confirm = async () => {
+        if (moved) throw new Error("Remote changed");
+      };
+      return result;
+    };
+    deps.compileCheckout = async () => {
+      moved = true;
+      return { status: "compiled" };
+    };
+    const result = await startSessionImpl(params, deps);
+    const refused = { source: ordinary, ready: false, reason: "target" } as const;
+    expect(result.setup).toEqual(refused);
+    expect(JSON.parse([...records.values()].join(""))).toMatchObject(refused);
+  });
+
+  it("keeps the pending record if registration succeeded but its reply was lost", async () => {
+    const { deps, pilot, records, rm, install } = fixture();
+    pilot.checkout = async () => ({ status: ordinary, reason: "image" });
+    let registered = false;
+    deps.fs = { exists: () => registered, rm };
+    const add = deps.sessionDB.addSession.bind(deps.sessionDB);
+    deps.sessionDB.addSession = async (record) => {
+      await add(record);
+      registered = true;
+      throw new Error("Lost reply");
+    };
+    await expect(startSessionImpl(params, deps)).rejects.toThrow("registration");
+    expect(rm).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+    expect(JSON.parse([...records.values()].join(""))).toMatchObject({
+      ready: false,
+      reason: "pending",
+    });
+  });
+
+  it("keeps benign ordinary skips ready on a repository without a manifest or compile target", async () => {
+    const { deps, pilot, install, rm } = fixture();
+    pilot.checkout = async () => ({ status: ordinary, reason: unsupportedRepository });
+    deps.fs = { exists: () => false, rm };
+    deps.compileCheckout = async () => ({ status: "skipped", reason: "no compile target" });
+    const result = await startSessionImpl(params, deps);
+    expect(result.dependencies).toEqual({ status: "skipped", reason: "no-manifest" });
+    expect(result.setup).toEqual({
+      source: ordinary,
+      ready: true,
+      reason: unsupportedRepository,
+    });
+    expect(install).not.toHaveBeenCalled();
+  });
+
+  it("accepts a normal install with no compile target but not a missing-dependencies warning", async () => {
+    for (const warning of [undefined, "dependencies missing"]) {
+      const { deps, pilot } = fixture();
+      pilot.checkout = async () => ({ status: ordinary, reason: unsupportedRepository });
+      deps.compileCheckout = async () => ({
+        status: "skipped",
+        reason: "nothing compiled",
+        warning,
+      });
+      const result = await startSessionImpl(params, deps);
+      expect(result.setup?.ready).toBe(warning === undefined);
+    }
+  });
+
+  it("still requires positive compilation on a managed copy", async () => {
+    const { deps } = fixture();
+    deps.compileCheckout = async () => ({ status: "skipped", reason: "no compile target" });
+    const result = await startSessionImpl(params, deps);
+    expect(result.setup).toEqual({ source: clove, ready: false, reason: compile });
+  });
+
+  it("marks a fallback incomplete before registration and fails closed if publication is interrupted", async () => {
+    const { deps, pilot, records } = fixture();
+    pilot.checkout = async () => ({ status: ordinary, reason: "image" });
+    const add = deps.sessionDB.addSession.bind(deps.sessionDB);
+    let atRegistration: unknown;
+    deps.sessionDB.addSession = async (record) => {
+      atRegistration = [...records.values()].map((text) => JSON.parse(text));
+      await add(record);
+    };
+    if (!deps.fallbackFiles) throw new Error("Missing receipt store");
+    deps.fallbackFiles.replace = () => {
+      throw new Error("write interrupted");
+    };
+    const result = await startSessionImpl(params, deps);
+    expect(atRegistration).toEqual([
+      expect.objectContaining({ id: result.sessionId, ready: false, reason: "pending" }),
+    ]);
+    expect(result.setup).toEqual({ source: ordinary, ready: false, reason: "verification" });
+    expect(JSON.parse([...records.values()].join(""))).toMatchObject({
+      ready: false,
+      reason: "pending",
+    });
   });
 
   it("preserves a pre-allocation refusal and installs normally", async () => {

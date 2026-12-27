@@ -96,7 +96,7 @@ export interface HandoffStartedSession {
   dependencies?: HandoffDependencyOutcome;
   /**
    * What generating the files compiled from `.minsky/` did in the new workspace: the `compile`
-   * field of `session_start`. A failed compile is a warning, never a failed start.
+   * field of `session_start`. The pilot requires a verified setup. Ordinary starts may warn.
    */
   compile?: CheckoutCompileOutcome;
 }
@@ -159,10 +159,10 @@ export type ClaudeHandoffBlockReason =
   | "workspace-not-ready"
   | "session-start-failed";
 
-export interface ClaudeHandoffBlocked {
+export interface ClaudeHandoffBlocked
+  extends Pick<HandoffStartedSession, "setup" | "dependencies" | "compile"> {
   sessionId?: string;
   taskId?: string;
-  setup?: WorkspaceSetup;
   allocation?: "retained" | "stopped";
   status: "blocked";
   reason: ClaudeHandoffBlockReason;
@@ -328,6 +328,8 @@ export async function prepareClaudeHandoff(
   let recoveredFromPartialStart = false;
   let startError: string | null = null;
   let setup: WorkspaceSetup | undefined;
+  let dependencies: HandoffDependencyOutcome | undefined;
+  let compile: CheckoutCompileOutcome | undefined;
   function unready(id: string, reason: string): ClaudeHandoffBlocked {
     return {
       ...blocked(
@@ -339,10 +341,10 @@ export async function prepareClaudeHandoff(
       taskId: input.taskId,
       sessionId: id,
       ...(setup && { setup: { ...setup, ready: false, reason } }),
+      ...(dependencies && { dependencies }),
+      ...(compile && { compile }),
     };
   }
-  let dependencies: HandoffDependencyOutcome | undefined;
-  let compile: CheckoutCompileOutcome | undefined;
 
   // The startability gate is enforced HERE, independent of the status update the session
   // start skips: a fresh session for an unplanned implementation task is never handed to an
@@ -386,6 +388,8 @@ export async function prepareClaudeHandoff(
     try {
       started = await deps.startSession(input.taskId, deps.clove);
       setup = started.setup;
+      dependencies = started.dependencies;
+      compile = started.compile;
     } catch (err) {
       if (err instanceof CloveStartError) {
         return { ...unready(err.sessionId, err.reason), allocation: err.status };
@@ -433,8 +437,6 @@ export async function prepareClaudeHandoff(
       );
     }
     recoveredFromPartialStart = startError !== null;
-    dependencies = started?.dependencies;
-    compile = started?.compile;
     if (dependencies?.status === "failed") {
       return blocked(
         "dependencies-failed",

@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 import { ValidationError } from "@minsky/domain/errors";
+import { readFallbackSetup, type FallbackFiles } from "@minsky/domain/session/clove/fallback";
 import { verifyLocalCloveDependencies } from "@minsky/domain/session/clove/local";
 import {
   CloveStartError,
@@ -47,10 +48,19 @@ export async function verifyWorkerSetup(
   id: string,
   path: string,
   setup?: WorkspaceSetup,
-  checks = { managed: isManagedPath, verify: verifyLocalCloveDependencies }
+  checks: {
+    managed: typeof isManagedPath;
+    verify: typeof verifyLocalCloveDependencies;
+    fallbackFiles?: Pick<FallbackFiles, "read">;
+  } = { managed: isManagedPath, verify: verifyLocalCloveDependencies }
 ): Promise<WorkspaceSetup | undefined> {
   if (setup?.ready === false) return setup;
-  if (setup?.source !== "clove" && !checks.managed(path, id)) return setup;
+  if (setup?.source !== "clove" && !checks.managed(path, id)) {
+    const recorded = readFallbackSetup(id, path, checks.fallbackFiles);
+    if (recorded || !setup) return recorded;
+    // A fresh opted-in fallback must have published a result. Legacy copies have neither.
+    return { source: "ordinary", ready: false, reason: "verification" };
+  }
   try {
     await checks.verify(id, path);
     return setup?.source === "clove" ? setup : { source: "clove", ready: true, reason: "verified" };

@@ -166,6 +166,49 @@ describe("checkout of a private Clove workspace", () => {
     expect(calls).toEqual([]);
   });
 
+  test("stops if main moves during a missing reference check", async () => {
+    const { refs, deps, calls } = fixture();
+    refs.branch = undefined;
+    deps.available = async () => {
+      refs.main = OLD;
+      return false;
+    };
+    expect(await checkoutCloveWorkspace(NEW, deps)).toMatchObject({
+      status: STOP,
+      reason: "target",
+    });
+    expect(calls).toEqual([]);
+  });
+
+  test.each(["main", "branch"] as const)(
+    "stops if %s moves while an image inspection fails",
+    async (ref) => {
+      const { refs, deps, calls } = fixture();
+      deps.host.inspect = async () => {
+        refs[ref] = OLD;
+        throw new Error("image unavailable");
+      };
+      expect(await checkoutCloveWorkspace(REQUEST, deps)).toMatchObject({
+        status: STOP,
+        reason: "target",
+      });
+      expect(calls).toEqual([]);
+    }
+  );
+
+  test("carries the exact recovery pin across an ordinary handoff", async () => {
+    const { refs, deps } = fixture();
+    deps.available = async () => false;
+    const checkout = await checkoutCloveWorkspace(REQUEST, deps);
+    expect(checkout).toMatchObject({
+      status: ORDINARY,
+      pin: { target: { main: MAIN, commit: BRANCH } },
+    });
+    if (checkout.status !== ORDINARY || !checkout.pin) throw new Error("Missing fallback pin");
+    refs.main = OLD;
+    await expect(checkout.pin.confirm()).rejects.toThrow("moved");
+  });
+
   test("only builds from published main when a previous install differs", async () => {
     const { calls, deps } = fixture();
     deps.host.compare = async (from) => (from === OLD ? "inputs-changed" : MATCH);

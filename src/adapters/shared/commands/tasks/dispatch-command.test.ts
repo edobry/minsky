@@ -16,6 +16,13 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { createTasksDispatchCommand, getTrackerForDispatch } from "./dispatch-command";
 import { clock, pass } from "@minsky/shared/test-support/fake-clock";
+import { FakeGitService } from "@minsky/domain/git/fake-git-service";
+import { RepositoryBackendType } from "@minsky/domain/repository";
+import { SessionStartParametersSchema } from "@minsky/domain/schemas/session-schemas";
+import type { FallbackFiles } from "@minsky/domain/session/clove/fallback";
+import { startSessionImpl } from "@minsky/domain/session/start-session-operations";
+import { FakeWorkspaceUtils } from "@minsky/domain/workspace/fake-workspace-utils";
+import { verifyWorkerSetup } from "../session/local-clove";
 import { CloveStartError } from "@minsky/domain/session/clove/workspace";
 import { ValidationError } from "@minsky/domain/errors";
 import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
@@ -408,6 +415,109 @@ describe("tasks_dispatch existing-task mode: type default + crash-safety resume 
     // No new session was created — the store still holds exactly the one stranded session.
     expect((await sessionProvider.listSessions()).length).toBe(1);
   });
+
+  test.each(["compile", "nested"])(
+    "cannot resume an opted-in ordinary fallback after a failed %s step",
+    async (failure) => {
+      const taskId = "mt#9102";
+      const { taskService, sessionProvider } = makeResumeFixtures(taskId, TASK_STATUS.READY);
+      const path = "/mock/ordinary-copy";
+      sessionProvider.getRepoPath = async () => path;
+      const files = new Map<string, string>();
+      const fallbackFiles: FallbackFiles = {
+        read: (name) => files.get(name),
+        create: (name, text) => {
+          files.set(name, text);
+        },
+        replace: (name, _expected, next) => {
+          files.set(name, JSON.stringify(next));
+        },
+      };
+      let starts = 0;
+      const start: DispatchSessionStarter = async ({ taskId: task, clove }) => {
+        starts++;
+        if (!clove) throw new Error("Expected initial opt-in");
+        return startSessionImpl(
+          SessionStartParametersSchema.parse({ task, quiet: true, packageManager: "bun" }),
+          {
+            taskService,
+            sessionDB: sessionProvider,
+            gitService: new FakeGitService(),
+            workspaceUtils: new FakeWorkspaceUtils(),
+            workspacePath: () => path,
+            getRepositoryBackend: async () => ({
+              repoUrl: "https://github.com/other/repo.git",
+              backendType: RepositoryBackendType.GITHUB,
+            }),
+            db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }) },
+            clove: {
+              ...clove,
+              checkout: async () => ({ status: "ordinary", reason: "unsupported-repository" }),
+            },
+            isManaged: () => false,
+            fs: { exists: (file) => file.endsWith("package.json"), rm: async () => {} },
+            fallbackFiles,
+            snapshotWorktree: async () => new Map(),
+            installDependencies: async () => ({ success: true }),
+            installNestedDependencies: async () => {
+              if (failure === "nested") throw new Error("nested installation failed");
+              return { attempted: 0, succeeded: 0, failed: 0, results: [] };
+            },
+            compileCheckout: async () =>
+              failure === "compile"
+                ? { status: "failed", warning: "compile failed" }
+                : { status: "compiled", changedFiles: [] },
+          }
+        );
+      };
+      const dispatch = (cloveBinary?: string) => {
+        // Recreate the adapter on each call. Only the workspace files and records survive.
+        const command = createTasksDispatchCommand(
+          () => new FakePersistenceProvider(),
+          async () => sessionProvider,
+          throwingDep,
+          () => taskService,
+          undefined,
+          start,
+          (id, dir, setup) =>
+            verifyWorkerSetup(id, dir, setup, {
+              managed: () => false,
+              verify: throwingDep,
+              fallbackFiles,
+            })
+        );
+        return command.execute(
+          {
+            taskId,
+            instructions: "work",
+            type: "implementation",
+            cloveBinary,
+            ...validPremise,
+          } as Parameters<typeof command.execute>[0],
+          { interface: "cli" }
+        );
+      };
+
+      const binary = "/opt/clove";
+      const first = await dispatch(binary);
+      const record = await sessionProvider.getSessionByTaskId(taskId);
+      expect(record?.status).toBe(SessionStatus.CREATED);
+      expect(await taskService.getTaskStatus(taskId)).toBe(TASK_STATUS.IN_PROGRESS);
+      const blocked = {
+        success: false,
+        sessionId: record?.sessionId,
+        setup: { source: "ordinary", ready: false, reason: failure },
+      };
+      expect(first).toMatchObject(blocked);
+      expect(first).not.toHaveProperty("prompt");
+      for (const flag of [undefined, binary]) {
+        const retry = await dispatch(flag);
+        expect(retry).toMatchObject(blocked);
+        expect(retry).not.toHaveProperty("prompt");
+      }
+      expect(starts).toBe(1);
+    }
+  );
 
   test("checks the managed checkout again before resuming a stranded dispatch", async () => {
     const taskId = "mt#9102";

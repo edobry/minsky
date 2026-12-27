@@ -21,10 +21,9 @@ Does:
 - Builds a lean prompt for the Claude worker: skills are referenced, not embedded, and the
   operating envelope (test-first, gates, review rules) is kept. The prompt is bounded at 40000
   characters; an over-long input is refused, never truncated, so the rules cannot be clipped.
-- Takes the session id from the structured session record. Install progress is sent to the log
-  and never mixed into the result, so nothing parses progress text as JSON. If a start fails
-  after the session was written, the session is recovered by task lookup
-  (`recoveredFromPartialStart: true`).
+- Takes the workspace ID from the structured record. Install progress goes to the log.
+  If an ordinary start throws after writing the record, the handoff can recover that
+  workspace by task lookup (`recoveredFromPartialStart: true`). It still checks readiness.
 
 Does not: start a model or process, mark a worker running (`execution` is always
 `{ started: false, workerState: "not-started" }`), change task status (`statusUpdated: false`),
@@ -47,17 +46,29 @@ in the last 15 minutes), `dependencies-failed` (the session is kept; install, th
 
 ### Preconditions checked on every call (new, reuse, recovery, retry)
 
-Nothing is persisted between calls; each call re-derives readiness, and an unavailable or
-uncertain check blocks (fails closed):
+The handoff checks ownership and readiness every time. It blocks when a check
+is unavailable or uncertain.
 
 - Ownership: the session record must name this task.
 - Liveness (ACTIVE sessions): the presence-claim lookup must be available. No database,
   provider or repository, or a query error, gives `session-unverified` — never "idle". Only a
   successful lookup with no recent activity allows reuse.
 - Workspace: the session directory must exist with a git checkout (`workspace-not-ready`).
-- Dependencies: `node_modules` must exist when the workspace has a `package.json`
-  (`dependencies-failed`). A failed install therefore keeps blocking retries until
-  `bun install` is run in the session; a first-time start on a healthy machine passes.
+- Dependencies: an ordinary workspace with a `package.json` needs `node_modules`.
+  For `dependencies-failed`, repair the install in the existing workspace before retrying.
+
+### Local Clove pilot
+
+With `--clove-binary`, a stopped or retained allocation returns `workspace-not-ready`
+immediately. Check `allocation`, `taskId`, `sessionId` and `detail`. A retained copy may
+predate the database record. Keep that copy and its ID for inspection.
+
+If preparation returned a result, inspect `setup.source`, `setup.ready` and
+`setup.reason` together with the available `dependencies` and `compile` outcomes.
+A failed setup blocks the prompt. A retry checks the managed installation or
+the ordinary fallback's local receipt even if the flag is omitted. Finding
+`.git` and `node_modules` alone cannot prove readiness. Follow the
+[Clove recovery checks](clove-pilot.md#ownership-and-recovery) before retrying.
 
 ## Reproducible example
 

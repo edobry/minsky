@@ -17,8 +17,8 @@ record.
 ## Current and historical versions
 
 By default, `memory_search` and related results from `memory_similar` omit superseded
-versions. Vector search filters a fixed set of candidates. A short or empty page can still
-leave eligible memories outside that set.
+versions. Both use the live memory rows to check project, type, scope and version.
+Related results also exclude the source memory, even when requested by short ID.
 
 To search history, run `minsky memory search --include-superseded` with your query or set
 `excludeSuperseded` to `false` in MCP. An explicit `excludeSuperseded` value takes precedence
@@ -27,6 +27,41 @@ over `includeSuperseded` when both are supplied.
 `memory_get` still returns the version its ID names. Its `supersededBy` field points to the
 next version. Use `memory_lineage` to follow the chain. Ordinary `memory_list` results also
 include historical versions.
+
+### Interpreting search results
+
+Both reads rank by cosine. Each score uses the lengths of both vectors, so an embedding
+with a length other than one can still rank correctly. The displayed score ranges from
+zero to one. Negative cosines display as zero but retain their relative order. A minimum
+similarity includes hits exactly on the threshold.
+
+For up to 2,048 eligible IDs the service scores every available vector. Above that bound
+it also checks up to 2,048 nearest candidates from the existing L2 index. It checks their
+eligibility, reranks the combined set by cosine and marks the page `candidate-limit`.
+If the extra lookup or its eligibility check fails, the service still scores the original
+eligible IDs and keeps that warning. If scoring fails, it returns `storage-unavailable`.
+A closer memory may still be outside both windows. The service loads full bodies only for
+the final hits and the source of a related-memory lookup.
+
+An empty result without an `issue` or degradation means no match. Callers of the domain
+service can use `similarWithStatus` to get the same diagnostics as `search`. The existing
+`similar` method returns just the result array.
+
+| `issue`                 | Meaning                                                                           |
+| ----------------------- | --------------------------------------------------------------------------------- |
+| `candidate-limit`       | The service reached its candidate bound. Results can be incomplete.               |
+| `index-gap`             | Some eligible rows have missing or unusable vectors. Other hits remain available. |
+| `eligibility-changed`   | A selected memory disappeared or stopped matching before its body was loaded.     |
+| `source-unindexed`      | The source has no usable vector. Its body remains available by ID.                |
+| `source-not-found`      | The supplied ID did not resolve to a memory.                                      |
+| `embedding-unavailable` | The provider failed or returned an unusable query vector.                         |
+| `storage-unavailable`   | A read failed.                                                                    |
+| `unsupported`           | The storage adapter lacks the required vector operations.                         |
+
+Before repairing an index, compare the provider, model and revision used for indexing and
+querying, the dimensions and normalization applied at each step, and the indexed content
+hash or revision against the current body. A vector's length alone cannot establish which
+model produced it or whether its source changed. Reading a memory does not reindex it.
 
 ## Which reads are annotated
 

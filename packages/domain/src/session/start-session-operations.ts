@@ -35,6 +35,7 @@ import {
   type ClovePilot,
   type WorkspaceSetup,
 } from "./clove/workspace";
+import { beginFallback, confirmFallbackPin, type FallbackFiles } from "./clove/fallback";
 import { commitId } from "./clove/volume";
 import type { ScopeResolverDb } from "../project/scope-resolver";
 import { sessionStartBlockedReason } from "./session-startability";
@@ -109,6 +110,7 @@ export type SessionStartResult = Session & {
 export interface StartSessionDependencies {
   isManaged?: ManagedPathCheck;
   clove?: ClovePilot;
+  fallbackFiles?: FallbackFiles;
   workspacePath?: typeof getSessionDir;
   installNestedDependencies?: typeof installNestedDependencies;
   sessionDB: SessionProviderInterface;
@@ -994,6 +996,34 @@ async function executeMutations(
     referenceRepo
   );
   const managed = checkout.status === "checked-out" ? checkout : undefined;
+  const pin = checkout.status === "ordinary" ? checkout.pin : undefined;
+  const confirmOrdinaryTarget = async () => {
+    if (pin) return confirmFallbackPin(pin, sessionDir, deps.gitService);
+    // A platform or repository refusal can precede image selection. Recovery still
+    // advertised a specific task tip in preconditions, even without a main pin.
+    if (!ctx.expectedRemoteCommit) return;
+    try {
+      const head = await deps.gitService.execInRepository(
+        sessionDir,
+        "git rev-parse --verify HEAD"
+      );
+      const advertised = await remoteBranchAdvertisement(
+        deps,
+        referenceRepo ?? params.callerDir ?? process.cwd(),
+        repoUrl,
+        branchName
+      );
+      if (
+        head.trimEnd() !== ctx.expectedRemoteCommit ||
+        advertised !== `${ctx.expectedRemoteCommit}\trefs/heads/${branchName}`
+      ) {
+        throw new Error("Moved recovery tip");
+      }
+    } catch {
+      throw new CloveStartError(sessionId, "stopped", "target");
+    }
+  };
+  let finishFallback: ReturnType<typeof beginFallback> | undefined;
   if (managed) {
     // A reservation survives a failed insert. The ordinary rollback cannot own its cleanup.
     try {
@@ -1054,11 +1084,22 @@ async function executeMutations(
         });
       }
 
+      if (deps.clove) {
+        checkTarget();
+        await confirmOrdinaryTarget();
+        checkTarget();
+        finishFallback = beginFallback(sessionId, sessionDir, deps.fallbackFiles);
+      }
       // The insert is the last operation here. A failed insert cannot prove we
       // own a row to delete, particularly when two starts raced for the same id.
       checkTarget();
       await deps.sessionDB.addSession(sessionRecord);
     } catch (gitError) {
+      if (finishFallback) {
+        // The insert may have succeeded before losing its response. Removing the
+        // pending record would let a retry misclassify this as a legacy clone.
+        throw new CloveStartError(sessionId, "retained", "registration");
+      }
       const remains = await fsAdapter.exists(sessionDir);
       checkTarget();
       if (remains) {
@@ -1233,18 +1274,40 @@ Error: ${getErrorMessage(nestedError)}`
         dependencies = { status: "failed", error: "Private workspace verification failed" };
       }
     }
-    if (failure === undefined && dependencies.status !== "installed") failure = "install";
+    const noManifest =
+      !managed && dependencies.status === "skipped" && dependencies.reason === "no-manifest";
+    if (!failure && dependencies.status !== "installed" && !noManifest) failure = "install";
+    const noCompileTarget = !managed && compile.status === "skipped" && !compile.warning;
     if (
-      failure === undefined &&
+      !failure &&
+      !noCompileTarget &&
       (compile.status !== "compiled" || compile.skippedSources?.length)
     ) {
       failure = "compile";
+    }
+    if (!failure && !managed) {
+      try {
+        checkTarget();
+        await confirmOrdinaryTarget();
+      } catch {
+        // intentional-swallow: retain the registered clone and record that the target moved.
+        failure = "target";
+      }
     }
     setup = {
       source: managed ? "clove" : "ordinary",
       ready: failure === undefined,
       reason: failure ?? (checkout.status === "ordinary" ? checkout.reason : "prepared"),
     };
+    if (finishFallback) {
+      try {
+        checkTarget();
+        finishFallback(setup);
+      } catch {
+        // intentional-swallow: the pending marker still blocks reuse after an interrupted write.
+        setup = { source: "ordinary", ready: false, reason: "verification" };
+      }
+    }
   }
 
   // Transition task status to IN-PROGRESS. Valid precursors are kind-aware:

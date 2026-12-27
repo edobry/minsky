@@ -9,7 +9,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
-import { GenericContainer, type StartedTestContainer, type WaitStrategy } from "testcontainers";
+import { startPostgresContainer, type StartedPostgres } from "./postgres-container";
 import { runPostgresSchemaMigrationsForBackend } from "@minsky/domain/persistence/postgres-migration-operations";
 import { AgentSpawnsPipeline } from "@minsky/domain/transcripts/agent-spawns-pipeline";
 
@@ -19,27 +19,17 @@ const PARENT = "synthetic-multi-spawn";
 const TURN = 7;
 const CALL_IDS = ["toolu_a", "toolu_b", "toolu_c"];
 
-// Like the merge-lock suite, wait for a successful query. Testcontainers' built-in
-// wait strategies can hang under Bun.
-const noWait: WaitStrategy = {
-  waitUntilReady: async () => {},
-  withStartupTimeout: () => noWait,
-  isStartupTimeoutSet: () => true,
-  getStartupTimeout: () => 120_000,
-};
-
 describe.if(enabled)("AgentSpawnsPipeline on migrated PostgreSQL", () => {
-  let container: StartedTestContainer | undefined;
+  let container: StartedPostgres | undefined;
   let sql: ReturnType<typeof postgres>;
   let pipeline: AgentSpawnsPipeline;
 
   beforeAll(async () => {
     const account = "spawn_test";
-    container = await new GenericContainer("pgvector/pgvector:pg16")
-      .withEnvironment({ POSTGRES_USER: account, POSTGRES_PASSWORD: account, POSTGRES_DB: account })
-      .withExposedPorts(5432)
-      .withWaitStrategy(noWait)
-      .start();
+    container = await startPostgresContainer({
+      image: "pgvector/pgvector:pg16",
+      environment: { POSTGRES_USER: account, POSTGRES_PASSWORD: account, POSTGRES_DB: account },
+    });
     const address = `${container.getHost()}:${container.getMappedPort(5432)}`;
     const url = `postgres://${account}:${account}@${address}/${account}`;
     sql = postgres(url, { max: 1, prepare: false, connect_timeout: 2 });

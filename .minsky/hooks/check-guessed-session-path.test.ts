@@ -1,4 +1,5 @@
 import { describe, test, expect } from "bun:test";
+import { getMinskyStateDir, getSessionsDir } from "@minsky/shared/paths";
 import {
   findMissingSessionPaths,
   collectStrings,
@@ -18,23 +19,89 @@ const NONEXISTENT = `/Users/x/.local/state/minsky/sessions/${SESSION_ID}`;
 // ---------------------------------------------------------------------------
 
 describe("findMissingSessionPaths", () => {
+  // mt#6583: a similarly named directory in application code is not a workspace.
+  test("ignores unrelated minsky/sessions and minsky/clove/mounts directories", () => {
+    const unrelated = [
+      "/repo/fixtures/minsky/sessions/new",
+      "/repo/minsky/clove/mounts/new/repo",
+      `${getMinskyStateDir()}-copy/minsky/sessions/next`,
+    ];
+    const lookedUp: string[] = [];
+    const result = findMissingSessionPaths(`mkdir -p ${unrelated.join(" ")}`, (path) => {
+      lookedUp.push(path);
+      return false;
+    });
+    expect(result).toEqual([]);
+    expect(lookedUp).toEqual([]);
+  });
+
+  test("checks both custom XDG workspace roots and retains the legacy logical marker", () => {
+    const previous = process.env.XDG_STATE_HOME;
+    const xdg = "/custom/xdg+state";
+    process.env.XDG_STATE_HOME = xdg;
+    try {
+      const logical = `${xdg}/minsky/sessions/${SESSION_ID}`;
+      const repo = `${xdg}/minsky/clove/mounts/${SESSION_ID}/repo`;
+      const command = `cd "${logical}/src"; cd "${repo}/src"; cd ${NONEXISTENT}`;
+      expect(findMissingSessionPaths(command, () => false)).toEqual([
+        { path: logical, sessionId: SESSION_ID },
+        { path: repo, sessionId: SESSION_ID },
+        { path: NONEXISTENT, sessionId: SESSION_ID },
+      ]);
+    } finally {
+      if (previous === undefined) delete process.env.XDG_STATE_HOME;
+      else process.env.XDG_STATE_HOME = previous;
+    }
+  });
+
   test("an existing mount directory alone cannot validate a guessed workspace", () => {
-    const repo = `/Users/x/.local/state/minsky/clove/mounts/${SESSION_ID}/repo`;
+    const repo = `${getMinskyStateDir()}/clove/mounts/${SESSION_ID}/repo`;
     const command = `cd "${repo}/src"`;
+    // An existing but unverified allocation needs inspection, not another start.
+    const missing = findMissingSessionPaths(
+      command,
+      () => true,
+      () => undefined
+    );
+    expect(missing).toEqual([{ path: repo, sessionId: SESSION_ID, reason: "unverified" }]);
     expect(
       findMissingSessionPaths(
         command,
         () => true,
-        () => undefined
-      )
-    ).toEqual([{ path: repo, sessionId: SESSION_ID }]);
-    expect(
-      findMissingSessionPaths(
-        command,
-        () => true,
-        () => NONEXISTENT
+        () => `${getSessionsDir()}/${SESSION_ID}`
       )
     ).toEqual([]);
+  });
+
+  test("directs an unverified existing workspace to ownership recovery", () => {
+    const logical = `${getSessionsDir()}/${SESSION_ID}`;
+    const refs = findMissingSessionPaths(
+      `cd ${logical}`,
+      () => true,
+      () => undefined
+    );
+    const message = buildDenialReason(refs);
+
+    expect(message).toContain(logical);
+    expect(message).toContain("docs/clove-pilot.md#ownership-and-recovery");
+    expect(message).not.toContain("does not exist");
+    expect(message).not.toContain("session_start");
+    expect(message).not.toContain(OVERRIDE_ENV_VAR);
+  });
+
+  test("keeps missing and unverified paths separate in the same denial", () => {
+    const repo = `${getMinskyStateDir()}/clove/mounts/${SESSION_ID}/repo`;
+    const refs = findMissingSessionPaths(
+      `cd ${NONEXISTENT}; cd ${repo}`,
+      (path) => path === repo,
+      () => undefined
+    );
+    const message = buildDenialReason(refs);
+    expect(message).toContain(NONEXISTENT);
+    expect(message).toContain(repo);
+    expect(message).toContain("session_dir");
+    expect(message).toContain("docs/clove-pilot.md#ownership-and-recovery");
+    expect(message).not.toContain(OVERRIDE_ENV_VAR);
   });
 
   test("absolute nonexistent session path → reported", () => {

@@ -8,7 +8,7 @@ import {
   checkRuntime,
 } from "./local";
 import { confirmRevision, firstCompletion, readCompletion } from "./completion";
-import { checkInstallOutputs, privateBunEnvironment } from "./local-install";
+import { checkCompilerLink, checkInstallOutputs, privateBunEnvironment } from "./local-install";
 
 const ROOT = "/state";
 const SOURCE = "/trusted/minsky";
@@ -124,22 +124,125 @@ describe("local Clove setup", () => {
     }
   });
 
-  test("allows later source commits on reuse but requires exact HEAD for publication", async () => {
+  describe("live install inputs", () => {
+    const manifest = "package.json";
+    const member = "packages/domain/package.json";
+    const files = [manifest, "bun.lock", "bunfig.toml", member];
+    const emptyBlob = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
     const expected = { branchName: NAME, repository: ORIGIN, commit: MAIN };
-    const newer = "b".repeat(40);
-    const git = async (verb: string) => {
-      if (verb === "rev-parse") return `${newer}\n`;
-      if (verb === "symbolic-ref") return `refs/heads/${NAME}\n`;
-      return `${ORIGIN}\n`;
-    };
     const sameInputs = async () => "matching-inputs";
-    await expect(confirmRevision(SOURCE, expected, false, git, sameInputs)).rejects.toThrow();
-    await confirmRevision(SOURCE, expected, true, git, sameInputs);
-    for (const reason of ["inputs-changed", "git-read-failed"]) {
-      await expect(
-        confirmRevision(SOURCE, expected, true, git, async () => reason)
-      ).rejects.toThrow();
+
+    function checkout(head = MAIN) {
+      const entries = new Map(files.map((path) => [path, "file"]));
+      entries.set("packages", "directory");
+      entries.set("packages/domain", "directory");
+      entries.set("packages/tsgo", "directory");
+      entries.set("src", "directory");
+      entries.set("src/main.ts", "file");
+      entries.set("node_modules", "directory");
+      entries.set(".git", "directory");
+      const index = new Map(files.map((path) => [path, emptyBlob]));
+      const changes = new Map<string, string>();
+      const git = async (verb: string) => {
+        switch (verb) {
+          case "rev-parse":
+            return `${head}\n`;
+          case "symbolic-ref":
+            return `refs/heads/${NAME}\n`;
+          case "remote":
+            return `${ORIGIN}\n`;
+          case "ls-tree":
+            return files.map((path) => `100644 blob ${emptyBlob}\t${path}\0`).join("");
+          case "ls-files":
+            return [...index].map(([path, oid]) => `100644 ${oid} 0\t${path}\0`).join("");
+          default:
+            throw new Error("Unexpected repository read");
+        }
+      };
+      const disk = {
+        async entries(dir: string) {
+          const prefix = dir === SOURCE ? "" : `${dir.slice(SOURCE.length + 1)}/`;
+          if (prefix === ".git/" || prefix === "node_modules/") throw new Error("Private files");
+          return [...entries]
+            .filter(([path]) => path.startsWith(prefix) && !path.slice(prefix.length).includes("/"))
+            .map(([path, kind]) => ({ name: path.slice(prefix.length), kind }));
+        },
+        async read(file: string) {
+          const path = file.slice(SOURCE.length + 1);
+          if (!files.includes(path)) throw new Error("Unexpected file read");
+          return { bytes: new TextEncoder().encode(changes.get(path) ?? ""), mode: 0o644 };
+        },
+      };
+      const check = (reuse: boolean, compare = sameInputs) =>
+        confirmRevision(SOURCE, expected, reuse, git, compare, disk);
+      return { entries, changes, index, check };
     }
+
+    test("allows later source commits on reuse but requires exact HEAD for publication", async () => {
+      const { check, changes } = checkout("b".repeat(40));
+      await expect(check(false)).rejects.toThrow();
+      await check(true);
+      for (const reason of ["inputs-changed", "git-read-failed"]) {
+        await expect(check(true, async () => reason)).rejects.toThrow();
+      }
+      changes.set(member, "new dependency");
+      await expect(check(true)).rejects.toThrow(/install input/i);
+    });
+
+    test.each([true, false])(
+      "refuses an unstaged dependency change at the recorded HEAD (reuse %s)",
+      async (reuse) => {
+        const { changes, check } = checkout();
+        changes.set(manifest, JSON.stringify({ dependencies: { missing: "1.0.0" } }));
+        await expect(check(reuse)).rejects.toThrow(/install input/i);
+      }
+    );
+
+    test("allows unrelated staged and unstaged source edits", async () => {
+      const { changes, index, check } = checkout();
+      index.set("src/main.ts", MAIN);
+      changes.set("src/main.ts", "pending edits");
+      await expect(check(true)).resolves.toBeUndefined();
+      await expect(check(false)).resolves.toBeUndefined();
+    });
+
+    test("refuses staged changes even if the disk bytes match the original", async () => {
+      const { index, check } = checkout();
+      index.set(member, MAIN);
+      await expect(check(true)).rejects.toThrow(/install input/i);
+    });
+
+    test.each(["added", "deleted"])(
+      "refuses a staged %s input with unchanged disk contents",
+      async (change) => {
+        const { index, check } = checkout();
+        if (change === "added") index.set("services/other/package.json", MAIN);
+        else index.delete(member);
+        await expect(check(true)).rejects.toThrow(/install input/i);
+      }
+    );
+
+    test("refuses deleted inputs", async () => {
+      const { entries, check } = checkout();
+      entries.delete(member);
+      await expect(check(true)).rejects.toThrow(/install input/i);
+    });
+
+    test.each([
+      [".npmrc", "file"],
+      ["packages/domain/bunfig.toml", "file"],
+      ["src/package.json", "file"],
+      ["src/project.patch", "file"],
+      ["packages/tsgo/tsgo.js", "file"],
+      ["bunfig.toml", "directory"],
+      [member, "symlink"],
+      ["packages/other", "symlink"],
+      ["bun.lock", "other"],
+    ])("refuses an extra or non-regular %s even when ignored", async (path, kind) => {
+      const { entries, check } = checkout();
+      entries.set(path, kind);
+      await expect(check(true)).rejects.toThrow(/install input/i);
+    });
   });
 
   test("uses a private cache and no inherited installer or hook overrides", () => {
@@ -150,6 +253,15 @@ describe("local Clove setup", () => {
     expect(env.HOME).toBe(home);
     expect(Object.keys(env)).not.toContain("HUSKY");
     expect(Object.keys(env)).not.toContain("BUN_CONFIG_NO_VERIFY");
+  });
+
+  test("accepts only the executable compiler inside the worker's own workspace", () => {
+    const target = `${SOURCE}/packages/tsgo/tsgo.js`;
+    expect(() => checkCompilerLink(SOURCE, target, 0o755)).not.toThrow();
+    for (const path of [`${SOURCE}/scripts/cli-entry.ts`, `/another${target}`]) {
+      expect(() => checkCompilerLink(SOURCE, path, 0o755)).toThrow(/compiler/);
+    }
+    expect(() => checkCompilerLink(SOURCE, target, 0o644)).toThrow(/compiler/);
   });
 
   test("requires executable CLI and Husky hooks under the checked-out root", () => {

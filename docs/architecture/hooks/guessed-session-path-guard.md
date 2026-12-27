@@ -4,13 +4,11 @@
 > for this hook/guard. The compiled rule corpus carries only a terse index entry; this file is the
 > durable detail.
 
-A PreToolUse hook on every tool that runs a shell command (`SHELL_COMMAND_TOOL_NAMES`) that scans the
-tool's string inputs for absolute paths of the form
-`.../state/minsky/sessions/<id>/...` whose directory does not exist on disk,
-and denies the call. It also checks the physical spelling of a Clove workspace
-under `clove/mounts/<id>/repo`. The [local pilot](../../clove-pilot.md) keeps a
-logical link and an ownership record. The guard refuses a missing or unverified
-mapping even when a directory with that name exists.
+This PreToolUse hook checks absolute workspace paths supplied to shell tools in
+`SHELL_COMMAND_TOOL_NAMES`. A [local Clove workspace](../../clove-pilot.md) has a
+logical link, a physical checkout and an ownership record. The guard checks both
+spellings against the workspace root used at startup. An existing directory
+alone does not prove that the worker owns it.
 
 This is the symptom-tier structural fix for the
 guessed-session-path class: an agent constructs a plausible `sessionId` (and the
@@ -32,7 +30,12 @@ process that invokes it differs.
 
 1. Reads `tool_input` and collects every string value (the Bash / session_exec
    `command`, plus any other string args).
-2. Matches absolute paths running through `.../state/minsky/sessions/<id>`.
+2. Matches the configured `minsky/sessions/<id>` and
+   `minsky/clove/mounts/<id>/repo` under the runtime state directory, including a
+   custom `XDG_STATE_HOME`. A separate `MINSKY_STATE_DIR` for hook state does not
+   move the workspaces. The older absolute `.../state/minsky/sessions/<id>`
+   form is still recognized. An unrelated directory named `minsky/sessions`
+   elsewhere in a project has no effect.
    Relative or non-absolute matches are skipped — they can't be resolved
    reliably from the hook's cwd (fail-open).
    - The id ends at the first character a folder name cannot have: it is read
@@ -49,18 +52,18 @@ process that invokes it differs.
    - A plain `(` or a backtick is not set aside, so a path written right after
      one is skipped. Notes, specs and PR text often name finished workspaces
      that way. A path later inside a backtick command is still checked.
-3. For each distinct match, checks `existsSync` on the session-workspace
-   directory. A missing directory is the signature of a guessed/constructed
-   id → deny.
+3. Resolves each distinct reference. A verified mount maps to its logical
+   workspace. The guard checks that directory for existence.
 
-**On hit:** the hook denies with `permissionDecision: "deny"` and a diagnostic
-naming each nonexistent session path and its `<id>`, instructing the agent to
-obtain the real sessionId from the `session_start` result (or `session_dir`)
-rather than assembling a path from a guessed id.
+**On hit** the hook returns `permissionDecision: "deny"`. For an absent directory,
+read the workspace ID and path from `session_start` or `session_dir`. For an
+unverified allocation, keep the copy and follow the
+[ownership and recovery checks](../../clove-pilot.md#ownership-and-recovery).
+An ownership failure can occur even when the directory exists.
 
-**Fail-open posture:** the entire entrypoint is wrapped in try/catch; any error
-(including malformed stdin) exits 0 = allow. Only a confirmed absolute
-`sessions/<id>/` path whose directory is absent produces a deny.
+**Error handling** lets the tool proceed if the hook cannot parse its input or
+its outer handler throws. A missing directory or an unverified mapping is a
+normal denial.
 
 **Override mechanism:** Set `MINSKY_SKIP_SESSION_PATH_CHECK=1` (or `true` / `yes`)
 in your environment to allow a reference to an intentionally-absent session

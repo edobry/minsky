@@ -25,6 +25,10 @@ export type ReadGit = (args: string[], input?: string) => string | Promise<strin
 
 const MANIFEST = "package.json";
 const LOCK = "bun.lock";
+export const COMPILER_WORKSPACE = "packages/tsgo";
+const COMPILER_NAME = "@minsky/tsgo";
+const COMPILER_FILE = "tsgo.js";
+export const COMPILER_ENTRY = `${COMPILER_WORKSPACE}/${COMPILER_FILE}`;
 const SETTINGS = "bunfig.toml";
 const REQUIRED = [MANIFEST, LOCK, SETTINGS];
 const INSTALL_FILES = new Set([
@@ -50,22 +54,40 @@ const OID = /^[0-9a-f]{40}$/;
 const CAT_FILE = "cat-file";
 type Files = Map<string, { oid: string; mode: string }>;
 
-/** Preserve tabs and newlines in paths. Use complete, unfiltered ls-tree output. */
-function parseTree(output: string): Files | undefined {
+/** One definition for the image, the checkout index and files outside Git's view. */
+export function isWorkspaceInstallInput(path: string, directory = false): boolean {
+  const parts = path.toLowerCase().split("/");
+  const name = parts.at(-1);
+  return (
+    !!name &&
+    (path.toLowerCase() === COMPILER_ENTRY ||
+      INSTALL_FILES.has(name) ||
+      name.endsWith(".patch") ||
+      (!directory && parts.includes("patches")))
+  );
+}
+
+export function isWorkspacePackageRoot(path: string): boolean {
+  return /^(packages|services)(\/[^/]+)?$/i.test(path);
+}
+
+/** Preserve tabs and newlines. Require complete ls-tree or unmerged-free ls-files --stage output. */
+function parseTree(output: string, index = false): Files | undefined {
+  const record = index
+    ? /^(100644|100755|120000) ([0-9a-f]{40}) 0\t(.+)$/s
+    : /^(100644|100755|120000) blob ([0-9a-f]{40})\t(.+)$/s;
   const rows = output.split("\0");
   if (rows.pop() !== "") return;
   const files: Files = new Map();
   for (const row of rows) {
-    const match = /^(100644|100755|120000) blob ([0-9a-f]{40})\t(.+)$/s.exec(row);
+    const match = record.exec(row);
     if (!match) return; // Covers submodules and malformed records.
     const [, mode, oid, path] = match;
     if (!path || !oid || !mode || path.includes("\uFFFD")) return;
     const parts = path.split("/");
     if (parts.some((part) => !part || part === "." || part === "..")) return;
-    const name = parts.at(-1)?.toLowerCase();
-    const patch = parts.includes("patches") || name?.endsWith(".patch");
-    if (mode === "120000" && /^(packages|services)(\/[^/]+)?$/.test(path)) return;
-    if (!name || (!INSTALL_FILES.has(name) && !patch)) continue;
+    if (mode === "120000" && isWorkspacePackageRoot(path)) return;
+    if (!isWorkspaceInstallInput(path)) continue;
     if (mode === "120000" || files.has(path)) return;
     files.set(path, { mode, oid });
   }
@@ -92,6 +114,7 @@ const GROUP_KEYS = Object.keys(groups) as (keyof typeof groups)[];
 const member = z.strictObject({
   name: z.string().min(1),
   version: z.string().optional(),
+  bin: z.strictObject({ tsgo: z.literal(COMPILER_FILE) }).optional(),
   ...groups,
 });
 const metadata = z.strictObject({
@@ -132,7 +155,15 @@ export function parseInstall(lock: string, settings: string): Lockfile | undefin
     if (!settingsSchema.safeParse(Bun.TOML.parse(settings)).success) return;
     // The pinned Bun declarations predate JSONC. Older runtimes must fail closed.
     if (!("JSONC" in Bun) || !object(Bun.JSONC) || typeof Bun.JSONC.parse !== "function") return;
-    return lockSchema.safeParse(Bun.JSONC.parse(lock)).data;
+    const parsed = lockSchema.safeParse(Bun.JSONC.parse(lock)).data;
+    if (!parsed) return;
+    // Bun also records registry binaries. A workspace binary points back into the
+    // checkout, so accept only the compiler entry we know how to verify.
+    for (const [path, workspace] of Object.entries(parsed.workspaces)) {
+      const compiler = path === COMPILER_WORKSPACE;
+      if (compiler !== (workspace.name === COMPILER_NAME) || compiler !== !!workspace.bin) return;
+    }
+    return parsed;
   } catch {
     // intentional-swallow: parser diagnostics can contain registry credentials.
     return;
@@ -232,7 +263,13 @@ function supportedManifest(path: string, raw: string, lock: Lockfile): boolean {
     if (pkg.name !== "@edobry/minsky" || workspace.name !== "minsky") return false;
     if (!Bun.deepEquals(pkg.workspaces, ["packages/*", "services/*"])) return false;
     if (!Bun.deepEquals(pkg.overrides, lock.overrides)) return false;
-  } else if (pkg.name !== workspace.name || pkg.workspaces || pkg.overrides) return false;
+  } else if (
+    pkg.name !== workspace.name ||
+    !Bun.deepEquals(pkg.bin, workspace.bin) ||
+    pkg.workspaces ||
+    pkg.overrides
+  )
+    return false;
   for (const field of GROUP_KEYS) {
     const deps = workspace[field];
     if (!Bun.deepEquals(pkg[field] ?? {}, deps ?? {})) return false;
@@ -252,6 +289,15 @@ function sameInputs(before: Files, after: Files): boolean {
   return true;
 }
 
+/** Return committed blob identities only after comparing every staged install input. */
+export function checkedWorkspaceInstallInputs(tree: string, index: string) {
+  const committed = parseTree(tree);
+  const staged = parseTree(index, true);
+  if (!committed || !staged || !sameInputs(committed, staged))
+    throw new Error("Unverified staged install inputs");
+  return committed;
+}
+
 async function supportedInstall(files: Files, git: ReadGit): Promise<boolean> {
   const ids = Array.from(files.values(), ({ oid }) => oid);
   const types = await git([CAT_FILE, "--batch-check=%(objecttype)"], `${ids.join("\n")}\n`);
@@ -262,6 +308,8 @@ async function supportedInstall(files: Files, git: ReadGit): Promise<boolean> {
   const blob = (id: string) => git([CAT_FILE, "blob", id]);
   const lock = parseInstall(await blob(lockId), await blob(settingsId));
   if (!lock || !supportedGraph(lock)) return false;
+  const compiler = files.get(COMPILER_ENTRY);
+  if (lock.workspaces[COMPILER_WORKSPACE] ? compiler?.mode !== "100755" : compiler) return false;
   let manifests = 0;
   for (const [path, { oid }] of files) {
     if (path !== MANIFEST && !MEMBER.test(path)) continue;

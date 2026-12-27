@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, renameSy
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { NESTED_PACKAGE_PARENTS } from "../../utils/package-manager";
-import { parseInstall } from "../workspace-image-inputs";
+import { COMPILER_ENTRY, COMPILER_WORKSPACE, parseInstall } from "../workspace-image-inputs";
 import { absent, owned, read } from "./host";
 import {
   checkLifecycle,
@@ -41,6 +41,12 @@ export function checkInstallOutputs(outputs: {
   }
 }
 
+export function checkCompilerLink(repo: string, target: string, mode: number) {
+  if (target !== join(repo, COMPILER_ENTRY) || !(mode & 0o100)) {
+    throw new Error("Unverified workspace compiler");
+  }
+}
+
 function checkWorkspaceLinks(repo: string, members: Record<string, { name: string }>) {
   const expected = new Set(Object.keys(members));
   if (!expected.delete("")) throw new Error("Missing root workspace");
@@ -65,6 +71,12 @@ function checkWorkspaceLinks(repo: string, members: Record<string, { name: strin
     }
   }
   if (expected.size) throw new Error("Incomplete workspace");
+  if (members[COMPILER_WORKSPACE]) {
+    const link = join(repo, MODULES, BIN, "tsgo");
+    const target = realpathSync(link);
+    checkLink(repo, link, readlinkSync(link), target);
+    checkCompilerLink(repo, target, owned(target).mode);
+  }
 }
 
 function checkBin(repo: string) {

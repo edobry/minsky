@@ -481,10 +481,7 @@ export async function updateSessionImpl(
     let update: Awaited<ReturnType<typeof beginCloveUpdate>> | undefined;
     if (managed) {
       try {
-        const identity = workspaceIdentity(preUpdateSha);
-        await managed.verify(identity);
-        // Invalidate before stashing, fetching, or merging. Only finalize may publish readiness.
-        if (!dryRun) update = await managed.begin(identity);
+        await managed.verify(workspaceIdentity(preUpdateSha));
       } catch {
         throw new MinskyError(
           `Cannot verify managed workspace '${sessionId}' before update. Check for an incomplete or active update.`
@@ -504,11 +501,15 @@ export async function updateSessionImpl(
     // a positional `stash@{0}` that another process could have shifted.
     let stashSha: string | undefined;
 
-    // Validate current state if not forced
-    if (!force && !(managed && dryRun)) {
+    // Keep the managed stash decision inside the claim. Any attempted stash or merge may
+    // change the checkout even if the command throws, so stop allowing rollback beforehand.
+    let untouched = false;
+    const stashIfNeeded = async () => {
+      if (force) return;
       const hasUncommittedChanges = await deps.gitService.hasUncommittedChanges(workdir);
       if (hasUncommittedChanges && !noStash) {
         log.debug("Stashing uncommitted changes", { workdir });
+        untouched = false;
         const stashResult = await deps.gitService.stashChanges(workdir);
         // stashChanges is a no-op (stashed:false) when the tree is already clean.
         didStash = stashResult.stashed !== false;
@@ -523,7 +524,8 @@ export async function updateSessionImpl(
         }
         log.debug("Changes stashed", { didStash, stashSha });
       }
-    }
+    };
+    if (!managed) await stashIfNeeded();
 
     // Tracks whether a merge is currently in progress (conflict markers in working tree).
     // When true, popStash must be skipped: git stash pop during an in-progress merge
@@ -856,6 +858,19 @@ export async function updateSessionImpl(
       // ConflictDetectionService expects plain branch names and adds origin/ internally
       const normalizedBaseBranch = branchToMerge;
 
+      // Fetch, upstream safety checks and previews leave the ready receipt and edits alone.
+      if (managed) {
+        try {
+          update = await managed.begin(workspaceIdentity(preUpdateSha));
+        } catch {
+          throw new MinskyError(
+            `Cannot claim managed workspace '${sessionId}'. Check for an incomplete or active update.`
+          );
+        }
+        untouched = true;
+        await stashIfNeeded();
+      }
+
       baseline = await snapshotWithoutThrowing(workdir, deps.snapshotWorktree);
 
       // While the stash is held, the compile that the merge's git hook and the install's `prepare`
@@ -866,6 +881,7 @@ export async function updateSessionImpl(
         heldEnv = { [COMPILE_HELD_FOR_STASH_ENV]: "1" };
       }
 
+      untouched = false;
       // Use smart session update for enhanced conflict handling (only if not forced).
       // Route through deps.gitService so tests can inject a fake implementation.
       if (!force) {
@@ -1058,6 +1074,23 @@ export async function updateSessionImpl(
       // A failed owner check forbids even cleanup and compile in a potentially different tree.
       if (ownerLost) throw error;
       await confirmOwner();
+      if (managed && update && untouched) {
+        // Republish only this claim, after proving both the installed baseline and the
+        // original checkout. A failed proof keeps the interruption visible.
+        try {
+          const identity = workspaceIdentity(preUpdateSha);
+          if (
+            update.installedCommit === identity.commit ||
+            (await managed.compare(workdir, update.installedCommit, identity.commit)) ===
+              "matching-inputs"
+          ) {
+            await managed.verify(identity);
+            await update.complete(identity.commit);
+          }
+        } catch {
+          // intentional-swallow: preserve the original failure and leave the claim in place.
+        }
+      }
       // If there's an error during update, try to clean up any stashed changes.
       // Exception: when a merge is in-progress (conflict markers in working tree),
       // skip popStash — git refuses or corrupts the working tree when popping a

@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
-// PreToolUse hook: block shell commands that reference a Minsky
-// session workspace path whose directory does not exist — the signature of a
-// guessed/constructed sessionId (mt#2195).
+// PreToolUse hook: block shell commands naming a missing workspace
+// (the signature of a guessed id, mt#2195) or an existing workspace
+// whose managed checkout cannot be verified.
 //
 // Originating incident (memory 30f5d164, R1, 2026-05-31): the agent batched
 // session_start with ~10 dependent Bash/session_edit_file calls against a
@@ -29,7 +29,7 @@
 
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { existsSync } from "node:fs";
-import { getSessionsDir } from "@minsky/shared/paths";
+import { getMinskyStateDir, getSessionsDir } from "@minsky/shared/paths";
 import {
   mapWorkspacePath,
   type WorkspacePathMapper,
@@ -68,16 +68,18 @@ const COMPOUND_TOKEN_RE = /[:,;|&=()<>`]/;
 /** Characters that join two paths without a space: `cd /a;/a/run.sh`, `/a/bin:/a/lib`. */
 const PATH_JOINER_RE = /[:,;|&=<>]+/;
 
-/** One absolute session path; `(`, `)` and a backtick mean it is not a single path. */
+/** Tokenize shell references first, then check roots literally to handle custom XDG paths. */
 const WORKSPACE_REF_RE = /([^\s'"]*\/minsky\/(?:sessions|clove\/mounts)\/)([A-Za-z0-9_.#%-]+)/g;
-const SINGLE_SESSION_PATH_RE =
-  /^(\/[^()`]*\/minsky\/(?:sessions|clove\/mounts)\/)([A-Za-z0-9_.#%-]+)/;
+const LEGACY_SESSION_ROOT_RE = /^\/(?:[^()`]*?\/)?state\/minsky\/sessions\//;
+const WORKSPACE_NAME_RE = /^[A-Za-z0-9_.#%-]+/;
 
 export interface MissingSessionRef {
-  /** The session-workspace directory path that does not exist. */
+  /** A missing or unverifiable workspace directory. */
   path: string;
   /** The `<sessionId>` segment of that path. */
   sessionId: string;
+  /** Omitted for an absent directory, preserving the ordinary missing-path result. */
+  reason?: "unverified";
 }
 
 // ---------------------------------------------------------------------------
@@ -85,10 +87,8 @@ export interface MissingSessionRef {
 // ---------------------------------------------------------------------------
 
 /**
- * Find absolute session-workspace paths in a string whose directory does not
- * exist on disk. Only absolute paths (leading "/") are checked; relative or
- * ambiguous matches are skipped (fail-open — a relative path can't be resolved
- * reliably from the hook's cwd). `exists` is injectable for tests.
+ * Check absolute workspace references for existence and ownership. Relative
+ * and ambiguous matches cannot be resolved reliably from the hook's cwd.
  */
 export function findMissingSessionPaths(
   text: string,
@@ -96,8 +96,12 @@ export function findMissingSessionPaths(
   map: WorkspacePathMapper = mapWorkspacePath
 ): MissingSessionRef[] {
   const missing: MissingSessionRef[] = [];
-  if (!text) return missing;
+  if (!text.includes("/minsky/")) return missing;
   const seen = new Set<string>();
+  const sessions = getSessionsDir();
+  const logicalRoot = `${sessions}/`;
+  const mountRoot = `${getMinskyStateDir()}/clove/mounts/`;
+  const roots = [logicalRoot, mountRoot];
   // Extend the scanner only. A physical path string cannot confer a dispatch ID.
   const re = new RegExp(WORKSPACE_REF_RE.source, "g");
   let m: RegExpExecArray | null;
@@ -109,17 +113,20 @@ export function findMissingSessionPaths(
     if (parent !== rawParent && COMPOUND_TOKEN_RE.test(parent)) continue;
     // WORKSPACE_REF_RE reads `/a;/b` as one path, so check each part (mt#6067).
     for (const part of `${parent}${m[2] ?? ""}`.split(PATH_JOINER_RE)) {
-      const single = SINGLE_SESSION_PATH_RE.exec(part);
-      // Trailing dots are sentence punctuation; this also drops `.` and `..`.
-      const sessionId = (single?.[2] ?? "").replace(/\.+$/, "");
-      if (!single || !sessionId) continue;
-      const mounted = single[1]?.endsWith("/clove/mounts/");
-      const fullPath = `${single[1]}${sessionId}${mounted ? "/repo" : ""}`;
+      const configured = roots.find((prefix) => part.startsWith(prefix));
+      const root = configured ?? LEGACY_SESSION_ROOT_RE.exec(part)?.[0];
+      if (!root) continue;
+      // Trailing dots are sentence punctuation. This also drops `.` and `..`.
+      const name = WORKSPACE_NAME_RE.exec(part.slice(root.length))?.[0];
+      const sessionId = name?.replace(/\.+$/, "");
+      if (!sessionId) continue;
+      const fullPath = `${root}${sessionId}${root === mountRoot ? "/repo" : ""}`;
       if (seen.has(fullPath)) continue;
       seen.add(fullPath);
-      const logical = map(fullPath, getSessionsDir());
-      if (!logical || !exists(fullPath) || (mounted && logical === fullPath)) {
+      if (!exists(fullPath)) {
         missing.push({ path: fullPath, sessionId });
+      } else if (configured && map(fullPath, sessions) !== `${logicalRoot}${sessionId}`) {
+        missing.push({ path: fullPath, sessionId, reason: "unverified" });
       }
     }
   }
@@ -129,23 +136,39 @@ export function findMissingSessionPaths(
 // `collectStrings` lives in `types.ts`; re-exported because the test imports it from here.
 export { collectStrings };
 
-/** Build the denial-reason message naming each nonexistent session path. */
-export function buildDenialReason(missing: MissingSessionRef[]): string {
-  const list = missing.map((r) => `  - ${r.path}  (sessionId: ${r.sessionId})`).join("\n");
-  return [
-    "This session path does not exist — did you construct/guess the sessionId before",
-    "`session_start` returned? Obtain the real sessionId from the session_start result",
-    "(or from `session_dir`), then use the path it returns. Never assemble a session",
-    "workspace path from a guessed id.",
-    "",
-    "Nonexistent session path(s):",
-    list,
-    "",
-    `Override (only if the path is intentionally absent): set ${OVERRIDE_ENV_VAR}=1.`,
-  ].join("\n");
+/** Give each refusal its own remedy, even if one command names both kinds. */
+export function buildDenialReason(refs: MissingSessionRef[]): string {
+  const missing = refs.filter((ref) => !ref.reason);
+  const unverified = refs.filter((ref) => ref.reason === "unverified");
+  const describe = (ref: MissingSessionRef) => `  - ${ref.path}  (sessionId: ${ref.sessionId})`;
+  const lines: string[] = [];
+  if (unverified.length > 0) {
+    lines.push(
+      "Minsky could not verify ownership of these existing Clove workspaces.",
+      ...unverified.map(describe),
+      "Keep the allocation and follow the checks in docs/clove-pilot.md#ownership-and-recovery."
+    );
+  }
+  if (missing.length > 0) {
+    if (unverified.length > 0) lines.push("");
+    lines.push(
+      "This session path does not exist. Use the path returned by `session_start` or `session_dir`",
+      "for the missing workspace. Never assemble a workspace path from a guessed id.",
+      "",
+      "Nonexistent session path(s):",
+      ...missing.map(describe)
+    );
+    if (!unverified.length) {
+      lines.push(
+        "",
+        `Override (only if the path is intentionally absent): set ${OVERRIDE_ENV_VAR}=1.`
+      );
+    }
+  }
+  return lines.join("\n");
 }
 
-/** Scan a tool_input for all distinct missing session paths. */
+/** Scan a tool_input for all distinct missing or unverified workspace paths. */
 export function findMissingInToolInput(
   toolInput: Record<string, unknown>,
   exists: (p: string) => boolean = existsSync
@@ -168,10 +191,9 @@ export function findMissingInToolInput(
 // ---------------------------------------------------------------------------
 
 /**
- * Guard-dispatcher entry point. Pure relative to its inputs — the only I/O
- * is `existsSync` inside `findMissingInToolInput` (unchanged from the
- * standalone path) and reading `process.env[OVERRIDE_ENV_VAR]` (the guard's
- * OWN legacy override, honored independently of the dispatcher's unified
+ * Guard-dispatcher entry point. Uses the same filesystem and ownership checks
+ * as the standalone path, plus `process.env[OVERRIDE_ENV_VAR]` (the guard's
+ * own legacy override, honored independently of the dispatcher's unified
  * `MINSKY_HOOK_OVERRIDE` check — per ADR-028's "legacy per-guard env vars
  * remain honored by the guards themselves" until the Phase 7 deprecation
  * shim). Returns `null` for "no output" (silent allow), matching the

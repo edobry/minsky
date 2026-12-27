@@ -16,6 +16,7 @@ import {
   updateSessionImpl,
   type UpdateSessionDependencies,
 } from "./session-update-operations";
+import { confirmRevision } from "./clove/completion";
 import type { GitServiceInterface } from "../git";
 import { ConflictSeverity, ConflictType } from "../git/conflict-detection-types";
 import { FakeGitService } from "../git/fake-git-service";
@@ -163,6 +164,141 @@ describe("managed workspace dependency refresh", () => {
     expect(complete).toHaveBeenCalledWith(after);
   });
 
+  test.each(["fetch", "remote ahead"])(
+    "leaves readiness and local edits untouched on %s refusal",
+    async (reason) => {
+      const { deps, begin, merge } = workspace();
+      const stash = mock(async () => ({ stashed: true, workdir: WORKDIR }));
+      deps.gitService.hasUncommittedChanges = async () => true;
+      deps.gitService.stashChanges = stash;
+      if (reason === "fetch") {
+        deps.gitService.fetchLatest = async () => {
+          throw new Error("fetch refused");
+        };
+      } else {
+        const run = deps.gitService.execInRepository.bind(deps.gitService);
+        deps.gitService.execInRepository = async (path, command) => {
+          if (command.includes("@{u}")) return "origin/example";
+          if (command.startsWith("git rev-list")) return "0 1";
+          return run(path, command);
+        };
+      }
+
+      await expect(updateSessionImpl({ ...params, noPush: false }, deps)).rejects.toThrow(
+        reason === "fetch" ? /fetch refused/ : /would orphan/
+      );
+      expect(begin).not.toHaveBeenCalled();
+      expect(stash).not.toHaveBeenCalled();
+      expect(merge).not.toHaveBeenCalled();
+    }
+  );
+
+  test("rechecks an untouched checkout before releasing a failed pre-merge claim", async () => {
+    const { deps, verify, begin, complete, merge } = workspace();
+    deps.gitService.hasUncommittedChanges = async () => {
+      expect(begin).toHaveBeenCalledTimes(1);
+      throw new Error("status failed");
+    };
+
+    await expect(updateSessionImpl(params, deps)).rejects.toThrow("status failed");
+    expect(merge).not.toHaveBeenCalled();
+    expect(verify).toHaveBeenCalledTimes(2);
+    expect(complete).toHaveBeenCalledWith(before);
+  });
+
+  test("releases the failed claim after proving a manual commit preserved the install", async () => {
+    const { deps, clove, complete } = workspace();
+    const installedCommit = "c".repeat(40);
+    const compare = mock(async () => "matching-inputs");
+    clove.begin = async () => ({ installedCommit, complete });
+    clove.compare = compare;
+    deps.gitService.hasUncommittedChanges = async () => {
+      throw new Error("status failed");
+    };
+
+    await expect(updateSessionImpl(params, deps)).rejects.toThrow("status failed");
+    expect(compare).toHaveBeenCalledWith(WORKDIR, installedCommit, before);
+    expect(complete).toHaveBeenCalledWith(before);
+  });
+
+  test.each(["verification", "different install", "stash", "merge"])(
+    "leaves the claim invalid on an uncertain %s failure",
+    async (failure) => {
+      const { deps, clove, verify, complete } = workspace();
+      if (failure === "verification") {
+        verify
+          .mockImplementationOnce(async () => {})
+          .mockImplementationOnce(async () => {
+            throw new Error("edited inputs");
+          });
+      } else if (failure === "different install") {
+        clove.begin = async () => ({ installedCommit: after, complete });
+      }
+      deps.gitService.hasUncommittedChanges = async () => {
+        if (failure === "stash") return true;
+        if (failure === "merge") return false;
+        throw new Error("status failed");
+      };
+      deps.gitService.stashChanges = async () => {
+        throw new Error("stash failed");
+      };
+      deps.gitService.smartSessionUpdate = async () => {
+        throw new Error("merge failed");
+      };
+
+      await expect(updateSessionImpl(params, deps)).rejects.toThrow(/failed/);
+      expect(complete).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each(["package.json", "source.ts"])(
+    "checks the restored %s against the completed install after a source-only refresh",
+    async (editedPath) => {
+      const { deps, clove, complete } = workspace();
+      const manifest = "package.json";
+      const files = [manifest, "bun.lock", "bunfig.toml"];
+      const emptyBlob = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+      const edit = JSON.stringify({ dependencies: { missing: "1.0.0" } });
+      const restored = new Map<string, string>();
+      deps.gitService.hasUncommittedChanges = async () => true;
+      deps.gitService.popStash = async () => {
+        restored.set(editedPath, edit);
+        return { workdir: WORKDIR, stashed: true };
+      };
+      deps.refreshDependencies = async () => ({ checked: true, changed: false, installed: false });
+      clove.verify = async (input) => {
+        const git = async (verb: string) => {
+          if (verb === "rev-parse") return input.commit;
+          if (verb === "symbolic-ref") return `refs/heads/${branch}\n`;
+          if (verb === "remote") return `${repository}\n`;
+          if (verb === "ls-tree")
+            return files.map((name) => `100644 blob ${emptyBlob}\t${name}\0`).join("");
+          if (verb === "ls-files")
+            return files.map((name) => `100644 ${emptyBlob} 0\t${name}\0`).join("");
+          throw new Error("Unexpected repository read");
+        };
+        await confirmRevision(WORKDIR, input, false, git, undefined, {
+          entries: async () => [...files, "source.ts"].map((name) => ({ name, kind: "file" })),
+          read: async (path) => ({
+            mode: 0o644,
+            bytes: new TextEncoder().encode(restored.get(path.slice(WORKDIR.length + 1)) ?? ""),
+          }),
+        });
+      };
+
+      const result = await updateSessionImpl(params, deps);
+      expect(result.stashRestore?.restored).toBe(true);
+      expect(restored.get(editedPath)).toBe(edit);
+      if (editedPath === manifest) {
+        expect(result.setup).toEqual({ source: "clove", ready: false, reason: "verification" });
+        expect(complete).not.toHaveBeenCalled();
+      } else {
+        expect(result.setup).toEqual({ source: "clove", ready: true, reason: "unchanged" });
+        expect(complete).toHaveBeenCalledWith(after);
+      }
+    }
+  );
+
   test("refuses a second or interrupted update before a merge", async () => {
     const { deps, clove, merge } = workspace();
     clove.begin = async () => {
@@ -249,12 +385,13 @@ describe("managed workspace dependency refresh", () => {
   });
 
   test("never merges into an unconfirmed owner", async () => {
-    const { deps, clove, merge } = workspace();
+    const { deps, clove, merge, begin } = workspace();
     clove.verify = async () => {
       throw new Error("incomplete");
     };
 
     await expect(updateSessionImpl(params, deps)).rejects.toThrow(/workspace/i);
+    expect(begin).not.toHaveBeenCalled();
     expect(merge).not.toHaveBeenCalled();
   });
 

@@ -29,9 +29,15 @@ Existing managed workspaces keep their own volumes when the flag is omitted.
 For a direct start, inspect `session.setup` in the JSON result. It reports
 `source` (`ordinary` or `clove`), `ready` and `reason`. A missing tool or
 unsupported installation can lead to an ordinary clone before allocation.
-A failed target check stops the start. If allocation might have occurred,
-keep the returned workspace ID and follow the recovery checks below. A failed
-setup blocks worker dispatch even if the directory already exists.
+If the pilot has already pinned a revision, the ordinary checkout must also
+match it. A failed target check stops the start. If allocation might have
+occurred, keep the returned workspace ID and follow the recovery checks below.
+
+An ordinary fallback records preparation in `.git/minsky-fallback.json` before
+registration. A repository without packages or generated files can legitimately
+skip those steps. Interrupted or failed preparation blocks dispatch and handoff
+even when the next call omits the flag. Keep the checkout and the record for
+inspection. Never remove the record to make the workspace appear ready.
 
 ## What changes when main advances
 
@@ -46,10 +52,13 @@ Each new copy still needs local work. Minsky reinstalls the native packages
 whose install scripts the image build skipped, checks their entry points,
 installs nested dependencies and compiles generated files. A completion record
 identifies the verified installation. Updating a workspace uses the same volume
-and the usual stash and restore flow. An update marks the installation in
-progress before changing it. If the update stops partway through, preserve
-the checkout and inspect the setup, stash and owner before reusing it.
-Do not edit the completion record to force a retry.
+and the usual stash and restore flow. A failed fetch or refusal before mutation
+leaves the completed installation alone. Once checkout changes can begin,
+the workspace becomes unavailable to new workers. Minsky checks install inputs
+again after restoring local edits and on reuse. A source edit can remain in the
+working tree. A manifest or lockfile edit can invalidate readiness even when
+the commit has not changed. Preserve local work and inspect the setup, stash
+and owner before recovery. Never edit the completion record to force a retry.
 
 ## Check start, dispatch and update offline
 

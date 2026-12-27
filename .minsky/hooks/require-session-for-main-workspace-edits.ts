@@ -34,6 +34,7 @@
 
 import { readFileSync } from "fs";
 import { homedir } from "node:os";
+import { getSessionsDir } from "@minsky/shared/paths";
 import { join, normalize } from "node:path";
 import { readInput, writeOutput, findRepoRoot, DEFAULT_FS } from "./types";
 import type { ToolHookInput, MergeDetectFs } from "./types";
@@ -86,7 +87,8 @@ export function deriveMainWorkspace(
  * R2): the `MINSKY_STATE_DIR` env override first, else the XDG Base
  * Directory convention (`XDG_STATE_HOME`, falling back to
  * `<home>/.local/state`) plus the `minsky` namespace segment.
- * Preserve the existing hook-specific state override before checking any mount.
+ * This override applies only to the legacy directory classification. Startup
+ * locates managed workspaces through getSessionsDir(), independent of hook state.
  *
  * Exported as a pure function (env/home both injectable) so tests can
  * verify a different HOME resolves the session-workspace root correctly.
@@ -167,14 +169,17 @@ export function checkFilePathDenial(
   if (!FILE_EDITING_TOOLS.has(toolName)) return { denied: false };
   if (!filePath) return { denied: false };
   if (!filePath.startsWith("/")) return { denied: false };
-  // The checks below are path-prefix comparisons, so collapse `.`/`..` segments
-  // first: `<sessions>/x/../../<main>/f` must classify as the main workspace.
-  const logical = map(filePath, sessionWorkspaceRoot);
+  // The hook-state override can point elsewhere. Verify both spellings against
+  // the directory used at startup, before normalization can hide an unsafe alias.
+  const sessions = getSessionsDir();
+  const logical = map(filePath, sessions);
   if (!logical) return { denied: true, reason: "Cannot verify the managed workspace edit path." };
   filePath = normalize(logical);
 
-  // Session workspaces live under sessionWorkspaceRoot. Allow anything there.
-  if (filePath.startsWith(`${sessionWorkspaceRoot}/`)) return { denied: false };
+  // Keep the historical hook-root exception alongside the startup workspace root.
+  if (filePath.startsWith(`${sessions}/`) || filePath.startsWith(`${sessionWorkspaceRoot}/`)) {
+    return { denied: false };
+  }
 
   // Main workspace edits are denied — unless the file contains conflict markers,
   // in which case the edit is conflict resolution (stripping <<<<<<</=======/>>>>>>>

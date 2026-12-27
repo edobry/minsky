@@ -1,5 +1,10 @@
 import { MinskyError } from "../../errors/index";
-import { trustedRepository, type CheckoutResult } from "./checkout";
+import {
+  trustedRepository,
+  type CheckoutResult,
+  type FallbackPin,
+  type PinnedTarget,
+} from "./checkout";
 import {
   checkoutLocalCloveWorkspace,
   publishCloveWorkspace,
@@ -51,7 +56,8 @@ export async function selectWorkspace(
   input: LocalCheckoutRequest,
   referenceRepo?: string
 ) {
-  const ordinary = (reason: string) => ({ status: ORDINARY, reason }) as const;
+  const ordinary = (reason: string, pin?: FallbackPin) =>
+    ({ status: ORDINARY, reason, pin }) as const;
   if (!pilot) return ordinary("disabled");
   if (input.skipInstall) return ordinary("install-disabled");
   if (input.packageManager !== "bun") return ordinary("unsupported-installer");
@@ -65,21 +71,25 @@ export async function selectWorkspace(
     // An interrupted provider can have persisted its reservation before throwing.
     throw new CloveStartError(input.id, RETAINED, "allocation");
   }
-  if (result.status === ORDINARY) return ordinary(result.reason);
+  const matches = (target: PinnedTarget) =>
+    target.id === input.id &&
+    target.repository === input.repository &&
+    target.branchName === input.branchName &&
+    target.recoverFromRemoteBranch === input.recoverFromRemoteBranch &&
+    commitId.safeParse(target.main).success &&
+    commitId.safeParse(target.commit).success &&
+    target.commit === (input.recoverFromRemoteBranch ? input.expectedRemoteCommit : target.main);
+  if (result.status === ORDINARY) {
+    if (result.pin && !matches(result.pin.target)) {
+      throw new CloveStartError(input.id, "stopped", "target");
+    }
+    return ordinary(result.reason, result.pin);
+  }
   if (result.status !== CHECKED_OUT) {
     throw new CloveStartError(input.id, result.status, result.reason);
   }
   const { target, volume } = result;
-  if (
-    volume.id !== input.id ||
-    target.id !== input.id ||
-    target.repository !== input.repository ||
-    target.branchName !== input.branchName ||
-    target.recoverFromRemoteBranch !== input.recoverFromRemoteBranch ||
-    !commitId.safeParse(target.commit).success ||
-    volume.targetCommit !== target.commit ||
-    target.commit !== (input.recoverFromRemoteBranch ? input.expectedRemoteCommit : target.main)
-  ) {
+  if (volume.id !== input.id || volume.targetCommit !== target.commit || !matches(target)) {
     throw new CloveStartError(input.id, RETAINED, "identity");
   }
   const identity: WorkspaceIdentity = {
