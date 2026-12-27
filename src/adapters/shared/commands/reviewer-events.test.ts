@@ -98,14 +98,16 @@ describe("classifyEventRow", () => {
     ).toBe("declined-to-run");
   });
 
-  test("dispatched with no terminal outcome is dispatched-never-finished", () => {
+  // A later submission can complete the same delivery. The first observation
+  // establishes dispatch, while its eventual outcome remains unknown.
+  test("a dispatch without a result leaves the review outcome open", () => {
     expect(
       classifyEventRow({
         eventType: "pull_request",
         outcome: "reviewer_called",
         errorMessage: null,
       })
-    ).toBe("dispatched-never-finished");
+    ).toBe("awaiting-result");
   });
 
   test("a received row on a non-trigger event type is not-a-review-trigger", () => {
@@ -151,6 +153,37 @@ describe("classifyEventRow", () => {
 });
 
 describe("deriveLadderVerdict", () => {
+  test("a dispatch takes precedence over an older failure until its own result arrives", () => {
+    const delivery = row({
+      action: "opened",
+      receivedAt: "2026-12-26T15:41:19Z",
+      processedAt: null,
+      outcome: "reviewer_called",
+      errorStage: null,
+      errorMessage: null,
+    });
+    const submitted = {
+      ...delivery,
+      processedAt: "2026-12-26T15:42:24Z",
+      outcome: "review_submitted",
+    };
+    const older = row();
+
+    const pending = deriveLadderVerdict([
+      { ...delivery, verdict: classifyEventRow(delivery) },
+      older,
+    ]);
+    const finished = deriveLadderVerdict([
+      { ...submitted, verdict: classifyEventRow(submitted) },
+      older,
+    ]);
+
+    expect(pending).toMatchObject({ kind: "awaiting-result", isSilence: false });
+    expect(pending.detail).toContain("No final result");
+    expect(pending.detail).not.toMatch(/killed|never finished|timed out/i);
+    expect(finished).toMatchObject({ kind: "review-submitted", isSilence: false });
+  });
+
   test("zero rows is the only silence verdict", () => {
     const v = deriveLadderVerdict([]);
     expect(v.kind).toBe("no-record");
