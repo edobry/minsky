@@ -501,6 +501,7 @@ evidence, deploy, growth, branch-freshness, spec-read, bypass-merge and out-of-b
 pointer) and with Claude's own in the start checkout; else, and with Codex's own tools, read them by
 path.
 
+- **Standing goal** (`standing-goal`) — after confirmed delivery, pauses one unrelated start in the same chat. No pause on an uncertain read. See `docs/standing-goals.md`.
 - **Parallel-work** (`parallel-work-guard`) — PR/dup overlap. `MINSKY_FORCE_PARALLEL`/`_DUPLICATE_OK`.
 - **Bypass-merge** (`bypass-merge-guard`) — `gh api PUT .../merge`. `MINSKY_FORCE_BYPASS`.
 - **Out-of-band merge** (`out-of-band-merge-guard`) — unconfirmed OOB. `MINSKY_ACK_OOB_MERGE`.

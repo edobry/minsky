@@ -66,7 +66,7 @@ Now and only now, fix the code:
 ### 5. Verify all tests pass
 
 - Run the previously failing test — it should now pass
-- Run the full test suite (`bun run validate-all`) — no regressions
+- Verify the full suite and all `bun run validate-all` checks. Follow `/testing-guide` §5 to use CI for checks it runs on the current PR head. Keep required local checks and run any that CI omits, such as `bun run check:agent-tool-provisioning`.
 - If new failures appear, they reveal related issues — fix them or file follow-up tasks
 
 ### 6. Check for similar patterns

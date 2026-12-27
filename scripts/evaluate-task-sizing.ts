@@ -16,6 +16,11 @@ import {
 } from "@minsky/domain/tasks/task-sizing-model";
 import { isSizingSignal } from "@minsky/domain/tasks/task-sizing-features";
 
+import {
+  compareForecasts,
+  referenceRange,
+  type Comparison,
+} from "@minsky/domain/tasks/task-sizing-accuracy";
 import { fitDemand } from "./fit-task-demand";
 
 const date = z.iso.date();
@@ -188,15 +193,100 @@ export function evaluateSizing(
   };
 }
 
+/** Walk forward one UTC start day at a time. All family exclusions and
+ * baselines use exactly the same earlier, observable training outcomes.
+ * Unlike the single-split diagnostics, no reference subgroup is required. */
+export function rollingSizing(cases: readonly Case[], since: string, until: string) {
+  if (date.parse(until) <= date.parse(since)) throw new Error("Invalid date range");
+  const within = cases.filter((r) => r.day >= since && r.day < until);
+  const unscored = { insufficientHistory: 0, notClosed: 0 };
+  const all: Comparison[] = [];
+  const origins = Map.groupBy(within, (r) => r.day);
+  const days = [...origins.keys()].sort().map((day) => {
+    const starts = origins.get(day) ?? [];
+    const test = starts.filter((r) => r.closed < until);
+    const held = new Set(starts.map((r) => r.family));
+    const prior = cases.filter((r) => r.closed < day);
+    const train = prior.filter((r) => !held.has(r.family));
+    const history = new Set(train.map((r) => r.family)).size >= 2;
+    const observed = history && test.length ? rollingFold(train, test) : [];
+    unscored.notClosed += starts.length - test.length;
+    unscored.insufficientHistory += test.length - observed.length;
+    all.push(...observed);
+    return {
+      day,
+      starts: starts.length,
+      training: train.length,
+      unclosedAtOrigin: cases.filter((r) => r.day < day && r.closed >= day).length,
+      removedRelatives: prior.length - train.length,
+      ...compareForecasts(observed),
+    };
+  });
+  return {
+    protocol: "rolling-family-v1",
+    since,
+    until,
+    available: cases.length,
+    starts: within.length,
+    unscored,
+    days,
+    overall: compareForecasts(all),
+  };
+}
+
+function rollingFold(train: Case[], test: Case[]): Comparison[] {
+  const model = fitDemand(train);
+  const values = train.map((r) => r.units);
+  const limits = {
+    smallMax: quantile(values, 1 / 3),
+    mediumMax: quantile(values, 2 / 3),
+  };
+  const median = referenceRange(summarizeDemand(values, limits));
+  const prior = new Map(
+    Array.from(
+      Map.groupBy(train, (r) => r.model),
+      ([id, group]) =>
+        [
+          id,
+          referenceRange(
+            summarizeDemand(
+              group.map((r) => r.units),
+              limits
+            )
+          ),
+        ] as const
+    )
+  );
+  return test.map((row) => {
+    const prediction = demandPrediction(row.features, model);
+    return {
+      actual: row.units,
+      model: row.model,
+      worker: row.model ? prior.get(row.model) : undefined,
+      forecast: {
+        ...prediction,
+        low: Math.max(1, prediction.low),
+        estimate: Math.max(1, prediction.estimate),
+        high: Math.max(1, prediction.high),
+      },
+      limits,
+      median,
+    };
+  });
+}
+
 if (import.meta.main) {
   const [file, day, ...options] = Bun.argv.slice(2);
   const until = options.find((s) => s.startsWith("--until="))?.slice(8);
-  const invalid = options.some(
-    (s) => !["--files", "--exclude-families", `--until=${until}`].includes(s)
-  );
+  const rolling = options.includes("--rolling");
+  const invalid =
+    (rolling && !until) ||
+    options.some(
+      (s) => !["--rolling", "--files", "--exclude-families", `--until=${until}`].includes(s)
+    );
   if (!file || !day || invalid) {
     console.error(
-      "Usage: bun scripts/evaluate-task-sizing.ts cases.json YYYY-MM-DD [--exclude-families] [--files] [--until=YYYY-MM-DD]"
+      "Usage: bun scripts/evaluate-task-sizing.ts cases.json YYYY-MM-DD [--exclude-families] [--files] [--rolling] [--until=YYYY-MM-DD]"
     );
     process.exitCode = 1;
   } else {
@@ -204,7 +294,17 @@ if (import.meta.main) {
       const cases = readCases(await Bun.file(file).json(), options.includes("--files"));
       console.log(
         JSON.stringify(
-          evaluateSizing(cases, day, options.includes("--exclude-families"), until),
+          rolling && until
+            ? {
+                ...rollingSizing(cases, day, until),
+                target: options.includes("--files")
+                  ? "opening-pr-files"
+                  : "first-claude-implementer",
+                inputSha256: new Bun.CryptoHasher("sha256")
+                  .update(JSON.stringify(cases))
+                  .digest("hex"),
+              }
+            : evaluateSizing(cases, day, options.includes("--exclude-families"), until),
           null,
           2
         )
