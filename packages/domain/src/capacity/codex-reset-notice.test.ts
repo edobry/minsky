@@ -5,6 +5,7 @@ import {
   updateResetNotice,
   type ResetNoticeState,
 } from "./codex-reset-notice";
+import { readBulletin } from "./reset-bulletins";
 
 const MINUTE = 60_000;
 const CADENCE = 5 * MINUTE;
@@ -46,6 +47,109 @@ function ok(at: number, scheduled: unknown, latest: unknown = null, watch: unkno
 }
 
 const start = (at = POSTED) => updateResetNotice(null, ok(at, initial), at);
+
+describe("changes between schedule checks", () => {
+  const checked = POSTED + 15 * MINUTE;
+  const seen = checked + MINUTE;
+  const original = {
+    sourceKind: "x_post",
+    sourceId: first.id,
+    sourceTimestamp: iso(POSTED),
+    sourceUrl: first.source.url,
+    authorHandle: first.source.author,
+    textFull: first.text,
+    id: "c040c6c1-ff13-4032-a02c-3f487e2377ee",
+    version: 1,
+    changed: false,
+    previousVersionId: null,
+    capturedAt: iso(checked),
+    lastRecheckAt: null,
+    recheckResult: null,
+    unreachableAt: null,
+  };
+  const revision = {
+    ...original,
+    version: 2,
+    id: "9e6fd1b7-5208-4139-9d26-b2ee29017a89",
+    previousVersionId: original.id,
+    changed: true,
+    capturedAt: iso(seen),
+  };
+  const page = (capture: unknown) => ({ kind: "ok" as const, payload: { items: [capture] } });
+
+  function agreed(capture: unknown) {
+    const state: ResetNoticeState = {
+      ...start(checked),
+      corroboration: "agreed",
+      corroboratedUntil: checked + CADENCE,
+      beaconCursor: checked,
+    };
+    state.bulletin = readBulletin(
+      state,
+      null,
+      ok(checked, initial),
+      page(capture),
+      { comparison: "same-post" },
+      checked,
+      checked
+    );
+    return resetNoticeStateSchema.parse(state);
+  }
+
+  function events(state: ResetNoticeState) {
+    if (!state.bulletin) throw new Error("Missing bulletin after evidence check");
+    return state.bulletin.events;
+  }
+
+  function evidenceOnly(previous: ResetNoticeState, capture: unknown, at = seen) {
+    const state = resetNoticeStateSchema.parse(previous);
+    state.bulletin = readBulletin(state, previous, null, page(capture), null, at, at);
+    expect(state.checkedAt).toBe(checked);
+    expect(state.nextCheckAt).toBe(previous.nextCheckAt);
+    expect(state.cursor).toBe(previous.cursor);
+    expect(state.beaconCursor).toBe(checked);
+    return resetNoticeStateSchema.parse(state);
+  }
+
+  test.each([
+    ["removed", { ...original, unreachableAt: iso(seen) }],
+    ["unclear deadline", { ...revision, textFull: "Reset timing is changing." }],
+  ] as const)("reports one hold at discovery when the post has changed (%s)", (_, changed) => {
+    const before = agreed(original);
+    expect(before.bulletin?.archive).toBe("matched");
+    const held = evidenceOnly(before, changed);
+    expect(held.bulletin?.withheld).toBe(first.id);
+    expect(held.bulletin?.events.map((event) => event.kind)).toEqual(["announced", "revision"]);
+    expect(held.bulletin?.events.at(-1)).toMatchObject({
+      post: first.id,
+      target: first.id,
+      detectedAt: seen,
+      capturedAt: Date.parse(changed.capturedAt),
+    });
+    expect(events(evidenceOnly(held, changed, seen + MINUTE))).toEqual(events(held));
+  });
+
+  test.each([
+    ["Codex reset cancelled.", "cancelled", "cancelled"],
+    ["Codex reset by 2pm PST.", "corrected", "uncertain"],
+  ] as const)(
+    "applies a rechecked historical revision once after restart: %s",
+    (textFull, kind, status) => {
+      const old = { ...revision, capturedAt: iso(POSTED + MINUTE), textFull };
+      const before = agreed(old);
+      expect(before.bulletin?.archive).toBe("historical");
+      expect(before.notice?.status).toBe("scheduled");
+      const fresh = { ...old, lastRecheckAt: iso(seen), recheckResult: "unchanged" };
+      const applied = evidenceOnly(before, fresh);
+      expect(applied.notice?.status).toBe(status);
+      expect(applied.bulletin?.events.map((event) => event.kind)).toEqual(["announced", kind]);
+      expect(applied.bulletin?.events.at(-1)).toMatchObject({ detectedAt: seen, version: 2 });
+      const repeat = evidenceOnly(applied, fresh, seen + MINUTE);
+      expect(repeat.notice).toEqual(applied.notice);
+      expect(events(repeat)).toEqual(events(applied));
+    }
+  );
+});
 
 describe("public Codex announcements", () => {
   test("keeps the next reset's Pacific upper bound distinct from a completed Plus reset", () => {

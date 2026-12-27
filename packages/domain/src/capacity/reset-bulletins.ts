@@ -198,18 +198,20 @@ function trackVersion(book: ResetBulletin, row: Capture) {
     )
       return false;
   }
-  book.versions = [
-    ...versions.filter((r) => r.post !== row.sourceId),
-    {
-      post: row.sourceId,
-      publishedAt: row.sourceTimestamp,
-      capturedAt: row.capturedAt,
-      version: row.version,
-      captureId: row.id,
-      removed,
-    },
-  ].slice(-RESET_NEWS_LIMIT);
-  return last?.version === row.version ? "repeat" : "new";
+  // An old capture establishes ordering. Only a fresh observation can act on it.
+  const tracked = {
+    post: row.sourceId,
+    publishedAt: row.sourceTimestamp,
+    capturedAt: row.capturedAt,
+    version: row.version,
+    captureId: row.id,
+    removed,
+    evaluated: last?.version === row.version && last.evaluated === true,
+  };
+  book.versions = [...versions.filter((r) => r.post !== row.sourceId), tracked].slice(
+    -RESET_NEWS_LIMIT
+  );
+  return tracked;
 }
 
 function takeFollowUp(
@@ -334,11 +336,12 @@ function scheduleEvent(
   previous: ResetNoticeState | null,
   book: ResetBulletin,
   rows: Capture[],
-  revision: Entry | null
+  revision: Entry | null,
+  detectedAt: number
 ) {
   const post = state.notice;
   if (revision) record(book, revision);
-  else if (post && post.deadline > state.checkedAt) {
+  else if (post && post.deadline > detectedAt) {
     const old = previous?.notice;
     const changed =
       old?.id !== post.id || old.deadline !== post.deadline || old.bound !== post.bound;
@@ -378,7 +381,7 @@ function scheduleEvent(
         post: post.id,
         target: post.id,
         publishedAt: post.announcedAt,
-        detectedAt: state.checkedAt,
+        detectedAt,
         capturedAt: copy?.capturedAt ?? null,
         kind,
         association: "same",
@@ -392,8 +395,8 @@ function scheduleEvent(
     if (
       item.kind !== "hint" ||
       item.id === post?.id ||
-      item.updatedAt !== state.checkedAt ||
-      item.announcedAt < state.checkedAt - RESET_NOTICE_FRESH_MS
+      item.updatedAt !== detectedAt ||
+      item.announcedAt < detectedAt - RESET_NOTICE_FRESH_MS
     )
       continue;
     record(book, {
@@ -402,7 +405,7 @@ function scheduleEvent(
       kind: "hint",
       association: "unknown",
       publishedAt: item.announcedAt,
-      detectedAt: state.checkedAt,
+      detectedAt,
       capturedAt:
         rows.find((r) => r.sourceId === item.id && r.sourceTimestamp === item.announcedAt)
           ?.capturedAt ?? null,
@@ -462,13 +465,14 @@ export function readBulletin(
     const accepted = trackVersion(book, source);
     if (accepted) {
       assessArchive(book, source, post, primary, now);
+      const evaluate =
+        !accepted.evaluated &&
+        source.unreachableAt === null &&
+        time(source) >= now - RESET_NOTICE_FRESH_MS;
+      if (evaluate) accepted.evaluated = true;
       if (book.archive === "inconsistent") {
         book.withheld = post.id;
-        if (
-          accepted === "new" &&
-          source.unreachableAt === null &&
-          time(source) >= now - RESET_NOTICE_FRESH_MS
-        ) {
+        if (evaluate) {
           revision = revisedReset(state, source, now);
           if (revision) {
             book.comparison = "unknown";
@@ -487,8 +491,10 @@ export function readBulletin(
         delete book.withheld;
     }
   }
-  if (primary) scheduleEvent(state, previous, book, rows, revision);
-  else if (revision) record(book, revision);
+  // The page can withdraw confidence between primary polls. Date the event at
+  // discovery without moving the primary check, cursor or verification window.
+  if (primary || revision || book.withheld !== prior?.withheld)
+    scheduleEvent(state, previous, book, rows, revision, now);
   if (!active || !post) return book;
   for (const row of rows) {
     const current = state.notice;

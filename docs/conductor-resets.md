@@ -80,7 +80,9 @@ for the same post is a conflict. The supervisor can still plan against the dated
 while account coverage and the right to accelerate remain open questions. An attributed
 withdrawal has its own notice with no competing deadline. Edits to a post follow the
 source version sequence, even when the earlier version reached us after the edit.
-If the evidence page puts a schedule on hold, both schedules must agree and a fresh
+A minute check that puts a schedule on hold alerts the supervisor immediately. It does
+not renew the older schedule. A stale edit sets the source order and can take effect
+once if the source later verifies that same edit. Both schedules must agree and a fresh
 matching capture must clear the hold before the supervisor hears that timing is restored.
 
 “By” and “before” are upper bounds. “At” states a time. The parser accepts a short

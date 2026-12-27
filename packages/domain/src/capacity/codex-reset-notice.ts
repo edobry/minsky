@@ -106,6 +106,7 @@ const revision = z
     version: z.int().positive(),
     captureId: z.uuid(),
     removed: z.boolean(),
+    evaluated: z.boolean().optional(),
   })
   .refine((r) => r.publishedAt <= r.capturedAt);
 const bulletin = z.strictObject({
