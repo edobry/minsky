@@ -26,7 +26,20 @@ const binding = {
 };
 const member = z.strictObject({ ...binding, suspended: z.boolean() });
 const release = z.strictObject({ hold: ref, id: ref, by: thread, since: ref, at: time });
-const attempt = z.strictObject({ area: ref, holder: thread, release: ref, id: ref, at: time });
+const serviceRecipients = z.array(ref).min(1).optional();
+const serviceSend = z.strictObject({
+  since: binding.since,
+  mode: z.enum(["notice", "combined"]),
+  returned: z.strictObject({ target: thread, turn: proof }).optional(),
+});
+const attempt = z.strictObject({
+  area: ref,
+  holder: thread,
+  release: ref,
+  id: ref,
+  at: time,
+  service: serviceSend.optional(),
+});
 const ledger = z.strictObject({
   hold: ref,
   coordinator: ref,
@@ -34,6 +47,7 @@ const ledger = z.strictObject({
   added: z.array(member),
   release: release.nullable(),
   attempts: z.array(attempt),
+  serviceRecipients,
 });
 
 const snapshot = z.strictObject({
@@ -41,6 +55,7 @@ const snapshot = z.strictObject({
   release: ref,
   expected: z.array(ref).min(1),
   observations: z.array(z.unknown()),
+  serviceRecipients,
 });
 const evidence = {
   ...binding,
@@ -49,6 +64,7 @@ const evidence = {
   checkedAt: time,
   contacts: z.array(ref),
   proof,
+  notice: z.strictObject({ attempt: proof, turn: proof, item: proof, at: time }).optional(),
 };
 const available = {
   ...evidence,
@@ -90,6 +106,8 @@ type Decision =
   | "exhausted"
   | "continued";
 
+type Assessment = { area: string; decision: Decision; notice?: "verified" | "unverified" };
+
 function parse(source: string): unknown {
   const value: unknown = JSON.parse(source);
   // JSON.parse drops duplicate keys, including escaped aliases. Compare
@@ -117,7 +135,7 @@ function current(owners: Register, area: string, holder: string, since: string |
   );
 }
 
-function decide(entry: Member, row: Observation, issued: Release, contacts: Attempt[]): Decision {
+function workAfter(entry: Member, row: Observation, issued: Release, contacts: Attempt[]) {
   if (
     row.holder !== entry.holder ||
     row.since !== entry.since ||
@@ -125,9 +143,10 @@ function decide(entry: Member, row: Observation, issued: Release, contacts: Atte
     row.release !== issued.id ||
     row.contacts.length !== contacts.length
   )
-    return "review";
+    return undefined;
 
   let boundary = entry.since ? Math.max(issued.at, Date.parse(entry.since)) : issued.at;
+  let workBoundary = boundary;
   for (const [index, sent] of contacts.entries()) {
     if (
       sent.holder !== entry.holder ||
@@ -135,10 +154,27 @@ function decide(entry: Member, row: Observation, issued: Release, contacts: Atte
       sent.at <= boundary ||
       sent.id !== row.contacts[index]
     )
-      return "review";
+      return undefined;
     boundary = sent.at;
+    // A service-only notice may arrive after the work has already been verified.
+    if (sent.service?.mode === "notice") continue;
+    // A follow-up can be sent before an earlier combined release arrives.
+    workBoundary = Math.max(workBoundary, boundary);
+    if (sent.service?.mode === "combined" && row.notice?.attempt === sent.id) {
+      workBoundary = Math.max(workBoundary, row.notice.at);
+    }
   }
-  if (row.checkedAt <= boundary) return "review";
+  if (row.checkedAt <= boundary) return undefined;
+  return workBoundary;
+}
+
+function decide(
+  entry: Member,
+  row: Observation,
+  issued: Release,
+  contacts: Attempt[],
+  workBoundary: number
+): Decision {
   switch (row.state) {
     case "pending":
     case "active":
@@ -154,7 +190,7 @@ function decide(entry: Member, row: Observation, issued: Release, contacts: Atte
       return "exhausted";
     case "worked":
     case "continued":
-      if (row.first.at <= boundary || row.first.at > row.checkedAt) return "review";
+      if (row.first.at <= workBoundary || row.first.at > row.checkedAt) return "review";
       if (row.state === "worked") return "follow-through";
       if (row.next.at <= row.first.at || row.next.at > row.checkedAt) return "review";
       if (entry.suspended && !row.restored) return "follow-through";
@@ -164,12 +200,32 @@ function decide(entry: Member, row: Observation, issued: Release, contacts: Atte
 
 function proofs(row: Observation): string[] {
   const refs = [row.proof];
+  if (row.notice) refs.push(row.notice.item);
   if ("first" in row) refs.push(row.first.proof);
   if (row.state === "continued") {
     refs.push(row.next.proof);
     if (row.restored) refs.push(row.restored);
   }
   return refs;
+}
+
+// Conductor records the intended send first, then the transport result. The
+// recipient observation must independently match the attempt in the message.
+// Turn IDs alone are ambiguous when a notice joins work already in progress.
+function receivedNotice(row: Observation, contacts: Attempt[]) {
+  const notice = row.notice;
+  const sends = contacts.filter((contact) => contact.service);
+  const sent = sends[0];
+  const service = sent?.service;
+  if (!notice || sends.length !== 1 || !sent || !service?.returned) return false;
+  return (
+    service.since === row.since &&
+    service.returned.target === row.holder &&
+    service.returned.turn === notice.turn &&
+    sent.id === notice.attempt &&
+    notice.at >= sent.at &&
+    notice.at <= row.checkedAt
+  );
 }
 
 function repeated(values: string[]) {
@@ -190,7 +246,15 @@ function reconcile(
   const issued = record.release;
   const members = [...record.parked, ...record.added];
   const expected = new Set(facts.expected);
-  const areas = new Set([...members.map((m) => m.area), record.coordinator, ...expected]);
+  const original = record.serviceRecipients ?? [];
+  const observed = facts.serviceRecipients ?? [];
+  const service = new Set([...original, ...observed]);
+  const areas = new Set([
+    ...members.map((m) => m.area),
+    record.coordinator,
+    ...expected,
+    ...service,
+  ]);
   const observations = facts.observations.map((raw) => observation.safeParse(raw));
   const rows = observations.flatMap((result) => (result.success ? [result.data] : []));
   const attempts = record.attempts;
@@ -203,21 +267,38 @@ function reconcile(
     !current(owners, "conductor", issued.by, issued.since) ||
     issued.at < Date.parse(issued.since) ||
     expected.size !== facts.expected.length ||
-    attempts.some((a) => !areas.has(a.area)) ||
+    original.length !== service.size ||
+    observed.length !== service.size ||
+    new Set(original).size !== service.size ||
+    new Set(observed).size !== service.size ||
+    [...service].some((area) => !expected.has(area)) ||
+    attempts.some((a) => !areas.has(a.area) || (a.service && !service.has(a.area))) ||
+    rows.some((row) => row.notice && !service.has(row.area)) ||
     repeated([record.hold, facts.release, ...attempts.map((a) => a.id)]).size > 0;
   // A bad row cannot make another one disappear. Retain identifiable bad
   // observations as conflicts for that area, and flag unplaced ones globally.
   const labels = facts.observations.map((raw) => z.object({ area: ref }).safeParse(raw));
   const ambiguous = labels.some((item) => !item.success || !areas.has(item.data.area));
+  // Many areas can share one quota hold. A delivery turn can also contain
+  // multiple messages. Neither is a message ID, an attempt or a work result.
+  const turns = new Set(rows.flatMap((row) => (row.notice ? [row.notice.turn] : [])));
+  const restrictions = new Set(
+    rows.flatMap((row) => (row.state === "held" && service.has(row.area) ? [row.otherHold] : []))
+  );
   const duplicates = repeated([
     record.hold,
     facts.release,
     ...attempts.map((a) => a.id),
     ...rows.flatMap(proofs),
+    ...turns,
+    ...restrictions,
   ]);
 
-  function assess(area: string): Decision {
-    if (invalid || !issued || ambiguous || !expected.has(area)) return "review";
+  const conversations = new Set([issued?.by, ...members.map((member) => member.holder)]);
+  function assess(area: string): Assessment {
+    const review: Assessment = { area, decision: "review" };
+    if (service.has(area)) review.notice = "unverified";
+    if (invalid || !issued || ambiguous || !expected.has(area)) return review;
     const entries = members.filter((m) => m.area === area);
     const entry = entries[0];
     if (
@@ -227,21 +308,42 @@ function reconcile(
       members.some((other) => other.area !== area && other.holder === entry.holder) ||
       !current(owners, area, entry.holder, entry.since)
     )
-      return "review";
-    const count = labels.filter((item) => item.success && item.data.area === area).length;
+      return review;
     const row = rows.find((o) => o.area === area);
-    if (count !== 1 || !row || proofs(row).some((p) => duplicates.has(p))) return "review";
-    return decide(
-      entry,
-      row,
-      issued,
-      attempts.filter((a) => a.area === area)
-    );
+    const count = labels.filter((item) => item.success && item.data.area === area).length;
+    if (
+      count !== 1 ||
+      !row ||
+      proofs(row).some((p) => duplicates.has(p)) ||
+      (row.notice && duplicates.has(row.notice.turn)) ||
+      (row.state === "held" && service.has(area) && duplicates.has(row.otherHold))
+    )
+      return review;
+    const contacts = attempts.filter((a) => a.area === area);
+    const boundary = workAfter(entry, row, issued, contacts);
+    if (boundary === undefined) return review;
+    const decision = decide(entry, row, issued, contacts, boundary);
+    if (!service.has(area)) return { area, decision };
+    const verified =
+      row.notice &&
+      !conversations.has(row.notice.item) &&
+      !conversations.has(row.notice.turn) &&
+      !conversations.has(row.notice.attempt) &&
+      receivedNotice(row, contacts);
+    // Review outstanding service evidence separately. Neither its absence
+    // nor a service-only contact authorizes a wake or another send.
+    return {
+      area,
+      decision: decision === "notify" || decision === "recover" ? "verify" : decision,
+      notice: verified ? "verified" : "unverified",
+    };
   }
 
-  const decisions = Array.from(areas, (area) => ({ area, decision: assess(area) }));
+  const decisions = Array.from(areas, assess);
   const complete = decisions.every(
-    ({ decision }) => decision === "held" || decision === "exhausted" || decision === "continued"
+    ({ decision, notice }) =>
+      notice !== "unverified" &&
+      (decision === "held" || decision === "exhausted" || decision === "continued")
   );
   return { hold: record.hold, release: issued?.id ?? null, complete, rows: decisions };
 }

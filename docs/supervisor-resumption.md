@@ -34,7 +34,8 @@ currently active chats alone.
    `send_message_to_thread`. Recheck after an interrupted send. If delivery is
    uncertain keep it pending until verified. A second sender must never replay
    the same plan. Regenerate observations after each change.
-4. Send the narrow release directly, staggered within current capacity limits.
+4. For service restoration, follow the separate procedure below. For work,
+   send the narrow release directly, staggered within current capacity limits.
    Name the hold, release, attempt and assigned step. Include the restrictions
    that remain, the previously suspended continuation to check and the evidence
    to return. The recipient checks ownership and existing work, resumes the
@@ -54,6 +55,94 @@ currently active chats alone.
    existing control checkpoint. Escalate unresolved cases with the failed
    attempt and evidence, without waking the entire group again. Stop checking
    this release when accounted. Leave other holds and their own rosters intact.
+
+## When a shared service comes back
+
+Keep two questions separate. Did the service all-clear reach this holder? May
+they do any work? A quota limit, a queued check or a user pause can still
+apply after the service returns. A work result cannot prove receipt either.
+
+At the start of a service hold, record `serviceRecipients` in the ledger.
+List the affected **areas** once each, including the coordinator and additions
+if affected. Keep the wider roster intact. An exhausted assignment outside the
+outage can still appear in `expected`. Independently reconstruct
+`serviceRecipients` in the observations from the original outage notices and
+any transfers. The two lists must be nonempty and agree, regardless of order.
+
+Omit both lists for an ordinary release. The checker cannot tell an old ledger
+with no service information from an ordinary hold. Before checking an older
+outage, reconcile both lists from source. Never infer scope from an ID or from
+the recipients who already answered.
+
+For each affected area, verify the current appointment and inspect existing
+deliveries first. Conductor alone can issue a notice, subject to the original
+contact limits. Include the hold, release and unique attempt ID and name the
+restrictions still in force. For a service-only message, explicitly state that
+it requests no work or reply. Leave a protected user pause untouched. If a
+notice would wake it, leave the gap visible until authorized contact is possible.
+
+1. Before sending, record the usual attempt with `service.since` copied from
+   the intended appointment and `service.mode` set to `notice`. Use `combined`
+   only when the same message also carries an independently authorized work
+   release. Leave `returned` absent until the sender actually receives a result.
+2. Save the returned target thread and turn on that attempt. Reconcile any
+   uncertainty against the original send. Keep all attempts in order, including
+   service-only attempts, in the ledger and the observation's `contacts`.
+3. Independently inspect the receiving conversation. Match the actual
+   restoration message, its attempt ID, hold and release in the intended
+   holder's thread and returned turn. Record the receiving item ID and its
+   time as `notice` on that area's fresh observation. Several messages can
+   share one turn. Never use the turn ID, an acknowledgment or a work result
+   as the item ID.
+
+For example, both documents can name `"serviceRecipients": ["lead"]` in the
+example below. For a holder still under a quota hold, the recorded attempt
+after the return would be
+
+```json
+{
+  "area": "lead",
+  "holder": "00000000-0000-4000-8000-000000000002",
+  "release": "lab-release",
+  "id": "send-a",
+  "at": 1767225602000,
+  "service": {
+    "since": null,
+    "mode": "notice",
+    "returned": { "target": "00000000-0000-4000-8000-000000000002", "turn": "turn-a" }
+  }
+}
+```
+
+Use this observation in place of the example's missed work
+
+```json
+{
+  "area": "lead",
+  "holder": "00000000-0000-4000-8000-000000000002",
+  "since": null,
+  "step": "verify",
+  "release": "lab-release",
+  "checkedAt": 1767225603000,
+  "fresh": true,
+  "proof": "checked-quota",
+  "contacts": ["send-a"],
+  "state": "held",
+  "otherHold": "weekly-limit",
+  "notice": { "attempt": "send-a", "turn": "turn-a", "item": "message-a", "at": 1767225602500 }
+}
+```
+
+The result for this area is `decision: held` and `notice: verified`. Removing
+the receiving item evidence leaves the release incomplete. A verified notice
+does not count as resumed work, restore reminders or invalidate prior work
+when sent alone. A combined release needs separate work evidence after receipt.
+
+An affected area with missing or conflicting evidence stays open. `unverified`,
+`verify` and `review` call for inspection only. Do not send again, start work
+or wake a conversation on that basis. Keep the original evidence if more than
+one service send exists and resolve the ambiguity at source. The checker cannot
+authenticate a message or detect a recipient omitted from both lists.
 
 ## Run the release check
 
@@ -119,6 +208,9 @@ or detect a recipient omitted from **both** records.
 | `continued`         | Supply `first` and a distinct later `next`, both with `at` and `proof`. If `suspended` is true, include `restored` with the checked continuation reference.               |
 | `held`              | Supply `otherHold` and verify it covers all remaining eligible actions. Carry the area into that hold's record.                                                           |
 | `exhausted`         | Verify completion and the absence of other authorized steps in this assignment.                                                                                           |
+
+For a service recipient, the checker returns `verify` in place of `notify`
+or `recover`. Inspect the service evidence and check any work release separately.
 
 Use the existing queue comparison for independent eligibility checks. Missing,
 conflicting or stale observations require review. Leave an unknown case open.
