@@ -280,9 +280,13 @@ bun scripts/verify-incremental-typecheck.ts --compiler /path/to/native/tsc
 The probe uses disposable projects and reserves a slot when local limits apply. Each starts clean,
 introduces a type error and repairs it. At every step the probe compares the exit code and
 complete compiler output from a fresh check, a separate empty cache and a reused cache.
-It tests a global declaration, [a change in module resolution](https://github.com/microsoft/TypeScript/issues/65954),
-[an augmentation through a re-export](https://github.com/microsoft/TypeScript/issues/64386),
-both direct controls and a package that exchanges two export targets.
+
+On 27 December 2026 UTC, both upstream reports were open. TypeScript labeled the
+[change in module resolution](https://github.com/microsoft/TypeScript/issues/65954) a bug
+and the [augmentation through a re-export](https://github.com/microsoft/TypeScript/issues/64386)
+“Needs Investigation”. Native TypeScript 7.1.2 missed the assignment error in both cases
+and when a package exchanged two export targets. It caught the errors in the direct
+import, direct augmentation and global declaration controls.
 
 | Exit | Meaning                                                                                        |
 | ---- | ---------------------------------------------------------------------------------------------- |
