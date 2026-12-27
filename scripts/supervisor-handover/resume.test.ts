@@ -45,7 +45,7 @@ const ledger = {
   hold,
   coordinator: coordinator.area,
   parked: [coordinator, lab],
-  added: [late, lab],
+  added: [late],
   release,
   attempts: [],
 };
@@ -140,6 +140,23 @@ describe("authority and scope", () => {
     expect(run(ledger, { ...facts, expected: ["lab", late.area] }).complete).toBe(false);
     const conflict = { ...ledger, added: [late, { ...lab, step: "new" }] };
     expect(inspect(eligible(lab), conflict)).toBe("review");
+  });
+
+  // An overlapping roster entry used to count as one. Even identical duplicates
+  // must stay open until the issuer reconciles the independent lists.
+  test.each([
+    ["parked", { ...ledger, parked: [coordinator, lab, lab] }],
+    ["added", { ...ledger, parked: [coordinator], added: [lab, late, lab] }],
+    ["both lists", { ...ledger, added: [late, lab] }],
+  ] as const)("duplicates in %s require review without delaying other areas", (_, record) => {
+    expect(inspect(eligible(lab), record)).toBe("review");
+    const result = run(record, {
+      ...snapshot,
+      observations: [continued(lab), coordinatorWork, lateWork],
+    });
+    expect(result.complete).toBe(false);
+    expect(result.rows).toContainEqual({ area: lab.area, decision: "review" });
+    expect(result.rows).toContainEqual({ area: late.area, decision: "continued" });
   });
 
   test("a missing coordinator in both roster lists remains an obligation", () => {

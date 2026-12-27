@@ -21,6 +21,10 @@ currently active chats alone.
    a quota refill alone or permission to run a local check cannot lift another hold.
 2. Independently reconstruct the expected areas from issued notices, handoffs and
    exceptions. Check the register and direct appointments against current chats.
+   Keep one entry per area across the parked list and additions. A repeat, even
+   with identical fields, requires review. Preserve the original notices. Verify
+   whether both refer to the same assignment and owner before preparing a
+   reconciled copy. Keep every contact attempt in order in that copy.
    Retain any legitimate loss of scope with evidence. Reconcile transfers before
    contacting the new holder. Keep the former record for audit. Never resend to
    a previous holder or infer identity from a similar name.

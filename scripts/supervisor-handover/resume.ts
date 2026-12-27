@@ -223,7 +223,7 @@ function reconcile(
     if (
       !entry ||
       entry.holder === issued.by ||
-      entries.some((m) => JSON.stringify(m) !== JSON.stringify(entry)) ||
+      entries.length !== 1 ||
       members.some((other) => other.area !== area && other.holder === entry.holder) ||
       !current(owners, area, entry.holder, entry.since)
     )
