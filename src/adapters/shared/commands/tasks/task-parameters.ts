@@ -388,6 +388,12 @@ const directionCallerParam = {
 export const tasksSpecParams = {
   ...taskIdParam,
   ...taskSpecParams,
+  page: {
+    schema: z.number().int().positive(),
+    description: "Codex long read. Start at 1 and read through page.total in order. Omit section.",
+    required: false,
+    cliHidden: true,
+  },
   ...taskContextParams,
   ...outputFormatParams,
   ...directionCallerParam,

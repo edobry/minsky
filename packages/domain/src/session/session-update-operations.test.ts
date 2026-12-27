@@ -122,8 +122,12 @@ describe("managed workspace dependency refresh", () => {
     sessionDB.getSessionWorkdir = async () => WORKDIR;
     const gitService = new FakeGitService({ defaultBranch: branch });
     let head = before;
-    gitService.execInRepository = async (_path, command) =>
-      command === "git rev-parse HEAD" ? head : "";
+    const read = gitService.execInRepository.bind(gitService);
+    gitService.execInRepository = async (path, command) => {
+      if (command === "git rev-parse HEAD") return head;
+      if (command === "git rev-parse stash@{0}") return "";
+      return read(path, command);
+    };
     const merge = mock(async () => {
       head = after;
       return { updated: true, skipped: false, workdir: WORKDIR };
@@ -180,8 +184,8 @@ describe("managed workspace dependency refresh", () => {
       } else {
         const run = deps.gitService.execInRepository.bind(deps.gitService);
         deps.gitService.execInRepository = async (path, command) => {
-          if (command.includes("@{u}")) return "origin/example";
-          if (command.startsWith("git rev-list")) return "0 1";
+          if (command.includes("%(upstream)")) return "refs/remotes/origin/example";
+          if (command.startsWith("git rev-list --left-right --count")) return "0 1";
           return run(path, command);
         };
       }

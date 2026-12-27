@@ -290,6 +290,8 @@ export interface PushOptions {
   debug?: boolean;
   /** GitHub App installation token for push authentication (mt#1477). */
   authToken?: string;
+  /** Publish only this checked fast-forward to this existing branch. Internal to workspace updates. */
+  guardedUpdate?: { branch: string; destinationTip: string; outgoingCommit: string };
 }
 
 export interface PushResult {

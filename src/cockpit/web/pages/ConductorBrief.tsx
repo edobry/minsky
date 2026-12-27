@@ -35,6 +35,7 @@ const date = (ms: number) =>
 export function NumberField({
   id,
   value,
+  min = 0,
   max,
   step,
   className,
@@ -42,6 +43,7 @@ export function NumberField({
 }: {
   id: string;
   value: number;
+  min?: number;
   max: number;
   step: number;
   className?: string;
@@ -49,13 +51,13 @@ export function NumberField({
 }) {
   const [typed, setTyped] = useState<{ text: string; value: number } | null>(null);
   const draft = typed?.value === value ? typed.text : null;
-  const valid = (n: number) => n >= 0 && n <= max && (step !== 1 || Number.isInteger(n));
+  const valid = (n: number) => n >= min && n <= max && (step !== 1 || Number.isInteger(n));
   return (
     <input
       id={id}
       type="number"
       inputMode={step === 1 ? "numeric" : "decimal"}
-      min={0}
+      min={min}
       max={max}
       step={step}
       aria-invalid={draft !== null && !(draft !== "" && valid(Number(draft)))}

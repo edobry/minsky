@@ -719,7 +719,8 @@ describe("ConflictDetectionService", () => {
         instrumentedDeps
       );
 
-      expect(mockGitFetchWithTimeout).toHaveBeenCalledWith("origin", baseBranch, {
+      // A tag must never satisfy the request for a deleted branch.
+      expect(mockGitFetchWithTimeout).toHaveBeenCalledWith("origin", `refs/heads/${baseBranch}`, {
         workdir: testRepoPath,
       });
     });

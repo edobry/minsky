@@ -176,6 +176,7 @@ export async function createProject(state: string) {
     }
     const plain = command.replaceAll("'", "");
     if (
+      plain === "git config --get-all remote.origin.fetch" ||
       plain === "git remote get-url origin" ||
       plain === "git rev-parse HEAD" ||
       plain === "git rev-parse stash@{0}" ||
