@@ -42,7 +42,12 @@ import {
   tieToQuestion,
   type NumberedRefusal,
 } from "./numbered-reply";
-import { ASK_AGAIN, readTheMessage, type MeaningRefusal } from "./typed-words-meaning";
+import {
+  ASK_AGAIN,
+  bareAnswerOf,
+  readTheMessage,
+  type MeaningRefusal,
+} from "./typed-words-meaning";
 import type { Ask, AskOption, InChatAnswer } from "./types";
 
 export interface TypedAnswerRequest {
@@ -152,7 +157,7 @@ interface AnsweringPart {
 function record(
   ask: Ask,
   request: TypedAnswerRequest,
-  message: TypedMessage,
+  message: Pick<TypedMessage, "at" | "lineId" | "text" | "saidBefore">,
   option: AskOption | undefined,
   recordedBy: string,
   part?: AnsweringPart
@@ -204,6 +209,90 @@ function record(
   };
 }
 
+/** Checked against a native Desktop receipt and the two original Postgres lines. */
+export interface StoredCodexReply {
+  chat: string;
+  lineId: string;
+  questionAt: string;
+  questionText: string;
+  startedAt: string;
+  at: string;
+  text: string;
+}
+
+/**
+ * One complete question with its own link or short id, followed by one whole answer.
+ * A prior "yes" in a chat or a quote taken out of a longer reply is never tried instead.
+ */
+export function judgeCodexReply(
+  ask: Ask,
+  request: TypedAnswerRequest,
+  reply: StoredCodexReply | null,
+  recordedBy: string
+): TypedAnswerVerdict {
+  const checked = checkTheRequest(ask, request);
+  if ("accepted" in checked) return checked;
+  const uncertain = () =>
+    refuse(
+      "words-not-found",
+      "No verified direct Codex reply to this version of the Ask was found."
+    );
+  if (
+    !reply ||
+    !reply.lineId.trim() ||
+    reply.chat !== request.chat ||
+    !ask.shortId ||
+    !ask.question.trim() ||
+    !checked.option ||
+    !ask.options?.length
+  )
+    return uncertain();
+  const edits = ask.metadata?.[EDIT_HISTORY_METADATA_KEY];
+  if (
+    edits !== undefined &&
+    (!Array.isArray(edits) ||
+      edits.some(
+        (edit) => typeof edit?.editedAt !== "string" || !Number.isFinite(Date.parse(edit.editedAt))
+      ))
+  )
+    return uncertain();
+  const q = Date.parse(reply.questionAt);
+  const start = Date.parse(reply.startedAt);
+  const at = Date.parse(reply.at);
+  if (!(answerableSince(ask).getTime() < q && q < start && start <= at)) return uncertain();
+  // Flag names and paths in an authorization can be case-sensitive.
+  const shown = reply.questionText.trim();
+  const pick = bareAnswerOf(reply.text, ask.options);
+  const link = `[${ask.shortId}](minsky://ask/${ask.id})`;
+  const expected = [
+    `${ask.question} ${link}`,
+    `${link} ${ask.question}`,
+    `${ask.shortId} ${ask.question}`,
+  ];
+  if (
+    !expected.includes(shown) ||
+    /(^|\n)\s*>/.test(reply.questionText) ||
+    asksNamedIn(ask.question).length ||
+    request.quote.trim() !== reply.text.trim() ||
+    // This format shows the question without a numbered list of options.
+    !pick ||
+    pick === "number" ||
+    pick === "place" ||
+    reply.text.length > MESSAGE_KEPT
+  )
+    return uncertain();
+  const reading = readTheMessage(ask, checked.option, reply.text);
+  if (!reading.ok) return refuse(reading.refusal, reading.why);
+  const inChat = record(
+    ask,
+    request,
+    { ...reply, saidBefore: [reply.questionText] },
+    checked.option,
+    recordedBy
+  );
+  return { accepted: true, inChat, payload: reading.payload };
+}
+
 /**
  * Decide whether the message that holds the quoted words is his answer to this ask.
  *
@@ -225,11 +314,7 @@ export function judgeTypedAnswer(
   const checked = checkTheRequest(ask, request);
   if ("accepted" in checked) return checked;
   if (files === null) {
-    return refuse(
-      "no-chat-file",
-      `No Claude chat file was found for chat "${request.chat}". ` +
-        "Codex chats and the phone channel are not supported yet."
-    );
+    return refuse("no-chat-file", "No supported conversation evidence was found for this reply.");
   }
   const search = findTypedWords(files, request.quote, answerableSince(ask));
   if (!search.found) {

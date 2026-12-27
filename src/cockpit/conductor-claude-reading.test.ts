@@ -1,4 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { DAY_LIMIT } from "@minsky/domain/capacity/claude-refresh";
+import {
+  createVisitRefresh,
+  createVisitRequest,
+  visitTiming,
+  type VisitHost,
+} from "./conductor-claude-refresh";
 import { CLAUDE_USAGE_SOURCE } from "@minsky/domain/capacity/claude-source";
 import type { CapacityCollectRequest, CapacitySnapshot } from "@minsky/domain/capacity/collector";
 import { scanClaudePromotionNotice } from "@minsky/domain/capacity/local-sources";
@@ -491,7 +498,7 @@ const UNEXPECTED = "unexpected-command" as const;
 const NOW = Date.UTC(2026, 11, 21, 22, 40, 0);
 const OWNER = "0193a3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b";
 const OTHER = "0193a3b4-5c6d-7e8f-9a0b-000000000000";
-function collect(account: string) {
+function collect(account: string, fetchedAt?: number) {
   return async (request: CapacityCollectRequest): Promise<CapacitySnapshot> => {
     const readings = [
       {
@@ -514,6 +521,7 @@ function collect(account: string) {
       kind: "collected",
       provider: request.provider,
       accountRef: account,
+      ...(fetchedAt === undefined ? {} : { liveFetch: { workerPath: true, fetchedAt } }),
       readings,
       accountState: { latestAnswer: answerOf(readings), boundaries: {} },
     };
@@ -536,7 +544,8 @@ function ledger(over: Partial<RefreshPolicyState> = {}): RefreshPolicyState {
 
 function assessWith(
   state: RefreshPolicyState | "unreadable" | null | (() => never),
-  signedIn = OWNER
+  signedIn = OWNER,
+  fetchedAt?: number
 ): () => Promise<ProviderAssessment> {
   return () =>
     assessProviderCapacity(
@@ -544,7 +553,7 @@ function assessWith(
       {
         caller: { kind: "local", env: {} },
         claudeVersion: async () => "2.1.353",
-        collect: collect(signedIn),
+        collect: collect(signedIn, fetchedAt),
         refreshPolicy: async () => (typeof state === "function" ? state() : state),
         now: () => NOW,
       }
@@ -729,6 +738,136 @@ describe("private Claude availability", () => {
     expect(out.status).toBe(503);
     expect(out.body).toEqual(unavailable);
     expect(events).toEqual([{ stage }]);
+  });
+});
+
+describe("eligibility for a fresh Claude reading on a visit", () => {
+  const minute = 60_000;
+  const later = (minutes: number) => ({
+    state: "waiting" as const,
+    earliestAt: NOW + minutes * minute,
+  });
+  const noCheck = () => {
+    throw new Error("unexpected check");
+  };
+  const blocked = createVisitRefresh(noCheck, noCheck);
+  async function from(state: RefreshPolicyState | "unreadable" | null) {
+    const fetchedAt = NOW - 3 * 3_600_000;
+    return visitTiming(await assessWith(state, OWNER, fetchedAt)(), state, fetchedAt);
+  }
+
+  test("a newer worker cache fetch delays a visit even when the displayed model is old", async () => {
+    const state = ledger({ attempts: [] });
+    const fetchedAt = NOW - 2 * minute;
+    const assessment = await assessWith(state, OWNER, fetchedAt)();
+    expect(blocked(visitTiming(assessment, state, fetchedAt), true)).toEqual(later(3));
+  });
+
+  test("reports the next possible request, respecting attempts, backoff and daily cap", async () => {
+    expect(blocked(await from(ledger()), true)).toEqual(later(4));
+    expect(blocked(await from(ledger({ failures: 2 })), true)).toEqual(later(19));
+    const attempts = Array.from({ length: DAY_LIMIT }, (_, i) => NOW - (DAY_LIMIT - i) * minute);
+    expect(blocked(await from(ledger({ attempts })), true)).toEqual(later(24 * 60 - DAY_LIMIT));
+  });
+
+  test("does not use another login, disabled checks, unreadable state or a missing enrollment", async () => {
+    const unverified = visitTiming(await assessWith(ledger())(), ledger(), null);
+    expect(blocked(unverified, true)).toEqual({ state: "unavailable", earliestAt: null });
+    for (const state of [
+      ledger({ account: OTHER }),
+      ledger({ enabled: false }),
+      ledger({ enrolled: false }),
+      ledger({ halted: UNEXPECTED }),
+      "unreadable" as const,
+      null,
+    ]) {
+      expect(blocked(await from(state), true)).toEqual({ state: "unavailable", earliestAt: null });
+    }
+  });
+
+  // mt#6546: a source-shaped directory can lack the collector or run inside a bundle.
+  const bun = "/opt/bin/bun";
+  const helper = "/checkout/scripts/refresh-claude-usage.ts";
+  function launchFixture(overrides: Partial<VisitHost>) {
+    const launches: string[][] = [];
+    const start = createVisitRequest({
+      directory: "/checkout/src/cockpit",
+      execPath: bun,
+      bunVersion: "1.5.0",
+      lstat: (path) => ({ isFile: () => path === helper }),
+      requireReadable: (path) => {
+        if (path !== helper) throw new Error("wrong helper");
+      },
+      run: async (argv) => {
+        launches.push(argv);
+        return 0;
+      },
+      ...overrides,
+    });
+    return { request: createVisitRefresh(start, () => {}), launches };
+  }
+
+  const fileError = (code: string) => (): never => {
+    throw new Error(code);
+  };
+  const unsupported: [string, Partial<VisitHost>][] = [
+    ["missing helper", { lstat: fileError("ENOENT") }],
+    ["non-regular helper", { lstat: () => ({ isFile: () => false }) }],
+    ["unreadable helper", { requireReadable: fileError("EACCES") }],
+    ["non-Bun runtime", { bunVersion: undefined }],
+    ["bundled executable", { execPath: "/opt/bin/minsky" }],
+    ["relative executable", { execPath: "bun" }],
+    ["non-source layout", { directory: "/checkout/dist" }],
+  ];
+
+  test.each(unsupported)("%s leaves the visit unavailable without spawning", async (_, host) => {
+    const { request, launches } = launchFixture(host);
+    const reading = await from(ledger({ attempts: [] }));
+
+    const refresh = request(reading, true);
+
+    expect({ refresh, launches }).toEqual({
+      refresh: { state: "unavailable", earliestAt: null },
+      launches: [],
+    });
+  });
+
+  test("a supported checkout requests only the fixed helper and coalesces visits", async () => {
+    const { request, launches } = launchFixture({});
+    const reading = await from(ledger({ attempts: [] }));
+
+    expect(request(reading, true).state).toBe("updating");
+    expect(request(reading, true).state).toBe("updating");
+    expect(launches).toEqual([[bun, "--no-env-file", helper, "--request"]]);
+  });
+
+  test("an interrupted or failed launch releases the guard and never updates the old evidence", async () => {
+    let attempts = 0;
+    let failures = 0;
+    const failure = new Error("fake private detail");
+    const rejected = Promise.withResolvers<void>();
+    const request = createVisitRefresh(
+      () => {
+        attempts++;
+        if (attempts === 1) throw failure;
+        if (attempts === 2) return rejected.promise;
+        return Promise.resolve();
+      },
+      () => {
+        failures++;
+      }
+    );
+    const reading = await from(ledger({ attempts: [NOW - 5 * minute] }));
+    const previous = JSON.stringify(reading);
+    expect(request(reading, true)).toEqual({ state: "unavailable", earliestAt: null });
+    expect(request(reading, true).state).toBe("updating");
+    rejected.reject(failure);
+    await expect(rejected.promise).rejects.toThrow(failure);
+    expect(request(reading, false)).toEqual(later(0));
+    expect(request(reading, true).state).toBe("updating");
+    expect(attempts).toBe(3);
+    expect(failures).toBe(2);
+    expect(JSON.stringify(reading)).toBe(previous);
   });
 });
 

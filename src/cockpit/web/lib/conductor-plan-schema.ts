@@ -92,6 +92,7 @@ const planBlock = z.union([
 ]);
 
 const planSummary = z.object({
+  priority: z.array(z.string()).optional(),
   name: z.string(),
   strategy: z.string(),
   setBy: z.string(),

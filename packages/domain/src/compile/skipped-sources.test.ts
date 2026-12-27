@@ -8,17 +8,25 @@
  */
 /* eslint-disable custom/no-real-fs-in-tests -- the subject is what a real compile process does with a broken source file and what crosses the process boundary; each test has its own mkdtemp folder. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "fs";
 import realFs from "fs/promises";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
+import { fixtureCompiler } from "../../../../src/utils/test-utils/compile-process";
 import {
   LEFT_OUT_CONSEQUENCE,
   MINSKY_PACKAGE_NAME,
   compileCheckout,
   compileOutputs,
   describeCompileOutcome,
-  runProcess,
   type CompileResult,
   type ProcessResult,
 } from "./run-checkout-compile";
@@ -74,6 +82,7 @@ function otherRule(body: string): string {
 }
 
 describe("a compile with a source it cannot read", () => {
+  const runProcess = fixtureCompiler();
   let root: string;
 
   beforeEach(() => {
@@ -227,11 +236,20 @@ describe("a compile with a source it cannot read", () => {
     "%s that broke: its earlier file is kept, and the rule files are written as usual",
     (_label, path, entry, output) => {
       writeGoodSources();
+      // Exceed Bun's 4 KiB transpilation threshold. Replacing the module at the same
+      // path, size and modification time must still expose the broken source.
+      const moduleSize = 5 * 1024;
+      const sourceTime = new Date("2026-01-01T00:00:00Z");
+      function replaceModule(source: string): void {
+        write(path, source.padEnd(moduleSize));
+        utimesSync(join(root, path), sourceTime, sourceTime);
+      }
+      replaceModule(readFileSync(join(root, path), "utf-8"));
       compile();
       const before = snapshot();
       expect(before[output]).not.toBeNull();
 
-      write(path, BROKEN_MODULE);
+      replaceModule(BROKEN_MODULE);
       write(OTHER_RULE_PATH, otherRule("OTHER-V2"));
       const second = compile();
 
