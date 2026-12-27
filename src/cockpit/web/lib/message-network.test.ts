@@ -64,6 +64,49 @@ describe("buildMessageNetwork", () => {
     expect(buildMessageNetwork(rows.reverse())).toEqual(network);
   });
 
+  test("counts repeated session, agent and untyped receipts separately in one direction", () => {
+    const [sent, receipt] = pair("peer");
+    const [other, untyped] = pair("untyped");
+    const network = buildMessageNetwork([
+      sent,
+      { ...receipt, fromKind: "session", origin: { ...receipt.origin, fromKind: "session" } },
+      other,
+      { ...untyped, fromKind: null, origin: null },
+      ...pair("one"),
+      ...pair("two"),
+    ]);
+
+    expect(network.links).toEqual([
+      {
+        from: ALPHA,
+        to: BETA,
+        count: 4,
+        senders: { session: 1, agent: 2, unknown: 1, uncertainAgent: 0 },
+      },
+    ]);
+  });
+
+  test("flags only incompatible agent labels and leaves the source and totals intact", () => {
+    const [send, source] = pair("old");
+    const [second, other] = pair("new");
+    const address = "local_2282b1c1-db03-47d9-884c-a38f15937d74";
+    const old = { ...source, origin: { ...source.origin, from: address } };
+    const current = {
+      ...other,
+      fromKind: "session",
+      origin: { ...other.origin, fromKind: "session", from: address },
+    } as const;
+    const network = buildMessageNetwork([send, old, second, current, ...pair("worker")]);
+
+    expect(network.links[0]).toMatchObject({
+      count: 3,
+      senders: { agent: 1, session: 1, uncertainAgent: 1, unknown: 0 },
+    });
+    expect(network.receipts.find((r) => r.key === old.key)?.fromKind).toBe("agent");
+    expect(network.uncertainAgents).toBe(1);
+    expect(buildMessageNetwork([second, current]).uncertainAgents).toBe(0);
+  });
+
   test("assigns a midnight crossing to the receipt day even when the send was yesterday", () => {
     const rows = pair("crossing");
     const previous = buildMessageNetwork(rows, "2026-12-24");

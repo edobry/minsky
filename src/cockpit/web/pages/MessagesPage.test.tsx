@@ -16,7 +16,8 @@
  * Run via: bun run test:components
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
+import userEvent from "@testing-library/user-event";
+import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
 import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
@@ -399,6 +400,99 @@ describe("MessagesPage — communication network", () => {
     fireEvent.click(screen.getByRole("link", { name: "Feed" }));
     expect(await screen.findByTestId("messages-row-" + sent.key)).toBeDefined();
     expect(screen.getByTestId("messages-row-" + receipt.key)).toBeDefined();
+  });
+
+  test("qualifies a reported agent with a Desktop-style address without inventing another sender", async () => {
+    const receipt = receivedEntry();
+    const stale = receivedEntry({
+      fromKind: "agent",
+      origin: {
+        ...receipt.origin!,
+        fromKind: "agent",
+        from: `local_${sentEntry().agentSessionId}`,
+      },
+    });
+    mockWidgetData({ state: "ok", payload: okPayload([sentEntry(), stale]) });
+    renderPage("/messages?view=network");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Inspect minsky-64" }));
+    expect(screen.getByTestId("network-totals").textContent).toContain("1 matched message");
+    expect(screen.getByText(/Desktop addresses/).textContent).toContain("1 receipt");
+    expect(screen.getByRole("button", { name: /^Messages with / }).textContent).toContain(
+      "Agent (uncertain)"
+    );
+    expect(screen.getByRole("list", { name: "Matching receipts" }).textContent).toContain(
+      "Agent (uncertain)"
+    );
+  });
+
+  test("moves keyboard focus into the inspector and back to the filtered directory", async () => {
+    mockWidgetData({ state: "ok", payload: okPayload([sentEntry(), receivedEntry()]) });
+    const user = userEvent.setup({ document, advanceTimers: passTime });
+    renderPage("/messages?view=network");
+    const search = await screen.findByRole("searchbox", { name: "Find a conversation" });
+    await user.type(search, "minsk");
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Inspect minsky-64" }));
+
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "minsky-64" }));
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "All conversations" }));
+
+    await user.keyboard("{Enter}");
+    const restored = screen.getByRole("searchbox", { name: "Find a conversation" });
+    expect(document.activeElement).toBe(restored);
+    expect((restored as HTMLInputElement).value).toBe("minsk");
+  });
+
+  test("breaks down each direction by sender kind and labels individual receipts", async () => {
+    const send = sentEntry();
+    const receive = receivedEntry();
+    const entries = [send, receive];
+    const kinds = ["agent", null] as const;
+    for (const kind of kinds) {
+      const key = `send-${kind}`;
+      const counterpartKey = `receive-${kind}`;
+      const reverse = kind === null;
+      const from = reverse ? receive.agentSessionId : send.agentSessionId;
+      const to = reverse ? send.agentSessionId : receive.agentSessionId;
+      entries.push(
+        sentEntry({
+          key,
+          agentSessionId: from,
+          counterpartSessionId: to,
+          correlation: { state: "paired", counterpartKey },
+        }),
+        receivedEntry({
+          key: counterpartKey,
+          agentSessionId: to,
+          counterpartSessionId: from,
+          fromKind: kind,
+          origin: kind
+            ? { ...receive.origin!, fromKind: kind, from: "worker", name: "worker", peerPid: null }
+            : null,
+          correlation: { state: "paired", counterpartKey: key },
+        })
+      );
+    }
+    mockWidgetData({ state: "ok", payload: okPayload(entries) });
+    renderPage("/messages?view=network");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Inspect minsky-64" }));
+    const contact = screen.getByRole("button", { name: /^Messages with / });
+    expect(contact.textContent).toContain("Session peer");
+    expect(contact.textContent).toContain("In-session agent");
+    expect(contact.textContent).toContain("Unknown kind");
+    expect(contact.getAttribute("aria-description")).toBe(
+      "Session peer 1 sent, 0 received. In-session agent 1 sent, 0 received. Unknown kind 0 sent, 1 received."
+    );
+    const labels = screen.getByRole("list", { name: "Matching receipts" });
+    expect(
+      [...labels.querySelectorAll("li")]
+        .map((item) => item.textContent?.match(/Session peer|In-session agent|Unknown kind/)?.[0])
+        .sort()
+    ).toEqual(["In-session agent", "Session peer", "Unknown kind"]);
   });
 
   test("keeps project scope on a direct network link and exposes read failures", async () => {

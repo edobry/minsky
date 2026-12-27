@@ -1,9 +1,11 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Search, X } from "lucide-react";
 import { EntityRef } from "../components/EntityRef";
 import { MessageMap, conversationColor } from "../components/MessageMap";
 import {
   buildMessageNetwork,
+  contactsFor,
+  reportedSender,
   type ConversationTraffic,
   type MessageNetwork as Network,
 } from "../lib/message-network";
@@ -12,6 +14,13 @@ import type { PeerMessageFeedEntry } from "@minsky/domain/transcripts/peer-messa
 const CONTROL =
   "rounded border border-border bg-background text-xs text-foreground focus-visible:ring-2 focus-visible:ring-ring";
 const BATCH_SIZE = 10;
+const SENDER_LABELS = {
+  session: "Session peer",
+  agent: "In-session agent",
+  uncertainAgent: "Agent (uncertain)",
+  unknown: "Unknown kind",
+};
+type PanelFocus = (element: HTMLInputElement | HTMLHeadingElement | null) => void;
 const COLUMNS =
   "grid grid-cols-[minmax(0,1fr)_2.25rem_3.5rem] items-center gap-1 px-3 py-2 text-xs";
 const COLUMN_HEAD = "border-b border-border text-muted-foreground";
@@ -29,14 +38,15 @@ function TrafficHeading({ label }: { label: string }) {
   );
 }
 
-function Directory({
-  nodes,
-  onSelect,
-}: {
+interface DirectoryProps {
   nodes: ConversationTraffic[];
+  query: string;
+  setQuery: (value: string) => void;
+  focus: PanelFocus;
   onSelect: (id: string) => void;
-}) {
-  const [query, setQuery] = useState("");
+}
+
+function Directory({ nodes, query, setQuery, onSelect, focus }: DirectoryProps) {
   const needle = query.trim().toLowerCase();
   const results = nodes.filter(
     ({ name, id }) => name.toLowerCase().includes(needle) || id.toLowerCase().includes(needle)
@@ -48,6 +58,7 @@ function Directory({
         <input
           className={`${CONTROL} w-full py-2 pl-8 pr-2`}
           type="search"
+          ref={focus}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           aria-label="Find a conversation"
@@ -92,26 +103,14 @@ interface Inspection {
   contact?: ConversationTraffic;
 }
 
-function Inspector({
-  network,
-  selected,
-  contact,
-  clear,
-  onContact,
-}: Inspection & {
+interface InspectorProps extends Inspection {
+  focus: PanelFocus;
   clear: () => void;
   onContact: (id?: string) => void;
-}) {
-  const sent = new Map<string, number>();
-  const received = new Map<string, number>();
-  for (const link of network.links) {
-    if (link.from === selected.id) sent.set(link.to, link.count);
-    if (link.to === selected.id) received.set(link.from, link.count);
-  }
-  const contacts = network.nodes
-    .filter((node) => sent.has(node.id) || received.has(node.id))
-    .map(({ id, name }) => ({ id, name, out: sent.get(id) ?? 0, incoming: received.get(id) ?? 0 }))
-    .sort((a, b) => b.out + b.incoming - a.out - a.incoming);
+}
+
+function Inspector({ network, selected, contact, clear, onContact, focus }: InspectorProps) {
+  const contacts = contactsFor(network, selected.id);
   return (
     <>
       <div className="px-3 pt-3">
@@ -123,7 +122,13 @@ function Inspector({
           <ArrowLeft aria-hidden className="size-3" />
           All conversations
         </button>
-        <h2 className="font-semibold text-sm mt-2 break-words">{selected.name}</h2>
+        <h2
+          ref={focus}
+          tabIndex={-1}
+          className="font-semibold text-sm mt-2 break-words focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {selected.name}
+        </h2>
         <p className="mt-0.5 text-muted-foreground text-xs tabular-nums" aria-live="polite">
           {selected.sent} sent · {selected.received} received ·{" "}
           {plural(selected.contacts, "contact")}
@@ -136,11 +141,17 @@ function Inspector({
       </div>
       <TrafficHeading label="Contacts" />
       <div className="min-h-0 overflow-y-auto">
-        {contacts.map(({ id, name, out, incoming }) => (
+        {contacts.map(({ id, name, out, incoming, byKind }) => (
           <button
             key={id}
             type="button"
             aria-label={`Messages with ${name}`}
+            aria-description={byKind
+              .map(
+                ({ kind, sent, received }) =>
+                  `${SENDER_LABELS[kind]} ${sent} sent, ${received} received.`
+              )
+              .join(" ")}
             className={`${COLUMNS} ${CLICKABLE} w-full text-left aria-pressed:bg-primary/15`}
             aria-pressed={contact?.id === id}
             title={name}
@@ -149,6 +160,16 @@ function Inspector({
             <span className="truncate">{name}</span>
             <span className="text-right tabular-nums">{out}</span>
             <span className="text-right tabular-nums">{incoming}</span>
+            {byKind.map(({ kind, sent, received }) => (
+              <span
+                key={kind}
+                className="col-span-full grid grid-cols-subgrid text-muted-foreground text-[11px]"
+              >
+                <span>{SENDER_LABELS[kind]}</span>
+                <span className="text-right tabular-nums">{sent}</span>
+                <span className="text-right tabular-nums">{received}</span>
+              </span>
+            ))}
           </button>
         ))}
       </div>
@@ -202,6 +223,9 @@ function Receipts({
               <EntityRef type="conversation" id={row.counterpartSessionId}>
                 {names.get(row.counterpartSessionId)}
               </EntityRef>
+              <span className="rounded border border-border px-1.5 py-0.5 text-muted-foreground">
+                {SENDER_LABELS[reportedSender(row)]}
+              </span>
               <ArrowRight aria-label="sent to" className="size-3 text-muted-foreground" />
               <EntityRef type="conversation" id={row.agentSessionId}>
                 {names.get(row.agentSessionId)}
@@ -234,6 +258,15 @@ export function MessageNetwork({
   limited: boolean;
 }) {
   const [day, setDay] = useState("");
+  const [query, setQuery] = useState("");
+  const moveFocus = useRef(false);
+  // Only explicit panel navigation moves focus. Preserve the map and date picker's focus.
+  const focus = useCallback<PanelFocus>((element) => {
+    if (element && moveFocus.current) {
+      moveFocus.current = false;
+      element.focus();
+    }
+  }, []);
   const [selection, setSelection] = useState<string>();
   const [peer, setPeer] = useState<string>();
   const network = useMemo(() => buildMessageNetwork(entries, day), [entries, day]);
@@ -248,7 +281,8 @@ export function MessageNetwork({
           (link.from === peer && link.to === selection)
       )
   );
-  function inspect(id?: string) {
+  function inspect(id?: string, focusPanel = false) {
+    moveFocus.current = focusPanel;
     setSelection(id);
     setPeer(undefined);
   }
@@ -284,6 +318,12 @@ export function MessageNetwork({
           ))}
         </select>
       </div>
+      {network.uncertainAgents > 0 && (
+        <p className="mb-3 text-xs text-warn-amber" role="note">
+          The feed marks {plural(network.uncertainAgents, "receipt")} from possible Desktop
+          addresses as agent traffic. Those sender labels are uncertain.
+        </p>
+      )}
       {receipts.length ? (
         <div className="grid min-w-0 rounded-md border border-border bg-card xl:grid-cols-[minmax(0,1fr)_19rem] lg:grid-cols-[minmax(0,1fr)_16rem]">
           <MessageMap
@@ -302,10 +342,17 @@ export function MessageNetwork({
                 selected={selected}
                 contact={contact}
                 onContact={setPeer}
-                clear={() => inspect()}
+                focus={focus}
+                clear={() => inspect(undefined, true)}
               />
             ) : (
-              <Directory nodes={nodes} onSelect={inspect} />
+              <Directory
+                nodes={nodes}
+                query={query}
+                setQuery={setQuery}
+                focus={focus}
+                onSelect={(id) => inspect(id, true)}
+              />
             )}
           </aside>
         </div>
@@ -328,8 +375,8 @@ export function MessageNetwork({
             {first ? ` · ${day || (first === last ? first : first + " to " + last)} UTC` : ""}.
           </strong>{" "}
           Each arrow counts receipts paired by text and time with a SendMessage call. Native Codex
-          and Antigravity routes are outside this feed. Names are recorded labels. Two-way traffic
-          alone cannot prove a reply.
+          and Antigravity routes are outside this feed. Names are recorded labels. A sender can be a
+          conversation peer or an agent within one. Two-way traffic alone cannot prove a reply.
           {limited && <span className="text-warn-amber"> Older sends are outside this scan.</span>}
         </p>
         <p>

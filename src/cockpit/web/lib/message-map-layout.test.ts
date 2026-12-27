@@ -16,7 +16,11 @@ function wheel(count: number) {
     const contacts = i === 1 ? count - 1 : 1;
     nodes.push({ id, name: `Conversation ${id}`, sent: contacts, received: contacts, contacts });
     if (i > 1) {
-      links.push({ from: "1", to: id, count: 1 }, { from: id, to: "1", count: 1 });
+      const receipt = {
+        count: 1,
+        senders: { session: 1, agent: 0, unknown: 0, uncertainAgent: 0 },
+      };
+      links.push({ from: "1", to: id, ...receipt }, { from: id, to: "1", ...receipt });
     }
   }
   return { nodes, links };

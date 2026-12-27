@@ -12,6 +12,7 @@ export interface TrafficLink {
   from: string;
   to: string;
   count: number;
+  senders: Record<(typeof SENDER_KINDS)[number], number>;
 }
 
 type Receipt = PeerMessageFeedEntry & { counterpartSessionId: string };
@@ -22,9 +23,41 @@ export interface MessageNetwork {
   receipts: Receipt[];
   pairs: number;
   mutual: number;
+  uncertainAgents: number;
   /** Available days and omitted row counts always describe the full feed. */
   days: string[];
   excluded: { unmatched: number; ambiguous: number; incomplete: number };
+}
+
+const SENDER_KINDS = ["session", "agent", "uncertainAgent", "unknown"] as const;
+
+// A mixed-version Cockpit can still receive a Desktop address marked as a worker.
+// Flag the conflict without inferring an identity or changing the upstream classification.
+export function reportedSender(row: PeerMessageFeedEntry) {
+  if (row.fromKind === "agent" && /^local_/i.test(row.origin?.from ?? "")) return "uncertainAgent";
+  return row.fromKind ?? "unknown";
+}
+
+export function contactsFor(network: MessageNetwork, selectedId: string) {
+  const sent = new Map<string, TrafficLink>();
+  const received = new Map<string, TrafficLink>();
+  for (const link of network.links) {
+    if (link.from === selectedId) sent.set(link.to, link);
+    if (link.to === selectedId) received.set(link.from, link);
+  }
+  return network.nodes
+    .filter(({ id }) => sent.has(id) || received.has(id))
+    .map(({ id, name }) => {
+      const outbound = sent.get(id);
+      const inbound = received.get(id);
+      const byKind = SENDER_KINDS.map((kind) => ({
+        kind,
+        sent: outbound?.senders[kind] ?? 0,
+        received: inbound?.senders[kind] ?? 0,
+      })).filter((row) => row.sent + row.received > 0);
+      return { id, name, out: outbound?.count ?? 0, incoming: inbound?.count ?? 0, byKind };
+    })
+    .sort((a, b) => b.out + b.incoming - a.out - a.incoming);
 }
 
 export function volume(node: ConversationTraffic): number {
@@ -107,23 +140,35 @@ export function buildMessageNetwork(
     return node;
   }
 
+  // Receipts are newest first. Prefer the most recent conversation label over a worker's.
+  const namedPeers = new Set<string>();
   let pairs = 0;
   let mutual = 0;
+  let uncertainAgents = 0;
   for (const receipt of receipts) {
     const from = receipt.counterpartSessionId;
     const to = receipt.agentSessionId;
     const sender = participant(from);
     const receiver = participant(to);
-    // Most recent observed label, attached to the sender only.
-    sender.name ||= receipt.origin?.name?.trim() ?? "";
+    const name = receipt.origin?.name?.trim();
+    if (name && receipt.fromKind === "session" && !namedPeers.has(from)) {
+      sender.name = name;
+      namedPeers.add(from);
+    } else if (name) {
+      sender.name ||= name;
+    }
     sender.sent++;
     receiver.received++;
     const key = JSON.stringify([from, to]);
-    const link = contacts.get(key);
-    if (link) {
-      link.count++;
-    } else {
-      contacts.set(key, { from, to, count: 1 });
+    let link = contacts.get(key);
+    if (!link) {
+      link = {
+        from,
+        to,
+        count: 0,
+        senders: { session: 0, agent: 0, uncertainAgent: 0, unknown: 0 },
+      };
+      contacts.set(key, link);
       if (contacts.has(JSON.stringify([to, from]))) mutual++;
       else {
         pairs++;
@@ -131,6 +176,10 @@ export function buildMessageNetwork(
         receiver.contacts++;
       }
     }
+    link.count++;
+    const kind = reportedSender(receipt);
+    link.senders[kind]++;
+    if (kind === "uncertainAgent") uncertainAgents++;
   }
 
   const nodes = [...participants.values()].sort(
@@ -138,5 +187,14 @@ export function buildMessageNetwork(
   );
   nameConversations(nodes);
   const links = [...contacts.values()].sort((a, b) => byId(a.from, b.from) || byId(a.to, b.to));
-  return { nodes, links, receipts, pairs, mutual, days: [...days].sort().reverse(), excluded };
+  return {
+    nodes,
+    links,
+    receipts,
+    pairs,
+    mutual,
+    uncertainAgents,
+    days: [...days].sort().reverse(),
+    excluded,
+  };
 }
