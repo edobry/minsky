@@ -842,6 +842,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   [
+    "standing-goal",
+    {
+      interventions: [deny, injectAgent],
+      mechanism: "structural",
+      role: "judge",
+      note: "PostToolUse checks delivery. PreToolUse pauses an unrelated start once, only for the same holder and unanswered notice.",
+    },
+  ],
+  [
     "parallel-work-guard",
     {
       interventions: [deny],

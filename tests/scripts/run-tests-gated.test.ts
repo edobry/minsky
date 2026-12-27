@@ -180,7 +180,7 @@ describe("additional tests across workspace imports", () => {
     ).toEqual([indirect]);
   });
 
-  test.each(["/reader.ts", "/domain/package.json", "/repo/package.json"])(
+  test.each(["/reader.ts", "/other.test.ts", "/domain/package.json", "/repo/package.json"])(
     "runs the full main list if the graph cannot read %s",
     (missing) => {
       const memory = filesystem();
@@ -201,6 +201,97 @@ describe("additional tests across workspace imports", () => {
       expect(result.folderTests).toEqual([]);
     }
   );
+
+  const scoped: RunPlan = { base: "HEAD", reason: "scoped" };
+  const mentionsValue = 'readFileSync("value.ts");';
+
+  // mt#6708: the caller can supply different text for path checks than the checkout imports.
+  test("keeps workspace imports alongside matches seen only by the path reader", () => {
+    const paths = (file: string) => (file === other ? mentionsValue : "");
+    const tests = [indirect, other, direct];
+
+    const selected = folderTestsFor([changed], tests, paths, { root, fs: filesystem() });
+
+    expect(selected).toEqual([indirect, other, direct]);
+  });
+
+  test("ignores imports found only by the path reader", () => {
+    const paths = () => sources[direct] ?? "";
+
+    const selected = folderTestsFor([changed], [other], paths, { root, fs: filesystem() });
+
+    expect(selected).toEqual([]);
+  });
+
+  test("uses one read per test for import, path and directory checks in one plan", () => {
+    const named = "src/mentions.test.ts";
+    const scan = "src/scan.test.ts";
+    const memory = filesystem({
+      ...sources,
+      [named]: mentionsValue,
+      [scan]: "readdirSync(import.meta.dir);",
+    });
+    const tests = [direct, named, scan, other];
+    const reads = new Map<string, number>();
+    const fs: FsLike = {
+      ...memory,
+      readFileSync(path) {
+        reads.set(path, (reads.get(path) ?? 0) + 1);
+        return memory.readFileSync(path);
+      },
+    };
+
+    const selection = selectGateTests(scoped, [changed], tests, { root, fs });
+
+    expect(selection).toEqual({ plan: scoped, folderTests: [direct, named, scan] });
+    expect(tests.map((file) => reads.get(join(root, file)))).toEqual([1, 1, 1, 1]);
+  });
+
+  test("sees a new reference on a later validation of the same workspace", () => {
+    const memory = filesystem();
+    let text = sources[other];
+    const fs: FsLike = {
+      ...memory,
+      readFileSync(path) {
+        if (path === join(root, other) && text !== undefined) return text;
+        return memory.readFileSync(path);
+      },
+    };
+    const selectAgain = () => selectGateTests(scoped, [changed], [other], { root, fs });
+
+    expect(selectAgain()).toEqual({ plan: scoped, folderTests: [] });
+    text = mentionsValue;
+    expect(selectAgain()).toEqual({ plan: scoped, folderTests: [other] });
+  });
+
+  test("checks names in a supplied test outside the dependency graph", () => {
+    const outside = "extra/consumer.test.ts";
+    const fs = filesystem({ ...sources, [outside]: mentionsValue });
+
+    const result = selectGateTests(scoped, [changed], [outside, indirect], { root, fs });
+
+    expect(result).toEqual({ plan: scoped, folderTests: [outside, indirect] });
+  });
+
+  test("empty and full plans do not read test sources", () => {
+    let reads = 0;
+    const memory = filesystem();
+    const fs: FsLike = {
+      ...memory,
+      readFileSync(path) {
+        reads += 1;
+        return memory.readFileSync(path);
+      },
+    };
+    const full: RunPlan = { base: null, reason: "forced" };
+
+    const empty = selectGateTests(scoped, [], [direct], { root, fs });
+    const forced = selectGateTests(full, [changed], [direct], { root, fs });
+
+    expect(empty).toEqual({ plan: scoped, folderTests: [] });
+    expect(forced).toEqual({ plan: full, folderTests: [] });
+    expect(reads).toBe(0);
+  });
 
   test("includes direct and transitive consumers and leaves unrelated tests out", () => {
     expect(select(changed)).toEqual([direct, indirect]);
