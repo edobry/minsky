@@ -126,7 +126,8 @@ class Relay:
     config = None  # an explicit Bun config for the hooks, None for Bun's own lookup
     admit = None  # called with (socket, address); a connection for which it is false is dropped
 
-    def __init__(self, root, w, service, evidence):
+    def __init__(self, root, w, service, evidence, *, codex_hooks=client.codex_hooks):
+        self.codex_hooks = codex_hooks
         self.w, self.service, self.ev = w, service, evidence
         self.hooks, self.errors = [], []
         self.limits = []  # (event, the client's own limit in seconds or None), in the same order as the hooks
@@ -242,7 +243,7 @@ class Relay:
         base = f"http://127.0.0.1:{port}" + self.route
         script.write_text(f"const endpoint = {json.dumps(base)};\n" + RELAY)
         target = self.w / (".claude/settings.json" if claude else ".codex/hooks.json")
-        cfg = json.loads(target.read_text()) if claude else client.codex_hooks()
+        cfg = json.loads(target.read_text()) if claude else self.codex_hooks()
         for event, groups in cfg["hooks"].items():
             for group in groups:
                 for hook in group["hooks"]:

@@ -40,6 +40,80 @@ assert all(m.__file__.startswith({str(self.d)!r}) for n, m in sys.modules.items(
 """
         sp.run([sys.executable, "-I", "-B", "-c", script], cwd=self.d, check=True, timeout=60)
 
+    def test_trusted_relay_reads_the_images_relative_codex_hooks(self):
+        """The pinned harness predates .codex/hooks.json. Only its relay may accept relative commands."""
+        with tarfile.open(fileobj=io.BytesIO(container.bundle({}))) as t:
+            t.extractall(self.d, filter="data")
+        code = self.d / "code/agent"
+        hook = ".codex/hooks/one.ts"
+        harness, work = self.d / "image", self.d / "task"
+        for p in (harness / ".codex/hooks", harness / "evals/agent", work / ".codex", self.d / "app"):
+            p.mkdir(parents=True)
+        (harness / hook).write_text("")
+        for name in (".claude/rules", ".claude/skills", ".claude/agents", ".claude/hooks", ".codex/agents",
+                     ".minsky/rules", ".minsky/skills"):
+            (harness / name).mkdir(parents=True)
+        for name in ("CLAUDE.md", "AGENTS.md"):
+            (harness / name).write_text("instructions")
+        (harness / ".claude/settings.json").write_text('{"hooks": {}}')
+        manifest = harness / "evals/agent/codex-hooks.json"
+        manifest.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"command": hook}]}]}}))
+        script = f"""
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(code)!r})
+import paired_client_trusted as t
+image, task = Path('image').resolve(), Path('task').resolve()
+t.use_harness(image)
+from paired_client_split import SplitRelay
+from paired_client_stage import digest
+before, after = Path('before'), Path('after')
+before.mkdir()
+after.mkdir()
+first = digest(before)
+with (image / 'evals/agent/codex-hooks.json').open('a') as f:
+    f.write(' ')
+assert digest(after) != first
+relay = SplitRelay(Path('root'), task, None, {{}}, config=Path('bunfig.toml'), sample=None)
+relay.install(False, Path('app'), 1)
+assert relay.hooks == [('Stop', image / {hook!r})]
+"""
+        sp.run([sys.executable, "-I", "-B", "-c", script], cwd=self.d, check=True, timeout=60)
+
+    def test_image_hooks_are_not_interchangeable_with_host_hooks(self):
+        import client
+        from paired_client_stage import image_codex_hooks
+        hook = self.d / ".codex/hooks/one.ts"
+        hook.parent.mkdir(parents=True)
+        hook.write_text("")
+        manifest = self.d / "evals/agent/codex-hooks.json"
+        manifest.parent.mkdir(parents=True)
+
+        def config(command):
+            return json.dumps({"hooks": {"Stop": [{"hooks": [{"command": command}]}]}})
+
+        current = config(client.CODEX_HOOK_PREFIX + 'one.ts"')
+        (self.d / ".codex/hooks.json").write_text(current)
+        with self.assertRaises(Invalid):  # No image manifest. Never substitute the host's.
+            image_codex_hooks(self.d)
+        for command in (client.CODEX_HOOK_PREFIX + 'one.ts"', ".codex/hooks/../one.ts", ".codex/hooks/one.ts; id",
+                        str(hook), ".codex/hooks/missing.ts"):
+            manifest.write_text(config(command))
+            with self.subTest(command=command), self.assertRaises(Invalid):
+                image_codex_hooks(self.d)
+        manifest.write_text(config(".codex/hooks/one.ts"))
+        self.assertEqual(image_codex_hooks(self.d)["hooks"]["Stop"][0]["hooks"][0]["command"], str(hook))
+        hook.rename(hook.with_name("other.ts"))
+        hook.symlink_to("other.ts")
+        with self.assertRaises(Invalid):
+            image_codex_hooks(self.d)
+        hook.unlink()
+        hook.with_name("other.ts").rename(hook)
+        manifest.rename(manifest.with_name("other.json"))
+        manifest.symlink_to("other.json")
+        with self.assertRaises(Invalid):
+            image_codex_hooks(self.d)
+
     def test_locked_files_cannot_be_written_even_by_their_owner_and_any_change_shows(self):
         """The service runs as the owner and follows links, so a swapped link may point at any of these."""
         top = self.d / "app"

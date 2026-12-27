@@ -8,11 +8,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import tempfile
 
-import client
-from paired_client_boundary import ROOT, require
+from paired_client_boundary import ROOT, read_beneath, require
 from paired_client_layout import integration
 from paired_client_options import note_workspace, stage
 
@@ -25,10 +25,30 @@ def hashes(top):
             for p in sorted(top.rglob("*")) if p.is_file()}
 
 
+def image_manifest(root):
+    """The reviewed image predates the host's generated manifest. Hash and load the same pinned source."""
+    return read_beneath(root, "evals/agent/codex-hooks.json")
+
+
+def image_codex_hooks(root=ROOT):
+    """Only the trusted image uses bare paths. Resolve each one before passing it to the common relay."""
+    cfg = json.loads(image_manifest(root))
+    for groups in cfg["hooks"].values():
+        for group in groups:
+            for hook in group["hooks"]:
+                command = hook["command"]
+                require(isinstance(command, str) and re.fullmatch(r"\.codex/hooks/[a-z0-9-]+\.ts", command),
+                        "unknown image hook")
+                path = root / command
+                require(path.resolve() == path and path.is_file(), "missing or linked image hook")
+                hook["command"] = str(path)
+    return cfg
+
+
 def digest(scratch):
     """sha256 over every protected file's name and content, before anything of a single trial is added to them."""
     found = dict(scripts={n: hashlib.sha256((SCRIPTS / n).read_bytes()).hexdigest() for n in WORKER_SCRIPTS},
-                 codexHooks=hashlib.sha256((ROOT / client.CODEX_HOOKS).read_bytes()).hexdigest())
+                 codexHooks=hashlib.sha256(image_manifest(ROOT)).hexdigest())
     for name, claude in (("claude", True), ("codex", False)):
         top = scratch / name
         top.mkdir()

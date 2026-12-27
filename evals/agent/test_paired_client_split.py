@@ -12,6 +12,7 @@ import unittest
 import uuid
 from pathlib import Path
 
+import client
 from paired_client_boundary import BUN, SANDBOX, Invalid
 from paired_client_hooks import Relay
 from paired_client_layout import protected
@@ -46,7 +47,9 @@ class HostileWorker(unittest.TestCase):
         if kind == "split":
             config = root / "bunfig.toml"
             config.write_text("")
-            relay = SplitRelay(root, self.w, None, dict(hooks=[]), config=config, sample=("README", "a line"))
+            # Both controls exercise the same real macOS hooks. The image has its own older manifest format.
+            relay = SplitRelay(root, self.w, None, dict(hooks=[]), config=config, sample=("README", "a line"),
+                               codex_hooks=client.codex_hooks)
             self.addCleanup(relay.release)
         else:
             relay = Relay(root, self.w, None, dict(hooks=[]))

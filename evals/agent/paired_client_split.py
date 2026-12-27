@@ -25,6 +25,7 @@ import uuid
 from paired_client_boundary import require
 from paired_client_hooks import Relay
 from paired_client_layout import WORKER
+from paired_client_stage import image_codex_hooks
 
 TYPECHECK = {"typecheck-on-edit.ts", "typecheck-on-stop.ts"}
 PATCH_HEADERS = ("*** Add File: ", "*** Delete File: ", "*** Update File: ", "*** Move to: ")
@@ -64,9 +65,9 @@ def inside(w, path):
 
 
 class SplitRelay(Relay):
-    def __init__(self, root, w, service, evidence, *, config, sample):
+    def __init__(self, root, w, service, evidence, *, config, sample, codex_hooks=image_codex_hooks):
         """`config`: an empty Bun config outside the tree. `sample`: (public file, a line in it)."""
-        super().__init__(root, w, service, evidence)
+        super().__init__(root, w, service, evidence, codex_hooks=codex_hooks)
         self.config, self._sample = config, sample
         self.env["BUN_OPTIONS"] = f"--config={config}"
         self.owner = os.getuid()
