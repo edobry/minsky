@@ -94,6 +94,17 @@ after a restart leaves that time unchanged. A different conflicting body or a ne
 dated contradiction advances the cutoff. Only a later check matching the saved
 text can verify that capture. A new version can supply new text.
 
+The watcher compares all copies of each post on a page before choosing a version.
+If two copies disagree, it rejects the whole group for that post. A dispute about
+the current announcement suspends the offer even if no earlier capture survives.
+A dispute about a reply blocks that reply alone. A cached check at or before the
+conflict cannot clear it. A newer matching capture can clear the conflict, and
+the two fresh schedules still have to agree before restoring the offer.
+
+The marker remembers up to 32 sets of contradictory copies by fingerprint and
+time. It uses the latest check time or, for an undated copy, the first sighting
+of the set. Reordering or repeating identical rows leaves that time unchanged.
+
 The watcher keeps up to 32 post versions. It protects the current announcement and
 its conflict cutoff even when unrelated posts fill the page. A correction can take
 its place, so the watcher also keeps the incoming version. It drops an older

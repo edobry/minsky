@@ -121,6 +121,11 @@ const bulletin = z.strictObject({
     .array(z.strictObject({ post: id, captureId: z.uuid(), bodyHash: fingerprint, at: epoch }))
     .max(RESET_NEWS_LIMIT)
     .optional(),
+  // A rejected page can precede the first saved version of this post.
+  pageConflicts: z
+    .array(z.strictObject({ post: id, fingerprint, at: epoch }))
+    .max(RESET_NEWS_LIMIT)
+    .optional(),
   withheld: id.optional(),
   nextAt: epoch,
   comparison: z.enum(["other-post", "unknown", "same-post", "conflict", "withdrawn"]),

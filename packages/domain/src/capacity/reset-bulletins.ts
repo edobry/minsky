@@ -62,11 +62,34 @@ function currentBody(row: Capture) {
   return row.unreachableAt === null && row.recheckResult !== "changed";
 }
 
+function incompatible(a: Capture, b: Capture) {
+  if (a.sourceTimestamp !== b.sourceTimestamp) return true;
+  if (a.version === b.version)
+    return (
+      a.id !== b.id ||
+      a.textFull !== b.textFull ||
+      a.capturedAt !== b.capturedAt ||
+      a.previousVersionId !== b.previousVersionId ||
+      a.unreachableAt !== b.unreachableAt
+    );
+  const [early, late] = a.version < b.version ? [a, b] : [b, a];
+  return (
+    early.id === late.id ||
+    early.capturedAt >= late.capturedAt ||
+    (late.version === early.version + 1 && late.previousVersionId !== early.id)
+  );
+}
+
+function latestCapture(a: Capture, b: Capture) {
+  if (a.version !== b.version) return a.version > b.version ? a : b;
+  if (time(a) !== time(b)) return time(a) > time(b) ? a : b;
+  return a.recheckResult === "changed" || b.lastRecheckAt === null ? a : b;
+}
+
 function recent(input: Report, now: number) {
   const parsed = page.safeParse(input.kind === "ok" ? input.payload : null);
   if (!parsed.success) return null;
-  const rows = new Map<string, Capture>();
-  const rejected = new Set<string>();
+  const groups = new Map<string, Capture[]>();
   let invalid = false;
   for (const item of parsed.data.items) {
     const author = z.object({ authorHandle: z.string().min(1) }).safeParse(item);
@@ -76,40 +99,23 @@ function recent(input: Report, now: number) {
       invalid = true;
       continue;
     }
-    const v = r.data;
-    const prev = rows.get(v.sourceId);
-    if (rejected.has(v.sourceId)) continue;
-    if (prev) {
-      const [early, late] = prev.version < v.version ? [prev, v] : [v, prev];
-      const same = early.version === late.version;
-      const conflict = same
-        ? early.id !== late.id ||
-          early.textFull !== late.textFull ||
-          early.capturedAt !== late.capturedAt ||
-          early.unreachableAt !== late.unreachableAt
-        : early.capturedAt >= late.capturedAt ||
-          (late.version === early.version + 1 && late.previousVersionId !== early.id);
-      if (conflict || prev.sourceTimestamp !== v.sourceTimestamp) {
-        rows.delete(v.sourceId);
-        rejected.add(v.sourceId);
-        invalid = true;
-        continue;
-      }
-      if (prev.version > v.version) continue;
-      if (
-        same &&
-        (time(prev) > time(v) || (time(prev) === time(v) && prev.recheckResult === "changed"))
-      )
-        continue;
-    }
-    rows.set(v.sourceId, v);
+    const row = r.data;
+    groups.set(row.sourceId, [...(groups.get(row.sourceId) ?? []), row]);
   }
-  return {
-    invalid,
-    rows: [...rows.values()].sort(
-      (a, b) => a.sourceTimestamp - b.sourceTimestamp || a.sourceId.localeCompare(b.sourceId)
-    ),
-  };
+  const rows: Capture[] = [];
+  const rejected = new Map<string, Capture[]>();
+  // Compare all copies before selecting one. A newer version in the middle of
+  // this bounded page must not conceal two incompatible versions of the same post.
+  for (const [post, group] of groups) {
+    if (group.some((a, index) => group.some((b, j) => j < index && incompatible(a, b)))) {
+      rejected.set(post, group);
+      invalid = true;
+    } else rows.push(group.reduce(latestCapture));
+  }
+  rows.sort(
+    (a, b) => a.sourceTimestamp - b.sourceTimestamp || a.sourceId.localeCompare(b.sourceId)
+  );
+  return { invalid, rows, rejected };
 }
 
 export function activeAnnouncement(state: ResetNoticeState | null, now: number) {
@@ -209,7 +215,36 @@ function retainEvidence<T extends { post: string; recheck?: { changed: boolean }
   return entries.filter((_, i) => i !== evict);
 }
 
+// A page can contradict itself even if no version has been saved yet. Only
+// keep the first observation of each distinct set, independent of ordering,
+// repeated rows and harmless whitespace. The normalized text stays in memory.
+function notePageConflict(
+  book: ResetBulletin,
+  post: string,
+  group: Capture[],
+  activePost: string,
+  now: number
+) {
+  const unique = new Set(group.map((row) => JSON.stringify(row)));
+  const fingerprint = createHash("sha256")
+    .update(JSON.stringify([...unique].sort()))
+    .digest("hex");
+  const history = book.pageConflicts ?? [];
+  if (!history.some((entry) => entry.post === post && entry.fingerprint === fingerprint)) {
+    const at = Math.max(
+      ...group.map((row) => Math.max(row.lastRecheckAt ?? now, row.unreachableAt ?? 0))
+    );
+    book.pageConflicts = retainEvidence([...history, { post, fingerprint, at }], activePost);
+  }
+  if (post === activePost) {
+    book.withheld = activePost;
+    book.archive = "inconsistent";
+  }
+}
+
 function trackVersion(book: ResetBulletin, row: Capture, now: number, activePost: string) {
+  const disputes = book.pageConflicts;
+  if (disputes?.some((entry) => entry.post === row.sourceId && time(row) <= entry.at)) return false;
   const bodyHash = createHash("sha256").update(row.textFull).digest("hex");
   const versions = book.versions ?? [];
   const last = versions.find((x) => x.post === row.sourceId);
@@ -297,6 +332,10 @@ function trackVersion(book: ResetBulletin, row: Capture, now: number, activePost
       )
     );
     if (!book.undatedConflicts.length) delete book.undatedConflicts;
+  }
+  if (disputes && currentBody(row)) {
+    book.pageConflicts = disputes.filter((entry) => entry.post !== row.sourceId);
+    if (!book.pageConflicts.length) delete book.pageConflicts;
   }
   return tracked;
 }
@@ -524,6 +563,7 @@ export function readBulletin(
   const book: ResetBulletin = {
     versions: prior?.versions ?? [],
     ...(prior?.undatedConflicts ? { undatedConflicts: prior.undatedConflicts } : {}),
+    ...(prior?.pageConflicts ? { pageConflicts: prior.pageConflicts } : {}),
     ...(observation ?? {
       comparison: saved?.comparison ?? "unknown",
       ...(saved?.otherDeadline === undefined ? {} : { otherDeadline: saved.otherDeadline }),
@@ -551,6 +591,9 @@ export function readBulletin(
   const rows = parsed?.rows ?? [];
   const post = state.notice;
   if (prior?.withheld && prior.withheld === post?.id) book.withheld = prior.withheld;
+  if (active && post && parsed) {
+    for (const [id, group] of parsed.rejected) notePageConflict(book, id, group, post.id, now);
+  }
   // Resolve the original capture first. A cached primary agreement is not a
   // restoration while that capture is withheld, even on a page retry tick.
   const source = active && post ? rows.find((row) => row.sourceId === post.id) : undefined;

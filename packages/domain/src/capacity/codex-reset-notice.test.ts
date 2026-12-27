@@ -6,6 +6,7 @@ import {
   updateResetNotice,
   type ResetNoticeState,
 } from "./codex-reset-notice";
+import { currentResetOffer } from "./reset-trigger";
 import { readBulletin } from "./reset-bulletins";
 
 const MINUTE = 60_000;
@@ -105,7 +106,10 @@ describe("changes between schedule checks", () => {
 
   function evidenceOnly(previous: ResetNoticeState, capture: unknown, at = seen) {
     const state = resetNoticeStateSchema.parse(previous);
-    state.bulletin = readBulletin(state, previous, null, page(capture), null, at, at);
+    const input = Array.isArray(capture)
+      ? { kind: "ok" as const, payload: { items: capture } }
+      : page(capture);
+    state.bulletin = readBulletin(state, previous, null, input, null, at, at);
     expect(state.checkedAt).toBe(checked);
     expect(state.nextCheckAt).toBe(previous.nextCheckAt);
     expect(state.cursor).toBe(previous.cursor);
@@ -155,7 +159,12 @@ describe("changes between schedule checks", () => {
   }
 
   function checkBoth(previous: ResetNoticeState, verifiedAt: number, now: number) {
-    const next = { ...start(now), corroboration: "agreed" as const, beaconCursor: now };
+    const next = {
+      ...start(now),
+      corroboration: "agreed" as const,
+      corroboratedUntil: now + CADENCE,
+      beaconCursor: now,
+    };
     next.bulletin = readBulletin(
       next,
       previous,
@@ -181,6 +190,81 @@ describe("changes between schedule checks", () => {
           textFull: `${CANCELLED_TEXT} ${original.sourceUrl}`,
         };
   }
+
+  test.each(["original first", "other first", "no saved capture"])(
+    "conflicting copies on one page withhold the live offer across restart (%s)",
+    (order) => {
+      const before = agreed(original);
+      if (order === "no saved capture") delete before.bulletin?.versions;
+      expect(currentResetOffer(before, seen)?.verifiedUntil).toBe(checked + CADENCE);
+      const other = { ...original, textFull: conflictingText };
+      const items = order === "other first" ? [other, original] : [original, other];
+
+      const held = restart(evidenceOnly(before, items));
+      expect(currentResetOffer(held, seen)?.verifiedUntil).toBeNull();
+      expect(held.bulletin).toMatchObject({
+        feed: "invalid",
+        archive: "inconsistent",
+        withheld: first.id,
+      });
+      expect(events(held).at(-1)).toMatchObject({
+        kind: "revision",
+        post: first.id,
+        withheld: true,
+        detectedAt: seen,
+      });
+      expect(JSON.stringify(held)).not.toContain(conflictingText);
+
+      const replay = restart(evidenceOnly(held, [...items].reverse(), seen + 2 * MINUTE));
+      expect(events(replay)).toEqual(events(held));
+      const stale = checkBoth(replay, seen, seen + 3 * MINUTE);
+      expect(currentResetOffer(stale, seen + 3 * MINUTE)?.verifiedUntil).toBeNull();
+      const fresh = checkBoth(stale, seen + MINUTE, seen + 4 * MINUTE);
+      expect(currentResetOffer(fresh, seen + 4 * MINUTE)?.verifiedUntil).toBe(seen + 9 * MINUTE);
+      expect(events(fresh).at(-1)?.kind).toBe("restored");
+    }
+  );
+
+  test("a disputed linked reply holds only its own cancellation pending verification", () => {
+    const saved = cancellation("reply");
+    const before = agreed(saved);
+    const held = restart(evidenceOnly(before, [saved, { ...saved, textFull: conflictingText }]));
+    expect(currentResetOffer(held, seen)?.verifiedUntil).toBe(checked + CADENCE);
+    const cached = evidenceOnly(held, { ...saved, ...rechecked(seen - 1) }, seen + MINUTE);
+    expect(cached.notice?.status).toBe("scheduled");
+    const proof = { ...saved, ...rechecked(seen + MINUTE) };
+    expect(evidenceOnly(restart(cached), proof, seen + 2 * MINUTE).notice?.status).toBe(
+      "cancelled"
+    );
+  });
+
+  test("a later version cannot hide two incompatible copies of a preceding capture", () => {
+    const other = { ...original, textFull: conflictingText };
+    const before = agreed(original);
+    const result = restart(evidenceOnly(before, [original, revision, other]));
+    expect(result.bulletin?.feed).toBe("invalid");
+    expect(result.bulletin?.withheld).toBe(first.id);
+    expect(events(result).at(-1)?.kind).toBe("revision");
+    const tie = checkBoth(result, seen, seen + MINUTE);
+    expect(tie.bulletin?.withheld).toBe(first.id);
+    const verified = checkBoth(tie, seen + 1, seen + 2 * MINUTE);
+    expect(verified.bulletin?.archive).toBe("matched");
+    expect(verified.bulletin?.withheld).toBeUndefined();
+  });
+
+  test("a second disputed page moves the cutoff, but replaying the first cannot move it again", () => {
+    const other = { ...original, textFull: conflictingText };
+    const held = evidenceOnly(agreed(original), [other, original]);
+    const changed = { ...other, textFull: "A new conflicting update." };
+    const later = seen + MINUTE;
+    const next = evidenceOnly(held, [original, changed], later);
+    const replay = restart(evidenceOnly(next, [original, other, other], later + MINUTE));
+    expect(events(replay)).toEqual(events(held));
+    const tied = checkBoth(replay, later, later + 2 * MINUTE);
+    expect(tied.bulletin?.withheld).toBe(first.id);
+    const fresh = checkBoth(tied, later + 1, later + 3 * MINUTE);
+    expect(fresh.bulletin?.withheld).toBeUndefined();
+  });
 
   function unrelatedPost(index: number) {
     const sourceId = String(300 + index);
