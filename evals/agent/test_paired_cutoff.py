@@ -1,8 +1,11 @@
 """Deterministic unit tests for agent.paired_cutoff.supervise."""
 
+from copy import deepcopy
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from agent.paired_cutoff import supervise
+from agent.paired_cutoff import review_connections, supervise
 
 TRIAL_ID = "trial-cutoff-1"
 EXPECTED_KEYS = {"trial_id", "reason", "revoked", "retired", "complete"}
@@ -277,6 +280,93 @@ class PairedCutoffTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             supervise(TRIAL_ID, 1000, clock_ns, wait_event, revoke, retire)
         self.assertEqual(calls, [])
+
+
+class ConnectionReviewTest(unittest.TestCase):
+    """Check the launcher's join, using a stand-in for the independent runtime inspector."""
+
+    def setUp(self):
+        self.trial, self.request = "a" * 32, "f" * 64
+        key, req = self.trial, self.request
+        target = dict(trial=key, cause="expiry", original={"resource": "8"*64, "observer": "7"*64},
+                      owned=["8"*64], prior=[])
+        plan = dict(trial=key, cause="expiry", provider="1"*64, revision="2"*64, receipt="3"*64,
+                    resource="8"*64, observer="7"*64, expires=[12, 13])
+        route = dict(trial_id=key, client="gemini", model="gemini-4-neon-low", effort="low",
+                     arm="stock", image_digest="4"*64, sandbox_digest="5"*64, plan_digest="6"*64)
+        self.expected = {key: dict(target=target, plan=plan, route=route)}
+        self.captured = {key: dict(route=deepcopy(route), installed=deepcopy(plan),
+                                   log=dict(trial=key, authority=[dict(request=req, decision="admit")]),
+                                   final=[dict(trial=key, request=req)], channels=[{} for _ in range(4)])}
+        self.result = dict(trial=key, cause="expiry", evidence_complete=True, cutoff_witness=True,
+                           receiver_ids=[req], independent=2, positive_before=1, denied_after=6,
+                           late_ack=0, idle_streams=4, latest_end_after_cut=[5, 9], usage=None, scoreable=False)
+        self.seen = []
+        self.inspector = SimpleNamespace(inspect_connections=self.inspect, conflicts=lambda rows: set())
+
+    def inspect(self, *args):
+        self.seen.append(args)
+        return self.result
+
+    def review(self):
+        return review_connections(self.expected, self.captured, inspector=self.inspector)
+
+    def test_uses_raw_receipts_and_preserves_delay_without_authorizing_a_run(self):
+        original = deepcopy(self.captured)
+        row = self.review()[self.trial]
+        self.assertEqual(row["latest_end_after_cut"], [5, 9])
+        self.assertIs(row["launch"], False)
+        self.assertIs(row["scoreable"], False)
+        self.assertIsNone(row["usage"])
+        expected, captured = self.expected[self.trial], original[self.trial]
+        self.assertEqual(self.seen, [(expected["target"], captured["log"], captured["final"],
+                                      expected["plan"], captured["installed"], captured["channels"])])
+        self.assertEqual(self.captured, original)
+        self.result["latest_end_after_cut"][1] = 999
+        self.assertEqual(row["latest_end_after_cut"], [5, 9])
+
+    def test_wrong_or_absent_evidence_is_never_a_witness(self):
+        captured = self.captured[self.trial]
+        for field in tuple(captured):
+            with self.subTest(field=field), patch.dict(captured) as row, self.assertRaises(ValueError):
+                del row[field]
+                self.review()
+        for part, field, value in (("route", "client", "claude"), ("route", "arm", "minsky"),
+                                   ("route", "image_digest", "1"*64), ("route", "trial_id", "b"*32),
+                                   ("installed", "provider", "5"*64), ("installed", "receipt", "3"*63),
+                                   ("installed", "observer", "f"*64), ("installed", "revision", "9"*64),
+                                   ("installed", "expires", [True, 13]), ("log", "trial", "c"*32)):
+            with self.subTest(field=field), patch.dict(captured[part], {field:value}), self.assertRaises(ValueError):
+                self.review()
+        with self.assertRaises(ValueError):
+            review_connections(self.expected, {}, inspector=self.inspector)
+
+    def test_conflicts_and_reused_installation(self):
+        self.inspector.conflicts = lambda rows: {0}
+        with self.assertRaises(ValueError):
+            self.review()
+        self.inspector.conflicts = lambda rows: set()
+        other = "b"*32
+        self.expected[other] = deepcopy(self.expected[self.trial])
+        self.captured[other] = deepcopy(self.captured[self.trial])
+        exp, got = self.expected[other], self.captured[other]
+        exp["route"]["trial_id"] = got["route"]["trial_id"] = other
+        for row in (exp["target"], exp["plan"], got["installed"], got["log"], *got["final"]):
+            row["trial"] = other
+        self.inspector.inspect_connections = lambda target, *_: dict(self.result, trial=target["trial"])
+        with self.assertRaises(ValueError):
+            self.review()
+
+    def test_partial_crossed_or_overclaimed_verdict_is_rejected(self):
+        for field, value in (("cutoff_witness", 1), ("evidence_complete", False), ("trial", "b"*32),
+                             ("scoreable", True), ("usage", 0), ("cause", "host"), ("late_ack", False),
+                             ("idle_streams", 3), ("latest_end_after_cut", [7, 2]), ("receiver_ids", []),
+                             ("receiver_ids", ["b"*64]), ("receiver_ids", [self.request]*2)):
+            with self.subTest(field=field), patch.dict(self.result, {field:value}), self.assertRaises(ValueError):
+                self.review()
+        self.inspector.inspect_connections = lambda *args: {"cutoff_witness": False}
+        with self.assertRaises(ValueError):
+            self.review()
 
 
 if __name__ == "__main__":
