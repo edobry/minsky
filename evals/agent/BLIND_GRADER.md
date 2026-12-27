@@ -122,6 +122,65 @@ After the controls it runs four scripted clients in their containers (`paired_cl
 hand in. A case without reviewed container images is refused before any Docker call, with the reason. Add
 `--controls-only` to check the grader on such a case. That starts no client, and the evidence says `controls only`.
 
+## Supervising a paired exercise
+
+A trusted local parent must supervise `agent.paired_exercise`. The parent obtains the
+study owner's permission, the exclusive host window and current production checks.
+It launches from the reviewed code in a clean environment with no credentials, using
+a private connected Unix stream socket pair. Pass only the child's end with
+`pass_fds=(child.fileno(),)`, then close that end in the parent. The parent must be
+able to refuse an individual step. No file, inherited environment value, previous
+approval or message from a study client can supply the next decision.
+
+Supply absolute `--evidence` (trusted offline copy), `--v2`, `--runs` (the shared
+lock directory), a fresh private `--out`, `--task`, `--owner` (current UUID),
+`--run-id` (fresh 32 lowercase hex digits) and `--supervisor-fd` (the child file
+descriptor). Record the planned scope, the clean commit and its evals tree, and
+compare the guarded code against the original reviewed revision. Keep the original
+checkout and evidence. A new exercise records its own revision.
+
+The driver holds `architecture-probes.lock` and then `hard51-tools.lock` through
+reconciliation. See [the wire format](paired_supervisor.py) for the complete set
+of fields. For each request, the parent must do the following.
+
+1. Verify the owner, locks, run, case, exact commit and evals tree, step order and
+   pinned inputs independently. Compute `pins` with `paired_image.digest` on the
+   list of the parsed plan, frozen controller record, SHA-256 of the exact descriptor
+   bytes, reviewed client pins (null for controls alone) and scope string. For an
+   image step check the private plan in `ownership.jsonl` against the approved
+   manifest, config, layer chain, disk estimate and protected inventory.
+2. Start a fresh observation on the same host monotonic clock after this request.
+   Check backup and restore status, service responsiveness, owner and host
+   reservations, actual Docker disk space, guest memory and swap, Mac pressure
+   and paging. Check importer quiescence independently before recovery. Missing,
+   stale, conflicting or uncertain evidence must stop the next operation.
+3. Reply once within 30 seconds, echoing the exact challenge. Use only the documented
+   fields. Never send a prompt, submission, label, service diagnostic or login.
+   A refusal stops the run. Cleanup and handback each require a fresh decision.
+
+Cache verification and the disk helper require loader clearance. Loading requires
+at least the greater of 74.2 GiB and the latest tested restore size plus 22 GiB,
+growth, overhead and the full compressed and unpacked overlap. Growth and overhead
+each have a 1.5 GiB minimum. Later steps keep at least 50 GiB and the restore reserve
+plus growth. Guest memory must exceed production headroom plus 14 GiB for an arm
+or client and 8 GiB otherwise. Require normal host pressure, flat paging counters
+and zero guest swap. The loader has no demonstrated memory cap. Increase margins
+or refuse the step whenever the measured host or the approved window requires it.
+
+The driver reads verified local layers only, using per-file cache control on macOS.
+It checks again after load, before measurements, preparation, reference runs and
+each control grade, then before each arm, client and independent grade. These
+decisions do not extend the client's deadline. The guarded loader always keeps
+its source layers, including with `--keep-image`. It retires only the new exact
+tag after checking the full inventory, with no force or pruning.
+
+Read `evidence.json` together with the private ownership journal. An interrupted
+write, an importer of uncertain status, a changed inventory or a missing handback
+requires the owner to reconcile actual state before further work. A verified
+retirement can precede a refused handback. Never assume an exception released
+the disk, repeat an import automatically, or use the separate replay command
+below to continue a refused exercise.
+
 ## Running the control replays (operator)
     cd evals && python3 -m agent.blind_replay --evidence <private copy of mt5546 evidence> \
         --descriptors <offline-prep/grader dir> --archives <dir with <rank>/workspace.tar.gz> --out <private output dir> F6 F1 F2 F3 F4 F8

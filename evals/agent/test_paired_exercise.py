@@ -4,16 +4,21 @@ The exercise uses synthetic inputs and an in-memory native-command stand-in. Run
 """
 import contextlib
 import json
+import os
+import socket
+import threading
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from agent.paired_supervisor import Refused
+from agent.test_paired_supervisor import STUDY, receipt
 from agent import paired_client, paired_client_settings, paired_controller as pc, paired_exercise as ex
 
 SETTINGS = paired_client_settings.load()
 NOT_READY = [k for k, c in SETTINGS["cases"].items() if c["confirm"]]
-IMAGE = dict(id="sha256:" + "a" * 64, repo="repo@sha256:" + "b" * 64, manifest="sha256:" + "b" * 64, tag="t")
+IMAGE = dict(id="sha256:" + "a" * 64, repo="repo@sha256:" + "b" * 64, manifest="sha256:" + "b" * 64, tag="mt5653-0123456789abcdef:probe")
 TREE, PROMPT, SECONDS = "6" * 40, "fix café\n", SETTINGS["agentSeconds"]
 ARCHIVE = b"synthetic archive"
 GOOD = dict(join=dict(ok=True), negativeControl=None,
@@ -36,6 +41,12 @@ class Exercise(unittest.TestCase):
         self.real_process = paired_client.process
         self.native_process = self.native
         self.launches = []
+        self.decisions = []
+        self.refuse = self.stopped = None
+        self.inventory = {}
+        self.fail_after_load = False
+        self.held = False
+        self.supervisor = lambda *a, **kw: contextlib.nullcontext(self)
 
     def frozen(self, key, seconds=SECONDS):
         """A frozen operator folder with this one synthetic case."""
@@ -44,7 +55,7 @@ class Exercise(unittest.TestCase):
             (self.base / name).write_bytes(data)
         for name, value in (
                 ("manifest.json", dict(agentSeconds=seconds, tasks=[dict(key=key, id="case", tree=TREE)])),
-                (f"offline-prep/grader/{key}.json", dict(baseArchiveSha256=ex.bh.sha256(ARCHIVE))),
+                (f"offline-prep/grader/{key}.json", dict(baseArchiveSha256=ex.bh.sha256(ARCHIVE), graderImage=IMAGE["repo"])),
                 (f"offline-prep/controller/{key}.json", dict(task=key, launch=False, baseRevision="9" * 40,
                                                             publicInputs={k: ex.bh.sha256(v) for k, v in inputs.items()}))):
             path = self.base / "v2" / name
@@ -53,26 +64,60 @@ class Exercise(unittest.TestCase):
 
     @contextlib.contextmanager
     def locks(self, path, *, wait_s):
+        self.held = True
         self.docker.append(("locks", path, wait_s))
         try:
             yield
         finally:
+            self.held = False
             self.docker.append(("unlocked",))
 
+    def check(self, phase, **kw):
+        self.assertTrue(self.held)
+        self.decisions.append(phase)
+        if phase == self.refuse:
+            self.stopped = Refused("cancelled")
+            raise self.stopped
+        if phase not in ("cleanup", "handback"):
+            self.ensure()
+
+    def consume(self, phase):
+        self.assertEqual(phase, self.decisions[-1])
+
+    def ensure(self):
+        if self.stopped:
+            raise self.stopped
+
+    @property
+    def events(self):
+        return list(self.decisions)
+
+    def snapshot(self):
+        self.assertTrue(self.held)
+        return ("fixture", dict(self.inventory))
+
     def loader(self, evidence):
-        def load(rank):
+        def load(rank, *, receipt, reviewed):
+            self.assertEqual(reviewed, IMAGE["repo"])
+            layers = ("sha256:" + "d"*64,)
+            receipt.plan(IMAGE, layers, 1024)
+            receipt.started(SimpleNamespace(poll=lambda: 0))
+            self.inventory[IMAGE["id"]] = ((IMAGE["tag"],), (), "amd64", layers, ())
             self.docker.append(("loaded", rank))
+            if self.fail_after_load:
+                raise ValueError("synthetic identity verification failure")
             return IMAGE
 
         def cleanup(image, purge):
             self.assertEqual(image, IMAGE)
+            self.inventory.pop(IMAGE["id"])
             self.docker.append(("cleaned", purge))
             self.purged.append(purge)
 
         self.docker.append(("loader", evidence))
-        return dict(load=load, cleanup=cleanup)
+        return dict(load=load, cleanup=cleanup, snapshot=self.snapshot)
 
-    def control(self, *args):
+    def control(self, *args, **kwargs):
         self.assertEqual(args[-2:], (TREE, ARCHIVE))
         self.control_load_events.append(self.docker[-1])
         return dict(tree=TREE, reference=b"r", defective=b"d"), dict(hold=[]), self.controls
@@ -116,6 +161,7 @@ class Exercise(unittest.TestCase):
     def main(self, key, *flags, seconds=SECONDS, production=False):
         """(exit code, evidence)"""
         self.frozen(key, seconds)
+        self.out = self.base / f"out-{len(self.docker)}"
         self.seals.clear()
         argv = ["--evidence", str(self.base), "--v2", str(self.base / "v2"), "--runs", str(self.base),
                 "--out", str(self.out), "--task", key, *flags]
@@ -123,7 +169,8 @@ class Exercise(unittest.TestCase):
             code = ex.main(argv)
         else:
             self.dependencies = ex.ExerciseDependencies(
-                revision=lambda: dict(commit="a" * 40), loader=self.loader, spec_for=lambda *a: {},
+                supervisor=self.supervisor,
+                revision=lambda: dict(commit="a" * 40, evalsTree="b" * 40), loader=self.loader, spec_for=lambda *a: {},
                 locks=self.locks, measure=lambda *a: (TREE, PROMPT), controls=self.control, grader=lambda *a: self,
                 client=self.client, native_process=self.native_process, run_entry=self.run_entry,
             )
@@ -152,7 +199,7 @@ class Exercise(unittest.TestCase):
         self.assertIs(self.dependencies.native_process, self.native_process)
         self.assertEqual(self.purged, [True])
         self.assertEqual(self.docker, [
-            ("loader", str(self.base)), ("locks", str(self.base), 29), ("loaded", ex.brp.RANKS["F1"]),
+            ("locks", str(self.base), 29), ("loader", str(self.base)), ("loaded", ex.brp.RANKS["F1"]),
             ("cleaned", True), ("unlocked",),
         ])
         self.assertEqual(self.control_load_events, [("loaded", ex.brp.RANKS["F1"])])
@@ -161,6 +208,105 @@ class Exercise(unittest.TestCase):
         observed = dict(sha256=ex.bh.sha256(PROMPT.encode()), length=len(PROMPT.encode()), afterSeparator=True)
         self.assertEqual(evidence["probes"]["argvPrompts"], dict.fromkeys(evidence["probes"]["outcomes"], observed))
         self.assertEqual(evidence["probes"]["argvExact"], dict.fromkeys(evidence["probes"]["outcomes"], True))
+
+    def exchange(self, cancelled=None, stale=None):
+        worker, supervisor = socket.socketpair()
+        supervisor.settimeout(3)
+        requests, errors = [], []
+        fd = worker.detach()
+        os.set_inheritable(fd, True)
+        self.supervisor = ex.Gate
+
+        def serve():
+            try:
+                with supervisor, supervisor.makefile("rb") as frames:
+                    for frame in frames:
+                        self.assertTrue(self.held)
+                        self.assertFalse(os.get_inheritable(fd))
+                        request = json.loads(frame)
+                        requests.append(request)
+                        reply = receipt(request)
+                        if request["phase"] == cancelled:
+                            reply["decision"] = "cancelled"
+                        if request["phase"] == stale:
+                            reply["observed_ns"] = request["requested_ns"]
+                        supervisor.sendall(json.dumps(reply).encode() + b"\n")
+            except Exception as error:
+                errors.append(error)
+
+        thread = threading.Thread(target=serve)
+        thread.start()
+        try:
+            result = self.main("F1", "--owner", STUDY["owner"], "--run-id", STUDY["run"],
+                               "--supervisor-fd", str(fd))
+        finally:
+            thread.join(4)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        return *result, requests
+
+    def test_cli_receipts_cover_the_actual_four_arms_without_blind_or_private_data(self):
+        code, evidence, requests = self.exchange()
+        self.assertEqual(code, 0)
+        expected = (["preflight", "load", "post_load", "measure", "measure"] +
+                    ["arm", "client", "grade"] * 4 + ["cleanup", "handback"])
+        self.assertEqual([item["phase"] for item in requests], expected)
+        self.assertEqual([item["status"] for item in evidence["checks"]], ["accepted"] * len(expected))
+        self.assertEqual(evidence["supervision"]["pins"], requests[0]["pins"])
+        self.assertEqual(evidence["supervision"]["run"], STUDY["run"])
+        self.assertEqual(len(evidence["probes"]["scored"]), 2)
+        for item in requests:
+            self.assertEqual(set(item), set(STUDY) | {"phase", "nonce", "requested_ns", "sequence", "asset", "overlap"})
+            self.assertEqual(item["commit"], evidence["revision"]["commit"])
+        for label in ["codex", "claude", "stock", "minsky", "synthetic", "candidate", *evidence["probes"]["outcomes"]]:
+            self.assertNotIn(label, json.dumps(requests))
+
+    def test_a_stale_reading_before_measuring_aborts_without_a_client(self):
+        code, evidence, requests = self.exchange(stale="measure")
+        self.assertEqual((code, evidence["admission"], self.entries), (1, "stale", []))
+        self.assertEqual([item["phase"] for item in requests][-3:], ["measure", "cleanup", "handback"])
+        self.assertEqual(evidence["recovery"]["state"], "retired")
+
+    def test_handback_cancellation_records_the_actual_retirement_and_withholds_results(self):
+        code, evidence, requests = self.exchange(cancelled="handback")
+        self.assertEqual((code, evidence["admission"], self.inventory), (1, "cancelled", {}))
+        self.assertEqual(evidence["recovery"]["state"], "manual")
+        self.assertTrue(evidence["recovery"]["retirementVerified"])
+        self.assertNotIn("scored", evidence.get("probes", {}))
+        self.assertEqual(requests[-1]["phase"], "handback")
+
+    def test_no_supervisor_cannot_launch(self):
+        self.supervisor = ex.Gate
+        code, evidence = self.main("F1")
+        self.assertEqual((code, evidence["admission"], self.entries), (1, "missing", []))
+        self.assertEqual(self.docker, [("locks", str(self.base), 900), ("unlocked",)])
+
+    def test_post_load_refusal_precedes_all_controls_and_blocks_probes(self):
+        self.refuse = "post_load"
+        code, record = self.main("F1")
+        self.assertEqual((code, self.control_load_events, self.entries), (1, [], []))
+        self.assertEqual(record["admission"], "cancelled")
+        self.assertNotIn("probes", record)
+        self.assertEqual(self.purged, [False])
+        self.assertEqual(self.decisions, ["preflight", "load", "post_load", "cleanup", "handback"])
+        self.assertFalse(self.held)
+
+    def test_loader_failure_before_return_is_reconciled_under_the_locks(self):
+        self.fail_after_load = True
+        code, record = self.main("F1")
+        self.assertEqual((code, self.inventory, self.entries), (1, {}, []))
+        self.assertEqual(self.purged, [False])
+        self.assertEqual(record["recovery"]["state"], "retired")
+        self.assertEqual(self.docker[-1], ("unlocked",))
+
+    def test_grade_cancellation_is_terminal_even_when_entry_reports_invalid(self):
+        self.refuse = "grade"
+        code, record = self.main("F1")
+        self.assertEqual((code, len(self.entries), len(self.seals)), (1, 1, 0))
+        self.assertNotIn("probes", record)
+        self.assertEqual(record["admission"], "cancelled")
+        self.assertEqual(self.decisions.count("arm"), 1)
+        self.assertEqual(self.purged, [False])
 
     def test_a_native_prompt_mismatch_prevents_grading(self):
         self.native_prompt += " different"
