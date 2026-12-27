@@ -43,6 +43,35 @@ export function checkMacService(
   }
 }
 
+/** The SPA fallback can return 200 for a missing script. Compare the served bytes. */
+export async function verifyWebEntry(
+  html: string,
+  files: MacRelease["files"],
+  digest: (path: string) => Promise<string>
+) {
+  const paths = new Set<string>();
+  let script = false;
+  const collect = (attr: string) => (element: { getAttribute(name: string): string | null }) => {
+    const path = element.getAttribute(attr);
+    if (!path || !/^\/(?:assets\/[\w.-]+\.(?:js|css)|favicon\.svg)$/.test(path)) {
+      throw new Error("Unexpected Cockpit asset reference");
+    }
+    if (attr === "src" && path.endsWith(".js")) script = true;
+    paths.add(path);
+  };
+  new HTMLRewriter()
+    .on("script[src]", { element: collect("src") })
+    .on("link[href]", { element: collect("href") })
+    .transform(html);
+  if (!script) throw new Error("Missing Cockpit entry script");
+  const expected = new Map(files.map((file) => [file.path, file.sha256]));
+  for (const path of paths) {
+    const hash = expected.get(`dist/cockpit-web${path}`);
+    if (!hash || (await digest(path)) !== hash)
+      throw new Error(`Missing or different Cockpit asset: ${path}`);
+  }
+}
+
 async function ready(url: string, child: { exitCode: number | null }): Promise<ProbeHealth> {
   const deadline = performance.now() + PROBE_MS;
   while (child.exitCode === null && performance.now() < deadline) {
@@ -63,7 +92,6 @@ export async function smokeMacRelease(root: string, home: string, release: MacRe
   const env: Record<string, string> = {
     ...isolatedSmokeEnv(home, { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" }),
     MINSKY_STATE_DIR: join(home, "state"),
-    MINSKY_BUILD_COMMIT: release.commit,
     MINSKY_AUTO_MIGRATE: "false",
     ADOPTION_SWEEPER_ENABLED: "false",
     TOIL_MINER_ENABLED: "false",
@@ -110,6 +138,14 @@ export async function smokeMacRelease(root: string, home: string, release: MacRe
         if (!page.ok || !(await page.text()).includes(index.trim())) {
           throw new Error("Served Cockpit index differs from packaged page");
         }
+        await verifyWebEntry(index, release.files, async (path) => {
+          const asset = await fetch(`${base}${path}`, {
+            signal: AbortSignal.timeout(PROBE_MS),
+            redirect: "error",
+          });
+          if (!asset.ok) throw new Error("Unreachable Cockpit asset");
+          return new Bun.CryptoHasher("sha256").update(await asset.arrayBuffer()).digest("hex");
+        });
       }
       console.log(`${role} verified for ${release.commit}`);
     } finally {

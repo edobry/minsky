@@ -211,7 +211,7 @@ describe("unmatched /api/* routes 404 as JSON, never the SPA fallback (mt#3111)"
   });
 });
 
-describe("self-hosted webfonts are served in production mode (mt#3111)", () => {
+describe("public files are served in production mode (mt#3111)", () => {
   let closeServer: (() => Promise<void>) | null = null;
 
   afterEach(async () => {
@@ -219,6 +219,14 @@ describe("self-hosted webfonts are served in production mode (mt#3111)", () => {
       await closeServer();
       closeServer = null;
     }
+  });
+
+  test("a missing page icon returns 404 instead of the HTML shell", async () => {
+    const { url, close } = await startTestServer(distDir);
+    closeServer = close;
+    const response = await fetch(`${url}/favicon.svg`);
+    expect(response.status).toBe(404);
+    expect(response.headers.get("content-type")).not.toContain("text/html");
   });
 
   test("a vendored font is served from /fonts with a font MIME type", async () => {

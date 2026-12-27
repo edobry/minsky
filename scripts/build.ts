@@ -28,12 +28,20 @@ function currentCommit(): string {
 }
 
 /** Build directly into an empty directory, without updating either running service tree. */
-export function stageBundle(out: string, commit: string): string {
+export function stageBundle(out: string, commit: string, macManifest?: string) {
   // First, so that a source that cannot be read stops the build before the long steps.
-  generateAndCopy(ROOT, { hooks: join(out, "hooks"), skills: join(out, "skills/corpus") });
+  const generated = generateAndCopy(ROOT, {
+    hooks: join(out, "hooks"),
+    skills: join(out, "skills/corpus"),
+  });
   run(ROOT, ["bun", "scripts/build-completion-manifest.ts"]);
   run(ROOT, ["bun", "scripts/build-interceptor-catalog.ts"]);
-  run(ROOT, ["bun", ...bunBuildArgs({ outDir: out })]);
+  const args = bunBuildArgs({ outDir: out });
+  if (macManifest) {
+    if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error("Missing Mac build revision");
+    args.splice(1, 0, "--define", `__MINSKY_MAC_REVISION__=${JSON.stringify(commit)}`);
+  }
+  run(ROOT, ["bun", ...args]);
   run(ROOT, ["bun", "scripts/verify-bundle-portability.ts", join(out, "minsky.js")]);
   run(ROOT, [
     ...["bun", "build", "--target=bun", `--outdir=${out}`, "--entry-naming", "mcp-shim.js"],
@@ -53,9 +61,9 @@ export function stageBundle(out: string, commit: string): string {
     recursive: true,
   });
   const page = join(out, "cockpit-web");
-  buildPage(ROOT, page);
+  buildPage(ROOT, page, macManifest);
   if (commit) writeFileSync(join(out, ".build-stamp"), commit);
-  return page;
+  return { page, generated };
 }
 
 export function buildAll(): void {
@@ -63,7 +71,7 @@ export function buildAll(): void {
   const commit = currentCommit();
   const out = createStagingFolder(ROOT);
   try {
-    const page = stageBundle(out, commit);
+    const { page } = stageBundle(out, commit);
     const skipped = publishBuild(ROOT, startedAt, [
       { source: out, target: "dist" },
       { source: page, target: PAGE_FOLDER },

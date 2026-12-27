@@ -38,8 +38,13 @@ is part of the check.
 Before extraction, authenticate the expected archive digest from the signed infrastructure
 revision. A digest in the downloaded archive cannot establish who supplied it.
 Compare the extracted inventory against `release.json` and require the same source, platform
-and Bun version. Run Bun with `--no-env-file --no-install` and the selected release's
-absolute `scripts/cli-entry.ts` path. Set `MINSKY_BUILD_COMMIT` to the verified full commit.
+and Bun version. Vite's build manifest and the source asset lists define the required
+files before packaging. The verifier also fetches the scripts and styles named in the
+page and checks their digests, since an HTTP 200 can be a fallback page.
+Run Bun with `--no-env-file --no-install` and the selected release's
+absolute `scripts/cli-entry.ts` path. Each packaged service requires its embedded commit
+to match the stamp read by that launcher. Leave `MINSKY_BUILD_COMMIT` unset or supply
+the same full commit. A conflicting value stops startup.
 Use a working directory outside the project tree. The source repository is a separate
 input for project commands. A production launch must stop on a missing file or mismatched
 identity. Keep the previous verified installation for rollback.

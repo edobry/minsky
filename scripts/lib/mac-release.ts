@@ -1,3 +1,22 @@
+import type { Manifest } from "vite";
+
+/** Include every Vite output, even chunks reached only by navigation. */
+export function requiredPageFiles(manifest: Manifest): string[] {
+  const files = new Set<string>();
+  if (!manifest["index.html"]?.isEntry) throw new Error("Missing page entry");
+  for (const chunk of Object.values(manifest)) {
+    for (const ref of [...(chunk.imports ?? []), ...(chunk.dynamicImports ?? [])]) {
+      if (!Object.hasOwn(manifest, ref)) throw new Error("Missing referenced page chunk");
+    }
+    for (const file of [chunk.file, ...(chunk.css ?? []), ...(chunk.assets ?? [])]) {
+      const path = `dist/cockpit-web/${file}`;
+      if (!releaseFile(path)) throw new Error("Invalid page asset");
+      files.add(path);
+    }
+  }
+  return [...files];
+}
+
 /** The inputs the tray can select together. A project checkout is never part of a release. */
 export const macJobs = [
   "sample-capacity",
@@ -24,6 +43,14 @@ export const releasePaths: readonly string[] = [
   "node_modules/typescript/lib/typescript.js",
   "node_modules/@pnpm/tabtab/package.json",
   "node_modules/tiktoken/package.json",
+  "node_modules/tiktoken/tiktoken_bg.wasm",
+  "node_modules/tiktoken/tiktoken.cjs",
+  "node_modules/reflect-metadata/Reflect.js",
+  "node_modules/@pnpm/tabtab/lib/index.js",
+  "dist/cockpit-web/favicon.svg",
+  "dist/cockpit-web/fonts/geist-latin.woff2",
+  "dist/cockpit-web/fonts/jetbrains-mono-latin.woff2",
+  "dist/cockpit-web/fonts/ibm-plex-mono-italic-latin.woff2",
   ...macJobs.map((name) => `dist/ops/${name}.js`),
 ];
 
@@ -84,7 +111,12 @@ export function releaseFile(path: string): boolean {
 
 const versionPattern = /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/;
 
-export function makeMacRelease(build: Build, files: readonly ReleaseFile[]): MacRelease {
+/** The expected names come from the build and its inputs, before the staging walk. */
+export function makeMacRelease(
+  build: Build,
+  files: readonly ReleaseFile[],
+  expected: readonly string[]
+): MacRelease {
   const { commit, webCommit, version, bun, platform, buildStamp } = build;
   if (
     !/^[a-f0-9]{40}$/.test(commit) ||
@@ -108,8 +140,20 @@ export function makeMacRelease(build: Build, files: readonly ReleaseFile[]): Mac
     byPath.add(path);
     return { path, sha256 };
   });
-  for (const path of releasePaths) {
+  const required = new Set([...releasePaths, ...expected]);
+  for (const path of required) {
     if (!byPath.has(path)) throw new Error(`Missing Mac release file: ${path}`);
+  }
+  if (required.size !== byPath.size) throw new Error("Unexpected file outside build outputs");
+  for (const asset of [
+    /^dist\/cockpit-web\/assets\/.+\.js$/,
+    /^dist\/cockpit-web\/assets\/.+\.css$/,
+    /^dist\/skills\/corpus\/.+\/SKILL\.md$/,
+    /^dist\/hooks\/.+\.ts$/,
+    /^dist\/rules\/corpus\/.+\.mdc$/,
+  ]) {
+    if (!expected.some((p) => asset.test(p)))
+      throw new Error("Missing required Mac release assets");
   }
   inventory.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return { format: 1, version, commit, webCommit, buildStamp, platform, bun, files: inventory };
@@ -117,7 +161,11 @@ export function makeMacRelease(build: Build, files: readonly ReleaseFile[]): Mac
 
 /** Caller authenticates the archive digest independently before it trusts its manifest. */
 export function verifyMacRelease(release: MacRelease, files: readonly ReleaseFile[]): void {
-  const expected = makeMacRelease(release, files);
+  const expected = makeMacRelease(
+    release,
+    files,
+    release.files.map((file) => file.path)
+  );
   if (release.format !== expected.format || !Bun.deepEquals(release.files, expected.files)) {
     throw new Error("Mac release contents differ from the manifest");
   }

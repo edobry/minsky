@@ -1,5 +1,23 @@
 import { expect, test } from "bun:test";
-import { checkMacService } from "./mac-release-smoke";
+import { checkMacService, verifyWebEntry } from "./mac-release-smoke";
+
+test("a page cannot refer to absent files or return the HTML fallback for its script", async () => {
+  const page =
+    '<link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script>';
+  const digest = (value: string) => new Bun.CryptoHasher("sha256").update(value).digest("hex");
+  const files = ["app.css", "app.js"].map((name) => ({
+    path: `dist/cockpit-web/assets/${name}`,
+    sha256: digest(name),
+  }));
+  const read = async (path: string) => digest(path.slice("/assets/".length));
+  await verifyWebEntry(page, files, read);
+  await expect(verifyWebEntry(page, files.slice(1), read)).rejects.toThrow("asset");
+  await expect(verifyWebEntry(page, files, async () => digest(page))).rejects.toThrow("asset");
+  await expect(
+    verifyWebEntry(page.replace("/assets/app.js", "//bad.invalid/app.js"), files, read)
+  ).rejects.toThrow("asset");
+  await expect(verifyWebEntry("<div></div>", files, read)).rejects.toThrow("entry");
+});
 
 const release = { commit: "f".repeat(40), webCommit: "f".repeat(9) };
 const processInfo = { pid: 55, commit: release.commit, status: "ok" };

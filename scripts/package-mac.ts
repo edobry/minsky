@@ -12,8 +12,20 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { stageBundle } from "./build";
-import { macJobs, macReleaseAction, makeMacRelease, verifyMacRelease } from "./lib/mac-release";
-import { copyRuntimePackages, fileDigest, inventory, stageLauncher } from "./lib/mac-release-files";
+import {
+  macJobs,
+  macReleaseAction,
+  makeMacRelease,
+  requiredPageFiles,
+  verifyMacRelease,
+} from "./lib/mac-release";
+import {
+  copyRuntimePackages,
+  fileDigest,
+  inventory,
+  requiredTree,
+  stageLauncher,
+} from "./lib/mac-release-files";
 import { smokeMacRelease } from "./lib/mac-release-smoke";
 import { run } from "./lib/run-build-step";
 
@@ -41,7 +53,10 @@ function archive(args: string[]) {
 function build(target: string, commit: string) {
   const out = join(target, "dist");
   mkdirSync(out, { recursive: true });
-  const page = stageBundle(out, commit);
+  const vite = "page-files.json";
+  const { page, generated } = stageBundle(out, commit, vite);
+  const web = requiredPageFiles(JSON.parse(readFileSync(join(page, vite), "utf8")));
+  rmSync(join(page, vite));
   for (const name of ["minsky.js.map", "mcp-shim.js.map"]) rmSync(join(out, name));
   run(root, [
     process.execPath,
@@ -54,7 +69,18 @@ function build(target: string, commit: string) {
     ...macJobs.map((job) => `scripts/${job}.ts`),
   ]);
   const version = stageLauncher(root, target);
-  copyRuntimePackages(root, target);
+  const required = [
+    ...copyRuntimePackages(root, target),
+    ...web,
+    ...generated.hooks.map((name) => join("dist/hooks", name)),
+    ...generated.skills.map((name) => join("dist/skills/corpus", name)),
+    ...requiredTree(
+      join(root, "packages/domain/src/storage/migrations/pg"),
+      "dist/storage/migrations/pg"
+    ),
+    ...requiredTree(join(root, "packages/domain/src/rules/corpus"), "dist/rules/corpus"),
+    ...requiredTree(join(root, "src/cockpit/web/public"), "dist/cockpit-web"),
+  ];
   const { commit: webCommit } = JSON.parse(readFileSync(join(page, "build-info.json"), "utf8"));
   const release = makeMacRelease(
     {
@@ -65,7 +91,8 @@ function build(target: string, commit: string) {
       bun: Bun.version,
       buildStamp: readFileSync(join(out, ".build-stamp"), "utf8").trim(),
     },
-    inventory(target)
+    inventory(target),
+    required
   );
   writeFileSync(join(target, manifest), JSON.stringify(release));
   return release;

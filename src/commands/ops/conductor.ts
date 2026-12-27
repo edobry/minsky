@@ -2,7 +2,7 @@
 import { enrollment, readMarker, refreshOptedIn } from "./conductor-marker";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { readBuildCommit } from "@minsky/shared/build-commit";
+import { macServiceCommit } from "../../mac-service-build";
 import { z } from "zod";
 import type { EventEmitter } from "node:events";
 
@@ -188,7 +188,8 @@ export function conductorLoops(
   // test does, must inject the sending too.
   deliver: () => Promise<void> = read === readMarker
     ? sendWaitingNotices
-    : () => Promise.reject(new Error("no notice delivery injected"))
+    : () => Promise.reject(new Error("no notice delivery injected")),
+  release: string | null = macServiceCommit
 ): HostedLoopDefinition[] {
   if (settings.port !== OPS_LOCAL_DAEMON_PORT || settings.statePath !== null) return [];
   const raw = read();
@@ -217,7 +218,7 @@ export function conductorLoops(
     if (database === null) throw new Error("invalid capacity database configuration");
     return { ...options.env, ...database };
   };
-  const packaged = process.env.MINSKY_RUN_MODE === "bundle" && readBuildCommit() !== null;
+  const packaged = release !== null;
   const command = (name: string) => [
     bun,
     "--no-env-file",

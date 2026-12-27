@@ -21,7 +21,7 @@ import { readHostSleep } from "../host-sleep";
 import fs from "fs";
 import path from "path";
 import { execSync } from "child_process";
-import { readBuildCommit } from "@minsky/shared/build-commit";
+import { macServiceCommit } from "../../mac-service-build";
 import { cockpitWebDistDir } from "../web-dist";
 import { TranscriptWatcherTracker } from "../transcript-watcher-tracker";
 import { TranscriptSweepTracker } from "../transcript-sweep-tracker";
@@ -89,15 +89,15 @@ let consecutiveDegradedCount = 0;
 // separately (rebuilt by mt#2297's watcher without a restart) and carries its own
 // `__BUILD_COMMIT__`; `RailFooter` renders and labels both.
 export function cockpitCommit(
-  env: Record<string, string | undefined>,
-  readHead: () => string
+  readHead: () => string,
+  release: string | null = macServiceCommit
 ): string {
-  return (env.MINSKY_RUN_MODE === "bundle" && readBuildCommit(env)) || readHead();
+  return release ?? readHead();
 }
 
 let gitCommit: string | undefined;
 export function getGitCommit(): string {
-  gitCommit ??= cockpitCommit(process.env, () => {
+  gitCommit ??= cockpitCommit(() => {
     try {
       return execSync("git rev-parse --short HEAD", {
         encoding: "utf-8",

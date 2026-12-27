@@ -35,7 +35,8 @@ function walk(dir: string, visit: (file: string) => void, skipModules = false): 
 }
 
 /** Only explicit dependencies may resolve across a package boundary. Keep nested versions nested. */
-export function copyRuntimePackages(root: string, stage: string): void {
+export function copyRuntimePackages(root: string, stage: string): string[] {
+  const required: string[] = [];
   const base = realpathSync(join(root, modules));
   const copied = new Set<string>();
   function copyDependency(name: string, from: string): void {
@@ -57,6 +58,7 @@ export function copyRuntimePackages(root: string, stage: string): void {
             const file = join(destination, relative(actual, source));
             if (file.endsWith(".map") || file.startsWith("node_modules/typescript/bin/")) return;
             if (!releaseFile(file)) throw new Error(`Unshippable runtime asset in ${name}`);
+            required.push(file);
             const target = join(stage, file);
             mkdirSync(dirname(target), { recursive: true });
             copyFileSync(source, target);
@@ -72,6 +74,13 @@ export function copyRuntimePackages(root: string, stage: string): void {
     }
   }
   for (const name of runtimePackages) copyDependency(name, root);
+  return required;
+}
+
+export function requiredTree(root: string, destination: string) {
+  const files: string[] = [];
+  walk(root, (source) => files.push(join(destination, relative(root, source))));
+  return files;
 }
 
 export function stageLauncher(root: string, stage: string): string {

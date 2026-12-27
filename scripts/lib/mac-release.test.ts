@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   macReleaseAction,
   makeMacRelease,
+  requiredPageFiles,
   releaseFile,
   releasePaths,
   verifyMacRelease,
@@ -19,7 +20,18 @@ const input = {
   bun: "1.5.0",
   version,
 };
-const inventory = (): ReleaseFile[] => releasePaths.map((path) => ({ path, sha256: digest }));
+const js = "dist/cockpit-web/assets/main.js";
+const css = "dist/cockpit-web/assets/base.css";
+const generated = [
+  js,
+  css,
+  "dist/cockpit-web/assets/lazy.js",
+  "dist/hooks/example.ts",
+  "dist/skills/corpus/example/SKILL.md",
+  "dist/rules/corpus/example.mdc",
+];
+const inventory = (): ReleaseFile[] =>
+  [...releasePaths, ...generated].map((path) => ({ path, sha256: digest }));
 
 describe("Mac service release", () => {
   test("only a clean tree can produce a persistent release", () => {
@@ -34,12 +46,57 @@ describe("Mac service release", () => {
 
   test("binds the web page, daemon, shim and six detached jobs to one revision", () => {
     const files = inventory();
-    const manifest = makeMacRelease(input, files);
+    const manifest = makeMacRelease(input, files, generated);
     expect(manifest.commit).toBe(commit);
     expect(manifest.files.map((file) => file.path)).toContain("dist/mcp-shim.js");
     expect(manifest.files.filter((file) => file.path.startsWith("dist/ops/"))).toHaveLength(6);
-    expect(makeMacRelease(input, files.toReversed())).toEqual(manifest);
+    expect(makeMacRelease(input, files.toReversed(), generated)).toEqual(manifest);
     expect(() => verifyMacRelease(manifest, files)).not.toThrow();
+  });
+
+  test("a missing published asset is caught before the first inventory is signed", () => {
+    const files = inventory();
+    for (const name of [
+      ...generated,
+      "node_modules/tiktoken/tiktoken_bg.wasm",
+      "dist/cockpit-web/fonts/geist-latin.woff2",
+      "node_modules/reflect-metadata/Reflect.js",
+    ]) {
+      expect(() =>
+        makeMacRelease(
+          input,
+          files.filter((file) => file.path !== name),
+          generated
+        )
+      ).toThrow("Missing");
+    }
+    expect(() =>
+      makeMacRelease(
+        input,
+        files,
+        generated.filter((name) => name !== js)
+      )
+    ).toThrow();
+    expect(() =>
+      makeMacRelease(
+        input,
+        releasePaths.map((path) => ({ path, sha256: digest })),
+        []
+      )
+    ).toThrow();
+  });
+
+  test("the Vite result requires lazy chunks and styles even if the index omits them", () => {
+    const entry = { file: "assets/main.js", isEntry: true, css: ["assets/base.css"] };
+    const lazy = { file: "assets/lazy.js", isDynamicEntry: true };
+    expect(requiredPageFiles({ "index.html": entry, one: lazy })).toEqual([
+      js,
+      css,
+      "dist/cockpit-web/assets/lazy.js",
+    ]);
+    expect(() => requiredPageFiles({ one: lazy })).toThrow();
+    expect(() => requiredPageFiles({ "index.html": { ...entry, imports: ["missing"] } })).toThrow();
+    expect(() => requiredPageFiles({ "index.html": { ...entry, file: "../leak.js" } })).toThrow();
   });
 
   test("rejects incomplete or mixed provenance", () => {
@@ -53,17 +110,17 @@ describe("Mac service release", () => {
       { platform: "linux-x64" },
       { bun: "" },
     ]) {
-      expect(() => makeMacRelease({ ...input, ...patch }, inventory())).toThrow();
+      expect(() => makeMacRelease({ ...input, ...patch }, inventory(), generated)).toThrow();
     }
   });
 
   test("a partial tree, extra file or changed file cannot pass verification", () => {
     const files = inventory();
-    const manifest = makeMacRelease(input, files);
-    expect(() => makeMacRelease(input, files.slice(1))).toThrow();
+    const manifest = makeMacRelease(input, files, generated);
+    expect(() => makeMacRelease(input, files.slice(1), generated)).toThrow();
     const first = files[0];
     if (!first) throw new Error("Expected a required release file");
-    expect(() => makeMacRelease(input, [...files, first])).toThrow();
+    expect(() => makeMacRelease(input, [...files, first], generated)).toThrow();
     const extra = { path: "dist/cockpit-web/extra.js", sha256: digest };
     expect(() => verifyMacRelease(manifest, [...files, extra])).toThrow();
     expect(() => verifyMacRelease(manifest, files.slice(1))).toThrow();
