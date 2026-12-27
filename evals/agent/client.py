@@ -384,14 +384,35 @@ def claude_hooks(obj):
             f'Missing or linked Claude hook: {rel}')
     yield event,h,rel
 
-def require_compiled():
+def unlinked(root,rel):
+ """Reject a link in any component before reading a source or writing a trial path."""
+ path=root
+ invalid(not path.is_symlink(),f'Linked staging root for {rel}')
+ for part in Path(rel).parts:
+  path=path/part
+  invalid(not path.is_symlink(),f'Linked staging path: {rel}')
+ return path
+
+def checked_tree(rel):
+ """copytree follows nested links. Inspect every entry before staging the first file."""
+ def inspect(directory):
+  for child in directory.iterdir():
+   invalid(not child.is_symlink(),f'Linked staging input: {child.relative_to(ROOT)}')
+   if child.is_dir():inspect(child)
+   else:invalid(child.is_file(),f'Non-file staging input: {child.relative_to(ROOT)}')
+ directory=unlinked(ROOT,rel)
+ invalid(directory.is_dir(),f'Missing staging directory: {rel}')
+ inspect(directory)
+ return directory
+
+def require_compiled(*,bootstrap=True):
  """The harness must already be compiled. Never ask the startup hook to repair it during a trial."""
- for rel in (*CLAUDE_COMPILE_INPUTS,'CLAUDE.md','AGENTS.md','.claude/hooks/session-start.ts'):
-  path=ROOT/rel
-  invalid(path.is_file() and path.resolve()==ROOT.resolve()/rel,f'Missing or linked Claude input: {rel}')
+ if bootstrap:
+  for rel in (*CLAUDE_COMPILE_INPUTS,'CLAUDE.md','AGENTS.md','.claude/hooks/session-start.ts'):
+   invalid(unlinked(ROOT,rel).is_file(),f'Missing Claude input: {rel}')
  for name in ('rules','skills','agents','hooks'):
-  directory=ROOT/'.claude'/name
-  invalid(directory.is_dir() and any(directory.iterdir()),f'Missing generated Claude {name}')
+  directory=checked_tree('.claude/'+name)
+  if bootstrap:invalid(any(directory.iterdir()),f'Missing generated Claude {name}')
 
 def claude_options(d,full,base):
  """Rewrite the copied project settings and return the CLI arguments. Shared with agent/preflight.py."""
@@ -487,12 +508,16 @@ def stage(d,level):
  if level=='haiku':
   # Paired trials can pin a checkout from before the startup script existed. Validate every
   # configured command here too: the paired runner stages without calling claude_options().
-  invalid((ROOT/'.claude/hooks').is_dir(),'Missing generated Claude hooks')
-  settings=json.loads((ROOT/'.claude/settings.json').read_text())
+  settings=json.loads(unlinked(ROOT,'.claude/settings.json').read_text())
   hooks={rel for _,_,rel in claude_hooks(settings)}
-  if CLAUDE_COMPILE_HOOK in hooks:require_compiled()
+  require_compiled(bootstrap=CLAUDE_COMPILE_HOOK in hooks)
   files+=['.claude/agents','.claude/skills','.claude/rules','.claude/settings.json','CLAUDE.md']
  else:files+=['AGENTS.md']
+ for key in ('.minsky/rules','.minsky/skills'):checked_tree(key)
+ for key in files:
+  if key in ('CLAUDE.md','AGENTS.md','.claude/settings.json'):
+   invalid(unlinked(ROOT,key).is_file(),f'Missing staging file: {key}')
+  unlinked(d,key)
  for key in files:
   target=d/key
   target.parent.mkdir(parents=True,exist_ok=True)

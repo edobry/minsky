@@ -30,7 +30,67 @@ class Instructions(unittest.TestCase):
         self.assertEqual(hp.instructions_check(b'# A\n', 0)['status'], 'failed')
 
 
-class ClaudeStaging(unittest.TestCase):
+class HarnessStaging(unittest.TestCase):
+    def test_staging_never_treats_an_instruction_file_as_a_directory(self):
+        with ExitStack() as stack:
+            root = harness_root(stack)
+            instructions = root/'AGENTS.md'
+            instructions.rename(root/'original')
+            instructions.mkdir()
+            (instructions/'extra').symlink_to(root/'original')
+            trial = Trial(stack)
+            with self.assertRaises(client.HarnessInvalid):
+                client.stage(trial.d, 'luna')
+            self.assertEqual(list(trial.d.iterdir()), [])
+
+    def test_staging_refuses_a_linked_destination_before_writing(self):
+        for rel in ('.claude', 'CLAUDE.md'):
+            with self.subTest(rel=rel), ExitStack() as stack:
+                harness_root(stack)
+                trial = Trial(stack)
+                outside = trial.tmp/'outside'
+                if rel == '.claude':
+                    outside.mkdir()
+                else:
+                    outside.write_text('preserve')
+                (trial.d/rel).symlink_to(outside, target_is_directory=outside.is_dir())
+                with self.assertRaises(client.HarnessInvalid):
+                    client.stage(trial.d, 'haiku')
+                self.assertEqual(list(trial.d.iterdir()), [trial.d/rel])
+                if outside.is_dir():
+                    self.assertEqual(list(outside.iterdir()), [])
+                else:
+                    self.assertEqual(outside.read_text(), 'preserve')
+
+    def test_rejects_linked_trees_and_nested_links_before_copying_any_input(self):
+        for name in ('.claude/agents', '.claude/rules', '.claude/skills', '.claude/hooks',
+                     '.minsky/rules', '.minsky/skills'):
+            with self.subTest(name=name), ExitStack() as stack:
+                root = harness_root(stack)
+                folder = root/name
+                outside = root.parent/'outside'
+                folder.rename(outside)
+                folder.symlink_to(outside, target_is_directory=True)
+                trial = Trial(stack)
+                with self.assertRaises(client.HarnessInvalid):
+                    client.stage(trial.d, 'haiku')
+                self.assertEqual(list(trial.d.iterdir()), [])
+
+        for directory in (True, False):
+            with self.subTest(directory=directory), ExitStack() as stack:
+                root = harness_root(stack)
+                outside = root.parent/'outside'
+                outside.mkdir()
+                payload = outside/'instruction'
+                payload.write_text('not part of this checkout')
+                nested = root/'.claude/skills/nested'
+                nested.mkdir()
+                (nested/'linked').symlink_to(outside if directory else payload, target_is_directory=directory)
+                trial = Trial(stack)
+                with self.assertRaises(client.HarnessInvalid):
+                    client.stage(trial.d, 'haiku')
+                self.assertEqual(list(trial.d.iterdir()), [])
+
     def test_pre_bootstrap_harness_stages_without_compiler_sources(self):
         # The trusted paired checkout predates ensure-compiled.ts. Keep its original handlers.
         with ExitStack() as stack:
