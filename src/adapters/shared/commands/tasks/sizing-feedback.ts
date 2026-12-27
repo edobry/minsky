@@ -31,6 +31,7 @@ import { collectWorkerReadings, workerRoots } from "./sizing-usage";
 const command = "tasks.sizing-feedback";
 interface Request extends ReadScopeInput, HistoryWindow {
   history?: boolean;
+  direct?: boolean;
   scope?: ReadScopeSummary;
   caller?: string;
 }
@@ -59,7 +60,7 @@ export function feedbackFrom(
 ): FeedbackReader {
   return async (request) => {
     const { since, until } = request;
-    if (!request.history && (since !== undefined || until !== undefined))
+    if (!request.history && (request.direct || since !== undefined || until !== undefined))
       return unavailable("history-required");
     if (since && until && since >= until) return unavailable("invalid-creation-range");
     const provider = getProvider?.();
@@ -71,7 +72,7 @@ export function feedbackFrom(
     const caller = resolveCallerTrust(request.caller, sources.transports(), process.env);
     const measure = async (tasks: Parameters<Sources["collect"]>[0]) =>
       caller.kind === "local"
-        ? sources.collect(tasks, workerRoots(caller.env))
+        ? sources.collect(tasks, workerRoots(caller.env), undefined, request.direct)
         : { workers: [], issues: ["local-usage-unavailable"] };
     if (request.history) {
       const measuredAt = nowMs();
@@ -82,7 +83,7 @@ export function feedbackFrom(
           Array.from(await db.execute<HistoryRow & Record<string, unknown>>(statement)),
         measuredAt
       );
-      const usage = await measure(history.rows.map(measurementTarget));
+      const usage = await measure(history.rows.map((row) => measurementTarget(row, measuredAt)));
       return buildSizingHistory({ ...history, ...usage, measuredAt, since, until });
     }
     const history = await readFeedbackTasks(scope.projectId, async (statement) =>
@@ -107,7 +108,11 @@ export function feedbackLine(
   if (summary.state === "unavailable") return `Sizing feedback unavailable (${summary.reason})`;
   if ("kind" in summary) {
     const { tasks, merged, withoutForecast, withoutUsage } = summary.coverage;
-    return `Sizing history · ${tasks} created · ${merged} merged · ${withoutForecast} without forecasts · ${withoutUsage} without metered usage${summary.truncated ? " · partial history" : ""} · advisory only`;
+    const detail =
+      summary.coverage.directOnly === undefined
+        ? ""
+        : ` · ${summary.coverage.directOnly} with partial usage only · ${summary.coverage.withoutAnyUsage} without token counts`;
+    return `Sizing history · ${tasks} created · ${merged} merged · ${withoutForecast} without forecasts · ${withoutUsage} without a complete worker${detail}${summary.truncated ? " · partial history" : ""} · advisory only`;
   }
   const { coverage: c, outcomes: o } = summary;
   return `Sizing feedback · ${c.eligible} eligible · ${c.metered} measured (${c.codex} Codex, ${c.claude} Claude) · ${o.approvedAtOpen}/${o.reviewedAtOpen} opening approvals · ${o.revised} revised · advisory only`;
@@ -132,6 +137,12 @@ export function createTasksSizingFeedbackCommand(read: FeedbackReader) {
         schema: z.string().optional(),
         required: false,
         description: "Project repository path or owner/name",
+      },
+      direct: {
+        schema: z.boolean().optional(),
+        required: false,
+        description:
+          "With --history, also read local transcripts for individually attributable responses",
       },
       history: {
         schema: z.boolean().optional(),
@@ -161,6 +172,7 @@ export function createTasksSizingFeedbackCommand(read: FeedbackReader) {
         repo: params.repo,
         caller: ctx.interface,
         history: params.history,
+        direct: params.direct,
         since: params.since,
         until: params.until,
       });

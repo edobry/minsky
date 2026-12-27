@@ -1,8 +1,10 @@
 import { z } from "zod";
+import { directSummary, type DirectCharge, type SharedActivity } from "./task-sizing-direct";
 import { sizingComparison, sizingReference } from "./task-sizing";
 import { compareForecasts, referenceRange, type Comparison } from "./task-sizing-accuracy";
 import {
   observedUsage,
+  workerAttribution,
   type FeedbackTask,
   type Launch,
   type Opening,
@@ -37,6 +39,7 @@ export interface HistoryRow {
     openedAt: number | null;
   } | null;
   workspaces: WorkspaceLink[];
+  directAuthors?: FeedbackTask["directAuthors"];
   launches: Launch[];
   events: { at: number; status?: string; createdPr?: number; mergedPr?: number }[];
   receipts: {
@@ -56,15 +59,20 @@ interface Evidence extends HistoryWindow {
   rows: HistoryRow[];
   measuredAt: number;
   workers: WorkerReading[];
+  direct?: DirectCharge[];
+  shared?: SharedActivity[];
   issues: string[];
   truncated: boolean;
 }
 
-export function measurementTarget(row: HistoryRow): FeedbackTask {
+export function measurementTarget(row: HistoryRow, measuredAt: number): FeedbackTask {
   return {
     taskId: row.taskId,
     status: row.status,
     ready: row.recorded ?? row.created,
+    created: row.created,
+    ...(row.directAuthors && { directAuthors: row.directAuthors }),
+    through: Math.min(row.merge?.at ?? measuredAt, measuredAt),
     forecast: row.forecast,
     launches: row.launches.filter((l) => l.started >= row.created),
     workspaces: row.workspaces.filter((w) => w.started >= row.created),
@@ -126,14 +134,14 @@ function provider(rows: WorkerReading[], source: WorkerReading["source"]) {
       complete.length && complete.every((r) => r.weighted !== null)
         ? complete.reduce((n, r) => n + (r.weighted ?? 0), 0)
         : null,
-    readings: readings.map(({ source: kind, model, started, ended, state, tokens, weighted }) => ({
-      attribution: kind === "codex" ? "workspace-inference" : "invocation",
-      model,
-      started,
-      ended: ended ?? null,
-      state,
-      tokens,
-      weighted,
+    readings: readings.map((r) => ({
+      attribution: workerAttribution(r),
+      model: r.model,
+      started: r.started,
+      ended: r.ended ?? null,
+      state: r.state,
+      tokens: r.tokens,
+      weighted: r.weighted,
     })),
   };
 }
@@ -179,7 +187,13 @@ function pairing(row: HistoryRow, snap: Snapshot) {
   return null;
 }
 
-function observe(row: HistoryRow, workers: WorkerReading[], measuredAt: number) {
+function observe(
+  row: HistoryRow,
+  workers: WorkerReading[],
+  measuredAt: number,
+  direct?: DirectCharge[],
+  shared: SharedActivity[] = []
+) {
   const timeline = taskTimeline(row, measuredAt);
   const through = timeline.mergedAt ?? measuredAt;
   const readings = inWindow(workers, row.created, through);
@@ -201,11 +215,19 @@ function observe(row: HistoryRow, workers: WorkerReading[], measuredAt: number) 
   const usage = observedUsage(
     readings,
     opening?.openedAt != null ? { at: opening.openedAt } : undefined,
-    measurementTarget(row)
+    measurementTarget(row, measuredAt)
   );
   const first = usage.first;
   const firstWorker = first
-    ? { model: first.model, attribution: usage.attribution, source: first.source }
+    ? {
+        model: first.model,
+        attribution: usage.attribution,
+        source: first.source,
+        started: first.started,
+        ended: first.ended,
+        tokens: first.tokens,
+        weighted: first.weighted,
+      }
     : null;
   const descriptorResult = descriptor.safeParse(row.forecast);
   const label = descriptorResult.success ? descriptorResult.data : null;
@@ -275,6 +297,14 @@ function observe(row: HistoryRow, workers: WorkerReading[], measuredAt: number) 
         : null,
       candidate: excluded ? null : candidate,
       firstWorker,
+      ...(direct && {
+        direct: directSummary(direct, row.created, through),
+        sharedActivity: [
+          ...new Set(
+            shared.filter((t) => t.at >= row.created && t.at <= through).map((t) => t.source)
+          ),
+        ].sort(),
+      }),
       unmeasuredReason: usage.reason,
       providers: { claude: provider(readings, "claude"), codex: provider(readings, "codex") },
     },
@@ -331,6 +361,21 @@ function coverage(group: Observed[]) {
     codex: count((r) => r.providers.codex.measured > 0),
     claude: count((r) => r.providers.claude.measured > 0),
     withoutUsage: count((r) => !r.providers.codex.measured && !r.providers.claude.measured),
+    ...(cases.some((r) => r.direct !== undefined) && {
+      directOnly: count(
+        (r) => !r.providers.codex.measured && !r.providers.claude.measured && !!r.direct?.length
+      ),
+      sharedOnly: count(
+        (r) =>
+          !r.providers.codex.measured &&
+          !r.providers.claude.measured &&
+          !r.direct?.length &&
+          !!r.sharedActivity?.length
+      ),
+      withoutAnyUsage: count(
+        (r) => !r.providers.codex.measured && !r.providers.claude.measured && !r.direct?.length
+      ),
+    }),
   };
 }
 
@@ -345,7 +390,17 @@ function scores(group: Observed[]) {
 export function buildSizingHistory(evidence: Evidence) {
   const { since, until, rows, measuredAt, issues } = evidence;
   const workers = Map.groupBy(evidence.workers, (w) => w.taskId);
-  const all = rows.map((row) => observe(row, workers.get(row.taskId) ?? [], measuredAt));
+  const shared = Map.groupBy(evidence.shared ?? [], (r) => r.taskId);
+  const direct = evidence.direct && Map.groupBy(evidence.direct, (r) => r.taskId);
+  const all = rows.map((row) =>
+    observe(
+      row,
+      workers.get(row.taskId) ?? [],
+      measuredAt,
+      direct && (direct.get(row.taskId) ?? []),
+      shared.get(row.taskId)
+    )
+  );
   const covered = coverage(all);
   const byCreationDay = Array.from(
     Map.groupBy(all, (r) => day(r.details.created)),

@@ -27,7 +27,7 @@ function historyQuery(project: string, { since, until }: HistoryWindow, measured
       ORDER BY t.created_at DESC,t.id LIMIT ${DEFAULT_LIST_CAP + 1}
     ), ${evidence.receipts},
     lifecycle AS MATERIALIZED (
-      SELECT c.id,e.id AS event_id,e.event_type,e.created_at,
+      SELECT c.id,e.id AS event_id,e.event_type,e.created_at,e.related_session_id,
         e.payload->>'newStatus' AS status,
         CASE WHEN e.event_type IN ('changeset.created','pr.merged')
           AND jsonb_typeof(e.payload->'prNumber')='number' THEN (e.payload->>'prNumber')::int END AS number,
@@ -76,6 +76,13 @@ function historyQuery(project: string, { since, until }: HistoryWindow, measured
       SELECT id,number FROM openings
       UNION SELECT id,number FROM task_events WHERE number>0
       UNION SELECT id,number FROM first_merge
+    ), authors AS MATERIALIZED (
+      -- Locate a local archive even when no creation link survived. Never
+      -- project a PR author as a workspace start, a dispatch or a worker.
+      SELECT DISTINCT e.id,e.related_session_id AS workspace,l.agent_session_id AS owner
+      FROM task_events e JOIN minsky_session_links l
+        ON l.minsky_session_id=e.related_session_id AND l.link_type='pr_author'
+      WHERE e.event_type='changeset.created' AND e.number>0
     ), decisions AS MATERIALIZED (
       SELECT l.id,l.number,m.head_sha,m.created_at,m.iteration_index,m.verdict,m.new_blocker_count
       FROM links l JOIN bounded c ON c.id=l.id JOIN reviewer_convergence_metrics m
@@ -87,6 +94,8 @@ function historyQuery(project: string, { since, until }: HistoryWindow, measured
       (extract(epoch FROM s.created_at)*1000)::double precision AS recorded,s.forecast,s.comparison,
       EXISTS(SELECT 1 FROM archive a WHERE a.cutoff>=ws.since) AS incomplete,
       ${evidence.workers},
+      to_jsonb(ARRAY(SELECT jsonb_build_object('id',a.workspace,'owner',a.owner)
+        FROM authors a WHERE a.id=c.id ORDER BY a.workspace,a.owner LIMIT ${limit})) AS "directAuthors",
       to_jsonb(ARRAY(SELECT jsonb_build_object('number',o.number,'at',o.opened)
         FROM openings o WHERE o.id=c.id ORDER BY o.opened,o.number LIMIT ${limit})) AS openings,
       to_jsonb(ARRAY(SELECT jsonb_strip_nulls(jsonb_build_object(
@@ -124,15 +133,22 @@ export async function readHistoryTasks(
     const r = historyEvidence(input, nowMs);
     if (
       r.incomplete ||
-      [r.workspaces, r.launches, r.openings ?? [], r.receipts, r.events, r.reviews].some(
-        (a) => a.length > EVIDENCE_CAP
-      )
+      [
+        r.workspaces,
+        r.directAuthors ?? [],
+        r.launches,
+        r.openings ?? [],
+        r.receipts,
+        r.events,
+        r.reviews,
+      ].some((a) => a.length > EVIDENCE_CAP)
     ) {
       // Keep the independently selected merge. Withhold every partial series.
       return {
         ...r,
         incomplete: true,
         workspaces: [],
+        directAuthors: [],
         launches: [],
         openings: [],
         receipts: [],

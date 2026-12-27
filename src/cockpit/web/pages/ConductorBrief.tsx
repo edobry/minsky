@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { localDateTime } from "../lib/conductor-allowance";
 import {
   basis,
   compareReset,
@@ -21,13 +22,6 @@ const number = (n: number) => n.toLocaleString(undefined, { maximumFractionDigit
 const percent = (n: number) => number(n) + "%";
 const grid =
   "grid grid-cols-[1fr_auto] lg:grid-cols-[10rem_1fr_7rem_8rem] items-center gap-x-4 gap-y-1";
-const date = (ms: number) =>
-  new Date(ms).toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
 
 // A whole or decimal number from zero to `max`. What is typed stays in the field
 // while it is incomplete, and the last valid value stays in use. A value set from
@@ -131,7 +125,7 @@ function Allowance({ row, time, note }: { row: PlanRow; time: number; note: stri
             : issue
               ? "Last schedule"
               : "In " + formatDurationShort(row.resetAt - time)}
-        {row.resetAt != null && <div className={small}>{date(row.resetAt)}</div>}
+        {row.resetAt != null && <div className={small}>{localDateTime.format(row.resetAt)}</div>}
       </div>
       {note && <div className={cn(small, "col-span-full")}>{note}</div>}
     </div>
