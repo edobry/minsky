@@ -179,10 +179,13 @@ interface Timing {
   output: number | null;
   cost: number | null;
   day: string;
-  atCap?: boolean;
+  cached: number | null;
+  latencies?: number[];
 }
 
-const zero: Timing = { iteration: 1, input: 0, output: 0, cost: 0, day: FIRST_DAY };
+const cap = 10;
+const latencies = (rounds: number) => Array.from({ length: rounds }, () => 1);
+const zero: Timing = { iteration: 1, input: 0, output: 0, cached: 0, cost: 0, day: FIRST_DAY };
 const skip: Timing = { ...zero, iteration: 0, input: null, output: null, cost: null };
 const unknownInput: Timing = { ...zero, input: null, output: 5, cost: null };
 
@@ -218,13 +221,23 @@ async function execute(rows: Timing[]) {
             complete_token_attempts: calls.filter((r) => r.output !== null).length,
             index_zero_rows: rows.length - attempts.length,
             null_token_rows: attempts.length - calls.length,
-            null_cached_rows: 0,
+            null_cached_rows: calls.filter((r) => r.cached === null).length,
           },
         ];
       }
       if (query.includes("AS active_days")) {
+        const fractions = calls.flatMap(({ input, cached }) =>
+          input !== null && input > 0 ? [(cached ?? 0) / input] : []
+        );
         return [
-          { ...aggregate(calls), active_days: days.length, distinct_prs: calls.length ? 1 : 0 },
+          {
+            ...aggregate(calls),
+            active_days: days.length,
+            distinct_prs: calls.length ? 1 : 0,
+            cache_hit_ratio: fractions.length
+              ? fractions.reduce((sum, share) => sum + share, 0) / fractions.length
+              : null,
+          },
         ];
       }
       if (query.includes("AS bucket")) {
@@ -234,7 +247,9 @@ async function execute(rows: Timing[]) {
         ].filter((r) => r.calls > 0);
       }
       if (query.includes("per_round_latencies_ms")) {
-        return [aggregate(calls.filter((r) => r.atCap))];
+        expect(query).toContain("coalesce(array_length(per_round_latencies_ms, 1), 0) >= $3");
+        expect(params[2]).toBe(cap);
+        return [aggregate(calls.filter((r) => (r.latencies?.length ?? 0) >= cap))];
       }
       if (query.includes("AS day")) {
         return days.map((day) => {
@@ -266,10 +281,11 @@ describe("reviewer cost coverage", () => {
       unknownInput,
       zero,
       { ...zero, input: 30, output: null, cost: 1.25, day: SECOND_DAY },
-      { ...zero, iteration: 2, input: 10, cost: null, atCap: true, day: SECOND_DAY },
+      { ...zero, iteration: 2, input: 10, cost: null, latencies: latencies(cap), day: SECOND_DAY },
     ]);
     expect(text).toContain("Cost estimates recorded: 2 of 3");
     expect(text).toContain("Recorded subtotal (partial): $1.2500");
+    expect(text).toContain("Recorded subtotal / all days with input: $0.6250");
     expect(text).toContain("Input and output counts: 2 of 4 attempts (2 incomplete)");
     expect(text).toContain("0 of 1");
     expect(text).not.toContain("0.0% of recorded cost");
@@ -317,8 +333,8 @@ describe("reviewer cost coverage", () => {
   });
 
   test("distinguishes unknown estimates from a complete zero", async () => {
-    const missing = await execute([{ ...zero, cost: null, atCap: true }]);
-    const recorded = await execute([{ ...zero, atCap: true }]);
+    const missing = await execute([{ ...zero, cost: null, latencies: latencies(cap) }]);
+    const recorded = await execute([{ ...zero, latencies: latencies(cap) }]);
     expect(missing.data.totals).toMatchObject({ totalCostUsd: 0, costCoverage: "none" });
     expect(missing.data.totals.costPerActiveDay).toBe(0);
     expect(missing.text).toContain("No cost estimates recorded");
@@ -333,12 +349,13 @@ describe("reviewer cost coverage", () => {
 
   test("keeps unpriced days in the divisor and reports a partial zero at the cap", async () => {
     const { data, text } = await execute([
-      { ...zero, atCap: true },
+      { ...zero, latencies: latencies(cap) },
       { ...zero, input: 40, cost: 1.5 },
-      { ...zero, input: 30, cost: null, atCap: true, day: SECOND_DAY },
+      { ...zero, input: 30, cost: null, latencies: latencies(cap), day: SECOND_DAY },
     ]);
     expect(data.tokenCoverage).toEqual({ attempts: 3, completeAttempts: 3, incompleteAttempts: 0 });
     expect(data.totals).toMatchObject({ callsWithCost: 2, activeDays: 2, costPerActiveDay: 0.75 });
+    expect(text).toContain("Recorded subtotal / all days with input: $0.7500");
     expect(data.perDay[1]).toMatchObject({ costCoverage: "none", callsWithCost: 0, costUsd: 0 });
     expect(data.atRoundCap).toMatchObject({
       callsWithCost: 1,
@@ -350,6 +367,35 @@ describe("reviewer cost coverage", () => {
     expect(text).toContain("Recorded subtotal (partial): $0.0000 (0.0% of recorded cost)");
     expect(text).toContain("Recorded subtotal (partial): $1.5000");
     expect(text).toContain("2026-12-22  costs recorded: 0 of 1  No cost estimates recorded");
+  });
+
+  test("keeps missing cache diagnostics and includes rounds at and above the cap", async () => {
+    const { data, text, queries } = await execute([
+      { ...skip, cached: null, latencies: latencies(cap) },
+      { ...unknownInput, cached: null, latencies: latencies(cap) },
+      zero,
+      { ...zero, input: 20, cached: 15, latencies: latencies(cap - 1) },
+      { ...zero, input: 10, cached: null, cost: null, latencies: latencies(cap) },
+      { ...zero, input: 40, cached: 30, cost: 2, latencies: latencies(cap + 1) },
+    ]);
+
+    expect(data.excluded.nullCachedRows).toBe(1);
+    expect(data.cacheHitRatio).toBe(0.5);
+    expect(text).toContain("null cached_tokens (included, cache unknown): 1");
+    expect(data.atRoundCap).toMatchObject({
+      capValue: cap,
+      calls: 2,
+      callsWithCost: 1,
+      callsWithoutCost: 1,
+      totalCostUsd: 2,
+      shareOfCalls: 0.5,
+    });
+    expect(queries.find((q) => q.includes("AS cache_hit_ratio"))).toContain(
+      "avg( CASE WHEN input_tokens > 0 THEN coalesce(cached_tokens, 0)::float8 / input_tokens END )"
+    );
+    expect(queries.find((q) => q.includes("AS null_cached_rows"))).toContain(
+      "iteration_index >= 1 AND input_tokens IS NOT NULL AND cached_tokens IS NULL"
+    );
   });
 
   test("separates empty, skip-only and input-unknown windows without inferring usage", async () => {

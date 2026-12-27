@@ -147,7 +147,11 @@ export function formatReviewerCostReport(report: ReviewerCostReport): string {
     `  Cost estimates recorded: ${costCount(totals)} (${tokens(totals.callsWithoutCost)} missing)`
   );
   const daily = totals.callsWithCost > 0 ? totals.costPerActiveDay : null;
-  lines.push(`  ${costSummary(totals, totals.totalCostUsd)}   Per active day: ${usd(daily)}`);
+  const dailyLabel =
+    totals.costCoverage === "partial"
+      ? "Recorded subtotal / all days with input"
+      : "Per active day";
+  lines.push(`  ${costSummary(totals, totals.totalCostUsd)}   ${dailyLabel}: ${usd(daily)}`);
   lines.push(`  Cache-hit ratio: ${pct(report.cacheHitRatio)}`);
   lines.push("");
 
