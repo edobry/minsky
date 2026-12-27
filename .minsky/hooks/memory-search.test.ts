@@ -1235,18 +1235,8 @@ describe("canary stub seam (mt#3004)", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Dispatcher-path budget derivation (mt#3073)
-//
-// Regression coverage for the bug this task fixes: `run()`'s dispatcher path
-// used to derive its subprocess timeout via a `readHostCap("memory-search.ts")`
-// self-lookup that always misses post-ADR-028-Phase-2b (this hook no longer
-// has its own `settings.json` matcher entry), silently falling back to
-// DEFAULT_HOST_CAP_SEC=15 (~10.5s effective timeout, SEARCH_TIMEOUT_RATIO
-// 0.7) and warning "No matcher entry found" on every fire. The fix mirrors
-// `inject-git-state.ts`: consume the dispatcher-provided `ctx.budgets`
-// instead of self-looking-up a host cap.
-// ---------------------------------------------------------------------------
+// Dispatcher-path budgets (mt#3073). Only the dispatcher owns a settings matcher.
+// The old self-lookup silently picked the default 15s host cap on every prompt.
 
 function makeDispatchContext(hostCapSec: number): DispatchContext {
   return {
@@ -1412,13 +1402,57 @@ describe("private memory diagnostics", () => {
     f.assertPrivate();
   });
 
-  it("retains the degraded warning without echoing untrusted backend text", async () => {
-    const f = fixture(JSON.stringify({ results: [], backend: marker, degraded: true }));
+  it("keeps partial results and staleness intact while recording gaps", async () => {
+    const note = "Review this old decision";
+    const hit = {
+      record: result.record,
+      score: result.score,
+      staleness: { outcome: "stale", note },
+    };
+    const page = { results: [hit], backend: "embeddings", degraded: false };
+    const full = await handlePrompt(input, 1000, fixture(JSON.stringify(page)).deps);
+    expect(full?.additionalContext).toContain(note);
+    for (const issue of ["index-gap", "candidate-limit", "eligibility-changed"]) {
+      const f = fixture(JSON.stringify({ ...page, issue }));
+      expect(await handlePrompt(input, 1000, f.deps)).toEqual(full);
+      expect(f.args).toHaveLength(1);
+      expect(f.logged()).toMatchObject({ issue, skipped: false });
+      expect(f.events[0]?.metadata).toMatchObject({ issue });
+      f.assertPrivate();
+      const empty = fixture(JSON.stringify({ ...page, results: [], issue }));
+      expect(await handlePrompt(input, 1000, empty.deps)).toBeNull();
+      expect(empty.logged()).toMatchObject({ issue, skipReason: "empty" });
+      expect(empty.events[0]?.metadata).toMatchObject({ issue });
+    }
+  });
+
+  it.each([
+    ["storage-unavailable", "memory store"],
+    ["embedding-unavailable", "embedding provider"],
+    ["unsupported", "support"],
+    ["source-unindexed", "embedding"],
+    ["source-not-found", "source memory"],
+  ])("preserves the reason for a degraded %s response", async (issue, reason) => {
+    const f = fixture(JSON.stringify({ results: [], issue, backend: marker, degraded: true }));
     const outcome = await handlePrompt(input, 1000, f.deps);
-    expect(outcome?.additionalContext).toContain("Embeddings subsystem is degraded");
-    expect(outcome?.additionalContext).not.toContain(marker);
-    expect(f.logged()).toMatchObject({ skipReason: "degraded", backend: "none", degraded: true });
+    expect(outcome?.additionalContext).toContain(reason);
+    expect(f.logged()).toMatchObject({ issue, skipReason: "degraded" });
+    expect(f.events[0]?.metadata).toMatchObject({ issue });
     f.assertPrivate();
+  });
+
+  it("keeps a legacy or unrecognized failure generic without echoing provider text", async () => {
+    for (const issue of [undefined, marker, { marker }, "__proto__", "constructor"]) {
+      const f = fixture(JSON.stringify({ results: [], backend: marker, issue, degraded: true }));
+      const outcome = await handlePrompt(input, 1000, f.deps);
+      // With no trusted issue, blaming a provider can misdiagnose a storage failure.
+      expect(outcome?.additionalContext).toBe("[memory-search] Memory search is unavailable.");
+      expect(outcome?.additionalContext).not.toContain(marker);
+      expect(f.logged()).toMatchObject({ skipReason: "degraded", backend: "none", degraded: true });
+      expect(f.logged().issue).toBeUndefined();
+      expect(f.events[0]?.metadata?.["issue"]).toBeUndefined();
+      f.assertPrivate();
+    }
   });
 
   for (const [reason, stdout, code] of [
