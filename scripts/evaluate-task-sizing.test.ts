@@ -175,3 +175,18 @@ describe("rolling task sizing", () => {
     expect(() => rollingSizing(readCases(training), third, first)).toThrow("Invalid date range");
   });
 });
+
+test("Codex replay accepts only Codex workers in whole raw tokens", () => {
+  const sample = row(42, 6);
+  const codex = {
+    ...sample,
+    features: { ...sample.features, signals: [] },
+    model: "gpt-6.3-astra",
+  };
+  expect(readCases([codex], false, true)).toEqual([codex]);
+  expect(() => readCases([codex])).toThrow();
+  expect(() => readCases([{ ...codex, units: 0.5 }], false, true)).toThrow();
+  expect(() => readCases([codex, ...training], false, true)).toThrow();
+  expect(() => readCases([codex], true, true)).toThrow();
+  expect(() => readCases([{ ...codex, model: "private transcript" }], false, true)).toThrow();
+});

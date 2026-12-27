@@ -43,6 +43,15 @@ function cluster(options: { replicas?: number; revision?: string } = {}) {
     prepareFails: false,
     /** The migration Jobs in the cluster, by name, and how a new one ends after how long. */
     jobs: {} as Record<string, number>,
+    identities: new Map<string, string>(),
+    attempt: 0,
+    failCleanup: false,
+    failJobCreate: false,
+    onJobRead: undefined as (() => Promise<void>) | undefined,
+    replaceDuringHealth: false,
+    selectors: [] as string[],
+    staleJob: false,
+    staleTrial: false,
     jobEnds: "Complete",
     jobTakes: 5000,
     /** Why the Job's pod cannot start its container. */
@@ -89,6 +98,7 @@ function cluster(options: { replicas?: number; revision?: string } = {}) {
   });
   const bad = { code: 1, out: "", err: "failed" };
   const world: World = {
+    attemptId: () => String(++s.attempt),
     async shell(argv, input = "") {
       const line = argv.join(" ");
       s.commands.push(line);
@@ -126,14 +136,26 @@ function cluster(options: { replicas?: number; revision?: string } = {}) {
       if (verb === "get" && kind === "job") {
         const ends = s.jobs[argv[6]];
         if (ends === undefined) return ok();
+        await s.onJobRead?.();
         const conditions = [{ type: s.jobEnds, status: "True", reason: "PodFailurePolicy" }];
-        return ok({ status: s.time >= ends ? { conditions } : {} });
+        const uid = s.staleJob ? "other" : s.identities.get(`jobs/${argv[6]}`);
+        return ok({
+          metadata: { name: argv[6], uid },
+          status: s.time >= ends ? { conditions } : {},
+        });
       }
       if (verb === "get" && line.includes(MIGRATION_LABEL)) {
         const state = s.jobWaits ? { waiting: { reason: s.jobWaits, message: "no key X" } } : {};
         return ok({ items: [{ status: { containerStatuses: [{ state }] } }] });
       }
-      if (verb === "delete" && kind === "jobs") s.jobs = {};
+      if (verb === "delete" && kind === "--raw") {
+        const key = argv[6].split("/").slice(-2).join("/");
+        if (s.failCleanup || s.identities.get(key) !== JSON.parse(input).preconditions.uid)
+          return bad;
+        s.identities.delete(key);
+        if (key.startsWith("jobs/")) delete s.jobs[key.slice(5)];
+        return ok();
+      }
       if (verb === "get" && kind === "replicasets") {
         const items = [...revisions].flatMap(([revision, deployment]) => {
           const fault = revision === 1 ? s.history : "normal";
@@ -169,7 +191,11 @@ function cluster(options: { replicas?: number; revision?: string } = {}) {
           ? { waiting: { reason: s.waits, message: "no key X" } }
           : { running: {} };
         const phase = s.crashesInTrial ? "Failed" : "Running";
-        return ok({ status: { phase, containerStatuses: [{ state }] } });
+        const uid = s.staleTrial ? "other" : s.identities.get(`pods/${argv[6]}`);
+        return ok({
+          metadata: { name: argv[6], uid },
+          status: { phase, containerStatuses: [{ state }] },
+        });
       }
       if (verb === "replace" && line.includes("--dry-run")) return ok(input);
       if (verb === "replace") {
@@ -207,10 +233,25 @@ function cluster(options: { replicas?: number; revision?: string } = {}) {
       if (verb === "logs" && line.includes(MIGRATION_LABEL)) return ok("needs the operator's yes");
       if (verb === "create") {
         const made = JSON.parse(input);
+        if (made.kind === "Job" && s.failJobCreate) return bad;
+        if (made.kind === "NetworkPolicy") {
+          const selector = made.spec.ingress?.[0].from[0].podSelector ?? made.spec.podSelector;
+          s.selectors.push(selector.matchLabels["minsky.dev/attempt"]);
+        }
+        if (made.kind === "Pod" || made.kind === "Job") {
+          const meta = made.kind === "Pod" ? made.metadata : made.spec.template.metadata;
+          if (meta.labels["minsky.dev/attempt"] !== made.metadata.name) return bad;
+        }
+        const resource =
+          made.kind === "Pod" ? "pods" : made.kind === "Job" ? "jobs" : "networkpolicies";
+        const key = `${resource}/${made.metadata.name}`;
+        if (s.identities.has(key)) return bad;
+        const uid = `uid-${key}`;
+        s.identities.set(key, uid);
         if (made.kind === "Pod") {
           s.trialStarted = true;
           s.onTrial?.();
-        } else {
+        } else if (made.kind === "Job") {
           // As Kubernetes does: a Job of that name must be gone first.
           if (made.metadata.name in s.jobs) return bad;
           s.jobs[made.metadata.name] = s.time + s.jobTakes;
@@ -218,9 +259,12 @@ function cluster(options: { replicas?: number; revision?: string } = {}) {
           s.migrated.push({ image: imageOf(made.spec.template.spec), inUse });
           s.onMigration?.();
         }
+        return ok({ kind: made.kind, metadata: { ...made.metadata, uid } });
       }
       if (verb === "exec") {
-        const up = kind === "reviewer-trial" ? !s.crashesInTrial : works();
+        const up = kind.startsWith("reviewer-trial") ? !s.crashesInTrial : works();
+        if (up && kind.startsWith("reviewer-trial") && s.replaceDuringHealth)
+          s.identities.set(`pods/${kind}`, "replacement");
         if (up && kind === "deployment/reviewer") s.onAnswer?.();
         return up ? ok({ service: "minsky-reviewer", commit: "abc" }) : bad;
       }
@@ -266,7 +310,59 @@ test.each([
   expect(lab.said.at(-1)).toContain("stays in use, nothing was changed");
   expect(lab.said.at(-1)).toContain(reason);
   expect(lab.time).toBeLessThan(MINUTE);
-  expect(lab.commands.filter((line) => line.includes("delete"))).toHaveLength(3);
+  // Count the three deletes independently of the three waits for deletion.
+  expect(lab.commands.filter((line) => line.includes(" delete --raw "))).toHaveLength(3);
+  expect(lab.commands.filter((line) => line.includes(" wait --for=delete "))).toHaveLength(3);
+  expect(lab.identities.size).toBe(0);
+});
+
+test("a later failed create cannot remove an active migration or its network rules", async () => {
+  const lab = cluster();
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  lab.onJobRead = async () => {
+    started.resolve();
+    await resume.promise;
+  };
+  const first = lab.deploy();
+  await Promise.race([started.promise, first]);
+  try {
+    const held = [...lab.identities];
+    expect(held).toHaveLength(3);
+    const [job] = Object.keys(lab.jobs);
+    expect(lab.jobs[job]).toBeGreaterThan(lab.time);
+    expect(lab.migrated).toEqual([{ image: NEW, inUse: OLD }]);
+    expect(held.map(([key]) => key).sort()).toEqual([
+      `jobs/${job}`,
+      `networkpolicies/${job}`,
+      `networkpolicies/${job}-database`,
+    ]);
+    const before = lab.commands.length;
+    lab.failJobCreate = true;
+    await expect(lab.deploy()).rejects.toThrow("create");
+    const deletes = lab.commands.slice(before).filter((line) => line.includes(" delete "));
+    expect(deletes).toHaveLength(5);
+    expect(deletes.every((line) => line.includes(" --raw ") && !line.includes(job))).toBe(true);
+    expect(Object.keys(lab.jobs)).toEqual([job]);
+    expect([...lab.identities]).toEqual(held);
+    expect(lab.swaps).toEqual([]);
+    const [trial, , migration, , nextTrial, , nextMigration] = lab.selectors;
+    expect(new Set(lab.selectors).size).toBe(4);
+    expect(lab.selectors).toEqual([
+      trial,
+      trial,
+      migration,
+      migration,
+      nextTrial,
+      nextTrial,
+      nextMigration,
+      nextMigration,
+    ]);
+  } finally {
+    resume.resolve();
+  }
+  expect(await first).toBe(true);
+  expect(lab.identities.size).toBe(0);
 });
 
 test("a version that fails only after the swap is taken back", async () => {
@@ -286,8 +382,13 @@ test("the database changes go in after the trial, while the old version is in us
   expect(lab.migrated).toEqual([{ image: NEW, inUse: OLD }]);
   // The Job and its network rules do not stay behind.
   expect(lab.jobs).toEqual({});
-  const steps = lab.commands.map((line) => line.split(" ").slice(4, 6).join(" "));
-  expect(steps.lastIndexOf("delete jobs")).toBeLessThan(steps.lastIndexOf("replace -f"));
+  expect(lab.identities.size).toBe(0);
+  // A single UID-bound delete replaces the two service-wide deletes.
+  const deletion = lab.commands.findIndex(
+    (line) => line.includes("delete --raw") && line.includes("/jobs/")
+  );
+  expect(deletion).toBeGreaterThan(0);
+  expect(deletion).toBeLessThan(lab.commands.findLastIndex((line) => line.includes("replace -f")));
 });
 
 test.each([
@@ -321,7 +422,39 @@ test("a Job that a cut-off deploy left behind does not stop the next one", async
   lab.jobs = { [name]: Infinity, "reviewer-migrate-older": Infinity };
   expect(await lab.deploy()).toBe(true);
   expect(lab.swaps).toEqual([NEW]);
-  expect(lab.jobs).toEqual({});
+  // Unowned Jobs remain untouched. A retry creates and cleans up just its own Job.
+  expect(lab.jobs).toEqual({ [name]: Infinity, "reviewer-migrate-older": Infinity });
+  expect(lab.migrated).toEqual([{ image: NEW, inUse: OLD }]);
+});
+
+test.each(["staleTrial", "staleJob", "replaceDuringHealth"] as const)(
+  "a replacement cannot supply success (%s)",
+  async (fault) => {
+    const lab = cluster();
+    lab[fault] = true;
+    // Return a foreign Complete=True on the first read, before any pending observation.
+    if (fault === "staleJob") lab.jobTakes = 0;
+    await expect(lab.deploy()).rejects.toThrow("identity");
+    expect(lab.swaps).toEqual([]);
+    expect(lab.note).toBeUndefined();
+    expect(lab.migrated).toHaveLength(fault === "staleJob" ? 1 : 0);
+    if (fault === "replaceDuringHealth")
+      expect([...lab.identities.values()]).toEqual(["replacement"]);
+  }
+);
+
+test("an incomplete cleanup names the resources without changing the migration verdict", async () => {
+  const lab = cluster();
+  lab.failCleanup = true;
+  lab.jobEnds = "Failed";
+  expect(await lab.deploy()).toBe(false);
+  expect(lab.said.at(-1)).toContain("failed (PodFailurePolicy)");
+  expect(lab.said.filter((line) => line.includes("Cleanup unconfirmed"))).toHaveLength(6);
+  expect(lab.swaps).toEqual([]);
+  lab.failCleanup = false;
+  lab.jobEnds = "Complete";
+  expect(await lab.deploy()).toBe(true);
+  expect(lab.identities.size).toBe(6);
 });
 
 test("fetching claude may take longer than the start, and a failing pod is taken back at once", async () => {

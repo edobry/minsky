@@ -22,7 +22,8 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { MIGRATION_LABEL, migrationJob, migrationPolicies } from "./migration-job";
+import { MIGRATION_LABEL, migrationJob } from "./migration-job";
+import { ReleaseAttempt, type Receipt } from "./release-attempt";
 import {
   NAMESPACE,
   renderService,
@@ -31,7 +32,7 @@ import {
   type PodSpec,
   type ServiceName,
 } from "./service";
-import { HEALTH, trialPod, trialPolicies } from "./trial";
+import { databasePolicies, HEALTH, trialPod } from "./trial";
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -79,6 +80,7 @@ interface ReplicaSet {
 }
 
 export interface World {
+  attemptId(): string;
   shell(argv: string[], input?: string): Promise<Result>;
   /** The swap of this service that an earlier run did not finish. */
   unfinished(): Swap | undefined;
@@ -97,7 +99,7 @@ interface ContainerStatus {
   restartCount?: number;
   state?: { waiting?: { reason?: string; message?: string }; running?: object };
 }
-interface Pod {
+interface Pod extends Receipt {
   status?: {
     phase?: string;
     conditions?: { type: string; status: string }[];
@@ -105,7 +107,7 @@ interface Pod {
     containerStatuses?: ContainerStatus[];
   };
 }
-interface Job {
+interface Job extends Receipt {
   status?: { conditions?: { type: string; status: string; reason?: string }[] };
 }
 /** Reasons that waiting does not cure: the image, or a setting or Secret that is missing. */
@@ -192,20 +194,42 @@ export class Deploy {
     this.world.say(`Its last lines:\n${out || err}`);
   }
 
+  private attempt(phase: "trial" | "migrate") {
+    const attempt = new ReleaseAttempt(
+      this.target.service,
+      phase,
+      this.world.attemptId(),
+      NAMESPACE,
+      (args, body) => this.world.shell(this.kubectl(...args), body),
+      (line) => this.world.say(line)
+    );
+    this.world.say(`${phase === "trial" ? "Trial Pod" : "Migration Job"} ${attempt.name}`);
+    return attempt;
+  }
+
   /** Start the new version beside the running one. Returns what is wrong with it, or nothing. */
   private async trial(manifest: Deployment): Promise<string | undefined> {
+    const attempt = this.attempt("trial");
     const pod = trialPod(this.target.service, manifest);
-    const { name } = pod.metadata;
-    const removePod = this.kubectl("delete", "pod", name, "--ignore-not-found", "--wait=true");
-    const policies = JSON.stringify(trialPolicies(this.target.service));
-    await this.run(removePod);
-    await this.run(this.kubectl("apply", "-f", "-"), policies);
+    const { name } = attempt;
+    const labels = { ...pod.metadata.labels, ...attempt.labels };
     try {
-      await this.run(this.kubectl("create", "-f", "-"), JSON.stringify(pod));
+      for (const rule of databasePolicies(name, labels).items) await attempt.create(rule);
+      const owns = await attempt.create({
+        ...pod,
+        metadata: { name, labels },
+        spec: { ...pod.spec, activeDeadlineSeconds: (PREPARE_MS + START_MS) / SECOND },
+      });
+      const readTrial = async () => {
+        const current = await this.read<Pod>("pod", name);
+        if (!current || !owns(current))
+          throw new Error(`Cannot confirm trial identity for ${name}`);
+        return current;
+      };
       let deadline = this.world.now() + PREPARE_MS;
       let started = false;
       while (this.world.now() < deadline) {
-        const { status } = (await this.read<Pod>("pod", name)) ?? {};
+        const { status } = await readTrial();
         const state = status?.containerStatuses?.[0]?.state;
         const { reason = "", message = "" } = state?.waiting ?? {};
         if (CANNOT_START.test(reason)) return `it cannot start (${reason}: ${message})`;
@@ -215,36 +239,43 @@ export class Deploy {
           deadline = this.world.now() + START_MS;
         }
         if (ended) break;
-        if (started && (await this.answers(name))) return undefined;
+        if (started && (await this.answers(name))) {
+          await readTrial();
+          return undefined;
+        }
         await this.world.sleep(POLL_MS);
       }
       await this.sayLastLines(name);
       return started ? "it does not come up" : "it did not start";
     } finally {
-      await this.world.shell(removePod);
-      await this.world.shell(this.kubectl("delete", "-f", "-", "--ignore-not-found"), policies);
+      await attempt.cleanup();
     }
   }
 
   /**
    * Apply the new version's database changes while the old one runs. Returns what went wrong, or
-   * nothing. A Job that an earlier run left behind is removed first. Its one transaction has ended
-   * or is undone, and the new Job waits for the run lock until the database has let go of it.
+   * nothing. Each retry starts its own Job. The database still serializes migrations.
    */
   private async migrate(manifest: Deployment): Promise<string | undefined> {
     const { service } = this.target;
     const job = migrationJob(service, manifest);
-    const own = `--selector=${MIGRATION_LABEL}=${service}`;
-    const removeJobs = this.kubectl("delete", "jobs", own, "--cascade=foreground", "--wait=true");
-    const policies = JSON.stringify(migrationPolicies(service));
-    await this.run(removeJobs);
-    await this.run(this.kubectl("apply", "-f", "-"), policies);
+    const attempt = this.attempt("migrate");
+    const { name } = attempt;
+    const labels = { ...job.metadata.labels, ...attempt.labels };
+    const own = `--selector=${MIGRATION_LABEL}=${service},${attempt.selector}`;
     try {
-      await this.run(this.kubectl("create", "-f", "-"), JSON.stringify(job));
+      for (const rule of databasePolicies(name, labels).items) await attempt.create(rule);
+      job.metadata = { name, labels };
+      job.spec.template.metadata.labels = labels;
+      const owns = await attempt.create(job);
       const deadline = this.world.now() + job.spec.activeDeadlineSeconds * SECOND + MINUTE;
       for (; this.world.now() < deadline; await this.world.sleep(POLL_MS)) {
         // Asked again when the cluster does not answer: the Job goes on meanwhile.
         const live = await this.read<Job>("job", job.metadata.name).catch(() => undefined);
+        if (live && !owns(live))
+          throw new Error(
+            `Cannot confirm Job identity for ${name}. Check the database before retrying.`
+          );
         const over = live?.status?.conditions?.find(
           ({ type, status }) => status === "True" && (type === "Complete" || type === "Failed")
         );
@@ -260,10 +291,9 @@ export class Deploy {
           return `the Job for its database changes cannot start (${reason}: ${message})`;
       }
       await this.sayLastLines(own);
-      return "the Job for its database changes did not end";
+      return "the Job for its database changes did not end with a confirmed result. Check the schema";
     } finally {
-      await this.world.shell(removeJobs);
-      await this.world.shell(this.kubectl("delete", "-f", "-", "--ignore-not-found"), policies);
+      await attempt.cleanup();
     }
   }
 
@@ -541,6 +571,7 @@ if (import.meta.main) {
   const target = { home: resolve(home), profile, image, service: serviceName(values.service) };
   const note = `${target.home}/deploy-${target.service}.json`;
   const world: World = {
+    attemptId: () => crypto.randomUUID(),
     unfinished: () =>
       existsSync(note) ? (JSON.parse(readFileSync(note, "utf8")) as Swap) : undefined,
     remember: (swap) => (swap ? writeFileSync(note, JSON.stringify(swap)) : rmSync(note)),
