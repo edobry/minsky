@@ -53,10 +53,6 @@ export async function runCheck(
   };
   const judgment = await judge.evaluateTranscript(messages, signals);
   const service = new ProvenanceService(db);
-  await service.updateWithJudgment(key, "pr", judgment);
-  const saved = await service.getProvenanceForArtifact(key, "pr");
-  if (saved?.id !== record.id || saved.authorshipTier !== judgment.tier) {
-    throw new Error("Scoped PR judgment could not be verified");
-  }
-  return { mode: "executed", key, tier: saved.authorshipTier };
+  await service.updateWithJudgment(key, "pr", judgment, record.id);
+  return { mode: "executed", key, tier: judgment.tier };
 }

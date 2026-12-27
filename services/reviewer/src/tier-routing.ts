@@ -133,12 +133,16 @@ export async function resolveTier(
   const persistenceConfigured = !!persistenceProvider;
 
   // Step 1: ProvenanceService lookup (no-op if persistence not configured).
-  const domainTier = persistenceProvider
-    ? await domainLookupFn(
-        formatPrArtifactId(target.owner, target.repo, target.prNumber),
-        persistenceProvider
-      )
-    : undefined;
+  let domainTier: AuthorshipTier | undefined;
+  if (persistenceProvider) {
+    try {
+      const key = formatPrArtifactId(target.owner, target.repo, target.prNumber);
+      domainTier = await domainLookupFn(key, persistenceProvider);
+    } catch {
+      // Do not put untrusted coordinates into logs. Treat invalid keys like a missing record.
+      log.warn("[tier-routing] scoped provenance unavailable, applying tier fallback");
+    }
+  }
 
   if (domainTier === 1 || domainTier === 2 || domainTier === 3) {
     // Got a concrete tier from domain — use it.

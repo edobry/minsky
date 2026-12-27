@@ -410,7 +410,7 @@ export async function mergeSessionPr(
   let labelProvider: Pick<TokenProvider, "getUserToken" | "getServiceToken"> | undefined;
   if (reviewPrecondition) mergeOptions.reviewPrecondition = reviewPrecondition;
   let prArtifactId: string | undefined;
-  let judgmentTarget: string | undefined;
+  let judgmentTarget: { key: string; id: string } | undefined;
   if (sessionRecord.pullRequest && sessionRecord.backendType === "github") {
     const { url, number } = sessionRecord.pullRequest;
     try {
@@ -444,7 +444,7 @@ export async function mergeSessionPr(
         if (db) {
           const provenanceService = new ProvenanceService(db);
           const provenance = await provenanceService.getProvenanceForArtifact(prArtifactId, "pr");
-          if (provenance) judgmentTarget = prArtifactId;
+          if (provenance) judgmentTarget = { key: prArtifactId, id: provenance.id };
           if (provenance?.authorshipTier != null) {
             authorshipTier = provenance.authorshipTier;
             log.debug(`Tier-aware merge: tier=${authorshipTier} for PR #${prNumber}`);
@@ -773,7 +773,12 @@ export async function mergeSessionPr(
                   initiationMode: "dispatched",
                 });
                 const provenanceService = new ProvenanceService(db);
-                await provenanceService.updateWithJudgment(judgmentTarget, "pr", judgment);
+                await provenanceService.updateWithJudgment(
+                  judgmentTarget.key,
+                  "pr",
+                  judgment,
+                  judgmentTarget.id
+                );
                 log.cli(
                   `✍️  Authorship tier: ${judgment.tier} (${judgment.rationale.slice(0, 100)}...)`
                 );

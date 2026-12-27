@@ -174,19 +174,25 @@ export class ProvenanceService {
   async updateWithJudgment(
     artifactId: string,
     artifactType: ArtifactType,
-    judgment: AuthorshipJudgment
+    judgment: AuthorshipJudgment,
+    recordId: string
   ): Promise<void> {
     if (artifactType === "pr") requireScopedPrArtifactId(artifactId);
     const predicate = and(
       eq(provenanceTable.artifactId, artifactId),
-      eq(provenanceTable.artifactType, artifactType)
+      eq(provenanceTable.artifactType, artifactType),
+      eq(provenanceTable.id, recordId)
     );
     if (!predicate) throw new Error("Missing provenance update predicate");
-    await this.applyJudgment(predicate, judgment);
+    await this.applyJudgment(predicate, judgment, recordId);
   }
 
-  private async applyJudgment(predicate: SQL, judgment: AuthorshipJudgment): Promise<void> {
-    await this.db
+  private async applyJudgment(
+    predicate: SQL,
+    judgment: AuthorshipJudgment,
+    recordId: string
+  ): Promise<void> {
+    const saved = await this.db
       .update(provenanceTable)
       .set({
         substantiveHumanInput: judgment.substantiveHumanInput,
@@ -198,7 +204,11 @@ export class ProvenanceService {
         computedAt: new Date(),
         updatedAt: new Date(),
       })
-      .where(predicate);
+      .where(predicate)
+      .returning({ id: provenanceTable.id, tier: provenanceTable.authorshipTier });
+    if (saved.length !== 1 || saved[0]?.id !== recordId || saved[0].tier !== judgment.tier) {
+      throw new Error("Could not verify the judgment on the selected provenance row");
+    }
   }
 
   /**
@@ -303,7 +313,7 @@ export class ProvenanceService {
           });
         } else if (!dryRun) {
           // Historical rows can share a bare PR number across repositories.
-          await this.applyJudgment(eq(provenanceTable.id, record.id), judgment);
+          await this.applyJudgment(eq(provenanceTable.id, record.id), judgment, record.id);
         }
       } catch (error) {
         summary.errors++;

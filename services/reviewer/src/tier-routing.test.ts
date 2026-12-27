@@ -18,6 +18,7 @@ import type { BasePersistenceProvider } from "@minsky/domain/persistence/types";
  * to determine the fail-open vs fail-closed default when a domainLookupFn
  * override is supplied.
  */
+const TIER2_MARKER = "<!-- minsky:tier=2 -->";
 const fakePersistenceProvider = {} as BasePersistenceProvider;
 
 // Reusable PR-body marker strings for tests.
@@ -94,6 +95,14 @@ describe("resolveTier", () => {
   // PR numbers are local to a repository. Every lookup needs the base repository.
   const target = (prNumber: number, repo = "alpha") => ({ owner: "Org", repo, prNumber });
 
+  test("invalid coordinates keep the marker and mandatory-review fallbacks", async () => {
+    const lookup = mock(async () => 1 as const);
+    const invalid = target(42, "../other");
+    expect(await resolveTier(invalid, TIER2_MARKER, fakePersistenceProvider, lookup)).toBe(2);
+    expect(await resolveTier(invalid, "", fakePersistenceProvider, lookup)).toBe(3);
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
   test("the same number in two repositories reads independent tiers", async () => {
     const tiers = new Map<string, 1 | 3>([
       ["github.com/org/alpha#12", 1],
@@ -149,7 +158,7 @@ describe("resolveTier", () => {
     expect(await resolveTier(target(12, "Alpha"), "", provider)).toBe(1);
     expect(await resolveTier(target(12, "Beta"), TIER1_MARKER, provider)).toBe(3);
     // Neither repository's record can be borrowed by an unrelated PR.
-    expect(await resolveTier(target(12, "Other"), "<!-- minsky:tier=2 -->", provider)).toBe(2);
+    expect(await resolveTier(target(12, "Other"), TIER2_MARKER, provider)).toBe(2);
   });
 
   test("returns domain tier when provenance record has a concrete tier", async () => {
@@ -168,12 +177,7 @@ describe("resolveTier", () => {
     // null from lookup means record present but authorshipTier===null.
     const fakeLookup = mock(() => Promise.resolve(null as null));
 
-    const tier = await resolveTier(
-      target(99),
-      "<!-- minsky:tier=2 -->",
-      fakePersistenceProvider,
-      fakeLookup
-    );
+    const tier = await resolveTier(target(99), TIER2_MARKER, fakePersistenceProvider, fakeLookup);
     expect(tier).toBe(2);
   });
 
