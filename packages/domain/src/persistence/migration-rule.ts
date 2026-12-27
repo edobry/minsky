@@ -13,7 +13,6 @@
  */
 import { existsSync, readFileSync } from "fs";
 import { dirname, join } from "path";
-import { loadModule, parse } from "libpg-query";
 import { resolveNativeAssetDir } from "@minsky/shared/native-distribution";
 
 export type StatementKind =
@@ -98,18 +97,22 @@ const PARSER_FILE = "libpg-query.wasm";
 const SLOW_INDEX_ADVICE =
   "build it with CREATE INDEX CONCURRENTLY outside the usual run, since it takes longer than the run may";
 
-let parser: Promise<string | null> | undefined;
+type Parser = { parse: typeof import("libpg-query").parse } | { unavailable: string };
+let parser: Promise<Parser> | undefined;
 
 /**
- * Load the parser once. Resolves to null when it is ready, or to the reason it is not.
+ * Load the parser once. Share the result or the reason it is unavailable.
  *
  * A bundle cannot find the `.wasm` file by itself (`bun build` keeps the build
  * machine's path to it), so a copy that the build placed beside the bundle is
  * handed over. From the source tree the package finds its own file.
  */
-function loadParser(): Promise<string | null> {
+function loadParser(): Promise<Parser> {
   parser ??= (async () => {
     try {
+      // Importing libpg-query starts WebAssembly compilation. Wait for a SQL reader so
+      // registering the migration command alone does not start the parser.
+      const { loadModule, parse } = await import("libpg-query");
       const native = resolveNativeAssetDir("storage", PARSER_FILE);
       const beside = [
         ...(native ? [native] : []),
@@ -119,9 +122,9 @@ function loadParser(): Promise<string | null> {
         join(dirname(process.execPath), "storage"),
       ].find((dir) => existsSync(join(dir, PARSER_FILE)));
       await (beside ? loadModule({ wasm: readFileSync(join(beside, PARSER_FILE)) }) : loadModule());
-      return null;
+      return { parse };
     } catch (error) {
-      return error instanceof Error ? error.message : String(error);
+      return { unavailable: error instanceof Error ? error.message : String(error) };
     }
   })();
   return parser;
@@ -427,13 +430,13 @@ const oneLine = (text: string): string => {
 
 /** The statements of one file. One that could not be read carries the reason. */
 async function parseFile(sqlText: string): Promise<(ParsedStatement | UnreadStatement)[]> {
-  const unavailable = await loadParser();
+  const reader = await loadParser();
   const statements: (ParsedStatement | UnreadStatement)[] = [];
   for (const piece of sqlText.split(BREAKPOINT)) {
     if (piece.trim() === "") continue;
-    if (unavailable !== null) {
+    if ("unavailable" in reader) {
       statements.push({
-        failed: `could not be read: the SQL parser did not load (${unavailable})`,
+        failed: `could not be read: the SQL parser did not load (${reader.unavailable})`,
         text: oneLine(piece),
       });
       continue;
@@ -441,7 +444,7 @@ async function parseFile(sqlText: string): Promise<(ParsedStatement | UnreadStat
     try {
       // Offsets in the tree count bytes.
       const bytes = Buffer.from(piece, "utf8");
-      for (const entry of arr(obj(await parse(piece)).stmts)) {
+      for (const entry of arr(obj(await reader.parse(piece)).stmts)) {
         const raw = obj(entry);
         const start = typeof raw.stmt_location === "number" ? raw.stmt_location : 0;
         const end = typeof raw.stmt_len === "number" ? start + raw.stmt_len : bytes.length;
@@ -472,7 +475,7 @@ export async function readTreeFacts(sqlTexts: string[]): Promise<TreeFacts> {
       }
     }
   }
-  return { named, tables: [...tables], readable: (await loadParser()) === null };
+  return { named, tables: [...tables], readable: "parse" in (await loadParser()) };
 }
 
 /** The facts about every statement of one migration file. */

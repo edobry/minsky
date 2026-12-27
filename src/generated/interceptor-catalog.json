@@ -4838,6 +4838,41 @@
       "sourceFile": "parallel-work-guard-standalone"
     },
     {
+      "guardName": "standing-goal",
+      "description": "Checks delivery of a main goal notice. Pauses the first unrelated start after receipt until the chat sees how to record its answer. A repeat start goes through.",
+      "failureClasses": ["lost-signal", "stale-context"],
+      "provenance": [".minsky/hooks/standing-goal.ts", ".minsky/rules/hook-files.mdc"],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PostToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "deny"
+        },
+        {
+          "type": "inject",
+          "audience": "agent"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["guard", "injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "standing-goal"
+    },
+    {
       "guardName": "stop-at-decision-scan",
       "description": "Retired Stop detector that recorded evidence added to another open task without a follow-up action or a recognized recommendation in the closing message.",
       "failureClasses": ["lost-signal"],

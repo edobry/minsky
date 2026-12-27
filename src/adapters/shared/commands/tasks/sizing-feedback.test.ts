@@ -47,6 +47,7 @@ function commands(read: FeedbackReader) {
   return {
     list: (showSizing: boolean) => list.execute({ showSizing }, ctx),
     details: (details: boolean) => feedback.execute({ details }, ctx),
+    history: (args: Record<string, unknown>) => feedback.execute(args, ctx),
   };
 }
 
@@ -110,4 +111,40 @@ test("one resolved project is required and only local callers can read private u
   await onlyLocal({ scope, caller: "mcp" });
   await onlyLocal({ scope, caller: "cli" });
   expect(meters).toBe(2);
+});
+
+test("history is opt-in, bounded by creation dates and private worker records stay local", async () => {
+  let reads = 0,
+    meters = 0;
+  const provider = {
+    capabilities: { sql: true },
+    getDatabaseConnection: async () => ({
+      execute: async () => {
+        reads++;
+        return [];
+      },
+    }),
+  } as unknown as PersistenceProvider;
+  const read = feedbackFrom(() => provider, {
+    transports: () => new Set(["http"]),
+    collect: async () => {
+      meters++;
+      return { workers: [], issues: [] };
+    },
+  });
+  const c = commands(async (params) => read({ ...params, scope, caller: "mcp" }));
+  const since = "2026-12-01";
+  expect(await c.history({ since })).toMatchObject({
+    summary: { state: "unavailable", reason: "history-required" },
+  });
+  expect(reads).toBe(0);
+  const result = await c.history({ history: true, since });
+  expect(result).toMatchObject({
+    summary: { window: { since }, issues: ["local-usage-unavailable"] },
+    byForecast: [],
+  });
+  expect(result).not.toHaveProperty("cases");
+  expect(await c.history({ history: true, details: true })).toHaveProperty("cases", []);
+  expect(meters).toBe(0);
+  expect(reads).toBe(2);
 });

@@ -442,6 +442,22 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
   },
 
   {
+    id: "standing-goal",
+    backs: { rules: ["work-completion"] },
+    mechanisms: [
+      {
+        type: "claude-code-hook",
+        name: "PreToolUse[session_start|tasks_dispatch|Agent|Task]: standing-goal.ts",
+        description:
+          "After confirmed delivery, pauses one unrelated start in the chat that still holds an unanswered main goal. PostToolUse checks delivery.",
+        enforces: "brings the outstanding goal back before starting other work",
+        configPath: ".claude/hooks/standing-goal.ts",
+        portability: "harness-trapped",
+      },
+    ],
+  },
+
+  {
     id: "parallel-work-guard",
     backs: { rules: ["user-preferences"] },
     mechanisms: [

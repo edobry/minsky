@@ -1405,12 +1405,16 @@ export function registerMemoryCommands(
         params.workspace
       );
 
-      const results: MemorySearchResult[] = await service.similar(id, {
+      const options = {
         limit: params.limit ?? 10,
         threshold: params.threshold,
         projectScope,
-      });
-
+      };
+      if (service.similarWithStatus) {
+        const { results, issue } = await service.similarWithStatus(id, options);
+        return { results, ...(issue && { issue }) };
+      }
+      const results: MemorySearchResult[] = await service.similar(id, options);
       return { results };
     },
   });

@@ -25,7 +25,8 @@ import type { MemoryRecord } from "@minsky/domain/memory/types";
 const DIMENSIONS = 4;
 
 function makeVector(seed: number): number[] {
-  return [seed, seed * 2, seed * 3, seed * 4];
+  // Change direction as well as magnitude. Collinear vectors tie under cosine.
+  return [1, seed, seed % 7, seed % 11];
 }
 
 const mockEmbeddingService = {
@@ -475,25 +476,6 @@ function createFakeDb(initialRows: MemoryRow[] = []): MemoryServiceDb & {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-// similar() looks up the source vector's metadata before searching for neighbors.
-class VectorsWithMetadata extends MemoryVectorStorage {
-  private readonly metadataById = new Map<string, Record<string, unknown>>();
-
-  override async store(id: string, vector: number[], metadata?: Record<string, unknown>) {
-    await super.store(id, vector, metadata);
-    this.metadataById.set(id, metadata ?? {});
-  }
-
-  override async delete(id: string) {
-    await super.delete(id);
-    this.metadataById.delete(id);
-  }
-
-  async getMetadata(id: string) {
-    return this.metadataById.get(id) ?? null;
-  }
-}
-
 function makeService(
   db: MemoryServiceDb,
   vectorStorage: MemoryVectorStorage,
@@ -610,6 +592,63 @@ describe("MemoryService", () => {
       expect(firstResult).toBeDefined();
       if (!firstResult) throw new Error("firstResult is undefined");
       expect(firstResult.record.id).toBe(rec2.id);
+    });
+
+    it("ranks five eligible rows below stronger excluded rows for search and similar", async () => {
+      const query = "2,0";
+      const vectors = new MemoryVectorStorage(DIMENSIONS);
+      const ranked = makeService(db, vectors, {
+        ...mockEmbeddingService,
+        generateEmbedding: async (text: string) => [...text.split(",").map(Number), 0, 0],
+      });
+      const projectId = "project-a";
+      const filter = { projectScope: projectId, scope: "project", type: "feedback" } as const;
+      const input = makeInput({
+        projectId,
+        scope: filter.scope,
+        type: filter.type,
+        content: query,
+      });
+      const source = await ranked.create({ ...input, type: "reference" });
+      await ranked.create({ ...input, type: "user" });
+      await ranked.create({ ...input, scope: "user" });
+      await ranked.create({ ...input, projectId: "project-b" });
+      const old = await ranked.create(input);
+      await ranked.create({ ...input, scope: "cross_project" });
+      const order = ["12,5", "4,3", "3,4", "1,2", "0,1"];
+      await ranked.supersede(old.id, { ...input, content: "0,1" });
+      await ranked.create({ ...input, content: "3,4" });
+      await ranked.create({ ...input, content: "1,2" });
+      await ranked.create({ ...input, content: "4,3" });
+      await ranked.create({ ...input, content: "12,5" });
+
+      const page = await ranked.search(query, { limit: 5, filter });
+      const related = await ranked.similar(source.id, { limit: 5, filter });
+
+      expect(page.results.map((hit) => hit.record.content)).toEqual(order);
+      expect(related.map((hit) => hit.record.content)).toEqual(order);
+      const scores = [12 / 13, 0.8, 0.6, 1 / Math.sqrt(5), 0];
+      expect(page.results.map((hit) => hit.score)).toEqual(scores);
+      expect(related.map((hit) => hit.score)).toEqual(scores);
+      const cutoff = { limit: 5, filter, threshold: 0.6 };
+      const strict = await ranked.search(query, cutoff);
+      const neighbors = await ranked.similar(source.id, cutoff);
+      expect(strict.results.map((hit) => hit.score)).toEqual(scores.slice(0, 3));
+      expect(neighbors.map((hit) => hit.score)).toEqual(scores.slice(0, 3));
+      const history = await ranked.search(query, {
+        filter: { ...filter, excludeSuperseded: false },
+      });
+      expect(history.results.map((hit) => hit.record.id)).toContain(old.id);
+    });
+
+    it("excludes the canonical source before taking the requested count, including aliases", async () => {
+      const source = await service.create(makeInput());
+      const other = await service.create(makeInput());
+
+      const related = await service.similar("mem#1", { limit: 1 });
+
+      expect(related.map((hit) => hit.record.id)).toEqual([other.id]);
+      expect(source.id).not.toBe(other.id);
     });
 
     it("returns an empty results array when no memories exist", async () => {
@@ -796,7 +835,7 @@ describe("MemoryService", () => {
     });
 
     it("filters obsolete neighbors and unrelated projects when finding related items", async () => {
-      const neighbors = makeService(db, new VectorsWithMetadata(DIMENSIONS));
+      const neighbors = makeService(db, new MemoryVectorStorage(DIMENSIONS));
       const first = await neighbors.create(scopedInput);
       const { replacement } = await neighbors.supersede(first.id, scopedInput);
       await neighbors.create({ ...scopedInput, projectId: otherProject });
@@ -819,6 +858,8 @@ describe("MemoryService", () => {
       const history = await service.search(first.content, { filter: { excludeSuperseded: false } });
 
       expect(ordinary.results).toEqual([]);
+      expect(ordinary.issue).toBe("index-gap");
+      expect(history.issue).toBe("index-gap");
       expect(history.results.map((hit) => hit.record.id)).toEqual([first.id]);
       expect((await service.get(first.id))?.supersededBy).toBe(replacement.id);
       expect((await service.get(replacement.id))?.projectId).toBe(projectId);
