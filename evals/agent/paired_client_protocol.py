@@ -69,6 +69,15 @@ def dev_success(request):
     return False
 
 
+def verify_start(hooks, *, claude):
+    starts = [h for h in hooks if h["event"] == "SessionStart"]
+    expected = {"session-start.ts"}
+    if claude:
+        expected.add("ensure-compiled.ts")
+    require(expected <= {h["name"] for h in starts} and all(h["rc"] == 0 for h in starts),
+            "missing or failed SessionStart")
+
+
 def verify_marker(output, sid, expected):
     start = output.find("{")
     require(start >= 0, "no model-visible MCP read")
@@ -144,6 +153,7 @@ def reset_typescript(original, read, write):
 class Probe(fake_models.Script):
     def __init__(self, w, claude, sid, evidence, canary, dev=False, *, reads=None):
         require(reads is None or sid, "memory requires a private workspace")
+        self.claude = claude
         self.reads = reads
         super().__init__([])
         self.w, self.evidence = w, evidence
@@ -244,8 +254,7 @@ class Probe(fake_models.Script):
             require("remote-" + self.nonce in self.states, "MCP edit not visible")
             require(any(h["name"] == "check-generated-file-edit.ts" and h["denied"]
                         for h in hooks), "no generated denial")
-            require(any(h["event"] == "SessionStart" and h["rc"] == 0 for h in hooks),
-                    "no SessionStart")
+            verify_start(hooks, claude=self.claude)
         else:
             require(not hooks and "mcp__minsky" not in json.dumps(self.requests),
                     "contaminated stock")

@@ -87,6 +87,12 @@ For A (memory off), supply `page=None`. E and the explicit part of Claude B add
 then permits exact IDs from that page. It serves the results locally. The projected
 fields are ID, description, body, score and optional staleness outcome and note.
 The proof fails if either reply is missing or altered in the next scripted input.
+
+The generated stdio relay ignores a zero-length line at end of input and still rejects
+an empty HTTP request. For Claude, the one tracked `SessionStart` check at
+`scripts/ensure-compiled.ts` checks the trusted harness with a read-only checkout.
+It receives no candidate input. Missing compiled files, a repair message or failure
+invalidate the probe. The normal generated `session-start.ts` must also run successfully.
 `memory_delivered` records that check only. The probe cannot measure retrieval
 quality, automatic recall, inference or whether an agent made a better decision.
 
