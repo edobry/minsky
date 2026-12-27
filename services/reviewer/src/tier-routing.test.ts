@@ -1,3 +1,9 @@
+import "reflect-metadata";
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { ProvenanceService } from "@minsky/domain/provenance/provenance-service";
+import { prArtifactIdFromUrl } from "@minsky/domain/provenance/pr-artifact-id";
 import { describe, expect, test, mock } from "bun:test";
 import { decideRouting, extractTierFromPRBody, resolveTier } from "./tier-routing";
 import type { BasePersistenceProvider } from "@minsky/domain/persistence/types";
@@ -85,10 +91,76 @@ describe("decideRouting", () => {
 // ---------------------------------------------------------------------------
 
 describe("resolveTier", () => {
+  // PR numbers are local to a repository. Every lookup needs the base repository.
+  const target = (prNumber: number, repo = "alpha") => ({ owner: "Org", repo, prNumber });
+
+  test("the same number in two repositories reads independent tiers", async () => {
+    const tiers = new Map<string, 1 | 3>([
+      ["github.com/org/alpha#12", 1],
+      ["github.com/org/beta#12", 3],
+    ]);
+    const lookup = async (artifactId: string) => tiers.get(artifactId);
+    const read = (repo: string) =>
+      resolveTier(target(12, repo), "", fakePersistenceProvider, lookup);
+
+    expect(await read("Alpha")).toBe(1);
+    expect(await read("Beta")).toBe(3);
+  });
+
+  test("the default domain reader retrieves the writer's tier with a conflicting historical number", async () => {
+    const rows = new Map<string, number>([["12", 3]]);
+    const db = {
+      insert: () => ({
+        values: (row: { artifactId: string; authorshipTier: number }) => ({
+          returning: async () => {
+            rows.set(row.artifactId, row.authorshipTier);
+            return [row];
+          },
+        }),
+      }),
+      select: () => ({
+        from: () => ({
+          where: (predicate: SQL) => ({
+            limit: async () => {
+              const [id, type] = new PgDialect().sqlToQuery(predicate).params;
+              const authorshipTier = rows.get(String(id));
+              return type === "pr" && authorshipTier ? [{ authorshipTier }] : [];
+            },
+          }),
+        }),
+      }),
+    };
+    const writer = new ProvenanceService(db as unknown as PostgresJsDatabase);
+    const provider = {
+      getDatabaseConnection: async () => db,
+    } as unknown as BasePersistenceProvider;
+    await writer.createProvenanceRecord({
+      artifactId: prArtifactIdFromUrl("https://github.com/org/alpha/pull/12", 12),
+      artifactType: "pr",
+      taskOrigin: "human",
+      specAuthorship: "human",
+    });
+    await writer.createProvenanceRecord({
+      artifactId: prArtifactIdFromUrl("https://github.com/org/beta/pull/12", 12),
+      artifactType: "pr",
+      taskOrigin: "agent",
+      initiationMode: "autonomous",
+    });
+    expect(await resolveTier(target(12, "Alpha"), "", provider)).toBe(1);
+    expect(await resolveTier(target(12, "Beta"), TIER1_MARKER, provider)).toBe(3);
+    // Neither repository's record can be borrowed by an unrelated PR.
+    expect(await resolveTier(target(12, "Other"), "<!-- minsky:tier=2 -->", provider)).toBe(2);
+  });
+
   test("returns domain tier when provenance record has a concrete tier", async () => {
     const fakeLookup = mock(() => Promise.resolve(3 as const));
 
-    const tier = await resolveTier(99, "no body marker", fakePersistenceProvider, fakeLookup);
+    const tier = await resolveTier(
+      target(99),
+      "no body marker",
+      fakePersistenceProvider,
+      fakeLookup
+    );
     expect(tier).toBe(3);
   });
 
@@ -97,7 +169,7 @@ describe("resolveTier", () => {
     const fakeLookup = mock(() => Promise.resolve(null as null));
 
     const tier = await resolveTier(
-      99,
+      target(99),
       "<!-- minsky:tier=2 -->",
       fakePersistenceProvider,
       fakeLookup
@@ -109,7 +181,7 @@ describe("resolveTier", () => {
     // undefined from lookup means no record found or error.
     const fakeLookup = mock(() => Promise.resolve(undefined));
 
-    const tier = await resolveTier(99, TIER1_MARKER, fakePersistenceProvider, fakeLookup);
+    const tier = await resolveTier(target(99), TIER1_MARKER, fakePersistenceProvider, fakeLookup);
     expect(tier).toBe(1);
   });
 
@@ -118,7 +190,12 @@ describe("resolveTier", () => {
     // (no record / DB error). No body marker. → fail-closed: must return 3.
     const fakeLookup = mock(() => Promise.resolve(undefined));
 
-    const tier = await resolveTier(99, "No marker here", fakePersistenceProvider, fakeLookup);
+    const tier = await resolveTier(
+      target(99),
+      "No marker here",
+      fakePersistenceProvider,
+      fakeLookup
+    );
     expect(tier).toBe(3);
   });
 
@@ -127,14 +204,19 @@ describe("resolveTier", () => {
     // + persistence configured → fail-closed: must return 3.
     const fakeLookup = mock(() => Promise.resolve(null as null));
 
-    const tier = await resolveTier(99, "No marker here", fakePersistenceProvider, fakeLookup);
+    const tier = await resolveTier(
+      target(99),
+      "No marker here",
+      fakePersistenceProvider,
+      fakeLookup
+    );
     expect(tier).toBe(3);
   });
 
   test("falls through to body marker when persistence is not configured (no lookup override)", async () => {
     // When persistenceProvider is null, the domain lookup is skipped entirely,
     // so body marker takes over.
-    const tier = await resolveTier(99, "<!-- minsky:tier=3 -->", null);
+    const tier = await resolveTier(target(99), "<!-- minsky:tier=3 -->", null);
     expect(tier).toBe(3);
   });
 
@@ -143,7 +225,7 @@ describe("resolveTier", () => {
     const fakeLookup = mock(() => Promise.resolve(3 as const));
 
     const tier = await resolveTier(
-      42,
+      target(42),
       "PR body with no tier marker",
       fakePersistenceProvider,
       fakeLookup
@@ -164,7 +246,7 @@ describe("resolveTier", () => {
     // → must fail-closed: mandatory review.
     const fakeLookup = mock(() => Promise.resolve(undefined));
 
-    const tier = await resolveTier(101, "", fakePersistenceProvider, fakeLookup);
+    const tier = await resolveTier(target(101), "", fakePersistenceProvider, fakeLookup);
     expect(tier).toBe(3);
   });
 
@@ -173,7 +255,7 @@ describe("resolveTier", () => {
     // → must fail-closed: mandatory review.
     const fakeLookup = mock(() => Promise.resolve(null as null));
 
-    const tier = await resolveTier(102, "", fakePersistenceProvider, fakeLookup);
+    const tier = await resolveTier(target(102), "", fakePersistenceProvider, fakeLookup);
     expect(tier).toBe(3);
   });
 
@@ -182,7 +264,7 @@ describe("resolveTier", () => {
     // → must fail-open: preserve Sprint A behavior (null → decideRouting defaults Tier 2).
     const fakeLookup = mock(() => Promise.resolve(undefined));
 
-    const tier = await resolveTier(103, "", null, fakeLookup);
+    const tier = await resolveTier(target(103), "", null, fakeLookup);
     expect(tier).toBeNull();
   });
 
@@ -191,7 +273,7 @@ describe("resolveTier", () => {
     // → body marker wins before reaching the fail-closed default.
     const fakeLookup = mock(() => Promise.resolve(undefined));
 
-    const tier = await resolveTier(104, TIER1_MARKER, fakePersistenceProvider, fakeLookup);
+    const tier = await resolveTier(target(104), TIER1_MARKER, fakePersistenceProvider, fakeLookup);
     expect(tier).toBe(1);
   });
 });

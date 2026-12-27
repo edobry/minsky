@@ -36,6 +36,7 @@ import { cleanupLocalBranches } from "./session-branch-cleanup";
 import { evaluateTaskCorrespondence } from "./task-correspondence";
 import { resolveRepository } from "../repository";
 import type { PersistenceProvider, SqlCapablePersistenceProvider } from "../persistence/types";
+import { formatPrArtifactId, prArtifactIdFromUrl } from "../provenance/pr-artifact-id";
 import { ProvenanceService } from "../provenance/provenance-service";
 import { AuthorshipTier } from "../provenance/types";
 import {
@@ -408,24 +409,40 @@ export async function mergeSessionPr(
   const mergeOptions: MergePROptions = {};
   let labelProvider: Pick<TokenProvider, "getUserToken" | "getServiceToken"> | undefined;
   if (reviewPrecondition) mergeOptions.reviewPrecondition = reviewPrecondition;
+  let prArtifactId: string | undefined;
+  if (sessionRecord.pullRequest && sessionRecord.backendType === "github") {
+    const { url, number } = sessionRecord.pullRequest;
+    try {
+      const key = prArtifactIdFromUrl(url, number);
+      const github = config.github;
+      if (
+        github?.owner &&
+        github.repo &&
+        key !== formatPrArtifactId(github.owner, github.repo, number)
+      ) {
+        throw new Error("Stored PR URL does not match the merge repository");
+      }
+      prArtifactId = key;
+    } catch (error) {
+      // Preserve unknown-tier token routing without guessing a repository.
+      log.warn(`Cannot scope provenance for PR #${number}: ${getLoggableErrorSummary(error)}`);
+    }
+  }
   try {
     const prNumber =
       sessionRecord.backendType === "github" && sessionRecord.pullRequest
         ? sessionRecord.pullRequest.number
         : undefined;
 
-    // Resolve provenance tier (requires SQL-capable persistence + a numeric PR number)
+    // Resolve provenance tier (requires SQL-capable persistence + a scoped PR key)
     let authorshipTier: AuthorshipTier | null = null;
-    if (prNumber !== undefined && deps.persistenceProvider) {
+    if (prArtifactId && deps.persistenceProvider) {
       const provider = deps.persistenceProvider as SqlCapablePersistenceProvider;
       if (typeof provider.getDatabaseConnection === "function") {
         const db = await provider.getDatabaseConnection();
         if (db) {
           const provenanceService = new ProvenanceService(db);
-          const provenance = await provenanceService.getProvenanceForArtifact(
-            String(prNumber),
-            "pr"
-          );
+          const provenance = await provenanceService.getProvenanceForArtifact(prArtifactId, "pr");
           if (provenance?.authorshipTier != null) {
             authorshipTier = provenance.authorshipTier;
             log.debug(`Tier-aware merge: tier=${authorshipTier} for PR #${prNumber}`);
@@ -718,7 +735,7 @@ export async function mergeSessionPr(
   // started a completion call on every merge, which the operator explicitly
   // declined (ask#5581: "fix the lookup, leave judging off"). The flag is the
   // switch that decision maps to; the lookup below is correct either way.
-  if (sessionRecord.pullRequest?.number && deps.persistenceProvider) {
+  if (prArtifactId && deps.persistenceProvider) {
     try {
       const provider = deps.persistenceProvider as SqlCapablePersistenceProvider;
       if (typeof provider.getDatabaseConnection === "function") {
@@ -753,11 +770,7 @@ export async function mergeSessionPr(
                   initiationMode: "dispatched",
                 });
                 const provenanceService = new ProvenanceService(db);
-                await provenanceService.updateWithJudgment(
-                  String(sessionRecord.pullRequest.number),
-                  "pr",
-                  judgment
-                );
+                await provenanceService.updateWithJudgment(prArtifactId, "pr", judgment);
                 log.cli(
                   `✍️  Authorship tier: ${judgment.tier} (${judgment.rationale.slice(0, 100)}...)`
                 );

@@ -13,9 +13,10 @@
  */
 
 import { injectable } from "tsyringe";
-import { eq, and, isNotNull } from "drizzle-orm";
+import { eq, and, isNotNull, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
+import { requireScopedPrArtifactId } from "./pr-artifact-id";
 import { provenanceTable } from "../storage/schemas/provenance-schema";
 import {
   AuthorshipTier,
@@ -88,6 +89,7 @@ export class ProvenanceService {
 
   /** Create a provenance record with a preliminary tier computed from static signals. */
   async createProvenanceRecord(input: CreateProvenanceInput): Promise<ProvenanceRecord> {
+    if (input.artifactType === "pr") requireScopedPrArtifactId(input.artifactId);
     const tier = computePreliminaryTier({
       taskOrigin: input.taskOrigin,
       specAuthorship: input.specAuthorship,
@@ -127,6 +129,7 @@ export class ProvenanceService {
     artifactId: string,
     artifactType: ArtifactType
   ): Promise<ProvenanceRecord | null> {
+    if (artifactType === "pr") requireScopedPrArtifactId(artifactId);
     const rows = await this.db
       .select()
       .from(provenanceTable)
@@ -173,6 +176,16 @@ export class ProvenanceService {
     artifactType: ArtifactType,
     judgment: AuthorshipJudgment
   ): Promise<void> {
+    if (artifactType === "pr") requireScopedPrArtifactId(artifactId);
+    const predicate = and(
+      eq(provenanceTable.artifactId, artifactId),
+      eq(provenanceTable.artifactType, artifactType)
+    );
+    if (!predicate) throw new Error("Missing provenance update predicate");
+    await this.applyJudgment(predicate, judgment);
+  }
+
+  private async applyJudgment(predicate: SQL, judgment: AuthorshipJudgment): Promise<void> {
     await this.db
       .update(provenanceTable)
       .set({
@@ -185,12 +198,7 @@ export class ProvenanceService {
         computedAt: new Date(),
         updatedAt: new Date(),
       })
-      .where(
-        and(
-          eq(provenanceTable.artifactId, artifactId),
-          eq(provenanceTable.artifactType, artifactType)
-        )
-      );
+      .where(predicate);
   }
 
   /**
@@ -294,7 +302,8 @@ export class ProvenanceService {
             newTier: judgment.tier,
           });
         } else if (!dryRun) {
-          await this.updateWithJudgment(record.artifactId, record.artifactType, judgment);
+          // Historical rows can share a bare PR number across repositories.
+          await this.applyJudgment(eq(provenanceTable.id, record.id), judgment);
         }
       } catch (error) {
         summary.errors++;

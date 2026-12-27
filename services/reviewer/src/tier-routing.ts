@@ -30,6 +30,7 @@
  * the body-marker path (tier not yet computed), not directly to the default.
  */
 
+import { formatPrArtifactId } from "@minsky/domain/provenance/pr-artifact-id";
 import { log } from "./logger";
 import type { BasePersistenceProvider } from "@minsky/domain/persistence/types";
 
@@ -58,7 +59,7 @@ export function extractTierFromPRBody(body: string): AuthorshipTier {
  * @see mt#2121 — migrated from MCP-over-HTTP to direct domain imports.
  */
 export async function lookupTierFromDomain(
-  prNumber: number,
+  artifactId: string,
   persistenceProvider: BasePersistenceProvider
 ): Promise<AuthorshipTier | null | undefined> {
   try {
@@ -76,7 +77,7 @@ export async function lookupTierFromDomain(
     const provenanceService = new ProvenanceService(
       db as import("drizzle-orm/postgres-js").PostgresJsDatabase
     );
-    const record = await provenanceService.getProvenanceForArtifact(String(prNumber), "pr");
+    const record = await provenanceService.getProvenanceForArtifact(artifactId, "pr");
 
     if (record === null) {
       // No record found — fall through to next fallback.
@@ -96,12 +97,12 @@ export async function lookupTierFromDomain(
 
     // Unknown numeric tier — treat as "no tier" and fall through.
     log.warn(
-      `[tier-routing] provenance record for PR ${prNumber} has unexpected tier=${raw}; skipping`
+      `[tier-routing] provenance record for PR ${artifactId} has unexpected tier=${raw}; skipping`
     );
     return undefined;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    log.error(`[tier-routing] domain lookup failed for PR ${prNumber}: ${msg}`);
+    log.error(`[tier-routing] domain lookup failed for PR ${artifactId}: ${msg}`);
     return undefined;
   }
 }
@@ -121,11 +122,11 @@ export async function lookupTierFromDomain(
  *   Defaults to `lookupTierFromDomain`.
  */
 export async function resolveTier(
-  prNumber: number,
+  target: { owner: string; repo: string; prNumber: number },
   prBody: string,
   persistenceProvider: BasePersistenceProvider | null | undefined,
   domainLookupFn: (
-    prNumber: number,
+    artifactId: string,
     persistenceProvider: BasePersistenceProvider
   ) => Promise<AuthorshipTier | null | undefined> = lookupTierFromDomain
 ): Promise<AuthorshipTier> {
@@ -133,7 +134,10 @@ export async function resolveTier(
 
   // Step 1: ProvenanceService lookup (no-op if persistence not configured).
   const domainTier = persistenceProvider
-    ? await domainLookupFn(prNumber, persistenceProvider)
+    ? await domainLookupFn(
+        formatPrArtifactId(target.owner, target.repo, target.prNumber),
+        persistenceProvider
+      )
     : undefined;
 
   if (domainTier === 1 || domainTier === 2 || domainTier === 3) {

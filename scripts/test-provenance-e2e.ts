@@ -33,6 +33,7 @@ import { createCompletionService } from "@minsky/domain/ai/service-factory";
 import type { ResolvedConfig } from "@minsky/domain/configuration/types";
 import { eq } from "drizzle-orm";
 import { provenanceTable } from "@minsky/domain/storage/schemas/provenance-schema";
+import { requireScopedPrArtifactId } from "@minsky/domain/provenance/pr-artifact-id";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
 import type { ConversationId } from "@minsky/domain/ids";
 
@@ -56,6 +57,8 @@ if (!record) {
   console.log("No PR provenance records found");
   process.exit(0);
 }
+// Refuse historical numbers before importing a transcript or calling a paid model.
+requireScopedPrArtifactId(record.artifactId);
 console.log(`Testing with artifact_id=${record.artifactId} session_id=${record.sessionId}`);
 
 if (!record.sessionId) {
