@@ -78,8 +78,10 @@ import {
   CONDUCTOR_CODEX_READING_PATH,
   CONDUCTOR_CLAUDE_READING_PATH,
   CONDUCTOR_PACE_PATH,
+  CONDUCTOR_PRIORITIES_PATH,
   mountConductorClaudeReadingRoute,
 } from "./conductor-claude-reading";
+import { mountConductorPriorities, type AreaPrioritySources } from "./conductor-priorities";
 import { mountConductorPaceRoute, type ConductorPaceDeps } from "./conductor-pace";
 import type { AskRepository } from "@minsky/domain/ask/repository";
 import { getCachedPersistenceProvider } from "./db-providers";
@@ -527,6 +529,7 @@ export interface CockpitServerOptions {
    * the real route and its access rule without reading any local state. Never set in production.
    */
   overrideConductorPace?: ConductorPaceDeps["read"];
+  overrideAreaPriorities?: AreaPrioritySources;
   /**
    * Test-only: replaces the macOS `open` program and this machine's Tailscale
    * addresses in `./open-in-app.ts` (mt#5963), so no test brings a window to the
@@ -670,7 +673,7 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     //
     // Optional Tailscale Serve identity (mt#5618, default OFF) admits the configured
     // owner on the configured HTTPS origin for ask resolution and the exact
-    // read-only Conductor paths listed below.
+    // Conductor reads and area preference route listed below.
     // See ./tailscale-identity-approval.ts.
     const identityPolicy = resolveTailscaleIdentityApproval(
       trustedHttpsOrigins,
@@ -688,12 +691,13 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
             });
             return true;
           }
-          // Every Conductor handler verifies the owner again before reading.
+          // Every Conductor handler verifies the owner again before reading or saving.
           return [
             CONDUCTOR_CLAUDE_READING_PATH,
             ANTIGRAVITY_READING_PATH,
             CONDUCTOR_CODEX_READING_PATH,
             CONDUCTOR_PACE_PATH,
+            CONDUCTOR_PRIORITIES_PATH,
           ].some((path) => evaluateTailscaleOwnerForPath(req, identityPolicy, path).allowed);
         }
       : undefined;
@@ -736,6 +740,7 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
           ? { assess: opts.overrideConductorAssess, requestRefresh: opts.overrideConductorRefresh }
           : {}),
       });
+      mountConductorPriorities(app, { identityPolicy }, opts.overrideAreaPriorities);
       // The pace plan in force and the forecast, as one read for the same page (mt#6285).
       mountConductorPaceRoute(app, {
         identityPolicy,

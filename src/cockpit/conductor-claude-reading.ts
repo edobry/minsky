@@ -127,7 +127,9 @@ export const CONDUCTOR_CODEX_READING_PATH = "/api/conductor/codex-reading";
 /** The pace plan and forecast (mt#6285); `conductor-pace.ts` serves it under this same rule. */
 export const ANTIGRAVITY_READING_PATH = "/api/conductor/antigravity-reading";
 export const CONDUCTOR_PACE_PATH = "/api/conductor/pace";
-type ReadingPath =
+export const CONDUCTOR_PRIORITIES_PATH = "/api/conductor/area-priorities";
+type ConductorPath =
+  | typeof CONDUCTOR_PRIORITIES_PATH
   | typeof CONDUCTOR_CLAUDE_READING_PATH
   | typeof CONDUCTOR_CODEX_READING_PATH
   | typeof ANTIGRAVITY_READING_PATH
@@ -309,7 +311,7 @@ function single(headers: IncomingHttpHeaders, name: string): string | undefined 
 function localDecision(
   req: ConductorAccessRequest,
   ctx: ConductorAccessContext,
-  path: ReadingPath
+  path: ConductorPath
 ): ConductorAccessDecision {
   const deny = (reason: string): ConductorAccessDecision => ({ allowed: false, reason });
   if (req.method !== "POST") return deny("method");
@@ -344,14 +346,14 @@ function localDecision(
 }
 
 /**
- * Decide, from the request alone, whether it may read the host's provider
- * limits. Pure; runs before any collection. A request that arrived on the
+ * Decide, from the request alone, whether it can use this exact Conductor
+ * route. Pure and evaluated before any read or edit. A request that arrived on the
  * dedicated identity listener is judged ONLY by the owner check.
  */
 export function evaluateConductorAccess(
   req: ConductorAccessRequest,
   ctx: ConductorAccessContext,
-  path: ReadingPath = CONDUCTOR_CLAUDE_READING_PATH
+  path: ConductorPath = CONDUCTOR_CLAUDE_READING_PATH
 ): ConductorAccessDecision {
   if (isTailscaleIdentityListenerRequest(req)) {
     const decision = evaluateTailscaleOwnerForPath(req, ctx.identityPolicy, path);
