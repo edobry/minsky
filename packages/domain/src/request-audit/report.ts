@@ -45,6 +45,7 @@ export function renderReport(report: AuditReport): string {
   const quiet = unconfirmed.length;
   return [
     `${chats.length} chats, ${report.his} messages of his, ${report.unanswered} to him that he has not answered. ${report.none} of these hold no request.`,
+    ...(report.unverified ? [`Inputs with unverified authorship: ${report.unverified}.`] : []),
     `${total} requests: ${counts.merged} merged, ${counts.answered} answered, ${counts.dropped} dropped by him, ${counts.open} open, ${missing} gaps${quiet ? ` (${quiet} of them done, but without a word from him since)` : ""}.`,
     `${directions.length} directions: ${standing("recorded")} on record in his words, ${standing("ended")} ended by him, ${unrecorded.length} without a record.`,
     report.finished
