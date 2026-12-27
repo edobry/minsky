@@ -153,39 +153,55 @@ describe("changes between schedule checks", () => {
     return resetNoticeStateSchema.parse(JSON.parse(JSON.stringify(state)));
   }
 
-  test("after restart both clocks must wait for verification newer than the text conflict", () => {
-    const before = agreed(original);
-    const conflict = { ...original, ...rechecked(seen), textFull: conflictingText };
-    const held = restart(evidenceOnly(before, conflict));
-    expect(held.bulletin?.withheld).toBe(first.id);
+  test.each(["dated", "undated", "undated after a recheck"])(
+    "after restart both clocks must wait for verification newer than the %s text conflict",
+    (timing) => {
+      const prior = agreed(original);
+      const before =
+        timing === "undated after a recheck"
+          ? restart(evidenceOnly(prior, { ...original, ...rechecked(seen - 2) }, seen - 2))
+          : prior;
+      const conflict = {
+        ...original,
+        ...(timing === "dated" ? rechecked(seen) : {}),
+        textFull: conflictingText,
+      };
+      const held = restart(evidenceOnly(before, conflict));
+      expect(held.bulletin?.withheld).toBe(first.id);
 
-    function checkBoth(previous: ResetNoticeState, verifiedAt: number, now: number) {
-      const next = { ...start(now), corroboration: "agreed" as const, beaconCursor: now };
-      next.bulletin = readBulletin(
-        next,
-        previous,
-        ok(now, initial),
-        page({ ...original, ...rechecked(verifiedAt) }),
-        { comparison: "same-post" },
-        now,
-        now
-      );
-      return restart(next);
+      function checkBoth(previous: ResetNoticeState, verifiedAt: number, now: number) {
+        const next = { ...start(now), corroboration: "agreed" as const, beaconCursor: now };
+        next.bulletin = readBulletin(
+          next,
+          previous,
+          ok(now, initial),
+          page({ ...original, ...rechecked(verifiedAt) }),
+          { comparison: "same-post" },
+          now,
+          now
+        );
+        return restart(next);
+      }
+
+      const older = checkBoth(held, seen - 1, seen + MINUTE);
+      expect(older.bulletin?.withheld).toBe(first.id);
+      const tied = checkBoth(older, seen, seen + 2 * MINUTE);
+      expect(tied.bulletin?.withheld).toBe(first.id);
+      const later = seen + 3 * MINUTE;
+      const restored = checkBoth(tied, later, later);
+      expect(restored.bulletin?.archive).toBe("matched");
+      expect(restored.bulletin?.withheld).toBeUndefined();
     }
+  );
 
-    const older = checkBoth(held, seen - 1, seen + MINUTE);
-    expect(older.bulletin?.withheld).toBe(first.id);
-    const tied = checkBoth(older, seen, seen + 2 * MINUTE);
-    expect(tied.bulletin?.withheld).toBe(first.id);
-    const later = seen + 3 * MINUTE;
-    const restored = checkBoth(tied, later, later);
-    expect(restored.bulletin?.archive).toBe("matched");
-    expect(restored.bulletin?.withheld).toBeUndefined();
-  });
-
-  test.each(["original", "reply"])(
-    "a cached %s cancellation needs newer proof after conflicting text and restart",
-    (kind) => {
+  test.each([
+    ["original", "dated"],
+    ["original", "undated"],
+    ["reply", "dated"],
+    ["reply", "undated"],
+  ] as const)(
+    "a cached %s cancellation needs newer proof after conflicting text (%s) and restart",
+    (kind, timing) => {
       const saved =
         kind === "original"
           ? { ...historical, textFull: CANCELLED_TEXT }
@@ -200,7 +216,11 @@ describe("changes between schedule checks", () => {
             };
       const before = agreed(saved);
       expect(before.notice?.status).not.toBe("cancelled");
-      const conflict = { ...saved, ...rechecked(seen), textFull: conflictingText };
+      const conflict = {
+        ...saved,
+        ...(timing === "dated" ? rechecked(seen) : {}),
+        textFull: conflictingText,
+      };
       const held = restart(evidenceOnly(before, conflict));
       const older = evidenceOnly(held, { ...saved, ...rechecked(seen - 1) }, seen + MINUTE);
       expect(older.notice).toEqual(before.notice);

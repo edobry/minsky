@@ -189,7 +189,7 @@ function record(book: ResetBulletin, input: Entry) {
   book.events = [...book.events, { ...input, seq }].slice(-RESET_NEWS_LIMIT);
 }
 
-function trackVersion(book: ResetBulletin, row: Capture) {
+function trackVersion(book: ResetBulletin, row: Capture, now: number) {
   const bodyHash = createHash("sha256").update(row.textFull).digest("hex");
   const versions = book.versions ?? [];
   const last = versions.find((x) => x.post === row.sourceId);
@@ -197,21 +197,25 @@ function trackVersion(book: ResetBulletin, row: Capture) {
   if (last) {
     if (row.sourceTimestamp !== last.publishedAt || row.version < last.version) return false;
     if (row.version === last.version) {
+      const conflict = last.bodyHash !== bodyHash;
+      // A capture dates the original text. If a conflicting copy has no dated check,
+      // its first usable timestamp is when we saw it, even after a previous recheck.
+      const observedAt = conflict && row.lastRecheckAt === null ? now : time(row);
       if (
         row.id !== last.captureId ||
         row.capturedAt !== last.capturedAt ||
         (last.removed && !removed) ||
         (!removed &&
           last.recheck &&
-          (time(row) < last.recheck.at ||
-            (time(row) === last.recheck.at && last.recheck.changed && currentBody(row))))
+          (observedAt < last.recheck.at ||
+            (observedAt === last.recheck.at && last.recheck.changed && currentBody(row))))
       )
         return false;
       // A recheck dates the saved text only. Never rebind the same capture to a different body.
-      if (last.bodyHash !== bodyHash) {
+      if (conflict) {
         // Keep the saved body and its evaluation status. A restart must not let a cached
         // verification at or before this conflict restore confidence in the saved text.
-        const at = Math.max(time(row), row.unreachableAt ?? 0, last.recheck?.at ?? 0);
+        const at = Math.max(observedAt, row.unreachableAt ?? 0, last.recheck?.at ?? 0);
         book.versions = versions.map((item) =>
           item === last ? { ...item, recheck: { at, changed: true } } : item
         );
@@ -501,7 +505,7 @@ export function readBulletin(
   const source = active && post ? rows.find((row) => row.sourceId === post.id) : undefined;
   let revision: Entry | null = null;
   if (post && source && source.sourceTimestamp === post.announcedAt) {
-    const accepted = trackVersion(book, source);
+    const accepted = trackVersion(book, source, now);
     if (accepted === "body-conflict") {
       book.withheld = post.id;
       book.archive = "inconsistent";
@@ -540,7 +544,7 @@ export function readBulletin(
     const current = state.notice;
     if (!current || !activeAnnouncement(state, now)) break;
     if (row.sourceId === post.id || row.sourceTimestamp < current.announcedAt) continue;
-    const accepted = trackVersion(book, row);
+    const accepted = trackVersion(book, row, now);
     if (!accepted || accepted === "body-conflict") continue;
     takeFollowUp(state, book, row, current, now);
   }

@@ -88,8 +88,10 @@ Each saved capture includes a SHA-256 fingerprint of its text with whitespace
 trimmed and runs of whitespace collapsed to a single space. A recheck can refresh
 that capture only if the fingerprint matches. A conflicting copy or an older record
 without a fingerprint cannot cancel the reset. After a text conflict, the watcher
-remembers the time of the conflicting check across restarts. Only a later check
-that matches the saved text can verify that capture. A new version can supply new text.
+remembers when the conflict was checked. If the copy has no recheck time, the
+watcher uses the time it saw the conflict. That record survives a restart. Only a
+later check that matches the saved text can verify that capture. A new version
+can supply new text.
 
 A check that says the body changed puts the old text in doubt. A replay of an older
 check cannot make it current. Both schedules must agree and a fresh
