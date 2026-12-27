@@ -7,9 +7,16 @@ import {
   type WorkRoute,
   type WorkInput,
 } from "@minsky/shared/work-outlook";
-import { WorkTimeline, serviceNames, duration } from "./WorkTimeline";
+import { WorkTimeline, serviceNames } from "./WorkTimeline";
 import { isAged, type PlanRow } from "../lib/conductor";
-import { allowance, FIVE_HOURS, WEEK, issueOf, NEAR_EMPTY } from "../lib/conductor-allowance";
+import {
+  localDateTime as date,
+  allowance,
+  FIVE_HOURS,
+  WEEK,
+  issueOf,
+  NEAR_EMPTY,
+} from "../lib/conductor-allowance";
 import type { PlanReading } from "../lib/conductor-plan";
 import type { Refresh } from "../lib/conductor-claude";
 
@@ -21,13 +28,6 @@ export type Pool = {
   notice?: ReactNode;
   stamped?: boolean;
 };
-const date = new Intl.DateTimeFormat(undefined, {
-  month: "short",
-  day: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
 const claude = "Claude";
 
 function summarize(pool: Pool, now: number) {
@@ -144,14 +144,19 @@ export function ConductorOutlook({
         : null;
     // Show the limit keeping this route out of the recommendation. An earlier healthy
     // renewal cannot free a depleted or scarce week.
-    const restricted = state === "empty" || state === "low";
+    // A separate budget pause must not let a healthy window obscure a scarce week.
+    const restricted = state === "empty" || service.low;
     const windows = service.shared.filter((r) => {
       if (isAged(r, now) || issueOf(r, now)) return false;
       if (state === "empty") return r.left === 0;
       return !restricted || (r.left !== null && r.left <= NEAR_EMPTY);
     });
     const resets = windows.flatMap((r) => (r.resetAt && r.resetAt > now ? [r.resetAt] : []));
-    if (resets.length && (!restricted || resets.length === windows.length)) {
+    if (
+      (state !== "held" || restricted) &&
+      resets.length &&
+      (!restricted || resets.length === windows.length)
+    ) {
       renewals[route] = restricted ? Math.max(...resets) : Math.min(...resets);
     }
     return [{ route, state, timing }];
@@ -163,75 +168,60 @@ export function ConductorOutlook({
     ? "Claude is out of quota."
     : a?.low
       ? "Claude is nearly out."
-      : stop && (primary || !roomOnClaude)
-        ? "The Claude budget calls for a pause."
-        : caution;
-  const lead = lanes.find((l) => l.route === primary);
-  const name =
-    primary === "gemini"
-      ? "Gemini on Antigravity"
-      : primary === "other"
+      : caution ||
+        (stop && (primary || !roomOnClaude) ? "The Claude budget calls for a pause." : "");
+  const name = (route: WorkRoute) =>
+    route === "gemini"
+      ? "Gemini"
+      : route === "other"
         ? "Other models on Antigravity"
-        : primary
-          ? serviceNames[primary]
-          : "";
-  const headline =
-    lead?.until != null ? (
-      lead.kind === "on-pace" ? (
-        `Work can continue on ${name} until renewal in ${duration(lead.until - now)}`
-      ) : (
-        <>
-          Work can continue for about{" "}
-          <span className="text-primary whitespace-nowrap">{duration(lead.until - now)}</span> on{" "}
-          {name}
-        </>
-      )
-    ) : primary === "codex" && confirmed && (stop || claudeEmpty || a?.low) ? (
-      "Work can continue on Codex"
-    ) : primary ? (
-      primary === "other" ? (
-        "Antigravity has room for other models"
-      ) : (
-        `${name} has room`
-      )
-    ) : services.some((s) => s.pending) ? (
-      "Checking available capacity"
-    ) : services.every((s) => s.shared.length === 0) ? (
-      "Capacity is unknown"
-    ) : roomOnClaude && stop ? (
-      "Claude’s budget calls for a pause"
-    ) : roomOnClaude && !confirmed ? (
-      "Claude has quota, budget unconfirmed"
-    ) : (
-      "No confirmed spare capacity"
-    );
+        : serviceNames[route];
+  // Stable order even if another provider becomes the best measured option.
+  const available = services.filter((s) =>
+    lanes.some((l) => l.route === s.route && l.state === "available")
+  );
+  const headline = primary
+    ? available.length === 4
+      ? "All four allowances have room"
+      : available.length === 3
+        ? "Three allowances have room"
+        : available.length === 2
+          ? available.map((s) => name(s.route)).join(" and ") + " have room"
+          : name(primary) + (primary === "other" ? " have room" : " has room")
+    : services.some((s) => s.pending)
+      ? "Checking available capacity"
+      : services.every((s) => s.shared.length === 0)
+        ? "Capacity is unknown"
+        : roomOnClaude && stop
+          ? "Claude’s budget calls for a pause"
+          : roomOnClaude && !confirmed
+            ? "Claude has quota, budget unconfirmed"
+            : "No confirmed spare capacity";
   const fable = a && allowance(a.rows, now).note;
+  const pausedFable =
+    stop &&
+    a?.rows.some((r) => r.scope === "model:fable") &&
+    a.shared.every((r) => !isAged(r, now) && !issueOf(r, now)) &&
+    !claudeEmpty;
   // A later counter can rise in the same period without lifting confirmed exhaustion.
   const rebound = services.filter(
     (s) => !s.empty && lanes.some((lane) => lane.route === s.route && lane.state === "empty")
   );
-  const also = alternatives.map((route) =>
-    route === "gemini"
-      ? "Gemini"
-      : route === "other"
-        ? "other Antigravity models"
-        : serviceNames[route]
-  );
-  const advice = also.length
-    ? new Intl.ListFormat(undefined, { type: "conjunction" })
-        .format(also)
-        .replace(/^other /, "Other ") + " can take compatible work."
-    : primary && !lead?.until
-      ? "No reliable run-out time yet."
+  const advice =
+    primary && alternatives.length
+      ? "Conductor recommends " +
+        (primary === "other" ? "other models on Antigravity" : name(primary)) +
+        " for compatible work."
       : null;
+  const codex = lanes.find((lane) => lane.route === "codex");
+  const comparison = codex && resetOutlook ? resetImpact(resetOutlook, codex, now) : null;
   const entries = services.map((service) => {
     const { route } = service;
     const claudeRefresh = route === "claude" ? refresh : null;
     const budgetUnknown = route === "claude" && roomOnClaude && !confirmed;
     const exhaustion = rebound.includes(service);
     const note = route === "claude" && !exhaustion ? fable : null;
-    const codex = route === "codex" ? lanes.find((lane) => lane.route === route) : null;
-    const impact = codex && resetOutlook ? resetImpact(resetOutlook, codex, now) : null;
+    const impact = route === "codex" ? comparison : null;
     const message =
       impact ||
       service.notice ||
@@ -248,7 +238,9 @@ export function ConductorOutlook({
             </span>
           )}
           {budgetUnknown && <span className="block">Claude’s budget is unconfirmed.</span>}
-          {note && <span className="block">{note}.</span>}
+          {note && (
+            <span className="block">{pausedFable ? "The pause includes Fable" : note}.</span>
+          )}
           {claudeRefresh?.state === "updating" && <span className="block">Updating Claude…</span>}
           {claudeRefresh?.state === "waiting" && (
             <span className="block">
@@ -285,11 +277,13 @@ export function ConductorOutlook({
                 {constrained}{" "}
               </strong>
             )}
-            {advice}
+            {advice && <span>{advice}</span>}
           </p>
         )}
         <WorkTimeline entries={entries} lanes={lanes} now={now} />
-        {resetOutlook && <CodexResetOutlook view={resetOutlook} now={now} />}
+        {resetOutlook && (
+          <CodexResetOutlook view={resetOutlook} now={now} compared={!!comparison} />
+        )}
       </section>
       {children?.(new Set(rebound.map((s) => s.name)))}
     </>
