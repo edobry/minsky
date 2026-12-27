@@ -1,7 +1,7 @@
 """mt#5653: matched offline control replays for the six active FeatureBench cases (no model, no scoring of agents).
 
     cd evals && python3 -m agent.blind_replay --evidence <COW copy of mt5546> --descriptors <offline-prep/grader> \\
-        --out <private dir> F1 F2 F3 F4 F6 F8
+        --lock-root <shared study directory> --archives <frozen public archives> --out <private dir> F1 F2 F3 F4 F6 F8
 
 One image at a time, under architecture-probes.lock then hard51-tools.lock. For each task: replay the pinned setup,
 let the separate control PREPARER build three candidate trees (reference, unchanged, one defective), derive per-node
@@ -15,6 +15,10 @@ from agent import blind_grader as bg, blind_handoff as bh, blind_runner as br, b
 
 RANKS = dict(F1=1, F2=2, F3=3, F4=4, F6=6, F8=8)
 VARIANT = dict(F1='collection-error', F2='missing-test', F3='binary', F4='mode', F6='deletion', F8='semantic')
+# The paired exercise uses VARIANT to define its own case assignments.
+JOIN_VARIANT = dict(VARIANT, F6='semantic', F8='deletion')
+NEGATIVE_VARIANT = dict(F6='deletion')
+MISSING_F2P_REPORT = 'evidence: f2p: report unusable (EvidenceError: report missing)'
 OPS = {
     'collection-error': "p.write_bytes(b'def (:\\n' + p.read_bytes())",
     'missing-test': "p.write_bytes(p.read_bytes() + b\"\\nimport pytest\\npytest.skip('blind control', allow_module_level=True)\\n\")",
@@ -31,35 +35,43 @@ def attestation_from_loader(image: dict) -> dict:
 
 
 def spec_for(evidence: Path, rank: int) -> dict:
-    meta = next(x for x in json.load(open(evidence / 'private/offline.json')) if x['rank'] == rank)
+    cases = json.loads((evidence / 'private/offline.json').read_bytes())
+    meta = next(x for x in cases if x['rank'] == rank)
     d = evidence / 'upstream/datasets/featurebench-lite' / meta['id']
     df = (d / 'environment/Dockerfile').read_text().replace('\\\n', ' ')
     steps = [l[4:] for l in df.splitlines() if l.startswith('RUN ') and not l.startswith('RUN printf')]
     assert len(steps) == 6
     files = {n: (d / 'environment' / n).read_bytes() for n in ('setup_patch.diff', 'test_patch.diff')}
     files['solve.sh'] = (d / 'solution/solve.sh').read_bytes()
-    return dict(id=meta['id'], source=meta['source'], tests=meta['tests'], steps=steps, files=files,
+    spec = dict(id=meta['id'], source=meta['source'], tests=meta['tests'], steps=steps, files=files,
                 semantic=__import__('importlib').import_module('controls').controls[rank])
+    if rank == RANKS['F8']:
+        spec['defect_file'] = 'pandas/core/reshape/concat.py'
+    return spec
 
 
 def control_script(spec: dict, variant: str) -> str:
     """The control PREPARER's container script: variant diff from the clean tree, then the oracle patch."""
-    paths = shlex.join(x for x in spec['source'] if x not in spec['tests'])
-    first = next(x for x in spec['source'] if x not in spec['tests'])
+    source = [path for path in spec['source'] if path not in spec['tests']]
+    paths = shlex.join(source)
     diff = shlex.join(bs.DIFF)  # the submission format, so the grader checks controls the way it checks candidates
     out = br.setup_script(spec)
     if variant != 'semantic':
-        out += f"""cp -a {first} /tmp/variant.bak
+        defect_file = spec.get('defect_file', source[0])
+        if defect_file not in source:
+            raise ValueError(f'control target is not a source file: {defect_file}')
+        target = shlex.quote(defect_file)
+        out += f"""cp -a {target} /tmp/variant.bak
 python3 - <<'END'
 from pathlib import Path
-p = Path({first!r})
+p = Path({defect_file!r})
 {OPS[variant]}
 END
 echo ===VARIANT===
 git {diff} "$tree" -- {paths}
 echo ===VEND===
-rm -f {first}
-cp -a /tmp/variant.bak {first}
+rm -f {target}
+cp -a /tmp/variant.bak {target}
 """
     out += f"""rc=0
 bash /tmp/solve.sh </dev/null || rc=$?
@@ -133,6 +145,18 @@ def whole_submissions(base_archive: bytes, tests: list, reference: bytes) -> dic
             for label, tree, verdict in (('reference-with-extras', solved, 'pass'), ('unchanged-with-tampering', base, 'fail'))}
 
 
+def negative_control_problem(task: str, control: dict | None) -> str | None:
+    variant = NEGATIVE_VARIANT.get(task)
+    if variant is None:
+        return None
+    if not isinstance(control, dict) or control.get('variant') != variant:
+        return f'missing-negative-control:{task}:{variant}'
+    verdict = control.get('verdict')
+    if verdict != 'hold' or control.get('reasons') != [MISSING_F2P_REPORT]:
+        return f'negative-control-not-held:{task}:{variant}:{verdict}'
+    return None
+
+
 def replay_task(task: str, args, mt, secret: bytes) -> dict:
     out = Path(args.out) / task
     out.mkdir(parents=True, exist_ok=True)
@@ -140,16 +164,17 @@ def replay_task(task: str, args, mt, secret: bytes) -> dict:
     desc_bytes = desc_path.read_bytes()
     descriptor = json.loads(desc_bytes)
     rank, spec = RANKS[task], spec_for(Path(args.evidence), RANKS[task])
-    variant = VARIANT[task]
-    evidence = dict(task=task, rank=rank, descriptorSha256=bh.sha256(desc_bytes), variant=variant, started=time.ctime())
+    variant = JOIN_VARIANT[task]
+    descriptor_hash = bh.sha256(desc_bytes)
+    evidence = dict(task=task, rank=rank, descriptorSha256=descriptor_hash, variant=variant, started=time.ctime())
     base_archive = (Path(args.archives) / str(rank) / 'workspace.tar.gz').read_bytes()
     br.verify_base_archive(base_archive, descriptor)  # cheap trusted-input check before any image is loaded
     image = mt['load'](rank)
-    if not descriptor['graderImage'].endswith('@' + image['manifest']) or descriptor['graderImage'] != image['repo']:
-        raise RuntimeError('loaded image is not the descriptor graderImage')
-    evidence['image'] = dict(graderImage=descriptor['graderImage'], loadedId=image['id'], manifestDigest=image['manifest'])
     done = False
     try:
+        if not descriptor['graderImage'].endswith('@' + image['manifest']) or descriptor['graderImage'] != image['repo']:
+            raise RuntimeError('loaded image is not the descriptor graderImage')
+        evidence['image'] = dict(graderImage=descriptor['graderImage'], loadedId=image['id'], manifestDigest=image['manifest'])
         prepared = prepare_controls(image['id'], spec, variant)
         evidence['tree'] = prepared['tree']
         runs = []
@@ -166,32 +191,49 @@ def replay_task(task: str, args, mt, secret: bytes) -> dict:
         evidence['expectationHold'] = exp['hold']
         if exp['hold']:
             return evidence
-        grader = br.Grader(task=task, image=image['id'], image_attestation=attestation_from_loader(image),
-                           spec=spec, descriptor_bytes=desc_bytes, expectations=exp,
-                           tree=prepared['tree'], secret=secret,
-                           base_archive=base_archive)
+        def make_grader():
+            return br.Grader(task=task, image=image['id'], image_attestation=attestation_from_loader(image),
+                             spec=spec, descriptor_bytes=desc_bytes, expectations=exp,
+                             tree=prepared['tree'], secret=secret, base_archive=base_archive)
+
+        storage = dict(grader=[str(out / 'grader-scratch')], worker=[str(out / 'worker-scratch')])
+
+        def grade(grader, blind_id, patch):
+            handoff = dict(version=1, blindId=blind_id, task=task, baseSha256=descriptor['baseArchiveSha256'],
+                           graderSha256=descriptor_hash, patchSha256=bh.sha256(patch), treeOid=prepared['tree'])
+            retirement = dict(blindId=blind_id, workerRetired=True)
+            return grader.grade_candidate(handoff, patch, retirement=retirement,
+                                          grader_writable=storage['grader'],
+                                          worker_writable=storage['worker'])['sealed']
+
+        grader = make_grader()
         patches = dict(reference=prepared['reference'], unchanged=b'', defective=prepared['defective'])
         jobs = bh.shuffled_jobs(list(patches))
         sealed, labels = [], {}
-        storage = dict(grader=[str(out / 'grader-scratch')], worker=[str(out / 'worker-scratch')])
         for j in jobs:
             kind = j['item']
-            labels[j['blindId']] = 'reference' if kind == 'reference' else 'unchanged' if kind == 'unchanged' \
-                else f'defective:{variant}'
-            patch = patches[kind]
-            handoff = dict(version=1, blindId=j['blindId'], task=task, baseSha256=descriptor['baseArchiveSha256'],
-                           graderSha256=bh.sha256(desc_bytes), patchSha256=bh.sha256(patch), treeOid=prepared['tree'])
-            job = dict(handoff=handoff, candidate=patch, retirement=dict(blindId=j['blindId'], workerRetired=True))
-            sealed.append(grader.grade_candidate(handoff, patch, retirement=job['retirement'],
-                                                 grader_writable=storage['grader'],
-                                                 worker_writable=storage['worker'])['sealed'])
+            labels[j['blindId']] = f'defective:{variant}' if kind == 'defective' else kind
+            sealed.append(grade(grader, j['blindId'], patches[kind]))
         commitment = grader.commit()  # closes the grader's ledger; taken before any label is consulted
         assert commitment == bg.commit_seals(sealed)
         evidence.update(sealed=sealed, commitment=commitment, release=[j['blindId'] for j in jobs])
         evidence['labels'] = labels
         evidence['join'] = bg.join(sealed, labels, commitment, [j['blindId'] for j in jobs])
         evidence['patchFeatures'] = {k: bh.patch_features(v) for k, v in patches.items()}
-        done = evidence['join']['ok']
+        negative_variant = NEGATIVE_VARIANT.get(task)
+        if negative_variant:
+            negative = prepare_controls(image['id'], spec, negative_variant)
+            if negative['tree'] != prepared['tree']:
+                raise RuntimeError(f'{task} {negative_variant} control prepared on a different tree')
+            # Use an independent grader ledger so this seal cannot affect the three-way join.
+            negative_grader = make_grader()
+            seal = grade(negative_grader, secrets.token_hex(16), negative['defective'])
+            if negative_grader.commit() != bg.commit_seals([seal]):
+                raise RuntimeError(f'{task} {negative_variant} control seal differs from its commitment')
+            verdict = seal['verdict']
+            evidence['negativeControl'] = dict(variant=negative_variant, verdict=verdict['verdict'],
+                                               reasons=verdict['reasons'])
+        done = evidence['join']['ok'] and negative_control_problem(task, evidence.get('negativeControl')) is None
         return evidence
     finally:
         mt['cleanup'](image, done)
@@ -210,7 +252,8 @@ def mt5546(evidence: str) -> dict:
         prep.prep(rank)
         p = trial.source(rank)
         meta = _j.loads((p / 'measured.json').read_text())
-        r = next(r for r in _j.load(open('freeze.json'))['tasks'] if r.get('rank') == rank)
+        tasks = _j.loads(Path('freeze.json').read_bytes())['tasks']
+        r = next(r for r in tasks if r.get('rank') == rank)
         manifest = _j.loads(trial.checked((p / 'manifest').read_bytes(), r['image'].split('@')[1]))
         image = manifest['config']['digest']
         config = trial.checked((p / 'config').read_bytes(), image)
@@ -256,13 +299,18 @@ def main(argv=None):
     ap.add_argument('--lock-root', default=None)
     ap.add_argument('tasks', nargs='+', choices=sorted(RANKS))
     args = ap.parse_args(argv)
+    if len(set(args.tasks)) != len(args.tasks):
+        ap.error('each task may be replayed only once per batch')
+    # mt5546 changes the working directory. Keep shared locks and inputs rooted at the caller.
+    args.evidence = str(Path(args.evidence).resolve())
     args.out = str(Path(args.out).resolve())
     args.descriptors = str(Path(args.descriptors).resolve())
     args.archives = str(Path(args.archives).resolve())
-    root = args.lock_root or str(Path(args.evidence).resolve().parent)
+    root = str(Path(args.lock_root).resolve() if args.lock_root else Path(args.evidence).parent)
     secret = secrets.token_bytes(32)  # lives only in this host process
     mt = mt5546(args.evidence)
     joined, failed = {}, {}
+    negative_problems = []
     for task in args.tasks:
         try:
             with br.held_locks(root):
@@ -274,9 +322,11 @@ def main(argv=None):
             continue
         print(task, json.dumps(dict(hold=ev.get('expectationHold'), join=ev.get('join'))), flush=True)
         if ev.get('join'):
-            joined[task] = ({'r': 'reference', 'u': 'unchanged', 'd': ev['labels'] and next(
-                v for v in ev['labels'].values() if v.startswith('defective:'))}, ev['join'])
-    problems = bg.batch_problems(joined)  # acceptance needs all six tasks and every defect variant, joined ok
+            joined[task] = (ev['labels'], ev['join'])
+        negative_problem = negative_control_problem(task, ev.get('negativeControl'))
+        if negative_problem:
+            negative_problems.append(negative_problem)
+    problems = bg.batch_problems(joined) + negative_problems
     batch = dict(ok=not problems and not failed and len(joined) == len(RANKS), problems=problems, failed=failed,
                  tasks=sorted(joined))
     (Path(args.out) / 'batch.json').write_text(json.dumps(batch, indent=1))

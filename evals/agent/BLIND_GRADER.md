@@ -124,10 +124,21 @@ hand in. A case without reviewed container images is refused before any Docker c
 
 ## Running the control replays (operator)
     cd evals && python3 -m agent.blind_replay --evidence <private copy of mt5546 evidence> \
-        --descriptors <offline-prep/grader dir> --archives <dir with <rank>/workspace.tar.gz> --out <private output dir> F6 F1 F2 F3 F4 F8
+        --lock-root <shared study directory> --descriptors <offline-prep/grader dir> \
+        --archives <dir with <rank>/workspace.tar.gz> --out <private output dir> F6 F1 F2 F3 F4 F8
 
-Every Docker operation holds `architecture-probes.lock` then `hard51-tools.lock` (waits indefinitely), loads one
-image at a time from the pinned mt5546 caches (anonymous public registry reads only), removes only its own tags and
-containers, and deletes only the temporary layers it fetched. Run it detached with all stdio redirected. No model,
-account, key or paid service is used. Exit code is 0 only when all six tasks joined cleanly and every required
-defect variant (missing-test, binary, mode, deletion, collection-error) was exercised; `batch.json` lists problems.
+Use a private copy with all pinned layers cached and a fresh output directory. Set `--lock-root` to the shared
+directory containing `architecture-probes.lock` and `hard51-tools.lock`. The default is the parent of the
+evidence directory, which can differ from the shared directory for a private copy. The command takes both locks
+in that order per case and waits indefinitely for them. Each case can appear only once in a batch.
+
+The loader can contact the anonymous public registry on a cache miss. For offline runs verify the complete
+cache first and deny outbound connections. The replay loads one image at a time, removes its own containers
+and tag, and releases newly fetched layers after a successful case. Keep all output private. No model call
+or paid service is needed.
+
+Exit code 0 requires a clean join for all six tasks and joined coverage of collection-error, missing-test, binary,
+mode and deletion. F6 joins with its semantic defect. Its separate deletion control must seal `hold` with the sole
+reason that the fail-to-pass report is missing. F8 covers joined deletion by removing
+`pandas/core/reshape/concat.py` from the candidate. Each task writes `evidence.json`, including the separate F6
+control outcome, and `batch.json` lists acceptance problems.

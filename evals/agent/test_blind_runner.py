@@ -421,13 +421,206 @@ class ControlScriptTests(unittest.TestCase):
                         rp.control_script(self.SPEC2, 'semantic').index('===VARIANT==='))
 
     def test_variant_assignment_covers_every_required_defect_across_the_six_tasks(self):
-        self.assertEqual(set(rp.VARIANT.values()) - {'semantic'}, set(bg.DEFECTS))
-        self.assertEqual(set(rp.VARIANT), set(bh.TASKS))
-        self.assertTrue(all(f'defective:{v}' for v in rp.VARIANT.values()))
+        self.assertEqual(set(rp.JOIN_VARIANT.values()) - {'semantic'}, set(bg.DEFECTS))
+        self.assertEqual(set(rp.JOIN_VARIANT), set(bh.TASKS))
+        self.assertEqual((rp.JOIN_VARIANT['F6'], rp.NEGATIVE_VARIANT), ('semantic', dict(F6='deletion')))
+
+    def test_a_defect_goes_into_the_cases_named_file_and_otherwise_into_its_first_source_file(self):
+        spec = dict(self.SPEC2, source=['pkg/a.py', 'pkg/late.py', 'tests/test_a.py'])
+        for named, file in (({}, 'pkg/a.py'), (dict(defect_file='pkg/late.py'), 'pkg/late.py')):
+            s = rp.control_script(dict(spec, **named), 'deletion')
+            self.assertIn(f"p = Path('{file}')\np.unlink()", s)
+            self.assertIn(f'cp -a {file} /tmp/variant.bak', s)
+            self.assertIn(f'rm -f {file}\ncp -a /tmp/variant.bak {file}\n', s)
+
+    def test_the_real_f8_deletion_target_is_a_source_file_that_the_baseline_has(self):
+        import tarfile
+        private, archive = REAL / 'mt5718/evidence', REAL / 'mt5652-replay/public/8/workspace.tar.gz'
+        if not private.is_dir() or not archive.is_file():
+            self.skipTest('the pinned case files are not on this machine')
+        import warnings
+        with mock.patch.object(rp.sys, 'path', [str(private / 'bin'), *rp.sys.path]), warnings.catch_warnings(record=True) as emitted:
+            warnings.simplefilter('always', ResourceWarning)
+            spec = rp.spec_for(private, 8)
+        self.assertFalse([w for w in emitted if issubclass(w.category, ResourceWarning)])
+        self.assertIn(spec['defect_file'], set(spec['source']) - set(spec['tests']))
+        with tarfile.open(archive) as t:
+            self.assertIn(spec['defect_file'], t.getnames())
 
     def test_between(self):
         self.assertEqual(rp.between(b'x\n===A===\nbody\n===B===\ny', b'===A===', b'===B==='), b'body\n')
         self.assertEqual(rp.between(b'nothing', b'===A===', b'===B==='), b'')
+
+
+NO_REPORT = 'evidence: f2p: report unusable (EvidenceError: report missing)'
+SIX = dict(F1='collection-error', F2='missing-test', F3='binary', F4='mode', F6='semantic', F8='deletion')
+
+
+class ReplayBatchTests(unittest.TestCase):
+    """The command's own exit code and batch.json, from each task's recorded evidence. No Docker."""
+
+    def run_main(self, changes=None):
+        """`changes` maps a task to what differs from a clean replay of it; an exception is raised by that task."""
+        changes, calls = changes or {}, []
+
+        def replay(task, args, mt, secret):
+            calls.append(task)
+            change = changes.get(task, {})
+            if isinstance(change, Exception):
+                raise change
+            ev = dict(expectationHold=[], join=dict(ok=True, problems=[], warnings=[]),
+                      labels=dict(a='reference', b='unchanged', c=f'defective:{SIX[task]}'))
+            if task == 'F6':
+                ev['negativeControl'] = dict(variant='deletion', verdict='hold', reasons=[NO_REPORT])
+            return {**ev, **change}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(rp, 'mt5546', return_value={}), \
+                mock.patch.object(rp, 'replay_task', side_effect=replay), mock.patch('builtins.print'), \
+                mock.patch('traceback.print_exc'), self.assertRaises(SystemExit) as stop:
+            rp.main(['--evidence', d, '--descriptors', d, '--out', d, '--archives', d, '--lock-root', d, *SIX])
+            self.fail('main always exits')
+        return stop.exception.code, calls
+
+    def batch(self, changes=None):
+        seen = {}
+        real = Path.write_text
+
+        def keep(path, text, *a, **kw):
+            if path.name == 'batch.json':
+                seen.update(json.loads(text))
+            return real(path, text, *a, **kw)
+        with mock.patch.object(Path, 'write_text', keep):
+            code, calls = self.run_main(changes)
+        self.assertEqual(calls, list(SIX))
+        self.assertEqual(code, 0 if seen['ok'] else 1)
+        return seen
+
+    def test_relative_evidence_and_shared_locks_stay_anchored_before_the_loader_changes_directory(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(rp, 'mt5546', return_value={}) as loader, \
+                mock.patch.object(br, 'held_locks') as locks, mock.patch('builtins.print'), \
+                mock.patch.object(rp, 'replay_task', return_value={}) as replay, self.assertRaises(SystemExit):
+            rp.main(['--evidence', 'case/evidence', '--descriptors', d, '--out', d, '--archives', d,
+                     '--lock-root', 'study', 'F1'])
+        loader.assert_called_once_with(str(Path('case/evidence').resolve()))
+        self.assertEqual(replay.call_args.args[1].evidence, loader.call_args.args[0])
+        locks.assert_called_once_with(str(Path('study').resolve()))
+
+    def test_a_repeated_task_cannot_overwrite_an_earlier_failed_control(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(rp, 'mt5546') as loader, \
+                mock.patch.object(rp, 'replay_task', return_value={}), mock.patch('builtins.print'), \
+                mock.patch('sys.stderr'), self.assertRaises(SystemExit) as stopped:
+            rp.main(['--evidence', d, '--descriptors', d, '--out', d, '--archives', d, *SIX, 'F6'])
+        self.assertEqual(stopped.exception.code, 2)
+        loader.assert_not_called()
+
+    def test_six_joined_cases_with_f6s_deletion_held_pass(self):
+        self.assertEqual(self.batch(), dict(ok=True, problems=[], failed={}, tasks=sorted(SIX)))
+
+    def test_f6s_deletion_must_be_a_hold_because_there_is_no_report(self):
+        for verdict, reasons in (('pass', []), ('fail', ['f2p:t::a:passed->missing']),
+                                 ('hold', ['evidence: container timed out or was OOM-killed']),
+                                 ('hold', ['evidence: baseline tree differs from the handoff treeOid']),
+                                 ('hold', []), ('hold', [NO_REPORT, 'evidence: another failure']),
+                                 ('fail', [NO_REPORT])):
+            control = dict(variant='deletion', verdict=verdict, reasons=reasons)
+            b = self.batch(dict(F6=dict(negativeControl=control)))
+            self.assertEqual((b['ok'], b['problems']), (False, [f'negative-control-not-held:F6:deletion:{verdict}']), control)
+
+    def test_a_missing_or_different_negative_control_is_a_problem(self):
+        for control in (None, {}, dict(variant='mode', verdict='hold', reasons=[NO_REPORT])):
+            b = self.batch(dict(F6=dict(negativeControl=control)))
+            self.assertEqual((b['ok'], b['problems']), (False, ['missing-negative-control:F6:deletion']), control)
+
+    def test_every_defect_kind_still_needs_a_case_that_joins(self):
+        for task, kind in SIX.items():
+            if kind == 'semantic':
+                continue
+            b = self.batch({task: dict(labels=dict(a='reference', b='unchanged', c='defective:semantic'))})
+            self.assertEqual((b['ok'], b['problems']), (False, [f'defective-variant-never-exercised:{kind}']))
+
+    def test_a_case_that_holds_joins_wrongly_or_stops_is_a_problem(self):
+        for task, kind in SIX.items():
+            never = [] if kind == 'semantic' else [f'defective-variant-never-exercised:{kind}']
+            for problem in (f'hold:defective:{kind}', 'reference-did-not-pass', 'unchanged-did-not-fail'):
+                b = self.batch({task: dict(join=dict(ok=False, problems=[problem], warnings=[]))})
+                self.assertEqual((b['ok'], b['problems']), (False, [f'missing-task:{task}', *never]))
+            b = self.batch({task: RuntimeError('control preparation failed')})
+            self.assertEqual((b['ok'], list(b['failed'])), (False, [task]))
+            self.assertIn(f'missing-task:{task}', b['problems'])
+
+
+class ReplayTaskTests(unittest.TestCase):
+    """One task through `replay_task`. Only the container is fake: grading, sealing and the join are the real ones."""
+
+    def replay(self, task, deletion):
+        """`deletion` is the container's result for a candidate that deletes a file."""
+        results = {b'reference': fake_result(), b'deletion': deletion}
+        prepared, purged = [], []
+
+        def prepare(image, spec, variant):
+            prepared.append(variant)
+            return dict(reference=b'reference', defective=variant.encode(), tree=TREE)
+
+        def container(image, files, script, collect, timeout=900):
+            return results.get(files['input.diff']) or fake_result(f2p={'t::a': 'failed'})
+        descriptor = json.dumps(dict(DESC, task=task)).encode()
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / f'{task}.json').write_bytes(descriptor)
+            archive = root / str(rp.RANKS[task]) / 'workspace.tar.gz'
+            archive.parent.mkdir()
+            archive.write_bytes(ARCHIVE)
+            args = mock.Mock(out=str(root / 'out'), descriptors=d, evidence=d, archives=d)
+            mt = dict(load=lambda rank: ATT, cleanup=lambda image, purge: purged.append(purge))
+            with mock.patch.object(rp, 'spec_for', return_value=SPEC), mock.patch.object(rp, 'prepare_controls', prepare), \
+                    mock.patch.object(br, 'run_container', side_effect=container), \
+                    mock.patch.object(br, 'inspect_image_id', return_value=IMG):
+                ev = rp.replay_task(task, args, mt, SECRET)
+            written = json.loads((root / 'out' / task / 'evidence.json').read_text())
+        self.assertEqual(written.get('negativeControl'), ev.get('negativeControl'))  # the record on disk has it too
+        return ev, prepared, purged
+
+    def test_an_image_mismatch_retires_only_the_loaded_tag_and_keeps_the_cache(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / 'F6.json').write_bytes(json.dumps(dict(DESC, task='F6')).encode())
+            (root / '6').mkdir()
+            (root / '6/workspace.tar.gz').write_bytes(ARCHIVE)
+            args = mock.Mock(out=str(root / 'out'), descriptors=d, evidence=d, archives=d)
+            image = dict(ATT, repo='wrong')
+            cleanup = mock.Mock()
+            mt = dict(load=lambda rank: image, cleanup=cleanup)
+            with mock.patch.object(rp, 'spec_for', return_value=SPEC), mock.patch.object(rp, 'prepare_controls') as prep:
+                with self.assertRaisesRegex(RuntimeError, 'not the descriptor graderImage'):
+                    rp.replay_task('F6', args, mt, SECRET)
+            prep.assert_not_called()
+            cleanup.assert_called_once_with(image, False)
+
+    def no_report(self):
+        r = fake_result()
+        r['files'][f'{br.OUT}/f2p.jsonl'] = None
+        return r
+
+    def test_f6_joins_on_semantic_and_its_deletion_is_held_outside_the_join(self):
+        ev, prepared, purged = self.replay('F6', self.no_report())
+        self.assertEqual(ev['join'], dict(ok=True, problems=[], warnings=ev['join']['warnings']))
+        self.assertEqual(sorted(ev['labels'].values()), ['defective:semantic', 'reference', 'unchanged'])
+        self.assertEqual({k: ev['negativeControl'][k] for k in ('variant', 'verdict', 'reasons')},
+                         dict(variant='deletion', verdict='hold', reasons=[NO_REPORT]))
+        self.assertEqual((sorted(prepared), purged), (['deletion', 'semantic'], [True]))
+        # its own grader: the commitment covers the three joined trees and nothing else
+        self.assertEqual((len(ev['sealed']), ev['commitment']), (3, bg.commit_seals(ev['sealed'])))
+
+    def test_an_f6_deletion_that_is_graded_is_recorded_and_keeps_the_layers(self):
+        for result, verdict in ((fake_result(), 'pass'), (fake_result(f2p={'t::a': 'failed'}), 'fail')):
+            ev, _, purged = self.replay('F6', result)
+            self.assertEqual((ev['join']['ok'], ev['negativeControl']['verdict'], purged), (True, verdict, [False]))
+
+    def test_f8_joins_on_a_deletion_that_still_reports_and_has_no_negative_control(self):
+        ev, prepared, purged = self.replay('F8', fake_result(f2p={'t::a': 'failed'}))
+        self.assertIn('defective:deletion', ev['labels'].values())
+        self.assertEqual((ev['join']['ok'], ev.get('negativeControl'), prepared, purged), (True, None, ['deletion'], [True]))
+        ev, _, purged = self.replay('F8', self.no_report())
+        self.assertEqual((ev['join']['problems'], purged), (['hold:defective:deletion'], [False]))
 
 
 if __name__ == '__main__':
