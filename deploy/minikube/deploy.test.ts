@@ -47,7 +47,8 @@ function cluster(options: { replicas?: number; revision?: string } = {}) {
     attempt: 0,
     failCleanup: false,
     failJobCreate: false,
-    onCreate: undefined as ((name: string) => Promise<void>) | undefined,
+    onJobRead: undefined as (() => Promise<void>) | undefined,
+    replaceDuringHealth: false,
     selectors: [] as string[],
     staleJob: false,
     staleTrial: false,
@@ -135,6 +136,7 @@ function cluster(options: { replicas?: number; revision?: string } = {}) {
       if (verb === "get" && kind === "job") {
         const ends = s.jobs[argv[6]];
         if (ends === undefined) return ok();
+        await s.onJobRead?.();
         const conditions = [{ type: s.jobEnds, status: "True", reason: "PodFailurePolicy" }];
         const uid = s.staleJob ? "other" : s.identities.get(`jobs/${argv[6]}`);
         return ok({
@@ -246,7 +248,6 @@ function cluster(options: { replicas?: number; revision?: string } = {}) {
         if (s.identities.has(key)) return bad;
         const uid = `uid-${key}`;
         s.identities.set(key, uid);
-        await s.onCreate?.(key);
         if (made.kind === "Pod") {
           s.trialStarted = true;
           s.onTrial?.();
@@ -262,6 +263,8 @@ function cluster(options: { replicas?: number; revision?: string } = {}) {
       }
       if (verb === "exec") {
         const up = kind.startsWith("reviewer-trial") ? !s.crashesInTrial : works();
+        if (up && kind.startsWith("reviewer-trial") && s.replaceDuringHealth)
+          s.identities.set(`pods/${kind}`, "replacement");
         if (up && kind === "deployment/reviewer") s.onAnswer?.();
         return up ? ok({ service: "minsky-reviewer", commit: "abc" }) : bad;
       }
@@ -317,19 +320,30 @@ test("a later failed create cannot remove an active migration or its network rul
   const lab = cluster();
   const started = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
-  lab.onCreate = async (key) => {
-    if (key.startsWith("jobs/")) {
-      started.resolve();
-      await resume.promise;
-    }
+  lab.onJobRead = async () => {
+    started.resolve();
+    await resume.promise;
   };
   const first = lab.deploy();
   await Promise.race([started.promise, first]);
   try {
     const held = [...lab.identities];
     expect(held).toHaveLength(3);
+    const [job] = Object.keys(lab.jobs);
+    expect(lab.jobs[job]).toBeGreaterThan(lab.time);
+    expect(lab.migrated).toEqual([{ image: NEW, inUse: OLD }]);
+    expect(held.map(([key]) => key).sort()).toEqual([
+      `jobs/${job}`,
+      `networkpolicies/${job}`,
+      `networkpolicies/${job}-database`,
+    ]);
+    const before = lab.commands.length;
     lab.failJobCreate = true;
     await expect(lab.deploy()).rejects.toThrow("create");
+    const deletes = lab.commands.slice(before).filter((line) => line.includes(" delete "));
+    expect(deletes).toHaveLength(5);
+    expect(deletes.every((line) => line.includes(" --raw ") && !line.includes(job))).toBe(true);
+    expect(Object.keys(lab.jobs)).toEqual([job]);
     expect([...lab.identities]).toEqual(held);
     expect(lab.swaps).toEqual([]);
     const [trial, , migration, , nextTrial, , nextMigration] = lab.selectors;
@@ -413,15 +427,19 @@ test("a Job that a cut-off deploy left behind does not stop the next one", async
   expect(lab.migrated).toEqual([{ image: NEW, inUse: OLD }]);
 });
 
-test.each(["staleTrial", "staleJob"] as const)(
+test.each(["staleTrial", "staleJob", "replaceDuringHealth"] as const)(
   "a replacement cannot supply success (%s)",
   async (fault) => {
     const lab = cluster();
     lab[fault] = true;
+    // Return a foreign Complete=True on the first read, before any pending observation.
+    if (fault === "staleJob") lab.jobTakes = 0;
     await expect(lab.deploy()).rejects.toThrow("identity");
     expect(lab.swaps).toEqual([]);
     expect(lab.note).toBeUndefined();
     expect(lab.migrated).toHaveLength(fault === "staleJob" ? 1 : 0);
+    if (fault === "replaceDuringHealth")
+      expect([...lab.identities.values()]).toEqual(["replacement"]);
   }
 );
 
