@@ -99,6 +99,10 @@ describe("file pace plan store", () => {
     const before = stateOf(path);
     expect(before.tables).toEqual([PLANS_TABLE]);
     expect(await readPromotionEvents(dir, A)).toEqual([]);
+    expect(await createFilePromotionStore(dir).everything()).toEqual({
+      events: new Map(),
+      marks: [],
+    });
     expect(stateOf(path)).toEqual(before);
     expect(readdirSync(dir)).toEqual([PROMOTION_STORE_FILE_NAME]);
     await expect(readPromotionEvents(dir, "not-a-binding")).rejects.toThrow("invalid binding");
