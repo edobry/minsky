@@ -60,6 +60,10 @@ export interface Swap {
   before: string;
   revision: string;
 }
+function isDeleting({ metadata }: Deployment): boolean {
+  return "deletionTimestamp" in metadata && metadata.deletionTimestamp != null;
+}
+
 interface ReplicaSet {
   metadata: {
     annotations?: Record<string, string>;
@@ -400,6 +404,8 @@ export class Deploy {
       // A migration can commit even if the swap is refused. Check both boundaries.
       const verifySwap = async () => {
         const current = await this.read<Deployment>("deployment", service);
+        if (current && isDeleting(current))
+          throw new Error(`Cannot deploy ${service} while its Deployment is being deleted`);
         const uid = current?.metadata.uid;
         const generation = current?.metadata.generation;
         const resourceVersion = current?.metadata.resourceVersion;
@@ -456,7 +462,7 @@ export class Deploy {
       if (
         !active ||
         !healthy ||
-        ("deletionTimestamp" in healthy.metadata && healthy.metadata.deletionTimestamp != null) ||
+        isDeleting(healthy) ||
         !Bun.deepEquals(world.unfinished(), expectedNote) ||
         differences(healthy.spec, next.spec).length > 0 ||
         !live.metadata.uid ||

@@ -673,6 +673,33 @@ test("a status update during the trial binds the swap to the latest resource ver
   expect(lab.swaps).toEqual([NEW]);
 });
 
+test.each(["onTrial", "onMigration"] as const)(
+  "deletion at %s stops the release before any further changes",
+  async (phase) => {
+    const lab = cluster();
+    lab[phase] = () => {
+      lab.deleting = true;
+    };
+
+    await expect(lab.deploy()).rejects.toThrow("being deleted");
+    expect(lab.migrated).toEqual(phase === "onTrial" ? [] : [{ image: NEW, inUse: OLD }]);
+    expect(lab.swaps).toEqual([]);
+    expect(lab.note).toBeUndefined();
+  }
+);
+
+test("deletion during migration preserves an interrupted rollout's original note", async () => {
+  const lab = await interruptedSwap(NEW);
+  const note = structuredClone(lab.note);
+  lab.onMigration = () => {
+    lab.deleting = true;
+  };
+
+  await expect(lab.deploy(true, OLDER)).rejects.toThrow("being deleted");
+  expect(lab.note).toEqual(note);
+  expect(lab.swaps).toEqual([NEW]);
+});
+
 test("losing rollback history during migration stops the swap", async () => {
   const lab = cluster();
   lab.onMigration = () => {
