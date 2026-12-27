@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { Link } from "react-router-dom";
 import type { ReviewerQueueDetail, ReviewerQueueSnapshot } from "../../routes/reviewer-queue";
+import { ReviewerPasses } from "./ReviewerPasses";
 import { Button } from "../components/ui/button";
 import { TRACKED_CHANGESETS_FRESH_MS, type TrackedRequest } from "../pages/ChangesetsPage";
 
@@ -60,41 +61,6 @@ function duration(ms: number) {
 
 function utc(at: string) {
   return `${at.slice(0, 10)} ${at.slice(11, 19)} UTC`;
-}
-
-function Passes({ row }: { row: Row }) {
-  return (
-    <section className="space-y-1">
-      <h4 className="font-medium">Observed passes</h4>
-      {!row.passes?.length && (
-        <p className={muted}>Provider, model, lens and coverage unknown for this review.</p>
-      )}
-      {row.passes?.map((pass) => (
-        <div className="text-xs" key={pass.index}>
-          <p>
-            {pass.role} · {pass.mode ?? "unknown lens"} ·{" "}
-            {pass.calls > 0
-              ? `${pass.provider ?? "Unknown provider"} / ${pass.model ?? "unknown model"}`
-              : "No model call recorded"}
-          </p>
-          <p className="text-muted-foreground">
-            {pass.scope === "incremental"
-              ? "Incremental diff"
-              : pass.scope === "full"
-                ? "Full diff"
-                : "Scope unknown"}
-            {" · "}
-            {pass.supplied} of {pass.total ?? "unknown"} {pass.unit}
-            {" · "}
-            {pass.coverage} delivery{pass.truncated === true ? " · truncated" : ""}
-            {" · "}
-            {pass.outcome} · {pass.calls} {pass.calls === 1 ? "call" : "calls"} ·{" "}
-            {pass.retries ?? "unknown"} {pass.retries === 1 ? "retry" : "retries"}
-          </p>
-        </div>
-      ))}
-    </section>
-  );
 }
 
 interface PullProps {
@@ -192,7 +158,7 @@ function Detail({ row, project, request, stale }: PullProps & { stale: boolean }
           {row.deliverySince && ` · since ${utc(row.deliverySince)}`}
         </p>
       </section>
-      <Passes row={row} />
+      <ReviewerPasses passes={row.passes} />
       <section className="space-y-1">
         <h4 className="font-medium">Recorded findings</h4>
         {row.findings?.length ? (

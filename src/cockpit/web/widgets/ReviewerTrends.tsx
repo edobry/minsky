@@ -36,7 +36,13 @@ function shortUtc(time: string) {
   return time.slice(0, 16).replace("T", " ");
 }
 
-function PostedChart({ data, period }: { data: HistoryData; period: Period }) {
+interface SelectionProps {
+  postedFrom?: string;
+  selectInterval?: (from?: string) => void;
+}
+
+type ChartProps = { data: HistoryData; period: Period } & SelectionProps;
+function PostedChart({ data, period, postedFrom, selectInterval }: ChartProps) {
   const { buckets, totals, from, until } = data;
   const [position, setPosition] = useState(buckets.length - 1);
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
@@ -58,7 +64,10 @@ function PostedChart({ data, period }: { data: HistoryData; period: Period }) {
         <strong className="text-base font-semibold tabular-nums">
           {count(totals.posted, "posted verdict")}
         </strong>
-        <span className={muted}>{period === "24h" ? "1-hour" : "24-hour"} intervals</span>
+        <span className={muted}>
+          {period === "24h" ? "1-hour" : "24-hour"} intervals
+          {selectInterval && " · Select a bar to filter history"}
+        </span>
       </div>
       <div
         role="group"
@@ -73,15 +82,21 @@ function PostedChart({ data, period }: { data: HistoryData; period: Period }) {
             ref={(el) => {
               buttons.current[index] = el;
             }}
-            className="flex h-full min-w-0 flex-1 items-end justify-center px-px focus-visible:z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+            className={cn(
+              "flex h-full min-w-0 flex-1 items-end justify-center px-px focus-visible:z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring",
+              bucket.from === postedFrom && "bg-accent ring-1 ring-inset ring-primary"
+            )}
             aria-label={`${labels[index]} · ${breakdown[index]}`}
-            aria-pressed={position === index}
+            aria-pressed={selectInterval ? bucket.from === postedFrom : position === index}
             tabIndex={position === index ? 0 : -1}
             onFocus={() => {
               setHover(undefined);
               setPosition(index);
             }}
-            onClick={() => setPosition(index)}
+            onClick={() => {
+              setPosition(index);
+              selectInterval?.(postedFrom === bucket.from ? undefined : bucket.from);
+            }}
             onMouseEnter={() => setHover(index)}
             onKeyDown={(event) => {
               const next = {
@@ -166,14 +181,14 @@ function TimingModels({ models }: { models: Totals["models"] }) {
   );
 }
 
-export function ReviewerTrends({ data, period }: { data: HistoryData; period: Period }) {
+export function ReviewerTrends({ data, period, ...selection }: ChartProps) {
   const { totals, unavailable } = data;
   const { executionMs, findings, estimatedUsd } = totals;
   const missingFindings = unavailable.includes("findings");
   return (
     <div className="space-y-4">
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-[1.4fr_1fr_1fr]">
-        <PostedChart data={data} period={period} key={`${period}:${data.until}`} />
+        <PostedChart data={data} period={period} {...selection} key={`${period}:${data.until}`} />
         <div className="space-y-2">
           <dl className="grid grid-cols-2 gap-3">
             <Metric label="Median execution" value={seconds(executionMs.median)} />
@@ -232,21 +247,21 @@ export function ReviewerTrends({ data, period }: { data: HistoryData; period: Pe
       </div>
       <p className={muted}>
         Verdicts use post time. Execution, tokens and estimates use timing records. Billing,
-        request-to-post time, historical failure totals and per-pass lens and coverage are
-        unavailable.
+        request-to-post time and historical failure totals are unavailable. Open a record for
+        observed passes.
       </p>
     </div>
   );
 }
 
-interface PanelProps {
+interface PanelProps extends SelectionProps {
   base: ReturnType<typeof useReviewerHistory>["base"];
   period: Period;
   onPeriod: (period: Period) => void;
   refresh: () => void;
 }
 
-export function TrendsPanel({ base, period, onPeriod, refresh }: PanelProps) {
+export function TrendsPanel({ base, period, onPeriod, refresh, ...selection }: PanelProps) {
   return (
     <section aria-labelledby="reviewer-trends" className="space-y-3 rounded-md border bg-card p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -294,7 +309,7 @@ export function TrendsPanel({ base, period, onPeriod, refresh }: PanelProps) {
               Partial history · unavailable sources · {base.data.unavailable.join(", ")}
             </p>
           )}
-          <ReviewerTrends data={base.data} period={period} />
+          <ReviewerTrends data={base.data} period={period} {...selection} />
         </>
       )}
     </section>
