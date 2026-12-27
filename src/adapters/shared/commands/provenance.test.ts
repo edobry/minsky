@@ -12,7 +12,6 @@ import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { ProvenanceRecord } from "@minsky/domain/provenance/types";
 import { AuthorshipTier } from "@minsky/domain/provenance/types";
 import { ProvenanceService } from "@minsky/domain/provenance/provenance-service";
-import { log } from "@minsky/shared/logger";
 
 // Type alias — keeps the "getProvenanceForArtifact" string literal in one place.
 type GetProvenanceFn = InstanceType<typeof ProvenanceService>["getProvenanceForArtifact"];
@@ -199,7 +198,7 @@ describe("provenance.recompute deprecated alias", () => {
     expect(cmd?.description).toContain("DEPRECATED");
   });
 
-  test("provenance.recompute emits a deprecation warning and delegates to authorship.recompute", async () => {
+  test("provenance.recompute delegates to authorship.recompute in the same registry", async () => {
     const registry = createSharedCommandRegistry();
 
     // Register a spy command in place of authorship.recompute so we can
@@ -219,29 +218,53 @@ describe("provenance.recompute deprecated alias", () => {
 
     const { registerProvenanceCommands } = await import("./provenance");
     registerProvenanceCommands(undefined, registry);
+    registerProvenanceCommands(undefined, createSharedCommandRegistry());
 
-    // Capture log.warn calls by replacing it with a typed spy that stores messages.
-    const warnMessages: string[] = [];
-    const originalWarn = log.warn;
-    log.warn = (message: string) => {
-      warnMessages.push(message);
-    };
+    const cmd = requireCommand(registry, PROVENANCE_RECOMPUTE_ID);
+    const result = await cmd.execute({ dryRun: false }, {});
 
-    try {
-      const cmd = requireCommand(registry, PROVENANCE_RECOMPUTE_ID);
-      const result = await cmd.execute({ dryRun: false }, {});
+    expect(authorshipRecomputeExecute).toHaveBeenCalledTimes(1);
+    expect(authorshipRecomputeExecute).toHaveBeenCalledWith({ dryRun: false }, {});
+    expect(result).toEqual(recomputeResult);
+  });
 
-      // Alias must have delegated to authorship.recompute
-      expect(authorshipRecomputeExecute).toHaveBeenCalledTimes(1);
-      expect(result).toEqual(recomputeResult);
-
-      // And must have emitted a deprecation warning through log.warn.
-      expect(warnMessages.length).toBeGreaterThan(0);
-      expect(warnMessages.some((m) => m.includes("provenance.recompute is deprecated"))).toBe(true);
-      expect(warnMessages.some((m) => m.includes("authorship.recompute"))).toBe(true);
-    } finally {
-      log.warn = originalWarn;
-    }
+  test("the production alias emits one deprecation event naming both commands", () => {
+    // The old proxy read through a different object than the patched warning method.
+    // Observe the real structured event in a fresh process, outside the silent preload.
+    const probe = `
+      import "reflect-metadata";
+      import { createSharedCommandRegistry, CommandCategory } from "../command-registry";
+      import { registerProvenanceCommands } from "./provenance";
+      const registry = createSharedCommandRegistry();
+      registry.registerCommand({
+        id: "authorship.recompute", category: CommandCategory.AUTHORSHIP,
+        name: "recompute", description: "fixture", parameters: {},
+        execute: async ({ dryRun }) => ({ dryRun }),
+      });
+      registerProvenanceCommands(undefined, registry);
+      await registry.getCommand("provenance.recompute").execute({ dryRun: true }, {});
+    `;
+    const child = Bun.spawnSync([process.execPath, "--no-env-file", "-e", probe], {
+      cwd: import.meta.dir,
+      env: { MINSKY_LOG_MODE: "STRUCTURED", LOGLEVEL: "warn" },
+      timeout: 10000,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    const events = child.stdout
+      .toString()
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    expect(events).toEqual([
+      expect.objectContaining({
+        level: "warn",
+        command: PROVENANCE_RECOMPUTE_ID,
+        replacement: "authorship.recompute",
+      }),
+    ]);
   });
 
   test("provenance.recompute throws when authorship.recompute is not registered", async () => {
