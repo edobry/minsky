@@ -70,15 +70,24 @@
  */
 import type { IncomingHttpHeaders } from "http";
 import type { Application } from "express";
-import {
-  assessProviderCapacity,
-  type ObservationSummary,
-  type ProviderAssessment,
+import type {
+  ObservationSummary,
+  ProviderAssessment,
 } from "@minsky/domain/capacity/provider-assessment";
+import { readRecentReadings, withRecentHistory } from "@minsky/domain/capacity/recent-history";
+import { classifyAllowancePace } from "@minsky/domain/capacity/allowance-pace";
+import type { RouteTiming } from "@minsky/shared/work-outlook";
+import type { ConductorPace } from "./conductor-allowance-pace";
+import {
+  assessClaudeReading,
+  projectClaudeTiming,
+  type ClaudeAssessment,
+} from "./conductor-claude-outlook";
 import {
   collectCapacityLive,
   defaultCapacityStateDir,
   readClaudeNoticeLive,
+  signedInClaudeAccount,
 } from "@minsky/domain/capacity/live";
 import {
   detectPromotionNotice,
@@ -209,6 +218,8 @@ export type ClaudeReadingResult =
       reading: ClaudeReading;
       automaticChecks: ConductorAutomaticChecks;
       refresh?: VisitRefresh;
+      /** Shared windows only, aligned to this reading and verified sign-in. */
+      outlook?: RouteTiming;
       notice?: ConductorPromotionNotice;
       /** The stored reading of unused limit resets, with its age. Absent when not looked for. */
       resetOffers?: ResetOfferReport;
@@ -249,7 +260,7 @@ function projectObservation(obs: ObservationSummary): ClaudeReadingObservation {
 }
 
 /** Explicit field-by-field projection; nothing else of the assessment is copied. */
-export function projectClaudeReading(assessment: ProviderAssessment): ClaudeReadingResult {
+export function projectClaudeReading(assessment: ClaudeAssessment): ClaudeReadingResult {
   if (assessment.provider !== "anthropic") return UNAVAILABLE;
   if (assessment.kind === "unknown") {
     if (NOT_SIGNED_IN.has(assessment.reason)) {
@@ -259,8 +270,10 @@ export function projectClaudeReading(assessment: ProviderAssessment): ClaudeRead
     return UNAVAILABLE;
   }
   const checks: unknown = assessment.automaticChecks;
+  const outlook = projectClaudeTiming(assessment);
   return {
     status: "ok",
+    ...(outlook && { outlook }),
     automaticChecks:
       typeof checks === "string" && AUTOMATIC_CHECKS.has(checks)
         ? (checks as ConductorAutomaticChecks)
@@ -489,7 +502,7 @@ function warnReadingFailure(event: ClaudeReadingFailure): void {
 }
 
 export interface ConductorClaudeReadingDeps extends ConductorAccessContext {
-  readonly assess: () => Promise<VisitAssessment>;
+  readonly assess: () => Promise<VisitAssessment & ClaudeAssessment>;
   readonly requestRefresh?: RequestRefresh;
   readonly onFailure?: (event: ClaudeReadingFailure) => void;
   /** The stored readings of unused limit resets. Absent = none is reported. */
@@ -507,12 +520,17 @@ const cachedClaudeVersion = createCachedVersionReader({
   readVersion: () => probeClaudeVersion(),
 });
 
-/** Fixed inputs; no request field reaches the assessment. */
-export async function liveClaudeAssessment(): Promise<VisitAssessment> {
+const livePace: ConductorPace = {
+  history: (provider, key, at) =>
+    withRecentHistory((sql) => readRecentReadings(sql, provider, key, at, "allowance-pace")),
+  classify: classifyAllowancePace,
+};
+
+/** Fixed inputs. No request field reaches the assessment or the history lookup. */
+export async function liveClaudeAssessment(): Promise<VisitAssessment & ClaudeAssessment> {
   let policy: ReturnType<typeof refreshPolicyOf> = null;
   let liveFetchedAt: number | null = null;
-  const assessment = await assessProviderCapacity(
-    { provider: "anthropic", model: "fable" },
+  const assessment = await assessClaudeReading(
     {
       caller: { kind: "local", env: process.env },
       claudeVersion: cachedClaudeVersion,
@@ -532,7 +550,8 @@ export async function liveClaudeAssessment(): Promise<VisitAssessment> {
       },
       now: () => Date.now(),
       resetLedger: createFileResetLedger(defaultCapacityStateDir()),
-    }
+    },
+    { pace: livePace, account: signedInClaudeAccount }
   );
   return visitTiming(assessment, policy, liveFetchedAt);
 }

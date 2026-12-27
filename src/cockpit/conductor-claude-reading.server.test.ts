@@ -340,6 +340,53 @@ describe("Claude refresh on a private page visit", () => {
     expect(launches).toBe(1);
   });
 
+  test("only returns the timing that matches the reading on each visit and poll", async () => {
+    const outlook = {
+      route: "claude",
+      assessedAt: due,
+      windows: [
+        {
+          durationMinutes: 10_080,
+          observedAt: 1_000,
+          resetAt: 5_000_000,
+          kind: "on-pace",
+          runsOutAt: null,
+        },
+      ],
+    };
+    const original = assessment();
+    if (original.kind !== "assessment") throw new Error("Expected Claude fixture");
+    let current = checked(due, { outlook: { ...outlook, privateBinding: "private-account" } });
+    const s = await start({
+      overrideConductorAssess: async () => current,
+      overrideConductorRefresh: async () => {
+        current = checked(due + 1, {
+          outlook,
+          visitDueAt: due + 300_000,
+          observations: original.observations.map((row) => ({
+            ...row,
+            observedAt: due,
+            receivedAt: due + 1,
+            expiresAt: due + original.horizon.ms,
+          })),
+        });
+      },
+    });
+
+    const first = await send(s.identityPort, "POST", post, serveHeaders(visit));
+    const next = await send(s.identityPort, "POST", post, serveHeaders());
+    expect(first.status).toBe(200);
+    const projected = JSON.parse(first.body);
+    expect(projected.outlook).toEqual(outlook);
+    expect(projected.refresh).toEqual(updating);
+    expect(first.body).not.toContain("private-account");
+    expect(next.status).toBe(200);
+    const polled = JSON.parse(next.body);
+    expect(polled).not.toHaveProperty("outlook");
+    expect(polled.reading.observations[0]).toMatchObject({ observedAt: due, usedPercent: 40 });
+    expect(polled.refresh.state).toBe("current");
+  });
+
   test("the next poll displays the actual new source time after a completed visit", async () => {
     const written = due + 5_000;
     const nextAllowed = written + 300_000;

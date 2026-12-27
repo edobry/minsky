@@ -519,6 +519,16 @@ reading. The page checks the provider, observations and renewals against
 the shared limits before using it. Antigravity can report renewals without
 an observed rate. A balance alone cannot establish a duration.
 
+For Claude, the host checks the sign-in before and after reading local
+history. The newest shared limits must match the displayed observation time,
+balance and renewal. Reading the same cache later keeps the original observation
+time. The first receipt in history must fall between that observation and the
+current read. An account change or an incomplete match leaves the balance visible
+without a time estimate. A limit specific to one model can still constrain that
+model. It adds no hours to the shared week.
+The estimate uses the [observed pace](conductor-recommend.md#reading-one-allowance-inside-a-local-service)
+without requesting another provider check.
+
 The count includes only options with confirmed room. They need a current
 weekly reading and more than 5% left in each reported window. A missing Codex
 five-hour reading gives no assurance about that window. A budget pause or a
