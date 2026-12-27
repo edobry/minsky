@@ -70,8 +70,22 @@ async function verify(sql: ReturnType<typeof postgres>) {
     sql`UPDATE peer_messages SET sender_evidence = 'sender-call' WHERE id = 'unknown'`,
     { code: "23514" }
   );
+  // A stable receipt proves arrival even when its time was lost. The old
+  // rejection of a null clock discarded independently verifiable evidence.
+  const [incomplete] = await sql`UPDATE peer_message_delivery_attempts
+    SET received_at = NULL WHERE id = 'retry' RETURNING outcome, receipt_id, received_at`;
+  assert.deepEqual(incomplete, { outcome: "received", receipt_id: "item", received_at: null });
+  await assert.rejects(receipt("independent"), { code: "23505" });
   await assert.rejects(
-    sql`UPDATE peer_message_delivery_attempts SET received_at = NULL WHERE id = 'retry'`,
+    sql`UPDATE peer_message_delivery_attempts SET receipt_id = ' ' WHERE id = 'retry'`,
+    { code: "23514" }
+  );
+  await assert.rejects(
+    sql`UPDATE peer_message_delivery_attempts SET outcome = 'failed' WHERE id = 'retry'`,
+    { code: "23514" }
+  );
+  await assert.rejects(
+    sql`UPDATE peer_message_delivery_attempts SET received_at = ${AT} WHERE id = 'timeout'`,
     { code: "23514" }
   );
   return {
@@ -81,6 +95,9 @@ async function verify(sql: ReturnType<typeof postgres>) {
   };
 }
 
+// The application logger handles uncaught exceptions. A failed assertion or
+// cleanup must still give the calling process a nonzero exit status.
+process.exitCode = 1;
 const handle = newHandle(PURPOSE);
 const { port } = await startThrowawayPostgres(handle, PURPOSE, USER, undefined, {
   image: PGVECTOR_DOCKER_IMAGE,
@@ -97,3 +114,4 @@ try {
 } finally {
   removeThrowawayPostgres(handle);
 }
+process.exitCode = 0;

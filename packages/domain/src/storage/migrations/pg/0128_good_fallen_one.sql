@@ -12,8 +12,8 @@ CREATE TABLE "peer_message_delivery_attempts" (
 	CONSTRAINT "peer_message_delivery_attempts_project_id_message_id_id_pk" PRIMARY KEY("project_id","message_id","id"),
 	CONSTRAINT "peer_delivery_identity" CHECK (btrim("peer_message_delivery_attempts"."id") <> '' AND btrim("peer_message_delivery_attempts"."target_app") <> '' AND btrim("peer_message_delivery_attempts"."target_id") <> ''),
 	CONSTRAINT "peer_delivery_outcome" CHECK ("peer_message_delivery_attempts"."outcome" IN ('started', 'accepted', 'received', 'timed-out', 'failed', 'unknown')),
-	CONSTRAINT "peer_delivery_receipt" CHECK (("peer_message_delivery_attempts"."outcome" = 'received') = ("peer_message_delivery_attempts"."received_at" IS NOT NULL)
-        AND ("peer_message_delivery_attempts"."receipt_id" IS NULL OR ("peer_message_delivery_attempts"."received_at" IS NOT NULL AND btrim("peer_message_delivery_attempts"."receipt_id") <> '')))
+	CONSTRAINT "peer_delivery_receipt" CHECK (("peer_message_delivery_attempts"."received_at" IS NULL OR "peer_message_delivery_attempts"."outcome" = 'received')
+        AND ("peer_message_delivery_attempts"."receipt_id" IS NULL OR ("peer_message_delivery_attempts"."outcome" = 'received' AND btrim("peer_message_delivery_attempts"."receipt_id") <> '')))
 );
 --> statement-breakpoint
 CREATE TABLE "peer_messages" (

@@ -97,8 +97,8 @@ export const peerMessageDeliveryAttemptsTable = pgTable(
     ),
     check(
       "peer_delivery_receipt",
-      sql`(${t.outcome} = 'received') = (${t.receivedAt} IS NOT NULL)
-        AND (${t.receiptId} IS NULL OR (${t.receivedAt} IS NOT NULL AND btrim(${t.receiptId}) <> ''))`
+      sql`(${t.receivedAt} IS NULL OR ${t.outcome} = 'received')
+        AND (${t.receiptId} IS NULL OR (${t.outcome} = 'received' AND btrim(${t.receiptId}) <> ''))`
     ),
   ]
 );

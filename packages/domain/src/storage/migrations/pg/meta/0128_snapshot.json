@@ -1836,7 +1836,7 @@
         },
         "peer_delivery_receipt": {
           "name": "peer_delivery_receipt",
-          "value": "(\"peer_message_delivery_attempts\".\"outcome\" = 'received') = (\"peer_message_delivery_attempts\".\"received_at\" IS NOT NULL)\n        AND (\"peer_message_delivery_attempts\".\"receipt_id\" IS NULL OR (\"peer_message_delivery_attempts\".\"received_at\" IS NOT NULL AND btrim(\"peer_message_delivery_attempts\".\"receipt_id\") <> ''))"
+          "value": "(\"peer_message_delivery_attempts\".\"received_at\" IS NULL OR \"peer_message_delivery_attempts\".\"outcome\" = 'received')\n        AND (\"peer_message_delivery_attempts\".\"receipt_id\" IS NULL OR (\"peer_message_delivery_attempts\".\"outcome\" = 'received' AND btrim(\"peer_message_delivery_attempts\".\"receipt_id\") <> ''))"
         }
       },
       "isRLSEnabled": false
