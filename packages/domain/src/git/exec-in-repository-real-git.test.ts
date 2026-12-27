@@ -7,8 +7,10 @@ import { describe, it, expect, beforeEach, afterEach, afterAll } from "bun:test"
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -111,6 +113,27 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+// Pushing adds objects. It would leave a hard-linked object from the original history
+// untouched, so compare the actual files in both stores of the seed and every copy.
+function expectPrivateObjects(...histories: History[]) {
+  const seen = new Set<string>();
+  for (const { checkout, remote } of histories) {
+    for (const store of [join(checkout, ".git", "objects"), join(remote, "objects")]) {
+      expect(existsSync(join(store, "info", "alternates"))).toBe(false);
+      const before = seen.size;
+      for (const path of readdirSync(store, { recursive: true, encoding: "utf8" })) {
+        const entry = lstatSync(join(store, path), { bigint: true });
+        if (entry.isDirectory()) continue;
+        expect(entry.isFile()).toBe(true);
+        const identity = `${entry.dev}:${entry.ino}`;
+        expect(seen.has(identity)).toBe(false);
+        seen.add(identity);
+      }
+      expect(seen.size).toBeGreaterThan(before);
+    }
+  }
+}
+
 describe("independent starting histories", () => {
   it("keeps the other checkouts and origins clean after a commit and push", () => {
     const another = () => {
@@ -127,7 +150,8 @@ describe("independent starting histories", () => {
     const changed = git(repo, "rev-parse", "HEAD");
     expect(git(origin, "rev-parse", TASK_BRANCH)).toBe(changed);
 
-    for (const { checkout, remote } of [other, another()]) {
+    const later = another();
+    for (const { checkout, remote } of [other, later]) {
       const head = git(checkout, "rev-parse", "HEAD");
       expect(head).not.toBe(changed);
       expect(git(checkout, "remote", "get-url", "--push", "origin")).toBe(remote);
@@ -140,6 +164,8 @@ describe("independent starting histories", () => {
       expect(readFileSync(join(checkout, TRACKED_FILE), "utf8")).toBe(CONTENTS);
       expect(git(checkout, "status", "--porcelain")).toBe("");
     }
+    if (!initial) throw new Error("missing original history");
+    expectPrivateObjects(initial, pathsIn(root, repo), other, later);
   });
 });
 
