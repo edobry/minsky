@@ -209,6 +209,12 @@ function trackVersion(book: ResetBulletin, row: Capture) {
         return false;
       // A recheck dates the saved text only. Never rebind the same capture to a different body.
       if (last.bodyHash !== bodyHash) {
+        // Keep the saved body and its evaluation status. A restart must not let a cached
+        // verification at or before this conflict restore confidence in the saved text.
+        const at = Math.max(time(row), row.unreachableAt ?? 0, last.recheck?.at ?? 0);
+        book.versions = versions.map((item) =>
+          item === last ? { ...item, recheck: { at, changed: true } } : item
+        );
         book.feed = "invalid";
         return "body-conflict" as const;
       }

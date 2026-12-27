@@ -148,6 +148,74 @@ describe("changes between schedule checks", () => {
     expect(events(replay)).toEqual(events(held));
   });
 
+  const conflictingText = "An unrelated update.";
+  function restart(state: ResetNoticeState) {
+    return resetNoticeStateSchema.parse(JSON.parse(JSON.stringify(state)));
+  }
+
+  test("after restart both clocks must wait for verification newer than the text conflict", () => {
+    const before = agreed(original);
+    const conflict = { ...original, ...rechecked(seen), textFull: conflictingText };
+    const held = restart(evidenceOnly(before, conflict));
+    expect(held.bulletin?.withheld).toBe(first.id);
+
+    function checkBoth(previous: ResetNoticeState, verifiedAt: number, now: number) {
+      const next = { ...start(now), corroboration: "agreed" as const, beaconCursor: now };
+      next.bulletin = readBulletin(
+        next,
+        previous,
+        ok(now, initial),
+        page({ ...original, ...rechecked(verifiedAt) }),
+        { comparison: "same-post" },
+        now,
+        now
+      );
+      return restart(next);
+    }
+
+    const older = checkBoth(held, seen - 1, seen + MINUTE);
+    expect(older.bulletin?.withheld).toBe(first.id);
+    const tied = checkBoth(older, seen, seen + 2 * MINUTE);
+    expect(tied.bulletin?.withheld).toBe(first.id);
+    const later = seen + 3 * MINUTE;
+    const restored = checkBoth(tied, later, later);
+    expect(restored.bulletin?.archive).toBe("matched");
+    expect(restored.bulletin?.withheld).toBeUndefined();
+  });
+
+  test.each(["original", "reply"])(
+    "a cached %s cancellation needs newer proof after conflicting text and restart",
+    (kind) => {
+      const saved =
+        kind === "original"
+          ? { ...historical, textFull: CANCELLED_TEXT }
+          : {
+              ...original,
+              sourceId: second.id,
+              sourceUrl: second.source.url,
+              sourceTimestamp: historical.capturedAt,
+              capturedAt: historical.capturedAt,
+              id: revision.id,
+              textFull: `${CANCELLED_TEXT} ${original.sourceUrl}`,
+            };
+      const before = agreed(saved);
+      expect(before.notice?.status).not.toBe("cancelled");
+      const conflict = { ...saved, ...rechecked(seen), textFull: conflictingText };
+      const held = restart(evidenceOnly(before, conflict));
+      const older = evidenceOnly(held, { ...saved, ...rechecked(seen - 1) }, seen + MINUTE);
+      expect(older.notice).toEqual(before.notice);
+      const tied = evidenceOnly(
+        restart(older),
+        { ...saved, ...rechecked(seen) },
+        seen + 2 * MINUTE
+      );
+      expect(tied.notice).toEqual(before.notice);
+      const at = seen + 3 * MINUTE;
+      const current = evidenceOnly(restart(tied), { ...saved, ...rechecked(at) }, at);
+      expect(current.notice?.status).toBe("cancelled");
+    }
+  );
+
   test("a cached version without a body fingerprint cannot validate a cancellation", () => {
     const old = { ...historical, textFull: CANCELLED_TEXT };
     const legacy = JSON.stringify(agreed(old), (key, value) =>
