@@ -1,6 +1,8 @@
 import contextlib, hashlib, os, shutil, tempfile, threading, unittest
 from pathlib import Path
-from agent import paired_controller as pc, paired_runner as pr
+from unittest.mock import patch
+from agent import paired_controller as pc, paired_featurebench as fb, paired_runner as pr
+from agent.paired_featurebench_data import Artifact
 
 PATCH = b'diff --git a/x b/x\n'
 TREE = 'e' * 40
@@ -212,6 +214,22 @@ class RealAdapters(unittest.TestCase):
         self.assertTrue({'workspace', 'root', 'prompt', 'dev', 'provider', 'model', 'effort', 'arm', 'mode'}
                         <= set(inspect.signature(seams['client']).parameters))
         self.assertTrue({'manifest', 'case_id', 'root'} <= set(inspect.signature(seams['opener']).parameters))
+
+    def test_real_opener_passes_the_frozen_prompt_check(self):
+        f = Fakes()
+        f.opener = pr.real_adapters()['opener']
+        prompt = Path(PUBLIC, 'instruction.md').read_text()
+        artifact = Artifact(run={}, task={}, prompt=prompt,
+                            base={'src.py': (False, b'x = 1\n')}, dirs=[], inputs={}, steps=[])
+        with tempfile.TemporaryDirectory() as workroot, \
+                patch.object(fb, 'load_case', return_value=artifact), \
+                patch.object(fb.runtime, 'admit'):
+            result = run(f, entry(1, 'stock'), workroot)
+
+        self.assertEqual(result['status'], 'completed', result)
+        self.assertEqual([call['prompt'] for call in f.client_calls], [prompt])
+        self.assertFalse(f.client_calls[0]['dev'])
+        self.assertEqual(result['sealed'], PASS)
 
     def test_real_run_client_refuses_live_mode(self):
         r = pr.real_adapters()['client'](workspace=Path('/nonexistent'), root=Path('/nonexistent'), prompt='p',

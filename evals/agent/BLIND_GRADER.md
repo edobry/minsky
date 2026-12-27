@@ -73,8 +73,11 @@ controller applies it too, but only to leave out generated files and to keep a r
   offline env, input by stdin tar, image pinned by digest/ID. The runner refuses to start an argv that deviates.
 - The candidate is applied, and protected files are put back, by one script. It runs in the grader's container with the
   image's own isolated Python, before any submitted code. It then checks the whole checkout: every file is the baseline
-  plus the submission, and every protected file has its reviewed content. If the script cannot confirm that, it leaves no
-  record and the job is a `hold`.
+  plus the submission, and every protected file has its reviewed content. The shell records the protection step's exit
+  code before starting either test phase. A nonzero exit stops both phases and puts the job on hold, even if the script
+  already printed a record. The host requires exactly one application record followed by one success marker before
+  the test checks. An extra record in either phase's output, duplicate fields, a malformed path list, or missing or
+  reordered evidence puts the job on hold. Only whole lines count as markers. A mention inside a diagnostic is harmless.
 - The patch must do exactly what it says. Its own headers name each file, mode and full content id, and these must match
   the result over the whole submission. The comparison uses ids rather than patch text, because compressed content and
   shortened ids differ between git installations. It starts from the bytes on disk, because two of the images differ

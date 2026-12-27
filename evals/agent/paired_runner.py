@@ -11,6 +11,7 @@ Nothing here reads a credential or starts inference. The grader never receives a
 pair or schedule position, and is called only after the worker's workspace is gone.
 """
 import contextlib, fcntl, hashlib, json, os, re, shutil, subprocess, tempfile, time
+from functools import partial
 from pathlib import Path
 from agent import blind_submission as bs, paired_controller as pc
 
@@ -150,7 +151,8 @@ def real_submission(case):
 def real_adapters():
     """The merged adapters (#4068 open_case, #4070 run_client) as run_entry seams."""
     from agent import paired_client, paired_featurebench
-    return dict(opener=paired_featurebench.open_case, client=paired_client.run_client, submission=real_submission)
+    return dict(opener=partial(paired_featurebench.open_case, exact_prompt=True),
+                client=paired_client.run_client, submission=real_submission)
 
 
 def bind_grade_job(grade_job, **fixed):

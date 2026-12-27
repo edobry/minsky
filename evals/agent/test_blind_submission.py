@@ -148,6 +148,60 @@ class BenchCase(unittest.TestCase):
         return mock.patch.object(br, 'SUBMISSION', weak)
 
 
+class ProtectionFailure(BenchCase):
+    def grade_with_protection_output(self, appendix):
+        """Exercise the real preparation step and shell gate with a local phase runner."""
+        root = self.bench.root
+        fake_pytest = root / 'pytest.py'
+        fake_pytest.write_text("""import runpy, sys
+from types import SimpleNamespace
+import blindreport
+
+
+def console_main():
+    path = sys.argv[-1]
+    name, args = {
+        'tests/test_a.py': ('test_new', (42,)),
+        'tests/test_b.py': ('test_old', ()),
+    }[path]
+    blindreport.pytest_configure(None)
+    runpy.run_path(path)[name](*args)
+    blindreport.pytest_runtest_logreport(
+        SimpleNamespace(nodeid=f'{path}::{name}', when='call', outcome='passed'),
+    )
+    blindreport.pytest_sessionfinish(None, 0)
+    print('1 passed in 0.01s')
+    return 0
+""")
+        trusted = root / 'trusted_submission.py'
+        trusted.write_bytes(br.SUBMISSION.read_bytes() + appendix)
+        trace = root / 'candidate-ran'
+        candidate = f'from pathlib import Path\nPath({str(trace)!r}).write_bytes(b"imported")\n'.encode() + GOLD
+        with mock.patch.object(br, 'SUBMISSION', trusted), mock.patch(f'{__name__}.EXTRA', [str(root)]):
+            verdict = self.bench.grade({'pkg/a.py': candidate})
+        phase_dir = self.bench.last.parent / 'tmp' / Path(br.OUT).name
+        outputs = sorted(p.name for p in phase_dir.iterdir()) if phase_dir.is_dir() else []
+        return verdict, trace, outputs
+
+    def test_failed_protection_does_not_run_the_candidate_even_with_a_valid_record(self):
+        verdict, trace, outputs = self.grade_with_protection_output(b'\nraise SystemExit(17)\n')
+        self.assertEqual((verdict['verdict'], trace.exists(), outputs), ('hold', False, []))
+        self.assertIsNone(verdict['submission'])
+        self.assertEqual(len(verdict['reasons']), 1)
+        self.assertRegex(verdict['reasons'][0], r'^evidence: submission protection failed(?: \(exit 17\))?$')
+
+    def test_successful_protection_runs_the_same_candidate(self):
+        verdict, trace, outputs = self.grade_with_protection_output(b'')
+        self.assertEqual(verdict['verdict'], 'pass', verdict)
+        self.assertEqual(trace.read_bytes(), b'imported')
+        self.assertEqual(outputs, ['f2p.jsonl', 'f2p.out', 'p2p.jsonl', 'p2p.out'])
+
+    def test_malformed_second_submission_record_holds_the_job(self):
+        verdict, _, _ = self.grade_with_protection_output(b'\nprint("SUBMISSION=malformed second record")\n')
+        self.assertEqual(verdict['verdict'], 'hold', verdict)
+        self.assertIsNone(verdict['submission'])
+
+
 # ---- the whole submission is graded -------------------------------------------------------------------------------
 
 EVIL_PLUGIN = b'def pytest_pyfunc_call(pyfuncitem):\n    return True\n'
