@@ -12,7 +12,6 @@ import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { ProvenanceRecord } from "@minsky/domain/provenance/types";
 import { AuthorshipTier } from "@minsky/domain/provenance/types";
 import { ProvenanceService } from "@minsky/domain/provenance/provenance-service";
-import { log } from "@minsky/shared/logger";
 
 // Type alias — keeps the "getProvenanceForArtifact" string literal in one place.
 type GetProvenanceFn = InstanceType<typeof ProvenanceService>["getProvenanceForArtifact"];
@@ -218,30 +217,25 @@ describe("provenance.recompute deprecated alias", () => {
     });
 
     const { registerProvenanceCommands } = await import("./provenance");
-    registerProvenanceCommands(undefined, registry);
+    // Keep the deprecation notice local to this registry, even when another caller registers.
+    // Assert the deprecation event and both command IDs independently of logger formatting.
+    const notices: Array<{ command: string; replacement: string }> = [];
+    registerProvenanceCommands(undefined, registry, (notice) => notices.push(notice));
+    const otherNotices: typeof notices = [];
+    registerProvenanceCommands(undefined, createSharedCommandRegistry(), (notice) =>
+      otherNotices.push(notice)
+    );
 
-    // Capture log.warn calls by replacing it with a typed spy that stores messages.
-    const warnMessages: string[] = [];
-    const originalWarn = log.warn;
-    log.warn = (message: string) => {
-      warnMessages.push(message);
-    };
+    const cmd = requireCommand(registry, PROVENANCE_RECOMPUTE_ID);
+    const result = await cmd.execute({ dryRun: false }, {});
 
-    try {
-      const cmd = requireCommand(registry, PROVENANCE_RECOMPUTE_ID);
-      const result = await cmd.execute({ dryRun: false }, {});
-
-      // Alias must have delegated to authorship.recompute
-      expect(authorshipRecomputeExecute).toHaveBeenCalledTimes(1);
-      expect(result).toEqual(recomputeResult);
-
-      // And must have emitted a deprecation warning through log.warn.
-      expect(warnMessages.length).toBeGreaterThan(0);
-      expect(warnMessages.some((m) => m.includes("provenance.recompute is deprecated"))).toBe(true);
-      expect(warnMessages.some((m) => m.includes("authorship.recompute"))).toBe(true);
-    } finally {
-      log.warn = originalWarn;
-    }
+    expect(authorshipRecomputeExecute).toHaveBeenCalledTimes(1);
+    expect(authorshipRecomputeExecute).toHaveBeenCalledWith({ dryRun: false }, {});
+    expect(result).toEqual(recomputeResult);
+    expect(notices).toEqual([
+      { command: "provenance.recompute", replacement: "authorship.recompute" },
+    ]);
+    expect(otherNotices).toEqual([]);
   });
 
   test("provenance.recompute throws when authorship.recompute is not registered", async () => {

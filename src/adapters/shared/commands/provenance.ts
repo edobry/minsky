@@ -42,7 +42,11 @@ import type { ArtifactType } from "@minsky/domain/provenance/types";
  */
 export function registerProvenanceCommands(
   _container?: AppContainerInterface,
-  registry?: SharedCommandRegistry
+  registry?: SharedCommandRegistry,
+  notifyDeprecated: (notice: { command: string; replacement: string }) => void = ({
+    command,
+    replacement,
+  }) => log.warn(`${command} is deprecated; use ${replacement}`)
 ): void {
   const targetRegistry = registry ?? sharedCommandRegistry;
 
@@ -99,12 +103,13 @@ export function registerProvenanceCommands(
       },
     },
     async execute(params, context: CommandExecutionContext) {
-      log.warn("provenance.recompute is deprecated; use authorship.recompute");
+      const replacement = "authorship.recompute";
+      notifyDeprecated({ command: "provenance.recompute", replacement });
 
       // Delegate to authorship.recompute at execute-time so the alias works
       // regardless of registration order. The authorship commands must be
       // registered before any invocation reaches this handler.
-      const authorshipRecompute = targetRegistry.getCommand("authorship.recompute");
+      const authorshipRecompute = targetRegistry.getCommand(replacement);
       if (!authorshipRecompute) {
         throw new Error(
           "provenance.recompute alias: authorship.recompute is not registered. " +
