@@ -44,6 +44,27 @@ class ComparisonPlanTests(unittest.TestCase):
 
         cls.comparison = paired_comparison
 
+    def verify(self, proposal, digest):
+        self.comparison.verify_plan(proposal, digest, original_profiles=self.comparison.example_originals())
+
+    def test_originals_must_be_an_independent_exact_set(self):
+        for bad in ('incomplete', 'gemini', 'repeated', 'wrong effort', 'additional field'):
+            with self.subTest(bad=bad):
+                args = self.comparison.example_inputs()
+                originals = args['original_profiles']
+                if bad == 'incomplete':
+                    originals.pop()
+                elif bad == 'gemini':
+                    originals[0] = gemini_configuration(args['participants'])
+                elif bad == 'repeated':
+                    originals[1] = originals[0]
+                elif bad == 'wrong effort':
+                    originals[2]['effort'] = 'high'
+                elif bad == 'additional field':
+                    originals[3]['tier'] = 1
+                with self.assertRaises(paired_controller.Rejected):
+                    self.comparison.build_plan(**args)
+
     def test_each_configuration_covers_every_case_in_both_arms_once(self):
         original_coverage = []
         for two_gemini, entries, pairs in ((False, 60, 30), (True, 72, 36)):
@@ -88,8 +109,29 @@ class ComparisonPlanTests(unittest.TestCase):
                 self.assertEqual(plan["scheduleSha256"], canonical_digest(schedule))
                 commitment = self.comparison.commitment(plan)
                 self.assertRegex(commitment, r"\A[0-9a-f]{64}\Z")
-                self.comparison.verify_plan(json.loads(json.dumps(plan)), commitment)
+                self.verify(json.loads(json.dumps(plan)), commitment)
         self.assertEqual(original_coverage[0], original_coverage[1])
+
+    def test_two_plausible_substitutes_do_not_preserve_the_original_tiers(self):
+        for provider, prefix in (("claude", "claude"), ("codex", "gpt")):
+            with self.subTest(provider=provider):
+                args = self.comparison.example_inputs()
+                for n, row in enumerate(args["participants"]):
+                    if row["provider"] == provider:
+                        row.update(modelCandidate=f"{prefix}-substitute-{n}")
+                with self.assertRaises(paired_controller.Rejected):
+                    self.comparison.build_plan(**args)
+
+    def test_recommitted_substitution_still_conflicts_with_the_originals(self):
+        args = self.comparison.example_inputs()
+        plan = self.comparison.build_plan(**args)
+        old = plan["participants"][0]["modelCandidate"]
+        for row in plan["schedule"] + plan["participants"]:
+            if row["modelCandidate"] == old:
+                row.update(modelCandidate="claude-substitute")
+        plan["scheduleSha256"] = canonical_digest(plan["schedule"])
+        with self.assertRaises(paired_controller.Rejected):
+            self.verify(plan, self.comparison.commitment(plan))
 
     def test_distinct_cases_and_consistent_settings(self):
         for mutate in (
@@ -130,7 +172,7 @@ class ComparisonPlanTests(unittest.TestCase):
                 mutate(plan["schedule"])
                 plan["scheduleSha256"] = canonical_digest(plan["schedule"])
                 with self.assertRaises(paired_controller.Rejected):
-                    self.comparison.verify_plan(plan, self.comparison.commitment(plan))
+                    self.verify(plan, self.comparison.commitment(plan))
 
     def test_disabled_offline_examples_identify_coverage_and_blockers(self):
         first, second = list(self.comparison.example())
@@ -197,9 +239,9 @@ class ComparisonPlanTests(unittest.TestCase):
                 altered = deepcopy(plan)
                 change(altered)
                 with self.assertRaises(paired_controller.Rejected):
-                    self.comparison.verify_plan(altered, expected)
+                    self.verify(altered, expected)
         with self.assertRaises(paired_controller.Rejected):
-            self.comparison.verify_plan(plan, "f" * 64)
+            self.verify(plan, "f" * 64)
 
     def test_recomputing_the_schedule_digest_cannot_reuse_the_original_commitment(self):
         plan = self.comparison.build_plan(**self.comparison.example_inputs())
@@ -217,7 +259,7 @@ class ComparisonPlanTests(unittest.TestCase):
                 altered["scheduleSha256"] = canonical_digest(altered["schedule"])
                 self.assertNotEqual(altered["scheduleSha256"], plan["scheduleSha256"])
                 with self.assertRaises(paired_controller.Rejected):
-                    self.comparison.verify_plan(altered, expected)
+                    self.verify(altered, expected)
 
 
 class ExistingClientGuardTests(unittest.TestCase):

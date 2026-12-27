@@ -33,24 +33,48 @@ a fixed setting needs a recorded fixed setting on both sides. Comparing settings
 - `participants` supplies the provider, runtime, model candidate and effort as shown by
   `example_inputs()`. The proposed Gemini runtime is `agy`. The effort belongs to
   the selected model. An unknown or silently substituted setting cannot match.
+- `original_profiles` supplies the four Claude Code and Codex profiles from the
+  independently retained baseline. Read these from the reviewed original allocation,
+  never by filtering the proposed participants. Every field of each profile has to
+  match. The example uses a separate synthetic list in `example_originals()`.
 - `seconds` fixes the same positive time budget for every attempt.
 
-The planner randomizes the order of pairs, keeps each pair together and starts each
+For execution only, the planner randomizes pairs, keeps each pair together and starts each
 model with the plain arm on three tasks and Minsky on the other three. It generates new
 opaque identifiers every time. Save the returned proposal once. Keep its
 `commitment(plan)` independently, before executing anything. Rebuilding a plan generates
 a different commitment. Neither the proposal nor its digest approves a launch.
 
-Use `verify_plan(plan, expected_commitment)` with that independently preserved value.
+Use `verify_plan(plan, expected_commitment, original_profiles=originals)` with those
+independently preserved inputs.
 A digest computed from the file being checked would only verify its internal consistency.
 Keep the full proposal, including the key from blind identifiers to models, on the
-operator side. The grader gets only the [existing handoff](BLIND_GRADER.md).
+operator side. Sending jobs in execution order would reveal the pairs.
+
+## Prepare the blind grading queue
+
+After collection closes, call `agent.paired_evidence.release_batch` once on the trusted
+side. Pass the plan, prior commitment, observations, handoffs, patch bytes by blind
+identifier, independent retirement check and `original_profiles=originals`. Supply
+an observation for every attempt. For a recorded unsupported, invalid, interrupted
+or timed-out attempt omit the handoff and patch. An incomplete collection, unexpected
+candidate, unverified retirement or mismatched patch stops the release.
+
+The result is a private receipt and a queue of jobs. The controller generates a fresh
+random value after collection and orders individual blind identifiers by the digest
+of that value and the identifier. The order uses no task, arm, pairing or timing
+information. Two jobs can be neighbors by chance. Keep the receipt and its order
+digest with the operator. Give each fresh grader just one [handoff and patch](BLIND_GRADER.md)
+with the required trusted retirement evidence and grading descriptor. Keep the queue,
+execution order, pairing key and other jobs out of each grader. The separate runtime
+still has to enforce storage isolation and seal the results.
 
 ## Check evidence before comparing a pair
 
 `agent.paired_evidence.reconcile` takes the proposal, its prior commitment, three
 independently collected mappings keyed by blind identifier, and the receipt made with
-`commit_evidence(observations, handoffs, seals)`. Preserve the receipt before joining
+`commit_evidence(observations, handoffs, seals)`. Pass the same independent baseline as
+`original_profiles=originals`. Preserve this evidence receipt before joining
 outcomes to conditions. The receipt detects changes after collection. It does not
 authenticate the collector or make a client self-report trustworthy.
 
@@ -64,7 +88,9 @@ authenticate the collector or make a client self-report trustworthy.
    and independent receiver supply positive integer counts `admitted` and `observed`
    with matching unique `admittedIds` and `observedIds`. Use opaque SHA-256 values
    derived from unique per-request identifiers, never prompt text or credentials.
-   Counts describe admitted requests, not provider completion or billing.
+   Counts describe admitted requests. Provider completion and billing remain separate.
+   A request identifier claimed for different attempts by either source withholds
+   every affected attempt, including conflicts with an interrupted run.
 3. Preserve each exact handoff and each separate seal returned by the blind grader.
    A changed archive, a changed proposal or an unplanned record stops the join.
    Within the verified archives, a missing arm, interrupted observation, wrong setting,

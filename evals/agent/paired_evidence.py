@@ -1,5 +1,7 @@
 """Compare trusted, independent observations to a disabled proposal. Never execute an attempt."""
 
+import secrets
+
 from agent import blind_grader
 from agent import paired_comparison as comparison
 from agent import paired_controller as controller
@@ -22,12 +24,15 @@ def _request_owners(observations):
     """Credit an independently identified generation to at most one attempt, including descendants."""
     owners, conflicts = {}, set()
     for key, record in observations.items():
-        ids = record.get('admittedIds') if isinstance(record, dict) else None
-        if not isinstance(ids, list):
+        if not isinstance(record, dict):
             continue
-        for identifier in ids:
-            if isinstance(identifier, str) and owners.setdefault(identifier, key) != key:
-                conflicts.update((key, owners[identifier]))
+        for source in ('admittedIds', 'observedIds'):
+            ids = record.get(source)
+            if not isinstance(ids, list):
+                continue
+            for identifier in ids:
+                if isinstance(identifier, str) and owners.setdefault(identifier, key) != key:
+                    conflicts.update((key, owners[identifier]))
     return conflicts
 
 
@@ -70,7 +75,7 @@ def _observed(record, entry, pins, seconds, conflicts):
     return None
 
 
-def _grade(record, entry, pins, handoff, seal):
+def _handoff(record, entry, pins, handoff):
     try:
         controller.validate_handoff(handoff)
     except controller.Rejected:
@@ -80,6 +85,14 @@ def _grade(record, entry, pins, handoff, seal):
                     treeOid=pins['treeOid'], baseSha256=pins['baseSha256'], graderSha256=pins['graderSha256'])
     if type(handoff['version']) is not int or handoff != expected:
         return 'handoff does not match the observed submission'
+    return None
+
+
+def _grade(record, entry, pins, handoff, seal):
+    problem = _handoff(record, entry, pins, handoff)
+    if problem:
+        return problem
+    key = entry['blindId']
     if not isinstance(seal, dict) or not isinstance(seal.get('verdict'), dict):
         return 'missing or invalid seal'
     verdict = seal['verdict']
@@ -92,13 +105,47 @@ def _grade(record, entry, pins, handoff, seal):
     return None
 
 
-def reconcile(plan, expected_commitment, observations, handoffs, seals, receipt):
+def release_batch(plan, expected_commitment, observations, handoffs, patches, verify_retired, *,
+                  original_profiles):
+    """Prepare an operator-only queue once the round has closed. Dispatch one job per fresh grader.
+
+    Never send the execution schedule, the private order receipt or other jobs to a grading job.
+    The nonce is sampled only after collection, independently of all execution and pairing choices.
+    """
+    comparison.verify_plan(plan, expected_commitment, original_profiles=original_profiles)
+    schedule = plan['schedule']
+    ids = {entry['blindId'] for entry in schedule}
+    comparison.require(all(type(x) is dict for x in (observations, handoffs, patches))
+                       and observations.keys() == ids, 'expected a closed round')
+    conflicts = _request_owners(observations)
+    candidates = {}
+    for entry in schedule:
+        key = entry['blindId']
+        record = observations[key]
+        comparison.require(type(record) is dict and record.get('blindId') == key, 'invalid observation')
+        if record.get('status') in ('interrupted', 'unsupported', 'timeout', 'invalid'):
+            continue
+        pins = plan['cases'][entry['task']]
+        problem = (_observed(record, entry, pins, plan['seconds'], conflicts)
+                   or _handoff(record, entry, pins, handoffs.get(key)))
+        if problem:
+            raise controller.Rejected([problem])
+        # Rebuild in a fixed field order. Even map insertion order must not encode the condition.
+        candidates[key] = {field: handoffs[key][field] for field in controller.HANDOFF_FIELDS}
+    comparison.require(candidates.keys() == handoffs.keys() == patches.keys(), 'unexpected candidate set')
+    nonce = secrets.token_hex(32)
+    order = sorted(candidates, key=lambda key: comparison.hash_json([nonce, key]))
+    jobs = [controller.release_handoff(candidates[key], verify_retired, patches[key]) for key in order]
+    return dict(nonce=nonce, orderSha256=comparison.hash_json(order)), jobs
+
+
+def reconcile(plan, expected_commitment, observations, handoffs, seals, receipt, *, original_profiles):
     """Return comparable pair ids and paired reasons. Neither a partial score nor a launch grant.
 
     All three input archives are operator-side records. Their producer must verify actual execution,
     not trust the requested settings or a client's self-report. Retain the receipt independently.
     """
-    comparison.verify_plan(plan, expected_commitment)
+    comparison.verify_plan(plan, expected_commitment, original_profiles=original_profiles)
     comparison.require(commit_evidence(observations, handoffs, seals) == receipt, 'evidence changed')
     schedule = plan['schedule']
     planned = {e['blindId'] for e in schedule}

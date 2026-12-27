@@ -56,7 +56,16 @@ def _profile(row):
     return provider, runtime, model, effort
 
 
-def _inputs(cases, participants, seconds):
+def _profiles(rows):
+    profiles = []
+    for row in rows:
+        require(type(row) is dict and set(row) == set(PROFILE), 'wrong participant fields')
+        profiles.append(_profile(row))
+    require(len({p[2] for p in profiles}) == len(profiles), 'repeated model')
+    return profiles
+
+
+def _inputs(cases, participants, seconds, original_profiles):
     require(type(seconds) is int and seconds > 0, 'invalid time budget')
     require(type(cases) is dict and set(cases) == set(controller.ACTIVE_KEYS), 'expected all active cases')
     for pins in cases.values():
@@ -65,13 +74,12 @@ def _inputs(cases, participants, seconds):
     identities = {(pins['promptSha256'], pins['baseSha256'], pins['treeOid']) for pins in cases.values()}
     require(len(identities) == len(cases), 'duplicate case with a different label')
     require(type(participants) is list and len(participants) in (5, 6), 'expected five or six models')
-    profiles = []
-    for item in participants:
-        require(type(item) is dict and set(item) == set(PROFILE), 'wrong participant fields')
-        profiles.append(_profile(item))
-    require(len({p[2] for p in profiles}) == len(profiles), 'repeated model')
-    require(Counter(p[0] for p in profiles) == dict(claude=2, codex=2, gemini=len(profiles) - 4),
-            'expected the original two tiers per client and one or two Gemini models')
+    require(type(original_profiles) is list and len(original_profiles) == 4, 'expected four original profiles')
+    originals = _profiles(original_profiles)
+    require(Counter(p[0] for p in originals) == dict(claude=2, codex=2), 'wrong original client tiers')
+    profiles = _profiles(participants)
+    require({p for p in profiles if p[0] != 'gemini'} == set(originals),
+            'participants differ from the independently supplied original profiles')
     return profiles
 
 
@@ -94,20 +102,20 @@ def _coverage(schedule, profiles):
     require(not expected and seen.isdisjoint(pairs), 'incomplete or ambiguous schedule')
 
 
-def verify_plan(plan, expected_commitment):
+def verify_plan(plan, expected_commitment, *, original_profiles):
     """Check against a trusted prior commitment, then validate structure even for a newly built plan."""
     require(type(plan) is dict and set(plan) == PLAN, 'wrong proposal fields')
     require(plan['version'] == VERSION and plan['launch'] is False, 'not a disabled first-round proposal')
     require(is_digest(expected_commitment) and commitment(plan) == expected_commitment,
             'plan differs from the independently retained commitment')
-    profiles = _inputs(plan['cases'], plan['participants'], plan['seconds'])
+    profiles = _inputs(plan['cases'], plan['participants'], plan['seconds'], original_profiles)
     _coverage(plan['schedule'], profiles)
     require(hash_json(plan['schedule']) == plan['scheduleSha256'], 'schedule digest mismatch')
 
 
-def build_plan(*, cases, participants, seconds):
-    """Keep pairs adjacent, randomize block order, balance which arm goes first within each model."""
-    _inputs(cases, participants, seconds)
+def build_plan(*, cases, participants, seconds, original_profiles):
+    """Balance execution blocks only. The grader receives a separate permutation after collection."""
+    _inputs(cases, participants, seconds, original_profiles)
     random = secrets.SystemRandom()
     blocks = []
     for profile in participants:
@@ -122,8 +130,15 @@ def build_plan(*, cases, participants, seconds):
     schedule = [row for block in blocks for row in block]
     plan = dict(version=VERSION, launch=False, seconds=seconds, cases=deepcopy(cases),
                 participants=deepcopy(participants), schedule=schedule, scheduleSha256=hash_json(schedule))
-    verify_plan(plan, commitment(plan))
+    verify_plan(plan, commitment(plan), original_profiles=original_profiles)
     return plan
+
+
+def example_originals():
+    """Independent synthetic baseline. A study uses its separately reviewed four profiles instead."""
+    return [dict(provider=provider, runtime=provider, modelCandidate=model, effort='low')
+            for provider, model in (('claude', 'claude-haiku-5-5'), ('claude', 'claude-sonnet-5-5'),
+                                    ('codex', 'gpt-6-luna'), ('codex', 'gpt-6-sol'))]
 
 
 def example_inputs(*, two_gemini=True):
@@ -135,7 +150,7 @@ def example_inputs(*, two_gemini=True):
                     for client, choices in models.items() for model in choices]
     cases = {task: {k: hash_json(['synthetic', task, k])[:40 if k == 'treeOid' else 64] for k in PINS}
              for task in controller.ACTIVE_KEYS}
-    return dict(cases=cases, participants=participants, seconds=3600)
+    return dict(cases=cases, participants=participants, seconds=3600, original_profiles=example_originals())
 
 
 def example():

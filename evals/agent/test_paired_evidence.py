@@ -1,5 +1,6 @@
 """Synthetic observations only. No native client, study input or grading invocation."""
 from copy import deepcopy
+import hashlib
 import unittest
 
 from agent import blind_grader as blind
@@ -46,7 +47,8 @@ class EvidenceTests(unittest.TestCase):
     def check(self, *, recommit=True):
         receipt = (evidence.commit_evidence(self.obs, self.handoffs, self.seals)
                    if recommit else self.receipt)
-        return evidence.reconcile(self.plan, self.expected, self.obs, self.handoffs, self.seals, receipt)
+        return evidence.reconcile(self.plan, self.expected, self.obs, self.handoffs, self.seals, receipt,
+                                  original_profiles=plan.example_originals())
 
     def assert_held(self, reason, arm='minsky'):
         result = self.check()
@@ -55,6 +57,79 @@ class EvidenceTests(unittest.TestCase):
         self.assertNotIn(pair, result['matched'])
         self.assertEqual(set(result['withheld']), {pair})
         self.assertIn(reason, result['withheld'][pair][arm])
+
+    def collected(self):
+        patches = {key: key.encode() for key in self.handoffs}
+        for key, patch in patches.items():
+            digest = hashlib.sha256(patch).hexdigest()
+            self.obs[key]['patchSha256'] = self.handoffs[key]['patchSha256'] = digest
+        return patches
+
+    def release(self, patches, retired=lambda key: True):
+        return evidence.release_batch(self.plan, self.expected, self.obs, self.handoffs, patches, retired,
+                                      original_profiles=plan.example_originals())
+
+    def test_whole_batch_is_independently_permuted_after_collection(self):
+        patches = self.collected()
+        seen = set()
+        receipt, jobs = self.release(patches, lambda key: seen.add(key) is None)
+        self.assertEqual(seen, set(patches))
+        self.assertRegex(receipt['nonce'], r'\A[0-9a-f]{64}\Z')
+        order = sorted(patches, key=lambda k: controller.schedule_digest([receipt['nonce'], k]))
+        self.assertEqual([handoff['blindId'] for handoff, _ in jobs], order)
+        self.assertEqual(receipt['orderSha256'], controller.schedule_digest(order))
+        self.assertEqual(len(jobs), 60)
+        for handoff, patch in jobs:
+            self.assertEqual(set(handoff), set(controller.HANDOFF_FIELDS))
+            key = handoff['blindId']
+            self.assertEqual(handoff, self.handoffs[key])
+            self.assertEqual(patch, patches[key])
+            self.assertIsNot(handoff, self.handoffs[key])
+
+    def test_no_partial_release_or_extra_metadata_on_bad_collection(self):
+        for bad in ('unfinished', 'label', 'patch', 'not retired', 'different task', 'extra'):
+            with self.subTest(bad=bad):
+                self.obs, self.handoffs, self.seals = fixture(self.plan)
+                patches = self.collected()
+                if bad == 'unfinished':
+                    self.obs.pop(self.key)
+                elif bad == 'label':
+                    self.handoffs[self.key]['arm'] = 'minsky'
+                elif bad == 'patch':
+                    patches[self.key] = b'changed'
+                elif bad == 'different task':
+                    self.handoffs[self.key]['task'] = 'F1' if self.entry['task'] != 'F1' else 'F2'
+                elif bad == 'extra':
+                    patches['extra'] = b'unplanned'
+                with self.assertRaises(controller.Rejected):
+                    self.release(patches, lambda key: bad != 'not retired' or key != self.key)
+
+    def test_unsupported_attempt_is_recorded_without_a_grading_job(self):
+        patches = self.collected()
+        self.obs[self.key] = dict(status='unsupported', blindId=self.key)
+        del self.handoffs[self.key], patches[self.key]
+        _, jobs = self.release(patches)
+        self.assertCountEqual([h['blindId'] for h, _ in jobs], patches)
+
+    def test_fresh_expectations_required_at_release_and_at_join(self):
+        patches = self.collected()
+        originals = plan.example_originals()
+        originals[1]['modelCandidate'] = 'claude-other'
+        with self.assertRaises(controller.Rejected):
+            evidence.release_batch(self.plan, self.expected, self.obs, self.handoffs, patches, lambda key: True,
+                                   original_profiles=originals)
+        receipt = evidence.commit_evidence(self.obs, self.handoffs, self.seals)
+        with self.assertRaises(controller.Rejected):
+            evidence.reconcile(self.plan, self.expected, self.obs, self.handoffs, self.seals, receipt,
+                               original_profiles=originals)
+
+    def test_receiver_claim_even_from_an_interrupted_arm_quarantines_the_conflict(self):
+        other = next(row['blindId'] for row in self.plan['schedule'] if row['provider'] == 'codex')
+        self.obs[other] = dict(status='interrupted', blindId=other,
+                               observedIds=[self.obs[self.key]['admittedIds'][0]])
+        report = self.check()
+        self.assertEqual(len(report['matched']), 28)
+        self.assertIn('request', report['withheld'][self.entry['pair']]['minsky'])
 
     def test_failed_tasks_still_count_as_comparable(self):
         result = self.check(recommit=False)
@@ -99,10 +174,17 @@ class EvidenceTests(unittest.TestCase):
         other = self.obs[self.other]
         original = record['observedIds']
         for wrong in ([], None, original[:2], [original[0]] * 3,
-                      [original[0], original[1], other['observedIds'][0]]):
+                      [original[0], original[1], 'f' * 64]):
             with self.subTest(value=wrong):
                 record['observedIds'] = wrong
                 self.assert_held('request')
+        # A conflict within the pair now withholds both attempts, even if only one meter is wrong.
+        record['observedIds'] = [original[0], original[1], other['observedIds'][0]]
+        report = self.check()
+        self.assertEqual(len(report['matched']), 29)
+        reasons = report['withheld'][self.entry['pair']]
+        self.assertEqual(set(reasons), {'minsky', 'stock'})
+        self.assertTrue(all('request' in reason for reason in reasons.values()))
         record['observedIds'] = original
         record['admittedIds'] = [original[0]] * 3
         self.assert_held('request')
