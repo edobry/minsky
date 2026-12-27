@@ -124,6 +124,9 @@ hand in. A case without reviewed container images is refused before any Docker c
 
 ## Supervising a paired exercise
 
+See [the parent guide](PAIRED_PARENT.md) for the independent observation sources,
+private channel, image checks and conditions for an offline rehearsal.
+
 A trusted local parent must supervise `agent.paired_exercise`. The parent obtains the
 study owner's permission, the exclusive host window and current production checks.
 It launches from the reviewed code in a clean environment with no credentials, using
