@@ -43,8 +43,13 @@ export const meterOf = (
 export const unitOf = (o: Pick<MeasuredOutcome, "provider" | "subscription" | "workUnit">) =>
   JSON.stringify([o.provider, o.subscription, o.workUnit]);
 
-function openingKey(outcome: MeasuredOutcome) {
-  return JSON.stringify([meterOf(outcome), outcome.workUnit, outcome.outcomeId, outcome.before]);
+type Opening = z.output<typeof opening>["outcome"];
+
+export const meterUnitOf = (o: Opening) => JSON.stringify([meterOf(o), o.workUnit]);
+
+// Receipt IDs distinguish results. A new ID for the same opening is not another job.
+function openingKey(outcome: Opening) {
+  return JSON.stringify([meterUnitOf(outcome), outcome.before]);
 }
 
 function workIdentity({ startedAt, endedAt, model, kind, size }: MeasuredOutcome) {
@@ -54,15 +59,18 @@ function workIdentity({ startedAt, endedAt, model, kind, size }: MeasuredOutcome
 /** Freeze the split before later receipts can dispute an earlier job. */
 export function initialDemandCohort(rows: readonly unknown[], now: number) {
   const firstById = new Map<string, number>();
+  const firstByMeterUnit = new Map<string, number>();
   const firstByUnit = new Map<string, { at: number; identity: string | null }>();
   const closes = rows.map((row) => {
     const outcome = bracket.safeParse(row).data?.outcome;
     if (!outcome) return null;
     const { outcomeId } = outcome;
     const unit = unitOf(outcome);
+    const meterUnit = meterUnitOf(outcome);
     const identity = workIdentity(outcome);
     const at = Math.max(outcome.endedAt, outcome.after.observedAt);
     firstById.set(outcomeId, Math.min(firstById.get(outcomeId) ?? Infinity, at));
+    firstByMeterUnit.set(meterUnit, Math.min(firstByMeterUnit.get(meterUnit) ?? Infinity, at));
     const prior = firstByUnit.get(unit);
     if (!prior || at < prior.at) {
       firstByUnit.set(unit, { at, identity });
@@ -70,7 +78,7 @@ export function initialDemandCohort(rows: readonly unknown[], now: number) {
       // Simultaneous conflicting receipts have no preferred winner.
       prior.identity = null;
     }
-    return { outcomeId, unit, identity, at };
+    return { outcomeId, unit, meterUnit, identity, at };
   });
 
   let revisedAt = Infinity;
@@ -81,7 +89,9 @@ export function initialDemandCohort(rows: readonly unknown[], now: number) {
     // Keep those observations and all ties for the ordinary dispute screen.
     const first = firstByUnit.get(close.unit);
     const changedJob = first && first.at < close.at && first.identity !== close.identity;
-    if (!changedJob && close.at === firstById.get(close.outcomeId)) return true;
+    const firstReceipt = close.at === firstById.get(close.outcomeId);
+    const firstMeasurement = close.at === firstByMeterUnit.get(close.meterUnit);
+    if (!changedJob && firstReceipt && firstMeasurement) return true;
     revisedAt = Math.min(revisedAt, close.at);
     return false;
   });
@@ -281,10 +291,12 @@ export interface DemandSnapshot {
 type Observation = Reading &
   (
     | { readonly phase: "snapshot" }
+    | { readonly phase: "opening"; readonly source: string }
     | {
-        readonly phase: "opening" | "closing";
+        readonly phase: "closing";
         readonly source: string;
-        readonly samples?: Evidence["samples"];
+        readonly outcomeId: string;
+        readonly samples: Evidence["samples"];
       }
   );
 
@@ -371,7 +383,7 @@ export function contiguousTraining(
     const known = outcome ?? opening.safeParse(row).data?.outcome;
     if (!known || known.before.observedAt > now) continue;
     const { before } = known;
-    const source = JSON.stringify([known.workUnit, known.outcomeId]);
+    const source = openingKey(known);
     const meter = meterOf(known);
     const timeline = timelines.get(meter) ?? new Map<number, Observation | null>();
     timelines.set(meter, timeline);
@@ -393,7 +405,15 @@ export function contiguousTraining(
     note(
       timeline,
       after.observedAt,
-      bounded ? { ...after, source, phase: "closing", samples: data?.samples } : null
+      bounded && data
+        ? {
+            ...after,
+            source,
+            phase: "closing",
+            outcomeId: outcome.outcomeId,
+            samples: data.samples,
+          }
+        : null
     );
   }
   for (const { knownAt, meter, reading } of snapshots) {

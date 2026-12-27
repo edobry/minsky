@@ -171,12 +171,18 @@ describe("screenDemandMeter", () => {
       },
     };
 
-    for (const rows of [
-      [current, delayed],
-      [delayed, current],
-    ]) {
-      const next = row(1);
-      expect(screen(...rows, next)).toEqual({ ...screen(current, next), rejected: { future: 1 } });
+    for (const outcomeId of [current.outcome.outcomeId, "another-receipt"]) {
+      const late = { ...delayed, outcome: { ...delayed.outcome, outcomeId } };
+      for (const rows of [
+        [current, late],
+        [late, current],
+      ]) {
+        const next = row(1);
+        expect(screen(...rows, next)).toEqual({
+          ...screen(current, next),
+          rejected: { future: 1 },
+        });
+      }
     }
   });
 
@@ -416,6 +422,33 @@ describe("contiguousTraining", () => {
     expect(contiguousTraining([first, middle, middle, latest], candidates, SYNTHETIC_NOW)).toEqual(
       candidates
     );
+  });
+
+  test("a second receipt for one opening can only break continuity at its close", () => {
+    const { outcome } = middle;
+    const tied = { ...middle, outcome: { ...outcome, outcomeId: "other-receipt" } };
+    const delayed = {
+      ...middle,
+      outcome: { ...tied.outcome, after: { ...outcome.after, observedAt: SYNTHETIC_NOW } },
+    };
+
+    for (const rows of [
+      [middle, delayed],
+      [delayed, middle],
+    ]) {
+      expect(contiguousTraining([first, ...rows, latest], candidates, SYNTHETIC_NOW)).toEqual(
+        candidates
+      );
+    }
+    // Different receipts that have both closed at the same time still dispute the result.
+    for (const rows of [
+      [middle, tied],
+      [tied, middle],
+    ]) {
+      expect(contiguousTraining([first, ...rows, latest], candidates, SYNTHETIC_NOW)).toEqual([
+        latest.outcome,
+      ]);
+    }
   });
 
   test("a decision inside a job may confirm its sample but cannot contradict it", () => {

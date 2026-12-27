@@ -12,6 +12,7 @@ import {
   contiguousTraining,
   initialDemandCohort,
   meterOf,
+  meterUnitOf,
   screenDemandMeter,
   unitOf,
   type DemandSnapshot,
@@ -73,18 +74,17 @@ function uniqueIndex<T>(rows: readonly T[], key: (row: T) => string) {
 }
 
 const outcomeId = (r: { outcomeId: string }) => r.outcomeId;
-const work = (r: MeasuredOutcome) => JSON.stringify([meterOf(r), r.workUnit]);
 const bracket = (r: MeasuredOutcome) =>
   JSON.stringify([meterOf(r), r.before.observedAt, r.after.observedAt]);
 
 function uniqueMeasurements(rows: readonly MeasuredOutcome[]) {
   const ids = uniqueIndex(rows, outcomeId);
-  const units = uniqueIndex(rows, work);
+  const units = uniqueIndex(rows, meterUnitOf);
   const readings = uniqueIndex(rows, bracket);
   return rows.filter(
     (r) =>
       ids.get(r.outcomeId) === r &&
-      units.get(work(r)) === r &&
+      units.get(meterUnitOf(r)) === r &&
       readings.get(bracket(r)) === r &&
       r.before.usedPercent !== null &&
       r.after.usedPercent !== null &&

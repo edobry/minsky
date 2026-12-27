@@ -137,18 +137,29 @@ describe("offline demand report", () => {
     const { outcome } = training;
     // The conflicting close spans the test jobs, so their measurements can no longer
     // be scored. All three ranking decisions predate the dispute.
-    const late = {
-      ...training,
-      outcome: { ...outcome, after: { ...outcome.after, observedAt: data.now - MINUTE } },
-    };
+    for (const outcomeId of [outcome.outcomeId, "new-receipt"]) {
+      const late = {
+        ...training,
+        outcome: {
+          ...outcome,
+          outcomeId,
+          after: { ...outcome.after, observedAt: data.now - MINUTE },
+        },
+      };
 
-    const result = demandReport({ ...data, rows: [late, ...data.rows] });
+      for (const rows of [
+        [late, ...data.rows],
+        [...data.rows, late],
+      ]) {
+        const result = demandReport({ ...data, rows });
 
-    if (result.kind !== "reported") throw new Error("missing report");
-    expect(result.meter.rejected["conflicting-duplicate"]).toBe(2);
-    expect(result.choices).toMatchObject({ replayed: 3, estimated: 3, abstained: 0 });
-    expect(result.observed).toMatchObject({ ran: 0, unknown: 3 });
-    expect(result.forecasts.test).toBe(0);
+        if (result.kind !== "reported") throw new Error("missing report");
+        expect(result.meter.rejected["conflicting-duplicate"]).toBe(2);
+        expect(result.choices).toMatchObject({ replayed: 3, estimated: 3, abstained: 0 });
+        expect(result.observed).toMatchObject({ ran: 0, unknown: 3 });
+        expect(result.forecasts.test).toBe(0);
+      }
+    }
   });
 
   test("a new opening cannot retroactively erase a completed training job", () => {
