@@ -7,7 +7,7 @@ previous rollout and announce the next one.
 ## Check a notice
 
 From the checkout, run `bun --no-env-file scripts/check-codex-reset.ts --preview`.
-This reads two public endpoints without consulting or changing your stored notices. It
+This reads three public endpoints without consulting or changing your stored notices. It
 prints a status and UTC times in milliseconds. `scheduled` is an attributed promise.
 `agreed` means two trackers interpreted the same post and deadline the same way.
 A late, missing or conflicting report leaves the timing uncertain.
@@ -15,7 +15,7 @@ A late, missing or conflicting report leaves the timing uncertain.
 On a Mac already enrolled in local Conductor, Ops runs the check even when Cockpit
 is closed. The job is separate from private allowance collection. It has no database
 connection, provider credentials or model calls. It cannot use a saved credit or change
-a plan. It sends a fixed anonymous GET to each tracker. As with any web request the
+a plan. Every request uses a fixed anonymous GET. As with any web request the
 tracker receives the host's network address. It receives no account or usage fields.
 
 ## How Conductor checks sources
@@ -64,6 +64,52 @@ entries, the active notice, source cursor, check times and retry state. The read
 unsafe ownership or permissions. Failure remains visible without advancing the last
 successful source read. Publication, public confirmation and local recovery are separate
 times. A stale public response cannot prove that a reset took place.
+
+## What reaches the supervisor
+
+While a dated announcement is open, the minute check also reads the
+[20 most recent public captures](https://resetbeacon.com/api/v1/evidence?limit=20).
+It reads this page even if the forecast is unchanged and the two schedules agree.
+The evidence request has its own due time and backoff. Its result cannot refresh a schedule.
+A different post in the forecast gives no opinion about the original. A different deadline
+for the same post is a conflict. The supervisor can still plan against the dated primary
+while account coverage and the right to accelerate remain open questions.
+
+“By” and “before” are upper bounds. “At” states a time. The parser accepts a short
+follow-up sentence giving the time for an unambiguous next reset. It keeps a prior
+completion separate. A new estimate in minutes is measured from publication.
+An author match can prompt a recheck. Only a clear reference connects an update to
+a specific announcement. A reply to someone else stays separate. A copy, correction
+or retraction cannot add allowance.
+
+The public cache keeps up to 32 recent changes, with a sequence number, post reference,
+association, reason, and times for publication, upstream capture when available and
+local detection. No raw post, account identifier or model request is needed.
+A delay before upstream publication can consume the entire warning period.
+
+From the existing local Conductor supervisor, keep one foreground reader while waiting.
+
+```sh
+bun --no-env-file scripts/codex-reset-delivery.ts --wait 300
+```
+
+It subscribes before reading and checks once more at timeout. A pending batch returns
+immediately. With an active conversation, check for outstanding changes on entry and
+after any interruption with `bun --no-env-file scripts/codex-reset-delivery.ts --pending`.
+Run only one consumer. Inspect the source and reason, compare the private account
+readings, and record the pacing decision before acknowledging the batch.
+
+```sh
+bun --no-env-file scripts/codex-reset-delivery.ts --received "$receipt" --execute
+```
+
+Use the exact non-null batch reference from the handled output. The private
+`codex-reset-delivered.json` records the handled sequence and receipt time.
+An acknowledgment cannot consume a newer event. A gap means older changes fell out
+of the retained history. Reconcile the current schedule and account before proceeding.
+A read error or a failed listener exits with an error. An empty batch means no new
+items. If the conversation has no listener, delivery waits for its next read.
+The service cannot launch a conversation, resume a stopped chat or grant work.
 
 ## How the Conductor service advises the supervisor
 

@@ -34,6 +34,7 @@ export function currentResetOffer(
     notice.disputedAt === undefined &&
     notice.firstSeenAt <= checkedAt &&
     notice.updatedAt <= checkedAt &&
+    state.bulletin?.withheld !== id &&
     state.corroboration === "agreed" &&
     corroboratedUntil !== undefined
       ? Math.min(deadline, corroboratedUntil, cursor + maxAgeMs)

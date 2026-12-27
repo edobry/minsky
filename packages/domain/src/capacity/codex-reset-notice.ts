@@ -21,6 +21,8 @@ const recoverable = ["withdrawn", "ambiguous-time", "time-mismatch", "tracker-di
 const recoverableCause = z.enum(recoverable);
 
 const evidence = {
+  // Missing in older markers. "by" includes "before" and is only an upper bound.
+  bound: z.enum(["at", "by"]).optional(),
   suspendedFor: recoverableCause.optional(),
   disputedAt: epoch.optional(),
   id,
@@ -59,7 +61,60 @@ const archived = z
   })
   .refine(validSource);
 
+// Keep a bounded inbox of validated facts. Raw public strings and account details never enter it.
+export const RESET_NEWS_LIMIT = 32;
+const resetEvent = z
+  .strictObject({
+    seq: z.int().positive(),
+    post: id,
+    target: id.nullable(),
+    publishedAt: epoch,
+    capturedAt: epoch.nullable(),
+    detectedAt: epoch,
+    version: z.int().positive().optional(),
+    kind: z.enum([
+      "announced",
+      "hint",
+      "conflict",
+      "corrected",
+      "cancelled",
+      "withdrawn",
+      "confirmed",
+      "restored",
+      "imminent",
+      "estimate",
+      "revision",
+      "retracted",
+    ]),
+    association: z.enum(["same", "unknown", "other-reply"]),
+    minutes: z.int().positive().max(60).optional(),
+    deadline: epoch.optional(),
+    bound: z.enum(["by", "at"]).optional(),
+    otherDeadline: epoch.optional(),
+  })
+  .refine(
+    (e) =>
+      e.publishedAt <= (e.capturedAt ?? e.detectedAt) &&
+      (e.capturedAt ?? e.detectedAt) <= e.detectedAt
+  );
+const bulletin = z.strictObject({
+  withheld: id.optional(),
+  nextAt: epoch,
+  comparison: z.enum(["other-post", "unknown", "same-post", "conflict"]),
+  otherDeadline: epoch.optional(),
+  archive: z.enum(["matched", "historical", "inconsistent", "unknown"]),
+  feed: z.enum(["ok", "invalid", "unavailable", "inactive"]),
+  retry: z.strictObject({ until: epoch, failures: z.int().positive() }).optional(),
+  events: z
+    .array(resetEvent)
+    .max(RESET_NEWS_LIMIT)
+    .refine((rows) => rows.every((row, i) => i === 0 || row.seq === (rows[i - 1]?.seq ?? 0) + 1)),
+});
+export type ResetBulletin = z.infer<typeof bulletin>;
+export type ResetNews = z.infer<typeof resetEvent>;
+
 export const resetNoticeStateSchema = z.strictObject({
+  bulletin: bulletin.optional(),
   source: z.literal("codex-resets.com"),
   scope: z.literal("public-codex"),
   confidence: z.literal("single-source"),
@@ -147,9 +202,20 @@ const timing =
 const dayWords = /\b(?:today|tomorrow)\b/gi;
 const clockWords = /\b\d+(?::\d+)?\s*[ap]m\b/gi;
 
-function readDeadline(item: z.infer<typeof scheduled>) {
+// Only resolve “another one” when a completed reset is the sole possible referent.
+// An optional trailing short link is never followed. Keep all clock/day checks below.
+const followOn =
+  /^(?:plus |codex )?reset (?:got a bit stuck, but (?:is )?done now|(?:is )?done now|completed)[.!] tomorrow there is another one(?: to celebrate the holidays)?[.!] lands ((?:by|at|before) [^.!?]+)[.!]?(?: https:\/\/t\.co\/[a-z0-9]+)?$/i;
+
+function scheduledClause(text: string) {
+  const next = followOn.exec(text.trim().replace(/\s+/g, " "));
+  if (next) return `Reset tomorrow ${next[1]}`;
+  return clauses(text).find((part) => subject.test(part) && part.match(clockWords));
+}
+
+export function readDeadline(item: Pick<Post, "text" | "announced_at">) {
   const { text, announced_at: at } = item;
-  const clause = clauses(text).find((part) => subject.test(part) && part.match(clockWords));
+  const clause = scheduledClause(text);
   if (!clause || text.match(clockWords)?.length !== 1) return null;
   const match = timing.exec(clause.replace(subject, ""));
   const days = clause.match(dayWords) ?? [];
@@ -173,7 +239,8 @@ function readDeadline(item: z.infer<typeof scheduled>) {
     });
   const [deadline] = valid;
   if (valid.length !== 1 || deadline === undefined || deadline <= at) return null;
-  return { deadline, zone: basis.data };
+  const bound = /\bat\s+\d/i.test(clause) ? ("at" as const) : ("by" as const);
+  return { deadline, zone: basis.data, bound };
 }
 
 // Interpret only narrowly recognizable clauses from an attributed post. External strings
@@ -197,7 +264,10 @@ function classify(item: Post, fromSchedule: boolean): Entry["kind"] {
   if (excluded) return excluded;
   if (cancellation.test(item.text)) return "cancellation";
   if (!fromSchedule && completion.test(item.text)) return "confirmation";
-  return fromSchedule && clauses(item.text).some((part) => subject.test(part)) ? "promise" : "hint";
+  return fromSchedule &&
+    (scheduledClause(item.text) || clauses(item.text).some((part) => subject.test(part)))
+    ? "promise"
+    : "hint";
 }
 
 function entry(item: Post, kind: Entry["kind"], now: number): Entry {
@@ -359,6 +429,9 @@ function reconcileSchedule(state: ResetNoticeState, item: z.infer<typeof schedul
     }
     state.notice = { ...candidate, status: "scheduled" };
   }
+  if (unchanged && current.bound !== when.bound && state.notice) {
+    state.notice = { ...state.notice, bound: when.bound, updatedAt: now };
+  }
   if (when.deadline <= now) return uncertain(state, "elapsed");
 }
 
@@ -394,6 +467,7 @@ export function updateResetNotice(
     failures: previous?.failures ?? 0,
     cursor: previous?.cursor ?? null,
     ...(previous?.beaconCursor !== undefined ? { beaconCursor: previous.beaconCursor } : {}),
+    ...(previous?.bulletin ? { bulletin: previous.bulletin } : {}),
     notice: previous?.notice ?? null,
     archive: previous?.archive ?? [],
   };

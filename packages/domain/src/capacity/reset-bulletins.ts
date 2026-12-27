@@ -1,0 +1,386 @@
+/** One author's public updates. A repeated copy can date a hint, never confirm a refill. */
+import { z } from "zod";
+import {
+  RESET_NEWS_LIMIT,
+  RESET_NOTICE_FRESH_MS,
+  retryResetRead,
+  readDeadline,
+  type ResetNoticeState,
+  type ResetNews,
+  type ResetBulletin,
+  type updateResetNotice,
+} from "./codex-reset-notice";
+
+type Report = Parameters<typeof updateResetNotice>[1];
+type Notice = NonNullable<ResetNoticeState["notice"]>;
+type Entry = Omit<ResetNews, "seq">;
+const MINUTE = 60_000;
+const AUTHOR = "thsottiaux";
+const ROOT = "https://x.com/thsottiaux/status/";
+const date = z.iso.datetime({ offset: true }).transform(Date.parse).pipe(z.int().nonnegative());
+const postId = z.string().regex(/^[1-9]\d{0,19}$/);
+const page = z.object({ items: z.array(z.unknown()).max(20) });
+const capture = z
+  .object({
+    id: z.uuid(),
+    authorHandle: z.literal(AUTHOR),
+    sourceKind: z.literal("x_post"),
+    sourceId: postId,
+    sourceUrl: z.string(),
+    textFull: z.string().trim().min(1).max(4096),
+    sourceTimestamp: date,
+    capturedAt: date,
+    version: z.int().positive(),
+    changed: z.boolean(),
+    previousVersionId: z.uuid().nullable(),
+    lastRecheckAt: date.nullable(),
+    recheckResult: z.enum(["changed", "unchanged"]).nullable(),
+    unreachableAt: date.nullable(),
+  })
+  .refine(
+    (x) =>
+      x.sourceUrl === ROOT + x.sourceId &&
+      x.sourceTimestamp <= x.capturedAt &&
+      ((x.version === 1 && !x.changed && !x.previousVersionId) ||
+        (x.version > 1 && x.changed && !!x.previousVersionId && x.previousVersionId !== x.id)) &&
+      (x.lastRecheckAt === null
+        ? x.recheckResult === null
+        : x.lastRecheckAt >= x.capturedAt && x.recheckResult !== null) &&
+      (x.unreachableAt === null || x.unreachableAt >= x.capturedAt)
+  );
+type Capture = z.infer<typeof capture>;
+
+function time(row: Capture) {
+  return row.lastRecheckAt ?? row.capturedAt;
+}
+
+function recent(input: Report, now: number) {
+  const parsed = page.safeParse(input.kind === "ok" ? input.payload : null);
+  if (!parsed.success) return null;
+  const rows = new Map<string, Capture>();
+  const rejected = new Set<string>();
+  let invalid = false;
+  for (const item of parsed.data.items) {
+    const author = z.object({ authorHandle: z.string().min(1) }).safeParse(item);
+    if (author.success && author.data.authorHandle !== AUTHOR) continue;
+    const r = capture.safeParse(item);
+    if (!r.success || time(r.data) > now || (r.data.unreachableAt ?? 0) > now) {
+      invalid = true;
+      continue;
+    }
+    const v = r.data;
+    const prev = rows.get(v.sourceId);
+    if (rejected.has(v.sourceId)) continue;
+    if (prev) {
+      const [early, late] = prev.version < v.version ? [prev, v] : [v, prev];
+      const same = early.version === late.version;
+      const conflict = same
+        ? early.id !== late.id ||
+          early.textFull !== late.textFull ||
+          early.capturedAt !== late.capturedAt ||
+          early.unreachableAt !== late.unreachableAt
+        : early.capturedAt >= late.capturedAt ||
+          (late.version === early.version + 1 && late.previousVersionId !== early.id);
+      if (conflict || prev.sourceTimestamp !== v.sourceTimestamp) {
+        rows.delete(v.sourceId);
+        rejected.add(v.sourceId);
+        invalid = true;
+        continue;
+      }
+      if (prev.version > v.version || (same && time(prev) >= time(v))) continue;
+    }
+    rows.set(v.sourceId, v);
+  }
+  return {
+    invalid,
+    rows: [...rows.values()].sort(
+      (a, b) => a.sourceTimestamp - b.sourceTimestamp || a.sourceId.localeCompare(b.sourceId)
+    ),
+  };
+}
+
+export function activeAnnouncement(state: ResetNoticeState | null, now: number) {
+  const post = state?.notice;
+  return (
+    !!post &&
+    post.announcedAt <= now &&
+    post.deadline > now &&
+    post.status !== "cancelled" &&
+    post.status !== "confirmed" &&
+    post.suspendedFor !== "withdrawn"
+  );
+}
+
+const normalized = (text: string) => text.trim().replace(/\s+/g, " ");
+const reply = /^@[\w]{1,15}\s+/;
+const relative =
+  /^(?:give it ([1-9]\d?) mins?(?:, should be all set)?|you have ([1-9]\d?) mins?)[.!]?$/i;
+const imminent = /^it is time[.!]?$/i;
+
+function describe(row: Capture, post: Notice, now: number): Entry | null {
+  const { sourceTimestamp: publishedAt, sourceId: id } = row;
+  const body = normalized(row.textFull);
+  const text = body.replace(reply, "");
+  const reference = ` ${post.sourceUrl}`;
+  const linked = body.endsWith(reference) && !reply.test(body);
+  const phrase = linked ? body.split(" ").slice(0, -1).join(" ") : text;
+  const base = {
+    post: id,
+    target: post.id,
+    publishedAt,
+    capturedAt: row.capturedAt,
+    detectedAt: now,
+    version: row.version,
+    association: linked
+      ? ("same" as const)
+      : reply.test(body)
+        ? ("other-reply" as const)
+        : ("unknown" as const),
+  };
+  if (linked && /^codex reset (?:is )?cancell?ed[.!]?$/i.test(phrase))
+    return { ...base, kind: "cancelled" };
+  if (linked && /^correction: codex reset\b/i.test(phrase)) {
+    const change = readDeadline({
+      text: phrase.replace(/^correction: /i, ""),
+      announced_at: publishedAt,
+    });
+    if (change && change.deadline > now)
+      return { ...base, kind: "corrected", deadline: change.deadline, bound: change.bound };
+    return { ...base, kind: "revision" };
+  }
+  if (imminent.test(phrase)) return { ...base, kind: "imminent" };
+  const minutes = relative.exec(phrase);
+  const value = Number(minutes?.[1] ?? minutes?.[2]);
+  if (value > 0 && value <= 60) return { ...base, kind: "estimate", minutes: value };
+  return null;
+}
+
+const recentFailure = (last: ResetBulletin | undefined, now: number, retryAt?: number) => {
+  const failures = last?.retry?.failures ?? 0;
+  return { until: retryResetRead(now, failures, retryAt), failures: failures + 1 };
+};
+function record(book: ResetBulletin, input: Entry) {
+  const last = book.events.findLast((x) => x.post === input.post && x.target === input.target);
+  if (
+    last &&
+    (last.publishedAt !== input.publishedAt ||
+      (input.version !== undefined && last.version !== undefined && input.version < last.version) ||
+      (last.kind === input.kind &&
+        last.minutes === input.minutes &&
+        last.deadline === input.deadline &&
+        last.bound === input.bound &&
+        last.otherDeadline === input.otherDeadline))
+  )
+    return;
+  const seq = (book.events.at(-1)?.seq ?? 0) + 1;
+  book.events = [...book.events, { ...input, seq }].slice(-RESET_NEWS_LIMIT);
+}
+
+function takeFollowUp(book: ResetBulletin, row: Capture, post: Notice, now: number) {
+  if (row.sourceTimestamp <= post.announcedAt || row.sourceId === post.id) return;
+  const last = book.events.findLast((e) => e.post === row.sourceId && e.target === post.id);
+  if (last && (row.version < (last.version ?? 1) || row.capturedAt < (last.capturedAt ?? 0)))
+    return;
+  // An upstream recheck is not a new warning. In particular, a mention can vanish during recapture.
+  if (row.unreachableAt !== null) {
+    if (last)
+      record(book, {
+        post: last.post,
+        target: last.target,
+        publishedAt: last.publishedAt,
+        detectedAt: now,
+        capturedAt: row.capturedAt,
+        kind: "retracted",
+        version: row.version,
+        association: last.association,
+      });
+    return;
+  }
+  // A previously visible version can still be served by a lagging cache after deletion.
+  if (last && row.version <= (last.version ?? 1)) return;
+  const next = describe(row, post, now);
+  if (!next) {
+    if (last && row.version > (last.version ?? 0))
+      record(book, {
+        post: last.post,
+        target: last.target,
+        publishedAt: last.publishedAt,
+        detectedAt: now,
+        capturedAt: row.capturedAt,
+        version: row.version,
+        kind: "revision",
+        association: "unknown",
+      });
+    return;
+  }
+  if (time(row) < now - RESET_NOTICE_FRESH_MS) return;
+  if (next.kind === "imminent" || next.kind === "estimate") {
+    const until = next.minutes
+      ? row.sourceTimestamp + next.minutes * MINUTE
+      : row.sourceTimestamp + RESET_NOTICE_FRESH_MS;
+    if (now >= until) return;
+  }
+  record(book, next);
+}
+
+function assessArchive(
+  book: ResetBulletin,
+  row: Capture,
+  post: Notice,
+  primary: Report | null,
+  now: number
+) {
+  if (row.sourceTimestamp !== post.announcedAt || row.unreachableAt !== null) {
+    book.archive = "inconsistent";
+    return;
+  }
+  const schedule = z
+    .object({
+      data: z.object({ scheduled_reset: z.object({ id: postId, text: z.string().max(4096) }) }),
+    })
+    .safeParse(primary?.kind === "ok" ? primary.payload : null);
+  if (time(row) < now - RESET_NOTICE_FRESH_MS) {
+    book.archive = "historical";
+    return;
+  }
+  const when = readDeadline({ text: row.textFull, announced_at: row.sourceTimestamp });
+  if (!when || when.deadline !== post.deadline || when.bound !== post.bound) {
+    book.archive = "inconsistent";
+    return;
+  }
+  if (schedule.success && schedule.data.data.scheduled_reset.id === post.id) {
+    book.archive =
+      normalized(schedule.data.data.scheduled_reset.text) === normalized(row.textFull)
+        ? "matched"
+        : "inconsistent";
+  }
+}
+
+type Observation = Pick<ResetBulletin, "comparison" | "otherDeadline">;
+function scheduleEvent(
+  state: ResetNoticeState,
+  previous: ResetNoticeState | null,
+  book: ResetBulletin,
+  rows: Capture[]
+) {
+  const post = state.notice;
+  if (post && post.deadline > state.checkedAt) {
+    const old = previous?.notice;
+    const changed =
+      old?.id !== post.id || old.deadline !== post.deadline || old.bound !== post.bound;
+    const disagreement = book.comparison === "conflict";
+    const statusChanged = old?.status !== post.status || old?.suspendedFor !== post.suspendedFor;
+    if (
+      changed ||
+      statusChanged ||
+      (disagreement && book.otherDeadline !== previous?.bulletin?.otherDeadline) ||
+      !previous?.bulletin
+    ) {
+      const copy = rows.find(
+        (r) => r.sourceId === post.id && r.sourceTimestamp === post.announcedAt
+      );
+      const kind =
+        post.status === "cancelled"
+          ? "cancelled"
+          : post.status === "confirmed"
+            ? "confirmed"
+            : post.suspendedFor === "withdrawn"
+              ? "withdrawn"
+              : disagreement
+                ? "conflict"
+                : changed && old?.id === post.id
+                  ? "corrected"
+                  : old?.status === "uncertain" && post.status === "scheduled" && old.id === post.id
+                    ? "restored"
+                    : "announced";
+      record(book, {
+        post: post.id,
+        target: post.id,
+        publishedAt: post.announcedAt,
+        detectedAt: state.checkedAt,
+        capturedAt: copy?.capturedAt ?? null,
+        kind,
+        association: "same",
+        deadline: post.deadline,
+        ...(post.bound ? { bound: post.bound } : {}),
+        ...(book.otherDeadline !== undefined ? { otherDeadline: book.otherDeadline } : {}),
+      });
+    }
+  }
+  for (const item of state.archive) {
+    if (
+      item.kind !== "hint" ||
+      item.id === post?.id ||
+      item.updatedAt !== state.checkedAt ||
+      item.announcedAt < state.checkedAt - RESET_NOTICE_FRESH_MS
+    )
+      continue;
+    record(book, {
+      post: item.id,
+      target: null,
+      kind: "hint",
+      association: "unknown",
+      publishedAt: item.announcedAt,
+      detectedAt: state.checkedAt,
+      capturedAt:
+        rows.find((r) => r.sourceId === item.id && r.sourceTimestamp === item.announcedAt)
+          ?.capturedAt ?? null,
+    });
+  }
+}
+
+/** A recent page can withhold confidence or warn the supervisor. Never restore a withdrawn
+ * schedule or set verifiedUntil here. Only the two fresh schedules can agree on a deadline. */
+export function readBulletin(
+  state: ResetNoticeState,
+  previous: ResetNoticeState | null,
+  primary: Report | null,
+  input: Report | null,
+  observation: Observation | null,
+  now: number,
+  started: number
+): ResetBulletin {
+  const prior = previous?.bulletin;
+  const active = activeAnnouncement(state, now);
+  const book: ResetBulletin = {
+    ...(observation ?? {
+      comparison: prior?.comparison ?? "unknown",
+      ...(prior?.otherDeadline === undefined ? {} : { otherDeadline: prior.otherDeadline }),
+    }),
+    // The poll interval separates starts. A slow transfer must not cost an extra Ops tick.
+    nextAt: input ? started + MINUTE : (prior?.nextAt ?? started),
+    events: prior?.events ?? [],
+    archive: "unknown",
+    feed: active ? (prior?.feed ?? "unavailable") : "inactive",
+  };
+  const parsed = input?.kind === "ok" ? recent(input, now) : null;
+  if (input) {
+    book.feed =
+      input.kind === "error" ? "unavailable" : !parsed || parsed.invalid ? "invalid" : "ok";
+    if (!parsed || (parsed.invalid && !parsed.rows.length))
+      book.retry = recentFailure(prior, now, input.kind === "error" ? input.retryAt : undefined);
+  } else if (prior?.retry) book.retry = prior.retry;
+  if (book.retry) book.nextAt = book.retry.until;
+  const rows = parsed?.rows ?? [];
+  if (primary) scheduleEvent(state, previous, book, rows);
+  const post = state.notice;
+  if (prior?.withheld && prior.withheld === post?.id) book.withheld = prior.withheld;
+  if (!active || !post) return book;
+  for (const row of rows) {
+    if (row.sourceId === post.id) assessArchive(book, row, post, primary, now);
+    else takeFollowUp(book, row, post, now);
+  }
+  // Pin the hold across page turnover. Re-reading the superseded copy is not a correction.
+  if (
+    book.archive === "inconsistent" ||
+    book.events.some(
+      (e) =>
+        e.target === post.id &&
+        e.association === "same" &&
+        e.post !== post.id &&
+        (e.kind === "cancelled" || e.kind === "corrected" || e.kind === "revision")
+    )
+  )
+    book.withheld = post.id;
+  return book;
+}

@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 /** Public notice delivery only. A public report never confirms a private account refill. */
 import { z } from "zod";
+import { activeAnnouncement, readBulletin } from "@minsky/domain/capacity/reset-bulletins";
 import {
   RESET_NOTICE_FRESH_MS,
   retryResetRead,
@@ -9,6 +10,7 @@ import {
 } from "@minsky/domain/capacity/codex-reset-notice";
 import {
   fetchResetBeacon,
+  fetchResetEvidence,
   fetchResetStatus,
   readResetCache,
   writeResetCache,
@@ -19,6 +21,7 @@ export interface ResetCheckIo {
   now(): number;
   read(): Promise<ResetNoticeState | null>;
   beacon(now: number): Promise<ResetTransportResult>;
+  evidence?(now: number): Promise<ResetTransportResult>;
   fetch(now: number): Promise<ResetTransportResult>;
   write(state: ResetNoticeState): Promise<void>;
 }
@@ -53,6 +56,54 @@ const beaconReport = z.object({
 function refreshBefore(state: ResetNoticeState, until: number) {
   const lead = RESET_POLL_MS + RESET_TICK_BUDGET_MS;
   return Math.min(state.nextCheckAt, Math.max(state.checkedAt + RESET_POLL_MS, until - lead));
+}
+
+function differentTopic(
+  { answer, publicationState }: z.infer<typeof beaconReport>,
+  post: NonNullable<ResetNoticeState["notice"]>
+) {
+  const unrelated = answer.posts.every(
+    (p) =>
+      p.postId !== post.id &&
+      /^[1-9]\d{0,19}$/.test(p.postId) &&
+      p.sourceUrl === `https://x.com/thsottiaux/status/${p.postId}` &&
+      p.authorHandle === "thsottiaux"
+  );
+  return (
+    unrelated &&
+    (answer.posts.length > 0 || (answer.state === "hinted" && publicationState === "hinted"))
+  );
+}
+
+function comparison(state: ResetNoticeState, beacon: ResetTransportResult | null) {
+  const post = state.notice;
+  const parsed = beaconReport.safeParse(beacon?.kind === "ok" ? beacon.payload : null);
+  if (
+    !parsed.success ||
+    !post ||
+    parsed.data.calculatedAt !== state.beaconCursor ||
+    parsed.data.validUntil <= state.checkedAt ||
+    parsed.data.calculatedAt < post.announcedAt
+  )
+    return { comparison: "unknown" } as const;
+  if (differentTopic(parsed.data, post)) return { comparison: "other-post" } as const;
+  const { answer } = parsed.data;
+  const [one] = answer.posts;
+  if (state.corroboration === "disagreed") {
+    const linked =
+      answer.posts.length === 1 &&
+      one?.postId === post.id &&
+      one.publishedAt === post.announcedAt &&
+      one.authorHandle === "thsottiaux" &&
+      one.sourceUrl === post.sourceUrl;
+    return {
+      comparison: "conflict",
+      ...(linked && answer.deadline !== null && answer.deadline !== post.deadline
+        ? { otherDeadline: answer.deadline }
+        : {}),
+    } as const;
+  }
+  return { comparison: state.corroboration === "agreed" ? "same-post" : "unknown" } as const;
 }
 
 /** Compare two interpretations of the same post. This is still one source. */
@@ -93,6 +144,13 @@ function crossCheck(
   const generation = { beaconCursor: calculatedAt };
   const [source] = answer.posts;
   const until = Math.min(post.deadline, state.cursor + RESET_NOTICE_FRESH_MS, validUntil);
+  if (differentTopic(parsed.data, post)) {
+    return {
+      ...generation,
+      ...unavailable,
+      ...(valid ? { nextCheckAt: refreshBefore(state, until) } : {}),
+    };
+  }
   if (
     publicationState !== "scheduled" ||
     answer.state !== "scheduled" ||
@@ -165,12 +223,27 @@ export async function runResetCheck(io: ResetCheckIo, mode: "tick" | "preview" =
   const previous = mode === "tick" ? await io.read() : null;
   const started = io.now();
   if (previous && started < previous.checkedAt) throw new Error("reset reader clock regressed");
-  if (previous && started < previous.nextCheckAt) return { checked: false, state: previous };
+  const live = activeAnnouncement(previous, started);
+  const due = !previous?.bulletin || started >= previous.bulletin.nextAt;
+  if (previous && started < previous.nextCheckAt) {
+    if (!io.evidence || !live || !due) return { checked: false, state: previous };
+    // A follow-up tick must not freshen either schedule or move their retry clocks.
+    const page = await io.evidence(started);
+    const now = io.now();
+    if (now < started) throw new Error("reset reader clock regressed");
+    const state = {
+      ...previous,
+      bulletin: readBulletin(previous, previous, null, page, null, now, started),
+    };
+    await io.write(state);
+    return { checked: true, state };
+  }
 
   const backoff = previous?.beaconBackoff;
-  const [response, beacon] = await Promise.all([
+  const [response, beacon, page] = await Promise.all([
     io.fetch(started),
     backoff && started < backoff.until ? null : io.beacon(started),
+    io.evidence && due && (live || !previous) ? io.evidence(started) : null,
   ]);
   const received = io.now();
   if (received < started) throw new Error("reset reader clock regressed");
@@ -190,6 +263,16 @@ export async function runResetCheck(io: ResetCheckIo, mode: "tick" | "preview" =
   } else {
     delete state.beaconBackoff;
   }
+  if (io.evidence)
+    state.bulletin = readBulletin(
+      state,
+      previous,
+      response,
+      page,
+      comparison(state, beacon),
+      received,
+      started
+    );
   if (mode === "tick") await io.write(state);
   return { checked: true, state };
 }
@@ -207,6 +290,7 @@ async function main() {
       read: readResetCache,
       fetch: fetchResetStatus,
       beacon: fetchResetBeacon,
+      evidence: fetchResetEvidence,
       write: writeResetCache,
     },
     preview ? "preview" : "tick"
@@ -221,6 +305,12 @@ async function main() {
         reason: state.reason,
         status: state.notice?.status ?? null,
         deadline: state.notice?.deadline ?? null,
+        bound: state.notice?.bound ?? null,
+        post: state.notice?.id ?? null,
+        comparison: state.bulletin?.comparison,
+        archive: state.bulletin?.archive,
+        otherDeadline: state.bulletin?.otherDeadline ?? null,
+        feed: state.bulletin?.feed,
       })
     );
   }

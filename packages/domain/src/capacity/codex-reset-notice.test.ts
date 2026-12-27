@@ -48,6 +48,49 @@ function ok(at: number, scheduled: unknown, latest: unknown = null, watch: unkno
 const start = (at = POSTED) => updateResetNotice(null, ok(at, initial), at);
 
 describe("public Codex announcements", () => {
+  test("keeps the next reset's Pacific upper bound distinct from a completed Plus reset", () => {
+    const published = Date.parse("2026-12-27T01:21:52Z");
+    const target = Date.parse("2026-12-28T00:00:00Z");
+    const id = "2136995950824673692";
+    const text =
+      "Plus reset got a bit stuck, but done now. Tomorrow there is another one to celebrate the holidays. Lands by 4pm PST. https://t.co/kNRVie2zPr";
+    const current = schedule(post(id, published, text), target);
+    const prior = updateResetNotice(null, ok(SECOND_POST, followUp), SECOND_POST);
+    const expired = updateResetNotice(prior, ok(SECOND_DEADLINE, followUp), SECOND_DEADLINE);
+    const now = published + MINUTE;
+    const next = updateResetNotice(expired, ok(now, current, current), now);
+
+    expect(next.notice).toMatchObject({
+      id,
+      status: "scheduled",
+      deadline: target,
+      bound: "by",
+      firstSeenAt: now,
+      announcedAt: published,
+    });
+    expect(next.archive.some((row) => row.id === id && row.status === "confirmed")).toBe(false);
+    expect(resetNoticeStateSchema.parse(next)).toEqual(next);
+    expect(start().notice?.bound).toBe("by");
+    expect(
+      updateResetNotice(null, ok(POSTED, { ...initial, text: "Reset at 1pm PST." }), POSTED).notice
+        ?.bound
+    ).toBe("at");
+
+    for (const invalid of [
+      text.replace("got a bit stuck", "hit an outage"),
+      text.replace("another one", "another sale"),
+      text.replace("another one", "maybe another one"),
+      text.replace("Lands", "Cancelled. Lands"),
+      text.replace("4pm PST", "4pm"),
+      text.replace("4pm PST", "4pm PST or 5pm PST"),
+      text.replace("Lands by 4pm PST.", "Runs 10pm PST until 2am PST."),
+      text.replace("Lands", "Maintenance ends"),
+    ]) {
+      const rejected = updateResetNotice(null, ok(now, { ...current, text: invalid }), now);
+      expect(rejected.notice).toBeNull();
+    }
+  });
+
   test("resolves a deadline in the post's local day, and records the next post's two roles", () => {
     const before = start();
     expect(before).toMatchObject({

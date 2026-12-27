@@ -22,6 +22,7 @@ const MARKERS = {
   receipt: "codex-reset-receipt.json",
   review: "codex-reset-review.json",
   notice: "codex-reset-notice.json",
+  newsReceipt: "codex-reset-delivered.json",
   pace: "codex-reset-pace.json",
   applied: "codex-reset-applied.json",
 } as const;
