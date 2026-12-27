@@ -82,6 +82,83 @@ const ANSWERED_ASK: WakeSignalPayload = {
 };
 
 describe("conversation-keyed delivery (mt#4476)", () => {
+  test("a former holder cannot drain a legacy notice without a verifiable owner", async () => {
+    const repo = new FakeWakePendingRepository();
+    const legacy = { ...ANSWERED_ASK, askId: "main-goal:mt#91", kind: "goal.standstill" as const };
+    await repo.insert(legacy);
+    await repo.insert({
+      ...legacy,
+      askId: "main-goal:mt#92",
+      notice: { chat: "Rules supervisor", stepIds: [] },
+    });
+    await repo.insert(ANSWERED_ASK);
+
+    const delivered = await enrichWakeResponse(NOT_ALLOWLISTED_TOOL, {}, repo, undefined, {
+      callerAgentId: AGENT_ID,
+      supervisorRegister: () =>
+        JSON.stringify({
+          rules: {
+            holder: "11111111-1111-4111-8111-111111111122",
+            app: "codex",
+            phase: "active",
+            log: [],
+            since: "2026-12-24T05:00:00Z",
+          },
+        }),
+      nowMs: Date.parse("2026-12-24T06:00:00Z"),
+    });
+    expect(delivered?.text).toContain(ANSWERED_ASK.askId);
+    expect(delivered?.text).not.toContain("goal.standstill");
+    expect(
+      repo
+        .listAll()
+        .slice(0, 2)
+        .map((row) => row.drainedAt)
+    ).toEqual([null, null]);
+  });
+
+  test("only a current Claude holder can drain its supervisor notice on the MCP path", async () => {
+    const holder = AGENT_ID.slice(AGENT_ID.lastIndexOf(":") + 1);
+    const chat = "Rules supervisor";
+    const since = "2026-01-01T00:00:00Z";
+    const owner = { area: "rules", app: "claude" as const, holder, since };
+    const repo = new FakeWakePendingRepository();
+    const notice = { chat, stepIds: ["mt#22"], owner };
+    const goal = {
+      ...ANSWERED_ASK,
+      askId: "main-goal:mt#21",
+      kind: "goal.standstill" as const,
+      notice,
+    };
+    await repo.insert(goal);
+    await repo.insert(ANSWERED_ASK);
+    const receive = (active: string) =>
+      enrichWakeResponse(NOT_ALLOWLISTED_TOOL, {}, repo, undefined, {
+        callerAgentId: AGENT_ID,
+        supervisorRegister: () =>
+          JSON.stringify({
+            rules: { holder: active, app: owner.app, phase: "active", log: [], since },
+          }),
+        nowMs: Date.parse("2026-12-24T18:00:00Z"),
+      });
+    const first = await receive("11111111-1111-4111-8111-111111111122");
+    expect(first?.text).toContain(ANSWERED_ASK.askId);
+    expect(first?.text).not.toContain(goal.askId);
+    expect((await receive(holder))?.text).toContain(goal.askId);
+    const codex = { ...owner, app: "codex" as const };
+    const address = `com.openai.codex:conv:${holder}`;
+    await repo.insert({ ...goal, agentId: address, notice: { ...notice, owner: codex } });
+    expect(
+      await enrichWakeResponse(NOT_ALLOWLISTED_TOOL, {}, repo, undefined, {
+        callerAgentId: address,
+        supervisorRegister: () => {
+          throw new Error("Codex delivery belongs to its hook");
+        },
+      })
+    ).toBeNull();
+    expect(repo.listAll().at(-1)?.drainedAt).toBeNull();
+  });
+
   test("delivers on a tool that is NOT on the session allowlist", async () => {
     const repo = new FakeWakePendingRepository();
     await repo.insert(ANSWERED_ASK);
