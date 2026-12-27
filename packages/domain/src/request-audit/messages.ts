@@ -3,9 +3,9 @@
  * typed in a set of conversations, and what they said to him last that he has
  * not answered.
  *
- * Which text is his is decided by `user-line-origin.ts` and
- * `principal-authored-text.ts`. This module only knows WHERE a transcript keeps
- * his words, which is more places than the `user` lines the turn table is built
+ * `user-line-origin.ts` and `principal-authored-text.ts` identify candidate
+ * inputs. A Codex sender label can leave the author unresolved. A transcript
+ * keeps these inputs in more places than the `user` lines the turn table is built
  * from: a message typed while the agent was working, an answer on a question
  * card, and the words he types when he refuses a tool call.
  */
@@ -31,8 +31,8 @@ export interface AuditMessage {
   /** Id of the conversation it stands in. */
   chat: string;
   at: string;
-  /** `him`: he typed it. `chat`: the chat said it to him, and he has not written there since. */
-  from: "him" | "chat";
+  /** Unverified inputs need review but cannot supply his words for a decision. */
+  from: "him" | "chat" | "unverified";
   text: string;
   /** Only his words, when `text` also holds a question he answered or a passage he replied to. */
   own?: string;
@@ -222,6 +222,11 @@ function hisWords(raw: string): HisWords | null {
 /** Text for `/compact`, typed or pasted. An agent drafted it, so it is not his. */
 const COMPACT_COMMAND = /^\/compact(?=\s|$)/;
 
+// The legacy queue helper put this label into ordinary user text. Both a send
+// and an exact paste can have user provenance, even in a composer turn. A label
+// is a reason to review the input, never proof of who sent it.
+const CODEX_SENDER_LABEL = /^\[from [^\]\r\n]+\](?=\s|$)/;
+
 /**
  * Writers whose lines do not start a new turn: a hook's remark, a loaded skill
  * or a summary comes in the middle of one.
@@ -267,7 +272,9 @@ export function readChats(chats: Iterable<ChatLines>): {
     };
     /** False for a copy: a forked chat repeats the ids, an imported one the time and the text. */
     const add = (message: AuditMessage): boolean => {
-      const sameWords = `${message.at}\n${message.text}`;
+      // An unrelated send with the same body and time cannot resolve a disputed input.
+      const sameWords =
+        message.from === "unverified" ? message.id : `${message.at}\n${message.text}`;
       if (seen.has(message.id) || seen.has(sameWords)) return false;
       seen.add(message.id).add(sameWords);
       messages.push(message);
@@ -276,7 +283,8 @@ export function readChats(chats: Iterable<ChatLines>): {
 
     /** What his last turn left open: all of the chat's current turn, and older questions. */
     let unanswered: AuditMessage[] = [];
-    for (const line of isCodexRollout(lines[0]) ? codexRolloutLines(lines) : lines) {
+    const codex = isCodexRollout(lines[0]);
+    for (const line of codex ? codexRolloutLines(lines) : lines) {
       if (line === null) leaveOut("unreadable_line");
       const type = readField(line, "type");
       if (type === "custom-title") summary.title = asText(readField(line, "customTitle"));
@@ -291,7 +299,11 @@ export function readChats(chats: Iterable<ChatLines>): {
       const raw = card?.text ?? promptText(prompt);
       if (!raw.trim()) continue;
       const writer = classifyUserLineOrigin(prompt);
-      const words = writer === OPERATOR_ORIGIN ? (card ?? hisWords(raw)) : null;
+      // A peer can quote a card or paste inside the body. Keep that evidence
+      // intact instead of interpreting it as an answer from the person.
+      const labelled = codex && CODEX_SENDER_LABEL.test(raw.trimStart());
+      const words =
+        writer === OPERATOR_ORIGIN ? (labelled ? { text: raw } : (card ?? hisWords(raw))) : null;
       const drafted = words !== null && COMPACT_COMMAND.test(words.text);
       if (!words?.text || drafted) {
         const byApp = writer === OPERATOR_ORIGIN;
@@ -299,6 +311,11 @@ export function readChats(chats: Iterable<ChatLines>): {
         if (!byApp && !WITHIN_A_TURN.includes(writer)) {
           unanswered = unanswered.filter((said) => holdsQuestion(said.text));
         }
+        continue;
+      }
+      if (labelled || (codex && CODEX_SENDER_LABEL.test(words.text))) {
+        if (!add(toMessage(line, "unverified", words))) leaveOut("copy");
+        // Only a confirmed reply can clear a question the chat put to him.
         continue;
       }
       const message = toMessage(line, "him", words);
