@@ -231,14 +231,47 @@ describe("changes between schedule checks", () => {
     }
   );
 
-  test.each(["same page", "reverse and repeat", noSavedCapture, "single copy"])(
-    "resolved conflicts stay resolved after restart until new evidence appears (%s)",
-    (kind) => {
+  const otherCopy = { ...original, textFull: conflictingText };
+  const disputedPage = [original, otherCopy];
+  const thirdCopy = { ...original, textFull: "Another archived edit." };
+  test.each([
+    { name: "same page", initialPage: disputedPage, cached: disputedPage },
+    {
+      name: "reverse and repeat",
+      initialPage: disputedPage,
+      cached: [otherCopy, otherCopy, original],
+    },
+    { name: noSavedCapture, initialPage: disputedPage, cached: disputedPage, unsaved: true },
+    { name: "single copy", initialPage: [otherCopy], cached: [otherCopy] },
+    { name: "only the contradiction", initialPage: disputedPage, cached: [otherCopy] },
+    {
+      name: "conflict before the first save",
+      initialPage: disputedPage,
+      cached: [otherCopy],
+      unsaved: true,
+    },
+    {
+      name: "only the duplicate contradictions",
+      initialPage: disputedPage,
+      cached: [otherCopy, otherCopy],
+    },
+    { name: "the saved copy rejoins", initialPage: [otherCopy], cached: disputedPage },
+    {
+      name: "two cached rows from a larger page",
+      initialPage: [...disputedPage, thirdCopy],
+      cached: [thirdCopy, otherCopy],
+    },
+    {
+      name: "normalized single copy",
+      initialPage: disputedPage,
+      cached: [{ ...otherCopy, textFull: "  An  unrelated update. " }],
+    },
+  ])(
+    "resolved conflicts stay resolved after restart until new evidence appears ($name)",
+    ({ initialPage, cached, unsaved }) => {
       const before = agreed(original);
-      if (kind === noSavedCapture) delete before.bulletin?.versions;
-      const other = { ...original, textFull: conflictingText };
-      const disputed = kind === "single copy" ? [other] : [original, other];
-      const held = restart(evidenceOnly(before, disputed));
+      if (unsaved) delete before.bulletin?.versions;
+      const held = restart(evidenceOnly(before, initialPage));
       expect(held.bulletin?.withheld).toBe(first.id);
       const recoveredAt = seen + 2 * MINUTE;
       const fresh = checkBoth(held, seen + MINUTE, recoveredAt);
@@ -246,22 +279,21 @@ describe("changes between schedule checks", () => {
       const until = recoveredAt + CADENCE;
       const replayAt = seen + 3 * MINUTE;
       expect(currentResetOffer(fresh, replayAt)?.verifiedUntil).toBe(until);
-      const copies = kind === "reverse and repeat" ? [other, other, original] : disputed;
-      const replayed = restart(evidenceOnly(restart(fresh), copies, replayAt, recoveredAt));
+      const replayed = restart(evidenceOnly(restart(fresh), cached, replayAt, recoveredAt));
       expect(currentResetOffer(replayed, replayAt)?.verifiedUntil).toBe(until);
       expect(events(replayed)).toEqual(events(fresh));
       expect(JSON.stringify(replayed)).not.toContain(conflictingText);
 
       const later = seen + 4 * MINUTE;
-      const changed = { ...other, ...rechecked(later) };
-      const newItems = kind === "single copy" ? [changed] : [original, changed];
+      const changed = { ...otherCopy, ...rechecked(later) };
+      const newItems = cached.length === 1 ? [changed] : [original, changed];
       const again = restart(evidenceOnly(replayed, newItems, later, recoveredAt));
       expect(currentResetOffer(again, later)?.verifiedUntil).toBeNull();
       expect(events(again)).toEqual([
         ...events(fresh),
         expect.objectContaining({ kind: "revision", detectedAt: later, withheld: true }),
       ]);
-      const repeated = restart(evidenceOnly(again, copies, later + MINUTE, recoveredAt));
+      const repeated = restart(evidenceOnly(again, cached, later + MINUTE, recoveredAt));
       expect(events(repeated)).toEqual(events(again));
       expect(repeated.bulletin?.withheld).toBe(first.id);
       const stale = checkBoth(repeated, later, later + 2 * MINUTE);
@@ -270,6 +302,23 @@ describe("changes between schedule checks", () => {
       expect(events(recovery).at(-1)?.kind).toBe("restored");
     }
   );
+
+  test("a new undated contradiction still suspends an offer alongside resolved copies", () => {
+    const held = restart(evidenceOnly(agreed(original), disputedPage));
+    const recoveredAt = seen + 2 * MINUTE;
+    const restored = checkBoth(held, seen + MINUTE, recoveredAt);
+    const later = recoveredAt + MINUTE;
+
+    const mixed = restart(evidenceOnly(restored, [...disputedPage, thirdCopy], later, recoveredAt));
+
+    expect(mixed.bulletin?.withheld).toBe(first.id);
+    expect(events(mixed)).toEqual([
+      ...events(restored),
+      expect.objectContaining({ kind: "revision", withheld: true, detectedAt: later }),
+    ]);
+    expect(checkBoth(mixed, later, later + MINUTE).bulletin?.withheld).toBe(first.id);
+    expect(checkBoth(mixed, later + 1, later + 2 * MINUTE).bulletin?.withheld).toBeUndefined();
+  });
 
   test("a disputed linked reply holds only its own cancellation pending verification", () => {
     const saved = cancellation("reply");

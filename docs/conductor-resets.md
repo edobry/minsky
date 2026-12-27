@@ -101,9 +101,11 @@ A dispute about a reply blocks that reply alone. A cached check at or before the
 conflict cannot clear it. A newer matching capture can clear the conflict, and
 the two fresh schedules still have to agree before restoring the offer.
 
-The marker remembers up to 32 sets of contradictory copies by fingerprint and
-time. It uses the latest check time or, for an undated copy, the first sighting
-of the set. Reordering or repeating identical rows leaves that time unchanged.
+The marker remembers up to 32 disputed copies by fingerprint and time. Each
+fingerprint covers the normalized copy, including its version, check and removal
+times. The cutoff is the latest check or removal time, or the first sighting of
+an undated copy. A cached subset, repeated rows and a different order leave it
+unchanged.
 
 The watcher keeps up to 32 post versions. It protects the current announcement and
 its conflict cutoff even when unrelated posts fill the page. A correction can take
@@ -116,7 +118,7 @@ drops an older one first so a busy post cannot displace the only evidence for a
 linked reply. A newer verification clears the pending dispute. The marker keeps
 up to 32 resolved fingerprints separately, shared by disputed pages and individual
 copies. A replay after restart cannot suspend the offer again or clear a newer hold.
-A changed set of copies, a newly dated contradiction or an evicted fingerprint
+An unseen copy, a newly dated contradiction or an evicted fingerprint
 can trigger another hold. The marker stores hashes, never the text of a dispute.
 
 A check that says the body changed puts the old text in doubt. A replay of an older

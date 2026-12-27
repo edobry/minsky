@@ -122,8 +122,7 @@ const bulletin = z.strictObject({
       z.strictObject({
         post: id,
         captureId: z.uuid(),
-        bodyHash: fingerprint,
-        unreachableAt: epoch.optional(),
+        fingerprint,
         at: epoch,
       })
     )

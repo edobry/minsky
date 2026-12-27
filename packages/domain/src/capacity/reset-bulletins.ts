@@ -215,10 +215,10 @@ function retainEvidence<T extends { post: string; recheck?: { changed: boolean }
   return entries.filter((_, i) => i !== evict);
 }
 
-function singleFingerprint(captureId: string, bodyHash: string, removedAt?: number | null) {
-  return createHash("sha256")
-    .update(JSON.stringify([captureId, bodyHash, removedAt ?? null]))
-    .digest("hex");
+// Parsing fixes the field order and normalizes whitespace. Bind the whole observation,
+// including any check or removal time. A different page layout changes no identity.
+function copyFingerprint(row: Capture) {
+  return createHash("sha256").update(JSON.stringify(row)).digest("hex");
 }
 
 function resolved(book: ResetBulletin, post: string, fingerprint: string) {
@@ -227,9 +227,9 @@ function resolved(book: ResetBulletin, post: string, fingerprint: string) {
   );
 }
 
-// Only a newer accepted observation can retire a dispute. Keep its identity
-// apart from pending cutoffs so a replay can neither suspend nor clear a hold.
-function rememberResolution(book: ResetBulletin, post: string, activePost: string) {
+function rememberResolution(book: ResetBulletin, checked: Capture, activePost: string) {
+  const post = checked.sourceId;
+  const pending = [...(book.undatedConflicts ?? []), ...(book.pageConflicts ?? [])];
   function remember(fingerprint: string) {
     if (resolved(book, post, fingerprint)) return;
     book.resolvedConflicts = retainEvidence(
@@ -237,18 +237,18 @@ function rememberResolution(book: ResetBulletin, post: string, activePost: strin
       activePost
     );
   }
-  for (const row of book.undatedConflicts ?? []) {
-    if (row.post === post)
-      remember(singleFingerprint(row.captureId, row.bodyHash, row.unreachableAt));
+  // A lone conflicting copy may later return beside the original undated
+  // capture. Only record that original if this very capture was verified.
+  if (book.undatedConflicts?.some((x) => x.post === post && x.captureId === checked.id)) {
+    remember(copyFingerprint({ ...checked, lastRecheckAt: null, recheckResult: null }));
   }
-  for (const row of book.pageConflicts ?? []) {
-    if (row.post === post) remember(row.fingerprint);
+  for (const entry of pending) {
+    if (entry.post === post) remember(entry.fingerprint);
   }
 }
 
-// A page can contradict itself even if no version has been saved yet. Only
-// keep the first observation of each distinct set, independent of ordering,
-// repeated rows and harmless whitespace. The normalized text stays in memory.
+// A page can contradict itself before the first saved version. Keep each
+// observation independently so a cached subset retains the same cutoff.
 function notePageConflict(
   book: ResetBulletin,
   post: string,
@@ -256,19 +256,23 @@ function notePageConflict(
   activePost: string,
   now: number
 ) {
-  const unique = new Set(group.map((row) => JSON.stringify(row)));
-  const fingerprint = createHash("sha256")
-    .update(JSON.stringify([...unique].sort()))
-    .digest("hex");
-  if (resolved(book, post, fingerprint)) return;
-  const history = book.pageConflicts ?? [];
-  if (!history.some((entry) => entry.post === post && entry.fingerprint === fingerprint)) {
+  const pending = new Map(group.map((row) => [copyFingerprint(row), row]));
+  for (const [fingerprint, row] of pending) {
+    if (resolved(book, post, fingerprint)) continue;
+    const history = book.pageConflicts ?? [];
+    if (history.some((x) => x.post === post && x.fingerprint === fingerprint)) continue;
+    const prior = book.undatedConflicts?.find(
+      (x) => x.post === post && x.fingerprint === fingerprint
+    );
+    // Carry the highest cutoff forward even if another post crowds out an older entry.
     const at = Math.max(
-      ...group.map((row) => Math.max(row.lastRecheckAt ?? now, row.unreachableAt ?? 0))
+      row.lastRecheckAt ?? prior?.at ?? now,
+      row.unreachableAt ?? 0,
+      ...history.filter((x) => x.post === post).map((x) => x.at)
     );
     book.pageConflicts = retainEvidence([...history, { post, fingerprint, at }], activePost);
   }
-  if (post === activePost) {
+  if (post === activePost && book.pageConflicts?.some((x) => x.post === post)) {
     book.withheld = activePost;
     book.archive = "inconsistent";
   }
@@ -292,21 +296,14 @@ function trackVersion(book: ResetBulletin, row: Capture, now: number, activePost
         return false;
       const conflict = last.bodyHash !== bodyHash;
       const undated = conflict && row.lastRecheckAt === null;
-      if (
-        undated &&
-        resolved(book, row.sourceId, singleFingerprint(row.id, bodyHash, row.unreachableAt))
-      )
-        return false;
+      const fingerprint = copyFingerprint(row);
+      if (conflict && resolved(book, row.sourceId, fingerprint)) return false;
       // A cached copy is evidence of the same conflict. Only its first discovery
       // or a new observation can advance the cutoff for verifying the saved body.
       const prior =
         undated && last.recheck?.changed
           ? book.undatedConflicts?.find(
-              (x) =>
-                x.post === row.sourceId &&
-                x.captureId === row.id &&
-                x.bodyHash === bodyHash &&
-                (x.unreachableAt ?? null) === row.unreachableAt
+              (x) => x.post === row.sourceId && x.fingerprint === fingerprint
             )
           : undefined;
       const observedAt = undated ? (prior?.at ?? now) : time(row);
@@ -329,8 +326,7 @@ function trackVersion(book: ResetBulletin, row: Capture, now: number, activePost
               {
                 post: row.sourceId,
                 captureId: row.id,
-                bodyHash,
-                ...(row.unreachableAt === null ? {} : { unreachableAt: row.unreachableAt }),
+                fingerprint,
                 at: observedAt,
               },
             ],
@@ -371,7 +367,7 @@ function trackVersion(book: ResetBulletin, row: Capture, now: number, activePost
     [...versions.filter((r) => r.post !== row.sourceId), tracked],
     activePost
   );
-  if (currentBody(row)) rememberResolution(book, row.sourceId, activePost);
+  if (currentBody(row)) rememberResolution(book, row, activePost);
   if (book.undatedConflicts) {
     // Retire the pending fingerprints on a verified match, replacement or eviction.
     book.undatedConflicts = book.undatedConflicts.filter((x) =>
