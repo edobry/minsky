@@ -18,6 +18,12 @@
  * `./standing-goals-look`.
  */
 
+import {
+  noticeRecipient,
+  noticeProgress,
+  standstillKey,
+  parseStandstillKey,
+} from "./standing-goals-notice";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { MAX_WAKE_BODY_CHARS } from "../ask/wake-pending-repository";
 import { clock, MAX_NAMED_TASKS } from "./hourly-watch";
@@ -25,6 +31,7 @@ import {
   DEFAULT_STANDING_GOALS_CONFIG,
   type GoalQuestions,
   type GoalReading,
+  type GoalNotice,
   type GoalVerdict,
   type OpenAsk,
   type StandingGoalsConfig,
@@ -57,34 +64,20 @@ export const DEFAULT_SPEAK_CONFIG: SpeakConfig = {
   noteMs: 24 * HOUR_MS,
 };
 
-/** Every message key starts with this, so that the rows can be found again. */
-export const STANDSTILL_KEY_PREFIX = "main-goal:";
-
-/**
- * One standstill as one chat was told of it: the goal, the moment it last moved, and the
- * conversation that carried the mark. The same standstill has another key for another chat, so
- * a chat that takes a mark over is told too. The parts are joined by colons, and the goal is
- * the second of them: the retention sweep reads it there (`../ask/wake-pending-retention`).
- */
-export function standstillKey(goalId: string, sinceMs: number, conversationId: string): string {
-  return `${STANDSTILL_KEY_PREFIX}${goalId}:${sinceMs}:${conversationId}`;
-}
-
-/** The parts of a key, or null when it is none. */
-export function parseStandstillKey(
-  key: string
-): { goalId: string; sinceMs: number; conversationId: string } | null {
-  if (!key.startsWith(STANDSTILL_KEY_PREFIX)) return null;
-  // A task id holds no colon. The chat's id comes last, whatever it holds.
-  const [goalId, since, ...rest] = key.slice(STANDSTILL_KEY_PREFIX.length).split(":");
-  const conversationId = rest.join(":");
-  if (!goalId || !since || !conversationId) return null;
-  const sinceMs = Number(since);
-  return Number.isFinite(sinceMs) ? { goalId, sinceMs, conversationId } : null;
-}
+export { STANDSTILL_KEY_PREFIX, standstillKey, parseStandstillKey } from "./standing-goals-notice";
 
 /** That a chat was told of one standstill. Which chat is in the key. */
 export interface ToldRecord {
+  notice?: GoalNotice;
+  /** No single, validated delivery for this key. */
+  uncertain?: boolean;
+  /** A confirmed receipt from the addressed chat, not just a database drain. */
+  receivedMs?: number;
+  /** Present for uniquely validated, current-format wake rows only. */
+  rowId?: string;
+  body?: string;
+  agent?: string;
+  paused?: boolean;
   key: string;
   toldMs: number;
   /** When the chat received it with a Minsky tool result, or null while it waits. */
@@ -97,6 +90,7 @@ export type MessagesSwitch =
   | { state: "unknown"; reason: string };
 
 export interface GoalMessage {
+  notice?: GoalNotice;
   key: string;
   goalId: string;
   chat: string;
@@ -394,7 +388,7 @@ export function withCurrentQuestions(
 }
 
 /** The last time this chat was told of this goal, whatever the standstill, or null. */
-function lastTold(
+export function lastTold(
   told: ReadonlyMap<string, ToldRecord>,
   goalId: string,
   conversationId: string
@@ -406,6 +400,18 @@ function lastTold(
     if (last === null || record.toldMs > last.toldMs) last = record;
   }
   return last;
+}
+
+/** History for the marked goal. A missing or replaced holder cannot authorize a pause,
+ * but a change of holder is not evidence that the named work moved. */
+function lastForMark(told: ReadonlyMap<string, ToldRecord>, goal: GoalReading): ToldRecord | null {
+  let latest: ToldRecord | null = null;
+  for (const row of told.values()) {
+    if (!row.notice || row.uncertain || row.notice.chat !== goal.chat) continue;
+    if (parseStandstillKey(row.key)?.goalId !== goal.id) continue;
+    if (!latest || row.toldMs > latest.toldMs) latest = row;
+  }
+  return latest;
 }
 
 /** What follows from one look: whom to tell now, and what stands on the list. */
@@ -421,8 +427,22 @@ export function planSpeak(
   if (look.state !== "looked") return plan;
 
   for (const { goal, verdict } of look.goals) {
+    const previous = lastForMark(told, goal);
     if (verdict.state === "could-not-look") {
-      plan.lines.push(line("could-not-look", goal, `Could not look: ${verdict.reason}.`));
+      const original = previous && parseStandstillKey(previous.key);
+      const pending = previous && noticeProgress(goal, previous, nowMs);
+      const preserve = original && (pending?.kind === "pending" || pending?.kind === "priority");
+      const detail = preserve
+        ? ` Last known standstill since ${when(original.sinceMs, nowMs)}.`
+        : "";
+      plan.lines.push(
+        line(
+          "could-not-look",
+          goal,
+          `Could not look: ${verdict.reason}.${detail}`,
+          preserve ? { sinceMs: original.sinceMs, toldMs: previous?.toldMs ?? null } : {}
+        )
+      );
       continue;
     }
 
@@ -432,10 +452,54 @@ export function planSpeak(
     if (asks.length > 0) plan.lines.push(questionLine(goal, asks));
 
     const conversationId = goal.conversationId ? goal.conversationId : null;
+    const recipient = noticeRecipient(goal);
+    const addressed = recipient === null ? null : lastTold(told, goal.id, recipient);
+    // Let a verified successor receive its own notice when eligible. Only the list
+    // follows an old notice. The hook and the delivery index require an exact recipient.
+    const canTell = recipient !== null && verdict.tellChat && messages.state === "on";
+    const last = canTell ? addressed : (previous ?? addressed);
+    if (last?.notice) {
+      const state = noticeProgress(goal, last, nowMs);
+      const original = parseStandstillKey(last.key);
+      if (original && (state.kind === "pending" || state.kind === "priority")) {
+        if (state.kind === "pending" && nowMs - last.toldMs < speak.reactionMs) {
+          plan.toldWaiting++;
+          continue;
+        }
+        const { sinceMs } = original;
+        const elapsed = hours(nowMs - sinceMs);
+        const wait = `Stands still since ${when(sinceMs, nowMs)} (${elapsed}).`;
+        const status =
+          last.receivedMs === undefined
+            ? `Notice queued at ${when(last.toldMs, nowMs)}. Pickup unconfirmed.`
+            : last !== addressed
+              ? `The previous chat was told at ${when(last.toldMs, nowMs)}.`
+              : `Its chat was told at ${when(last.toldMs, nowMs)}.`;
+        const detail =
+          state.kind === "priority"
+            ? `Other work goes first: ${short(state.reason, REASON_CHARS)}`
+            : state.missing
+              ? "A named step can no longer be verified."
+              : last.notice.stepIds.length
+                ? "No named step was started."
+                : "It has no open child task.";
+        const steps = last.notice.stepIds.map((id) => ({
+          id,
+          title: short(goal.steps.find((step) => step.id === id)?.title ?? id, LINE_TITLE_CHARS),
+        }));
+        plan.lines.push(
+          line("stands-still", goal, `${wait} ${status} ${detail}`, {
+            sinceMs,
+            toldMs: last.toldMs,
+            steps,
+          })
+        );
+        continue;
+      }
+    }
     if (verdict.state === "moving") {
       // The chat started a step after it was told: the line is gone, and for a day this says why.
-      const last = conversationId === null ? null : lastTold(told, goal.id, conversationId);
-      if (last !== null && nowMs - last.toldMs < speak.noteMs)
+      if (last !== null && last === addressed && nowMs - last.toldMs < speak.noteMs)
         plan.notes.push({
           kind: "moved-after-told",
           atMs: last.toldMs,
@@ -445,8 +509,7 @@ export function planSpeak(
     }
 
     // "Told" holds for the chat that carries the mark now: the key names it.
-    const key =
-      conversationId === null ? null : standstillKey(goal.id, verdict.sinceMs, conversationId);
+    const key = recipient === null ? null : standstillKey(goal.id, verdict.sinceMs, recipient);
     const record = key === null ? undefined : told.get(key);
     const blocked = blockedTasks(goal);
 
@@ -513,6 +576,11 @@ export function planSpeak(
         goalId: goal.id,
         chat: goal.chat,
         conversationId,
+        notice: {
+          chat: goal.chat,
+          stepIds: namedSteps(goal, verdict, STEP_TITLE_CHARS).map((step) => step.id),
+          ...(goal.owner ? { owner: goal.owner } : {}),
+        },
         text: messageText(goal, verdict, nowMs, speak),
       });
       plan.toldWaiting++;
@@ -537,7 +605,7 @@ export function planSpeak(
         line(
           "chat-idle",
           goal,
-          `${since}. Its chat is idle and makes no Minsky calls, so it was not told.${noChild}`,
+          `${since}. Minsky saw too little recent activity in the chat to send a notice.${noChild}`,
           base
         )
       );

@@ -221,6 +221,17 @@
             "statusMessage": "Checking the task spec was read before advancing/binding/recommending..."
           }
         ]
+      },
+      {
+        "matcher": "mcp__minsky__session_start|mcp__minsky__tasks_dispatch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.codex/hooks/standing-goal.ts\"",
+            "timeout": 30,
+            "statusMessage": "Checking for an unanswered main goal..."
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -331,6 +342,17 @@
             "command": "\"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.codex/hooks/two-strikes-record.ts\"",
             "timeout": 5,
             "statusMessage": "Recording 2-strikes streak..."
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.codex/hooks/standing-goal.ts\"",
+            "timeout": 30,
+            "statusMessage": "Checking for a main goal notice..."
           }
         ]
       }
