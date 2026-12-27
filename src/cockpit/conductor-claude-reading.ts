@@ -80,6 +80,8 @@ import type { RouteTiming } from "@minsky/shared/work-outlook";
 import type { ConductorPace } from "./conductor-allowance-pace";
 import {
   assessClaudeReading,
+  oneClaudeHistoryRead,
+  OUTLOOK_DEADLINE_MS,
   projectClaudeTiming,
   type ClaudeAssessment,
 } from "./conductor-claude-outlook";
@@ -521,8 +523,12 @@ const cachedClaudeVersion = createCachedVersionReader({
 });
 
 const livePace: ConductorPace = {
-  history: (provider, key, at) =>
-    withRecentHistory((sql) => readRecentReadings(sql, provider, key, at, "allowance-pace")),
+  history: oneClaudeHistoryRead((provider, key, at) =>
+    withRecentHistory(
+      (sql) => readRecentReadings(sql, provider, key, at, "allowance-pace"),
+      OUTLOOK_DEADLINE_MS
+    )
+  ),
   classify: classifyAllowancePace,
 };
 

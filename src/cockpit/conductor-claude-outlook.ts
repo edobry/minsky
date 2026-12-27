@@ -21,7 +21,25 @@ export type ClaudeAssessment = ProviderAssessment & { readonly outlook?: RouteTi
 const CLAUDE = "claude";
 // Match the private reading's notice budget. The client allows ten seconds for
 // the entire response, including collection, so history cannot use its SQL limits here.
-const OUTLOOK_DEADLINE_MS = 1_000;
+export const OUTLOOK_DEADLINE_MS = 1_000;
+
+/**
+ * A late result belongs only to the original assessment. Later polls can still return the
+ * balance, but must wait for that client to close before starting another history lookup.
+ */
+export function oneClaudeHistoryRead(read: ConductorPace["history"]): ConductorPace["history"] {
+  const active = new Set<string>();
+  return async (provider, nativeId, at) => {
+    const key = `${provider}/${nativeId}`;
+    if (active.has(key)) return null;
+    active.add(key);
+    try {
+      return await read(provider, nativeId, at);
+    } finally {
+      active.delete(key);
+    }
+  };
+}
 
 function sharedObservations(assessment: Extract<ProviderAssessment, { kind: "assessment" }>) {
   return assessment.observations.filter(

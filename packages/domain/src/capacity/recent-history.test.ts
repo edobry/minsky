@@ -115,6 +115,20 @@ describe("allowance history", () => {
     });
   const readings = [point(0, 10, PLAN), point(1, 10, PLAN), point(8, 100, null)];
 
+  test("the exhaustion search is capped before it computes the span, including long-running holds", async () => {
+    const { sql, calls } = fakeSql(readings);
+    await forecast(sql);
+    expect(calls).toHaveLength(1);
+    const query = calls[0];
+    if (!query) throw new Error("No allowance query");
+    const span = query.text.indexOf("min(h.observed_at_ms)");
+    const stop = query.text.indexOf("limit ?");
+    expect(stop).toBeGreaterThan(0);
+    expect(span).toBeGreaterThan(stop);
+    expect(query.text.slice(0, stop)).toContain("h.used_percent = 100 and h.reset_at_ms > ?");
+    expect(query.values.filter((value) => value === MAX_RECENT_ROWS + 1)).toHaveLength(2);
+  });
+
   test("retains plan evidence before an unlabeled exhaustion on the same plan", async () => {
     // mt#5906: stopping at the full reading dropped the earlier Max evidence and reported
     // on-pace. This is the prior observation from the other allowance on that subscription.

@@ -5,7 +5,11 @@ import { accountBindingFor } from "@minsky/domain/capacity/promotions";
 import type { AssessmentDeps } from "@minsky/domain/capacity/provider-assessment";
 import { answerOf } from "@minsky/domain/capacity/snapshot-cache";
 import type { ConductorPace } from "./conductor-allowance-pace";
-import { assessClaudeReading, projectClaudeTiming } from "./conductor-claude-outlook";
+import {
+  assessClaudeReading,
+  oneClaudeHistoryRead,
+  projectClaudeTiming,
+} from "./conductor-claude-outlook";
 import {
   CONDUCTOR_CLAUDE_READING_PATH,
   createConductorClaudeReadingHandler,
@@ -178,6 +182,40 @@ describe("Claude work outlook", () => {
         outlook: expect.objectContaining({ assessedAt: NOW }),
       })
     );
+  });
+
+  test("a stalled query holds one place per account across later polls until its client exits", async () => {
+    const slow = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const source = timing(async (_provider, key) => {
+      if (key === OWNER) {
+        started.resolve();
+        await slow.promise;
+      }
+      return [shared];
+    });
+    const load = oneClaudeHistoryRead(source.history);
+    const first = load(PROVIDER, OWNER, NOW);
+    await started.promise;
+    // A new assessment must never inherit another assessment's as-of instant.
+    expect(await load(PROVIDER, OWNER, NOW + 1)).toBeNull();
+    expect(await load(PROVIDER, OTHER, NOW + 1)).toEqual([shared]);
+    expect(source.history).toHaveBeenCalledTimes(2);
+    slow.resolve();
+    expect(await first).toEqual([shared]);
+    expect(await load(PROVIDER, OWNER, NOW + 2)).toEqual([shared]);
+    expect(source.history).toHaveBeenCalledTimes(3);
+  });
+
+  test("a failed query also releases the account", async () => {
+    let unavailable = true;
+    const load = oneClaudeHistoryRead(async () => {
+      if (unavailable) throw new Error("history unavailable");
+      return [shared];
+    });
+    await expect(load(PROVIDER, OWNER, NOW)).rejects.toThrow("history unavailable");
+    unavailable = false;
+    expect(await load(PROVIDER, OWNER, NOW + 1)).toEqual([shared]);
   });
 
   test("a stalled history lookup cannot hold the balance or a due visit refresh", async () => {
