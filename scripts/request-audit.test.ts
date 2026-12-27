@@ -116,6 +116,32 @@ describe("extract", () => {
     expect(listed.map((m) => m.text)).toEqual(["Hand over."]);
   });
 
+  test("rechecks disputed Codex authorship before accepting a standing direction", async () => {
+    const path = `${CODEX}/sessions/rollout-2026-12-01T09-00-00-${CODEX_CHAT}.jsonl`;
+    const meta = { type: "session_meta", payload: { id: CODEX_CHAT, source: "vscode" } };
+    const quote = "Always close the gate after you leave.";
+    const text = `[from Garden helper] ${quote}`;
+    const fake = fakeIo({ [path]: jsonl(meta, codexTyped("labelled", text)) });
+    const audit = await extract(fake, CODEX_CHAT);
+    const id = audit.idOf(text);
+
+    expect(audit.listed).toEqual([expect.objectContaining({ from: "unverified", text })]);
+    const saved = `${audit.folder}/messages.json`;
+    const snapshot = JSON.parse(fake.disk.get(saved) ?? "{}");
+    snapshot.messages[0].from = "him";
+    fake.disk.set(saved, JSON.stringify(snapshot));
+    audit.judge({ [id]: { requests: [{ kind: "standing", request: "Close the gate", quote }] } });
+
+    expect(await audit.check()).toBe(1);
+    expect(JSON.parse(fake.disk.get(saved) ?? "{}").messages[0]).toMatchObject({
+      id,
+      from: "unverified",
+      text,
+    });
+    expect(fake.disk.get(`${audit.folder}/directions.md`)).not.toContain(quote);
+    expect(fake.printed.join("\n")).not.toContain(text);
+  });
+
   test("reads every file of a Codex chat, whichever one is named", async () => {
     const meta = { type: "session_meta", payload: { id: CODEX_CHAT, source: "vscode" } };
     const older = `${CODEX}/archived_sessions/rollout-2026-12-01T09-00-00-${CODEX_CHAT}.jsonl`;
