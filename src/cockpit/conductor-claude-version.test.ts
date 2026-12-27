@@ -4,6 +4,7 @@ import { claudeExecutableStamp, createCachedVersionReader } from "./conductor-cl
 const CLAUDE_PATH = "/bin/claude";
 const ORIGINAL_VERSION = "2.1.353";
 const REPLACEMENT_VERSION = "2.2.0";
+const VERSION_INTERRUPTED = "version-interrupted";
 
 function setup(initial: { path: string | null; stamp: string | null }) {
   const state = { ...initial, reads: 0, version: ORIGINAL_VERSION as string | null };
@@ -24,6 +25,43 @@ test("runs the version command once while the executable is unchanged", async ()
   expect(await read()).toBe(ORIGINAL_VERSION);
   expect(await read()).toBe(ORIGINAL_VERSION);
   expect(state.reads).toBe(1);
+});
+
+test("checks the current ledger before reusing a version from installation evidence", async () => {
+  let active = true;
+  let probes = 0;
+  const read = createCachedVersionReader({
+    locate: () => CLAUDE_PATH,
+    identify: () => "unchanged",
+    readVerified: () => (active ? ORIGINAL_VERSION : null),
+    readVersion: async () => {
+      probes++;
+      return REPLACEMENT_VERSION;
+    },
+  });
+
+  expect(await read()).toBe(ORIGINAL_VERSION);
+  expect(probes).toBe(0);
+  active = false;
+  const [first, second] = await Promise.all([read(), read()]);
+  expect([first, second]).toEqual([REPLACEMENT_VERSION, REPLACEMENT_VERSION]);
+  expect(await read()).toBe(REPLACEMENT_VERSION);
+  expect(probes).toBe(1);
+});
+
+test("discards a verified result when the executable changes while inspecting evidence", async () => {
+  let stamp = "old";
+  const read = createCachedVersionReader({
+    locate: () => CLAUDE_PATH,
+    identify: () => stamp,
+    readVerified: () => {
+      stamp = "new";
+      return ORIGINAL_VERSION;
+    },
+    readVersion: async () => REPLACEMENT_VERSION,
+  });
+
+  await expect(read()).rejects.toThrow(VERSION_INTERRUPTED);
 });
 
 test("re-reads the version when the executable's identity changes", async () => {
@@ -93,7 +131,7 @@ test("a late version from a replaced executable cannot answer or evict the new v
   expect(await read()).toBe(REPLACEMENT_VERSION);
   old.resolve(ORIGINAL_VERSION);
 
-  await expect(first).rejects.toThrow("version-interrupted");
+  await expect(first).rejects.toThrow(VERSION_INTERRUPTED);
   expect(await read()).toBe(REPLACEMENT_VERSION);
   expect(probes).toBe(2);
 });
@@ -109,5 +147,5 @@ test("rejects a version if the executable changed during the probe without a sec
   const pending = read();
   stamp = "replacement";
 
-  await expect(pending).rejects.toThrow("version-interrupted");
+  await expect(pending).rejects.toThrow(VERSION_INTERRUPTED);
 });

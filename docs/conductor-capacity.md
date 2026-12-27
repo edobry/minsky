@@ -32,7 +32,10 @@ The command takes no account, path, credential or time argument. It checks the s
 Claude account separately from the version of the installed program. When Ops and the active
 usage checker agree about that exact executable, Conductor can reuse the supported version
 recorded when the program changed. The record must still match the file on `PATH` and
-postdate its last change. Otherwise Conductor runs the bounded `claude --version` check.
+postdate its last change. Cockpit checks those records again on each read that
+uses them. If the records stop matching, the bounded `claude --version` check
+supplies the version. Only a successful command result can be reused across
+requests while the executable stays the same.
 
 The CLI and MCP return `kind: "unknown"` when the Claude version check cannot establish
 which client to use. Check the `reason` before suggesting that someone sign in.

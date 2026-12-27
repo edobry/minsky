@@ -245,6 +245,10 @@ const liveVersionEvidence: ClaudeVersionEvidence = {
   now: () => Date.now(),
 };
 
+export function readVerifiedClaudeVersion(): string | null {
+  return verifiedClaudeVersion(liveVersionEvidence);
+}
+
 export async function readClaudeVersion(
   run: VersionCommandRunner = runClaudeVersion,
   // An injected runner has its own environment and must not consult this Mac's files.
@@ -253,8 +257,13 @@ export async function readClaudeVersion(
     : undefined
 ): Promise<string | null> {
   const verified = evidence ? verifiedClaudeVersion(evidence) : null;
-  if (verified !== null) return verified;
+  return verified ?? probeClaudeVersion(run);
+}
 
+/** Only the result from the actual executable can outlive an enrollment change. */
+export async function probeClaudeVersion(
+  run: VersionCommandRunner = runClaudeVersion
+): Promise<string | null> {
   let output: VersionOutput;
   try {
     output = await run();

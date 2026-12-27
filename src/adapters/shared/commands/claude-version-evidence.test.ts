@@ -93,6 +93,22 @@ describe("Claude version evidence", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
+  test("withdraws a valid proof when the same ledger goes on an authentication hold", async () => {
+    const records = markers();
+    const ledger = records[LEDGER];
+    const active = fixture();
+    const held = fixture({}, { [LEDGER]: { ...ledger, halted: "auth" } });
+    let current = active;
+    const io = fixture({ marker: (name) => current.marker(name) });
+    const run = mock(timedOut);
+
+    expect(await readClaudeVersion(run, io)).toBe(VERSION);
+    expect(run).not.toHaveBeenCalled();
+    current = held;
+    await expect(readClaudeVersion(run, io)).rejects.toMatchObject({ reason: "version-timeout" });
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
   test("accepts the supported floor and a root-owned executable", async () => {
     const io = fixture({ stat: () => ({ ...FILE, uid: 0 }) }, markers(MIN_CLAUDE_VERSION));
     expect(await readClaudeVersion(timedOut, io)).toBe(MIN_CLAUDE_VERSION);
