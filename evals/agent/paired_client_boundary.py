@@ -5,11 +5,16 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import stat
 import sys
 import subprocess as sp
 from contextlib import contextmanager
 
-ROOT = Path(__file__).resolve().parents[2]
+import client
+
+# The harness checkout that client.py stages from: this one, or in the trusted container the image's own copy
+# (paired_client_trusted.py points client.ROOT at it before importing anything else).
+ROOT = client.ROOT
 BUN = Path(shutil.which("bun") or "/missing/bun").resolve()
 SANDBOX = "/usr/bin/sandbox-exec"
 
@@ -21,6 +26,62 @@ class Invalid(RuntimeError):
 def require(ok, reason):
     if not ok:
         raise Invalid(reason)
+
+
+def bun(config=None):
+    """Start of a Bun command line. Without an explicit config Bun runs the `preload` of a bunfig.toml in its working
+    directory, so a process started in the task tree would run the worker's code."""
+    return [str(BUN), *([f"--config={config}"] if config else []), "--no-env-file"]
+
+
+def open_beneath(top, path, flags):
+    """A descriptor for top/path, refusing a link at every step. Unlike a path check, this cannot be raced."""
+    *folders, name = path.split("/")
+    fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for folder in folders:
+            fd, parent = os.open(folder, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=fd), fd
+            os.close(parent)
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    except OSError as exc:
+        raise Invalid("path left the tree") from exc
+    finally:
+        os.close(fd)
+
+
+def plain(f):
+    """The opened file itself, not its path, is a regular file without a second name elsewhere."""
+    st = os.fstat(f.fileno())
+    require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1, "unsafe tool path")
+
+
+def read_beneath(top, path):
+    with os.fdopen(open_beneath(top, path, os.O_RDONLY), "rb") as f:
+        plain(f)
+        return f.read()
+
+
+def overwrite(fd, data):
+    os.lseek(fd, 0, os.SEEK_SET)
+    rest = memoryview(data)
+    while rest:
+        rest = rest[os.write(fd, rest):]
+    os.ftruncate(fd, len(data))
+
+
+def replace_beneath(top, path, before, after):
+    """Change the content of top/path in place, only if it is still a plain file with the content `before`.
+
+    In place, so that the file keeps its owner and mode. A write by the client in the instant between the check and the
+    write can still be lost, as with any editor. The service alone would leave the whole call open to that."""
+    with os.fdopen(open_beneath(top, path, os.O_RDWR), "r+b", buffering=0) as f:
+        plain(f)
+        require(f.readall() == before, "file changed during the edit")
+        try:
+            overwrite(f.fileno(), after)
+        except OSError:  # a full disk, for example. The old content still has its room, because cutting comes last
+            overwrite(f.fileno(), before)
+            raise
 
 
 def environment(home, workspace):
