@@ -38,13 +38,7 @@ describe("Session CLI Commands", () => {
     const fakeGit = new FakeGitService();
     fakeGit.getSessionWorkdir = () =>
       join(testData.tempDir, "test-repo", "sessions", "test-session");
-    fakeGit.execInRepository = async (_workdir: string, command: string) => {
-      fakeGit.recordedCommands.push({ workdir: _workdir, command });
-      if (command.includes("git remote get-url origin")) {
-        return "https://github.com/test/repo.git";
-      }
-      return "";
-    };
+    // Use the shared fake's matching fetch and push endpoints for the update preflight.
     mockGitService = fakeGit;
 
     const fakeSessionProvider = new FakeSessionProvider();

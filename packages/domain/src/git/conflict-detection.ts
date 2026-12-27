@@ -84,8 +84,9 @@ export async function fetchUpdateBase(
   baseBranch: string,
   fetchBranch: typeof defaultGitFetchWithTimeout = defaultGitFetchWithTimeout
 ): Promise<string> {
-  await fetchBranch("origin", baseBranch, { workdir });
-  return `origin/${baseBranch}`;
+  // An unqualified fetch can succeed on a same-name tag and leave a stale branch.
+  await fetchBranch("origin", `refs/heads/${baseBranch}`, { workdir });
+  return `refs/remotes/origin/${baseBranch}`;
 }
 
 @injectable()
@@ -451,17 +452,21 @@ export class ConflictDetectionService {
       // we analyze divergence. Without this, smartSessionUpdate silently no-ops
       // when origin/baseBranch is stale — the divergence analysis reads the
       // old ref, concludes "no update needed", and exits without merging. (mt#990)
-      const remoteBranch = await fetchUpdateBase(
-        repoPath,
-        baseBranch,
-        this.deps.gitFetchWithTimeout
+      const ref = await fetchUpdateBase(repoPath, baseBranch, this.deps.gitFetchWithTimeout);
+      // Pin the qualified ref once. A concurrent fetch cannot change the merge after
+      // prediction or change which tree the workspace publication gate protects.
+      const revision = safeShellQuote(`${ref}^{commit}`);
+      const { stdout } = await this.deps.execAsync(
+        `git -C ${safeShellQuote(repoPath)} rev-parse --verify --end-of-options ${revision}`
       );
+      const remoteBranch = stdout.trim();
+      const source = { workdir: repoPath, integrationCommit: remoteBranch };
       const divergence = await this.analyzeBranchDivergence(repoPath, sessionBranch, remoteBranch);
 
       // Check if we should skip update
       if (options?.skipIfAlreadyMerged && divergence.sessionChangesInBase) {
         return {
-          workdir: repoPath,
+          ...source,
           updated: false,
           skipped: true,
           reason: "Session changes already in base branch",
@@ -476,7 +481,7 @@ export class ConflictDetectionService {
       // how a session that WAS behind could be silently skipped.
       if (divergence.divergenceType === "unknown") {
         return {
-          workdir: repoPath,
+          ...source,
           updated: false,
           skipped: true,
           reason:
@@ -488,7 +493,7 @@ export class ConflictDetectionService {
       // If no update needed
       if (divergence.divergenceType === "none" || divergence.divergenceType === "ahead") {
         return {
-          workdir: repoPath,
+          ...source,
           updated: false,
           skipped: true,
           reason: "No update needed - session is current or ahead",
@@ -505,7 +510,7 @@ export class ConflictDetectionService {
         });
 
         return {
-          workdir: repoPath,
+          ...source,
           updated: true,
           skipped: false,
           reason: "Fast-forward update completed",
@@ -525,7 +530,7 @@ export class ConflictDetectionService {
         );
 
         return {
-          workdir: repoPath,
+          ...source,
           updated: mergeResult.merged,
           skipped: false,
           reason: mergeResult.conflicts

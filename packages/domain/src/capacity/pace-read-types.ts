@@ -145,6 +145,8 @@ export type PlanBlock =
     };
 
 export interface PlanSummary {
+  /** A note on this plan only. Never the standing area ranking. */
+  readonly priority?: readonly string[];
   readonly name: string;
   readonly strategy: PaceStrategy;
   readonly setBy: string;
