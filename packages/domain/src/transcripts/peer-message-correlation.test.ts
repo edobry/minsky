@@ -314,6 +314,33 @@ describe("distinctPeerReceipts — identity before matching", () => {
     expect(distinctPeerReceipts([first, otherSender, otherReceiver])).toHaveLength(3);
   });
 
+  test("all copy timestamps constrain matching while the direct row keeps its displayed time", () => {
+    const minute = 60_000;
+    const direct = { ...first, receivedAtMs: T0 + 10 * minute };
+    const earlier = { ...queued, receivedAtMs: T0 + minute };
+    const late = makeSent({ ordinal: 1, startedAtMs: T0 + 9 * minute, endedAtMs: T0 + 9 * minute });
+    const receipts = distinctPeerReceipts([earlier, direct]);
+    const feed = correlatePeerMessages([makeSent(), late], receipts);
+    expect(feed.counts).toMatchObject({ received: 1, paired: 0, ambiguous: 3 });
+    expect(feed.entries.find((e) => e.direction === "received")).toMatchObject({
+      key: receivedKey(direct),
+      at: new Date(direct.receivedAtMs).toISOString(),
+      correlation: { state: "ambiguous", candidateCount: 2 },
+      counterpartSessionId: null,
+    });
+    // An earlier compatible time counts. Do not fill gaps between observations.
+    expect(correlatePeerMessages([makeSent()], receipts).counts.paired).toBe(2);
+    const gap = makeSent({ startedAtMs: T0 + 3 * minute, endedAtMs: T0 + 3 * minute });
+    expect(correlatePeerMessages([gap], receipts).counts.paired).toBe(0);
+  });
+
+  test("the queued copy bridges two line IDs even when one copy has no peer ID", () => {
+    const third = { ...queued, lineOrdinal: 13, origin: makeOrigin({ msgId: null }) };
+    expect(distinctPeerReceipts([first, queued, third])).toEqual([first]);
+    const earlyThird = { ...third, lineOrdinal: 2 };
+    expect(distinctPeerReceipts([earlyThird, queued, first])).toEqual([first]);
+  });
+
   test("a reused ID cannot discard a different body or let a copy claim a later ID", () => {
     const independent = { ...queued, origin: makeOrigin({ body: "A separate delivery" }) };
     expect(distinctPeerReceipts([first, independent])).toHaveLength(2);
@@ -324,6 +351,27 @@ describe("distinctPeerReceipts — identity before matching", () => {
     };
     const later = { ...queued, origin: makeOrigin({ msgId: "second-message" }), lineOrdinal: 13 };
     expect(distinctPeerReceipts([first, sameUuid, later])).toEqual([first, later]);
+  });
+
+  test("a reused line with a conflicting peer ID cannot lend a time to a match", () => {
+    const direct = { ...first, receivedAtMs: null };
+    const conflict = {
+      ...queued,
+      lineUuid: direct.lineUuid,
+      origin: makeOrigin({ msgId: "other-id" }),
+    };
+    const receipts = distinctPeerReceipts([direct, conflict]);
+    expect(receipts).toEqual([direct]);
+    expect(correlatePeerMessages([makeSent()], receipts).counts.paired).toBe(0);
+  });
+
+  test("a textless copy cannot supply a matching time to one of two conflicting bodies", () => {
+    const direct = { ...first, receivedAtMs: null };
+    const other = { ...queued, origin: makeOrigin({ body: "different" }) };
+    const bare = { ...queued, lineOrdinal: 14, lineUuid: null, origin: makeOrigin({ body: null }) };
+    const receipts = distinctPeerReceipts([direct, other, bare]);
+    expect(receipts).toEqual([direct, other]);
+    expect(correlatePeerMessages([makeSent()], receipts).counts.paired).toBe(0);
   });
 
   test("two sends cannot claim the same receipt even with a duplicate in the queue", () => {

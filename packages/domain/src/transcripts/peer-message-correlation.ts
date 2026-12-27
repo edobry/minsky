@@ -111,6 +111,8 @@ export interface ReceivedPeerMessage {
   lineOrdinal: number;
   /** The line's own timestamp, in epoch ms; null when it carried none. */
   receivedAtMs: number | null;
+  /** Other recorded instants for this receipt, never a continuous interval. */
+  copyTimesMs?: readonly number[];
   origin: PeerMessageOrigin;
 }
 
@@ -133,27 +135,51 @@ export function distinctPeerReceipts(records: readonly PeerReceipt[]): PeerRecei
       Number(a.queued) - Number(b.queued) ||
       a.lineOrdinal - b.lineOrdinal
   );
-  const seen = new Map<string, Set<string | null>>();
-  return ordered.filter(({ agentSessionId, origin, lineUuid }) => {
-    // The IDs are local to a sender and recipient. A line UUID and a peer
-    // message ID belong to different namespaces even when the strings agree.
-    const keys: string[] = [];
-    if (lineUuid) keys.push(JSON.stringify([agentSessionId, origin.from, "line", lineUuid]));
-    if (origin.msgId)
-      keys.push(JSON.stringify([agentSessionId, origin.from, "message", origin.msgId]));
-    // Different text is conflicting evidence, even with a reused ID. Do not
-    // learn additional aliases from a record we have already discarded.
-    if (
-      keys.some((key) => (origin.body === null ? seen.has(key) : seen.get(key)?.has(origin.body)))
-    ) {
-      return false;
+  const groups = ordered.map((record) => ({
+    record,
+    msgId: record.origin.msgId,
+    times: new Set(record.receivedAtMs === null ? [] : [record.receivedAtMs]),
+  }));
+  // A line without a message ID can still have a copy with one. Resolve
+  // line IDs first, then join the resulting groups on their peer IDs.
+  const byLine = foldCopies(groups, ({ record }) => record.lineUuid);
+  return foldCopies(byLine, ({ msgId }) => msgId).map(({ record, times }) => {
+    if (record.receivedAtMs !== null) times.delete(record.receivedAtMs);
+    return times.size ? { ...record, copyTimesMs: [...times] } : record;
+  });
+}
+
+interface ReceiptGroup {
+  record: PeerReceipt;
+  msgId: string | null;
+  times: Set<number>;
+}
+
+function foldCopies(groups: ReceiptGroup[], keyOf: (group: ReceiptGroup) => string | null) {
+  const aliases = new Map<string, ReceiptGroup[]>();
+  return groups.filter((group) => {
+    const id = keyOf(group);
+    if (!id) return true;
+    const { agentSessionId, origin } = group.record;
+    const key = JSON.stringify([agentSessionId, origin.from, id]);
+    const known = aliases.get(key) ?? [];
+    // Readable records sort first. Conflicting text stays independent even
+    // with a reused ID. A copy cannot overwrite an existing peer ID.
+    const match = known.find(
+      (other) => origin.body === null || other.record.origin.body === origin.body
+    );
+    if (!match) {
+      known.push(group);
+      aliases.set(key, known);
+      return true;
     }
-    for (const key of keys) {
-      const bodies = seen.get(key) ?? new Set<string | null>();
-      bodies.add(origin.body);
-      seen.set(key, bodies);
-    }
-    return true;
+    // A repeat with conflicting evidence cannot contribute a timestamp
+    // or an alias to one arbitrarily selected receipt.
+    if (origin.body === null && known.length > 1) return false;
+    if (match.msgId !== null && group.msgId !== null && match.msgId !== group.msgId) return false;
+    match.msgId ??= group.msgId;
+    for (const time of group.times) match.times.add(time);
+    return false;
   });
 }
 
@@ -256,9 +282,12 @@ function isCandidate(
   const receivedAt = received.receivedAtMs;
   const start = sendWindowStart(sent);
   const end = sendWindowEnd(sent);
-  if (receivedAt === null || start === null || end === null) return false;
-
-  return receivedAt >= start && receivedAt <= end + windowMs;
+  if (start === null || end === null) return false;
+  const compatible = (at: number) => at >= start && at <= end + windowMs;
+  return (
+    (receivedAt !== null && compatible(receivedAt)) ||
+    (received.copyTimesMs?.some(compatible) ?? false)
+  );
 }
 
 function toIso(ms: number | null): string | null {

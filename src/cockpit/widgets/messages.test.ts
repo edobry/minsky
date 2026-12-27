@@ -28,7 +28,6 @@ import {
 import { agentTranscriptTurnsTable } from "@minsky/domain/storage/schemas/agent-transcript-turns-schema";
 import { agentToolCallProjectionTable } from "@minsky/domain/storage/schemas/agent-tool-call-projection-schema";
 import { agentTranscriptsTable } from "@minsky/domain/storage/schemas/agent-transcripts-schema";
-import { agentTranscriptAttachmentsTable } from "@minsky/domain/storage/schemas/agent-transcript-attachments-schema";
 import { transcriptLinesTable } from "@minsky/domain/storage/schemas/transcript-lines-schema";
 import type { ScopeResolverDb } from "@minsky/domain/project/scope-resolver";
 import type { WidgetContext } from "../types";
@@ -112,7 +111,7 @@ interface Fixture {
     endedAt: string | null;
   }>;
   peerTurns?: Array<{ agentSessionId: string; turnIndex: number }>;
-  queuedRefs?: Array<{ agentSessionId: string }>;
+  queuedRefs?: Array<{ agentSessionId: string; records: number }>;
   lines?: Array<{ agentSessionId: string; lineOrdinal: number; line: unknown }>;
   transcripts?: Array<{ agentSessionId: string; projectId: string | null }>;
 }
@@ -141,10 +140,14 @@ function makeDb(fixture: Fixture): MessagesDb {
           return { where: () => promiseWithChain(fixture.sendRefs ?? []) };
         }
         if (table === agentTranscriptsTable) {
-          return { where: () => Promise.resolve(fixture.transcripts ?? []) };
-        }
-        if (table === agentTranscriptAttachmentsTable) {
-          return { where: () => Promise.resolve(fixture.queuedRefs ?? []) };
+          // Project scope and queue counts now come from one correlated query.
+          const rows = (fixture.transcripts ?? []).map((row) => ({
+            ...row,
+            queuedRecords:
+              fixture.queuedRefs?.find((ref) => ref.agentSessionId === row.agentSessionId)
+                ?.records ?? 0,
+          }));
+          return { innerJoin: () => ({ where: () => Promise.resolve(rows) }) };
         }
         if (table === transcriptLinesTable) {
           return { where: () => Promise.resolve(fixture.lines ?? []) };
@@ -444,7 +447,7 @@ describe("messagesWidget — queued peer records", () => {
   function queuedOnly(): Fixture {
     return {
       transcripts: [{ agentSessionId: receiver, projectId: PROJECT_A_ID }],
-      queuedRefs: [{ agentSessionId: receiver }],
+      queuedRefs: [{ agentSessionId: receiver, records: 1 }],
       lines: [{ agentSessionId: receiver, lineOrdinal: 12, line: queueLine() }],
     };
   }
@@ -473,7 +476,7 @@ describe("messagesWidget — queued peer records", () => {
 
   test("only the scoped project contributes receipts and queued coverage", async () => {
     const fixture = queuedOnly();
-    fixture.queuedRefs?.push({ agentSessionId: "elsewhere" });
+    fixture.queuedRefs?.push({ agentSessionId: "elsewhere", records: 1 });
     fixture.transcripts?.push({ agentSessionId: "elsewhere", projectId: PROJECT_B_ID });
     fixture.lines?.push({ agentSessionId: "elsewhere", lineOrdinal: 46, line: queueLine() });
     const payload = await payloadOf(
@@ -533,7 +536,8 @@ describe("messagesWidget — queued peer records", () => {
 
   test("a missing raw record and a peer with no address remain visible in queued coverage", async () => {
     const fixture = queuedOnly();
-    fixture.queuedRefs?.push({ agentSessionId: receiver });
+    // The indexed query returns a count per conversation, including a record missing from raw lines.
+    fixture.queuedRefs = [{ agentSessionId: receiver, records: 2 }];
     fixture.lines = [{ agentSessionId: receiver, lineOrdinal: 22, line: queueLine(null) }];
     const payload = await payloadOf(makeDb(fixture));
     expect(payload.status).toBe("no-data");

@@ -233,21 +233,8 @@ interface TurnRef extends ReceiverRef {
   turnIndex: number;
 }
 
-function emptyCoverage(overrides: Partial<MessagesCoverage> = {}): MessagesCoverage {
-  return {
-    peerTurns: 0,
-    envelopesRead: 0,
-    envelopesMissing: 0,
-    queuedRecords: 0,
-    queuedMissing: 0,
-    duplicateReceipts: 0,
-    sendsRead: 0,
-    senderTurnsNamed: 0,
-    senderTurnsWithoutSend: 0,
-    senderScanLimit: SENDER_SCAN_LIMIT,
-    senderScanTruncated: false,
-    ...overrides,
-  };
+interface QueuedRef extends ReceiverRef {
+  records: number;
 }
 
 interface PeerLine extends ReceiverRef {
@@ -256,16 +243,16 @@ interface PeerLine extends ReceiverRef {
 }
 
 /** Keep the two source counts separate from the number of unique receipts. */
-function projectReceipts(turns: ReceiverRef[], queued: ReceiverRef[], lines: PeerLine[]) {
+function projectReceipts(turns: ReceiverRef[], queued: QueuedRef[], lines: PeerLine[]) {
   const empty = () => ({ turns: 0, users: 0, queued: 0, rawQueued: 0, readableQueued: 0 });
   const receivers = new Map<string, ReturnType<typeof empty>>();
-  function count({ agentSessionId }: ReceiverRef, source: "turns" | "queued") {
+  function count({ agentSessionId }: ReceiverRef, source: "turns" | "queued", amount = 1) {
     const entry = receivers.get(agentSessionId) ?? empty();
-    entry[source]++;
+    entry[source] += amount;
     receivers.set(agentSessionId, entry);
   }
   for (const turn of turns) count(turn, "turns");
-  for (const ref of queued) count(ref, "queued");
+  for (const ref of queued) count(ref, "queued", ref.records);
 
   const records: PeerReceipt[] = [];
   for (const { agentSessionId, lineOrdinal, line } of lines) {
@@ -357,56 +344,52 @@ export function createMessagesWidget(
           .from(agentTranscriptTurnsTable)
           .where(eq(agentTranscriptTurnsTable.userOrigin, "peer"))) as TurnRef[];
 
-        // Queued messages do not require a user turn. The attachment table
-        // indexes their kind without scanning every raw transcript line. Only
-        // IDs cross this first query. Read the actual bytes after scoping.
+        // Start with in-scope conversations, even if neither turn index has
+        // seen them. A lateral count uses the (agent_session_id, attachment_type)
+        // index before reading JSON, including when viewing all projects.
+        const chats = agentTranscriptsTable;
         const attachments = agentTranscriptAttachmentsTable;
-        const queuedRefs = (await db
-          .select({ agentSessionId: attachments.agentSessionId })
-          .from(attachments)
-          .where(
-            and(
-              eq(attachments.rawJsonlType, "attachment"),
-              eq(attachments.attachmentType, QUEUED_COMMAND_ATTACHMENT_TYPE),
-              sql`${attachments.content}->'attachment'->'origin'->>'kind' = 'peer'`
-            )
-          )) as ReceiverRef[];
-
-        const senderSessionIds = [...new Set(sendRefs.map((r) => r.agentSessionId))];
-        const receiverSessionIds = [
-          ...new Set([...peerTurnRows, ...queuedRefs].map((r) => r.agentSessionId)),
-        ];
-        const allSessionIds = [...new Set([...senderSessionIds, ...receiverSessionIds])];
-
-        if (allSessionIds.length === 0) {
-          return { state: "ok", payload: { status: "no-data", coverage: emptyCoverage() } };
-        }
-
-        // --- Project scope. `agent_transcripts.project_id` is resolved at
-        // ingest from the transcript's own cwd and is nullable; a transcript
-        // with no project cannot satisfy a specific project filter, the same
-        // way task-list.ts drops an unscoped task.
+        const knownIds = [...new Set([...sendRefs, ...peerTurnRows].map((r) => r.agentSessionId))];
+        const queuedCount = sql<number>`peer_queue.records`;
         const scopeRows = (await db
           .select({
-            agentSessionId: agentTranscriptsTable.agentSessionId,
-            projectId: agentTranscriptsTable.projectId,
+            agentSessionId: chats.agentSessionId,
+            projectId: chats.projectId,
+            queuedRecords: queuedCount,
           })
-          .from(agentTranscriptsTable)
-          // `agent_transcripts.agent_session_id` is branded `ConversationId`
-          // while the sibling tables' matching columns are plain `text`, so the
-          // ids collected above are `string[]`. The values are the same ids —
-          // this narrows for the column's brand, it does not reinterpret them.
+          .from(chats)
+          .innerJoin(
+            sql`lateral (
+              select count(*)::integer as records from ${attachments}
+              where ${attachments.agentSessionId} = ${chats.agentSessionId}
+                and ${attachments.attachmentType} = ${QUEUED_COMMAND_ATTACHMENT_TYPE}
+                and ${attachments.rawJsonlType} = 'attachment'
+                and ${attachments.content}->'attachment'->'origin'->>'kind' = 'peer'
+            ) as peer_queue`,
+            sql`true`
+          )
           .where(
-            inArray(agentTranscriptsTable.agentSessionId, allSessionIds as ConversationId[])
+            and(
+              isAllProjects(projectScope) ? undefined : eq(chats.projectId, projectScope),
+              or(
+                inArray(chats.agentSessionId, knownIds as ConversationId[]),
+                sql`${queuedCount} > 0`
+              )
+            )
           )) as Array<{
           agentSessionId: string;
           projectId: string | null;
+          queuedRecords: number;
         }>;
 
         const inScope = new Set<string>();
+        const scopedQueue: QueuedRef[] = [];
         for (const row of scopeRows) {
           if (isAllProjects(projectScope) || row.projectId === projectScope) {
             inScope.add(row.agentSessionId);
+            if (row.queuedRecords > 0) {
+              scopedQueue.push({ agentSessionId: row.agentSessionId, records: row.queuedRecords });
+            }
           }
         }
 
@@ -476,8 +459,9 @@ export function createMessagesWidget(
         }
 
         // --- Receiver side, step 2: read the envelope off the RAW line.
-        const scopedQueue = queuedRefs.filter((r) => inScope.has(r.agentSessionId));
-        const scopedReceiverSessionIds = receiverSessionIds.filter((id) => inScope.has(id));
+        const scopedReceiverSessionIds = [
+          ...new Set([...scopedPeerTurns, ...scopedQueue].map((r) => r.agentSessionId)),
+        ];
         let lineRows: PeerLine[] = [];
         if (scopedReceiverSessionIds.length > 0) {
           lineRows = (await db

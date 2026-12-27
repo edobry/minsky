@@ -134,6 +134,39 @@ export function CoverageNotice({ coverage }: { coverage: MessagesCoverage }) {
 // Feed rows
 // ---------------------------------------------------------------------------
 
+// Match Cockpit’s 50-row lists. The feed and pair counts still use all records.
+const FEED_BATCH = 50;
+
+function MessageRows({ entries }: { entries: PeerMessageFeedEntry[] }) {
+  const [limit, setLimit] = useState<number | null>(FEED_BATCH);
+  const shown = Math.min(limit ?? entries.length, entries.length);
+  const next = Math.min(FEED_BATCH, entries.length - shown);
+  return (
+    <>
+      {entries.length > FEED_BATCH && (
+        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span aria-live="polite">
+            {shown} of {entries.length} rows · newest first
+          </span>
+          <Button variant="link" size="sm" onClick={() => setLimit(next ? null : FEED_BATCH)}>
+            {next ? "Show all" : `Show latest ${FEED_BATCH}`}
+          </Button>
+        </div>
+      )}
+      <ul className="rounded-md border border-border px-3" data-testid="messages-feed">
+        {entries.slice(0, shown).map((entry) => (
+          <MessageRow key={entry.key} entry={entry} />
+        ))}
+      </ul>
+      {next > 0 && (
+        <Button variant="ghost" className="mt-1 w-full" onClick={() => setLimit(shown + next)}>
+          Show {next} older {next === 1 ? "row" : "rows"}
+        </Button>
+      )}
+    </>
+  );
+}
+
 function DirectionBadge({ direction }: { direction: PeerMessageFeedEntry["direction"] }) {
   const sent = direction === "sent";
   return (
@@ -309,39 +342,6 @@ export function MessageRow({ entry }: { entry: PeerMessageFeedEntry }) {
 // ---------------------------------------------------------------------------
 // Page
 // ---------------------------------------------------------------------------
-
-// Match Cockpit’s 50-row lists. The feed and pair counts still use all records.
-const FEED_BATCH = 50;
-
-function MessageRows({ entries }: { entries: PeerMessageFeedEntry[] }) {
-  const [limit, setLimit] = useState<number | null>(FEED_BATCH);
-  const shown = Math.min(limit ?? entries.length, entries.length);
-  const next = Math.min(FEED_BATCH, entries.length - shown);
-  return (
-    <>
-      {entries.length > FEED_BATCH && (
-        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-          <span aria-live="polite">
-            {shown} of {entries.length} rows · newest first
-          </span>
-          <Button variant="link" size="sm" onClick={() => setLimit(next ? null : FEED_BATCH)}>
-            {next ? "Show all" : `Show latest ${FEED_BATCH}`}
-          </Button>
-        </div>
-      )}
-      <ul className="rounded-md border border-border px-3" data-testid="messages-feed">
-        {entries.slice(0, shown).map((entry) => (
-          <MessageRow key={entry.key} entry={entry} />
-        ))}
-      </ul>
-      {next > 0 && (
-        <Button variant="ghost" className="mt-1 w-full" onClick={() => setLimit(shown + next)}>
-          Show {next} older {next === 1 ? "row" : "rows"}
-        </Button>
-      )}
-    </>
-  );
-}
 
 export function MessagesPage() {
   const { data, isLoading, isError, error } = useMessages();
