@@ -154,6 +154,20 @@ describe("Codex Desktop evidence at the transcript boundary", () => {
     expect(latest([...records, ...repeated.records.slice(3)])).not.toBe(true);
   });
 
+  test.each([undefined, 2])(
+    "aligns copied messages without copying receipts, overlap %s",
+    (overlap) => {
+      const { records, questionLine, input } = make();
+      const before = project(records);
+      const { lines } = readCodexConversation([
+        { records },
+        { records: [records[0], questionLine, input], overlap },
+      ]);
+      expect(lines.slice(0, -1)).toEqual(before);
+      expect(lines.at(-1)).toMatchObject({ type: MARKER, eligible: false });
+      expect(extractTurns(lines)).toEqual(extractTurns(before));
+    }
+  );
   test("a continuation cannot reuse the previous reply", () => {
     const { records } = make();
     const { lines } = readCodexConversation([{ records }, { records: [records[0]] }]);

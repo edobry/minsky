@@ -12,7 +12,7 @@
  * message he took back is still something he typed.
  */
 import { suppliedTool, linkToolResults } from "./codex-rollout-tools";
-import { DesktopReplies } from "./codex-reply";
+import { CODEX_REPLY, DesktopReplies } from "./codex-reply";
 import type { ConversationId } from "../ids";
 import type { RawTurnLine } from "./transcript-source";
 import { parseJsonlLine, readField } from "./transcript-line-fields";
@@ -215,7 +215,7 @@ function publicQuestion(input: unknown) {
 /** One parsed rollout file. The caller supplies parts in their original order. */
 export interface CodexRolloutPart {
   records: readonly unknown[];
-  /** Number of projected messages copied from the preceding suffix, when independently known.
+  /** Number of messages copied from the preceding suffix, excluding internal reply boundaries.
    * Supply this for idless overlaps. Zero forces a distinct boundary. */
   overlap?: number;
 }
@@ -331,7 +331,8 @@ export function readCodexConversation(parts: readonly CodexRolloutPart[]): {
 } {
   const id = readField(readField(parts[0]?.records[0], "payload"), "id");
   if (typeof id !== "string" || !id.trim()) throw new Error("Missing Codex conversation identity");
-  const messages: Projection[] = [];
+  const messages: RawTurnLine[] = [];
+  const visible: Projection[] = [];
   const reserved = new Set<string>();
   const positions = new Map<string, number>();
   let source: unknown;
@@ -340,17 +341,31 @@ export function readCodexConversation(parts: readonly CodexRolloutPart[]): {
     const projection = project(part, id, source, reserved, evidence);
     source = projection.source;
     const projected = projection.messages;
-    const offset = copiedPrefix(messages, projected, part.overlap, positions);
-    for (const item of projected.slice(offset)) {
-      if (item.sourceId) {
-        positions.set(item.sourceId, positions.has(item.sourceId) ? -1 : messages.length);
+    // A continuation can invalidate a decision before its first copied message.
+    // Keep that boundary in storage but never count it in either side of the overlap.
+    let copied = copiedPrefix(
+      visible,
+      projected.filter((item) => item.line.type !== CODEX_REPLY),
+      part.overlap,
+      positions
+    );
+    for (const item of projected) {
+      if (item.line.type !== CODEX_REPLY) {
+        if (copied > 0) {
+          copied--;
+          continue;
+        }
+        if (item.sourceId) {
+          positions.set(item.sourceId, positions.has(item.sourceId) ? -1 : visible.length);
+        }
+        visible.push(item);
       }
-      messages.push(item);
+      messages.push(item.line);
     }
   }
   // A rollout item ID identifies a record, not a model turn. Leave message.id
   // absent so commentary and a final answer can belong to the same turn.
-  const lines = messages.map(({ line }, index) => ({ ...line, uuid: `codex:${id}:${index}` }));
+  const lines = messages.map((line, index) => ({ ...line, uuid: `codex:${id}:${index}` }));
   linkToolResults(lines, reserved);
   return { conversationId: id as ConversationId, lines };
 }

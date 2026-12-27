@@ -22,6 +22,10 @@ export type SynchronizeCodex = (chat: string) => Promise<{
   conversationId: string;
   through: number;
   lastReplyOrdinal: number;
+  /** Under a source write exclusion, recheck that position, then await the entire
+   * transaction including COMMIT before releasing it. Return null without invoking
+   * decide on a change or if the source cannot provide this guarantee. */
+  runIfCurrent?<T>(decide: () => Promise<T>): Promise<T | null>;
 } | null>;
 
 const stamp = z.string().datetime();
@@ -78,70 +82,73 @@ export async function withStoredCodexReply<T>(
     // intentional-swallow: source failures must refuse without exposing chat data.
     return decline();
   }
-  if (!current || current.conversationId !== chat) return decline();
-  return db.transaction(async (tx) => {
-    await lockChat(tx, chat);
-    const index = lines.lineOrdinal;
-    const data = chats.transcript;
-    const [row] = await tx
-      .select({
-        ordinal: index,
-        through: sql<number>`jsonb_array_length(${data})`,
-        receipt: lines.line,
-        same: sql<boolean>`(${data} -> ${index}) = ${lines.line}`,
-        question: sql<unknown>`${data} -> (${index} - 2)`,
-        answer: sql<unknown>`${data} -> (${index} - 1)`,
-        failed: chats.ingestLastFailedAt,
-        quarantined: chats.ingestQuarantinedAt,
-        failures: chats.ingestFailureCount,
-      })
-      .from(chats)
-      .leftJoin(
-        lines,
-        and(eq(chats.agentSessionId, lines.agentSessionId), eq(lines.lineType, CODEX_REPLY))
+  if (!current?.runIfCurrent || current.conversationId !== chat) return decline();
+  const result = await current.runIfCurrent(() =>
+    db.transaction(async (tx) => {
+      await lockChat(tx, chat);
+      const index = lines.lineOrdinal;
+      const data = chats.transcript;
+      const [row] = await tx
+        .select({
+          ordinal: index,
+          through: sql<number>`jsonb_array_length(${data})`,
+          receipt: lines.line,
+          same: sql<boolean>`(${data} -> ${index}) = ${lines.line}`,
+          question: sql<unknown>`${data} -> (${index} - 2)`,
+          answer: sql<unknown>`${data} -> (${index} - 1)`,
+          failed: chats.ingestLastFailedAt,
+          quarantined: chats.ingestQuarantinedAt,
+          failures: chats.ingestFailureCount,
+        })
+        .from(chats)
+        .leftJoin(
+          lines,
+          and(eq(chats.agentSessionId, lines.agentSessionId), eq(lines.lineType, CODEX_REPLY))
+        )
+        .where(identity)
+        .orderBy(desc(index))
+        .limit(1);
+      if (!row) return use(new DrizzleAskRepository(tx), null);
+      const proof = receipt.safeParse(row.receipt);
+      const shown = question.safeParse(row.question);
+      const sent = answer.safeParse(row.answer);
+      const repo = new DrizzleAskRepository(tx);
+      const n = row.ordinal;
+      const at = (i: number) => `codex:${chat}:${i}`;
+      if (
+        current.through !== row.through ||
+        current.lastReplyOrdinal !== n ||
+        n === null ||
+        n < 3 ||
+        !row.same ||
+        row.failed ||
+        row.quarantined ||
+        row.failures !== 0 ||
+        !proof.success ||
+        !shown.success ||
+        !sent.success ||
+        proof.data.uuid !== at(n) ||
+        sent.data.uuid !== at(n - 1) ||
+        shown.data.uuid !== at(n - 2) ||
+        Date.parse(sent.data.timestamp) > Date.parse(proof.data.timestamp)
       )
-      .where(identity)
-      .orderBy(desc(index))
-      .limit(1);
-    if (!row) return use(new DrizzleAskRepository(tx), null);
-    const proof = receipt.safeParse(row.receipt);
-    const shown = question.safeParse(row.question);
-    const sent = answer.safeParse(row.answer);
-    const repo = new DrizzleAskRepository(tx);
-    const n = row.ordinal;
-    const at = (i: number) => `codex:${chat}:${i}`;
-    if (
-      current.through !== row.through ||
-      current.lastReplyOrdinal !== n ||
-      n === null ||
-      n < 3 ||
-      !row.same ||
-      row.failed ||
-      row.quarantined ||
-      row.failures !== 0 ||
-      !proof.success ||
-      !shown.success ||
-      !sent.success ||
-      proof.data.uuid !== at(n) ||
-      sent.data.uuid !== at(n - 1) ||
-      shown.data.uuid !== at(n - 2) ||
-      Date.parse(sent.data.timestamp) > Date.parse(proof.data.timestamp)
-    )
-      return use(repo, null);
-    // Hold the question revision until the conditional suspended -> closed write.
-    await tx
-      .select({ id: asksTable.id })
-      .from(asksTable)
-      .where(eq(asksTable.id, askId))
-      .for("update");
-    return use(repo, {
-      chat,
-      lineId: proof.data.lineId,
-      startedAt: proof.data.startedAt,
-      questionAt: shown.data.timestamp,
-      questionText: shown.data.message.content[0].text,
-      at: sent.data.timestamp,
-      text: sent.data.message.content[0].text,
-    });
-  });
+        return use(repo, null);
+      // Hold the question revision until the conditional suspended -> closed write.
+      await tx
+        .select({ id: asksTable.id })
+        .from(asksTable)
+        .where(eq(asksTable.id, askId))
+        .for("update");
+      return use(repo, {
+        chat,
+        lineId: proof.data.lineId,
+        startedAt: proof.data.startedAt,
+        questionAt: shown.data.timestamp,
+        questionText: shown.data.message.content[0].text,
+        at: sent.data.timestamp,
+        text: sent.data.message.content[0].text,
+      });
+    })
+  );
+  return result ?? decline();
 }

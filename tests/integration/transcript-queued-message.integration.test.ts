@@ -621,6 +621,7 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       ORDER BY kind,n`;
 
     describe("Desktop approval evidence", () => {
+      const rollback = "thread_rolled_back";
       const author = "verifier-test";
       const prompt = "Open the door?";
       const selected = "approve";
@@ -653,9 +654,56 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
         );
         const save = () => ingestCodexConversation(db, [{ records: example.records }]);
         const params = { chat, id: ask.id, quote: "yes", option: selected, recordedBy: author };
-        const answer = () => respondFromStoredCodex(db, params, save);
-        return { chat, ask, save, answer, params, ...example };
+        const capture = async () => {
+          const snapshot = structuredClone(example.records);
+          return {
+            ...(await save()),
+            // A synthetic source that can exclude all writes while deciding.
+            async runIfCurrent<T>(commit: () => Promise<T>) {
+              if (!Bun.deepEquals(snapshot, example.records)) return null;
+              return commit();
+            },
+          };
+        };
+        const answer = () => respondFromStoredCodex(db, params, capture);
+        return { chat, ask, save, capture, answer, params, ...example };
       };
+      test("the decision is visible to another reader before releasing the source", async () => {
+        const { save, capture, params, ask } = await record();
+        await save();
+        let atRelease;
+        const result = await respondFromStoredCodex(db, params, async () => {
+          const tip = await capture();
+          return {
+            ...tip,
+            async runIfCurrent<T>(commit: () => Promise<T>) {
+              const decision = await tip.runIfCurrent(commit);
+              atRelease = await new DrizzleAskRepository(db).getById(ask.id);
+              return decision;
+            },
+          };
+        });
+        expect(result?.ask.state).toBe("closed");
+        expect(atRelease).toMatchObject({ state: "closed", response: { responder: "operator" } });
+      });
+      test("a withdrawal between ingestion and the decision prevents the close", async () => {
+        const { save, capture, params, records, event } = await record();
+        await save();
+        const result = await respondFromStoredCodex(db, params, async () => {
+          const position = await capture();
+          records.push(event(4150, rollback));
+          return position;
+        });
+        expect(result).toMatchObject({ recorded: false, ask: { state: "suspended" } });
+      });
+      test("even a matching position is insufficient without control of the source through commit", async () => {
+        const { save, params } = await record();
+        await save();
+        expect(await respondFromStoredCodex(db, params, save)).toMatchObject({
+          recorded: false,
+          ask: { state: "suspended" },
+        });
+      });
       test("a caller cannot trigger a new import by naming an unknown conversation", async () => {
         const { save, params } = await record();
         const lookedUp: string[] = [];
@@ -667,14 +715,14 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
         expect(response).toBeNull();
       });
       test("a prior receipt cannot answer while capture is absent, stale or unable to check", async () => {
-        const { save, params, chat } = await record();
+        const { save, capture, params, chat } = await record();
         expect(await respondFromStoredCodex(db, params)).toBeNull();
         await save();
         expect(await respondFromStoredCodex(db, params)).toMatchObject({
           recorded: false,
           ask: { state: "suspended" },
         });
-        const tip = await save();
+        const tip = await capture();
         for (const wrong of [
           { ...tip, conversationId: `${chat}2` },
           { ...tip, through: 0 },
@@ -694,12 +742,12 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       test("a retraction that was not in Postgres reaches the reader before the decision", async () => {
         const { save, answer, records, event } = await record();
         await save();
-        records.push(event(4100, "thread_rolled_back"));
+        records.push(event(4100, rollback));
         expect(await answer()).toMatchObject({ recorded: false, ask: { state: "suspended" } });
         expect((await save()).appended).toBe(0);
       });
       test("the shared command trusts server capture only and notifies the filer once after closing", async () => {
-        const { save, ask, params, chat } = await record();
+        const { save, capture, ask, params, chat } = await record();
         const tip = await save();
         const container = {
           has: (key: string) => key === "persistence",
@@ -728,7 +776,7 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
                 }),
               },
             },
-            async (id) => (connected && id === chat ? save() : null)
+            async (id) => (connected && id === chat ? capture() : null)
           );
           const cmd = sharedCommandRegistry.getCommand("asks.respond");
           if (!cmd) throw new Error("missing answer command");
@@ -794,7 +842,7 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
         const { save, answer, records, event, chat } = await record();
         await save();
         const turns = await turnsOf(chat);
-        records.push(event(4100, "thread_rolled_back"));
+        records.push(event(4100, rollback));
         await save();
         expect(await turnsOf(chat)).toEqual(turns);
         expect(await answer()).toMatchObject({ recorded: false, ask: { state: "suspended" } });

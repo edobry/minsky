@@ -126,8 +126,8 @@ on a single-user machine. A program deliberately imitating that client can produ
 fields. A role label, a transcript search hit or an agent’s assertion alone cannot authorize an
 answer. A queued, relayed, mixed, withdrawn or interrupted reply, a continuation, or a conflicting
 capture leaves the decision with the operator. No Codex file is read by the answer command.
-The server must confirm current capture for this request. A stored answer alone could miss a
-later correction. With capture disconnected, out of date or unable to check, the Ask stays
+The server must confirm current capture for this request and keep the source stable through
+commit. A stored answer alone could miss a later correction. With capture disconnected, out of date or unable to check, the Ask stays
 open. The automatic Codex collector is not enabled. Use the original Ask in Cockpit when
 current capture is unavailable. The answer command does not import earlier conversations.
 
