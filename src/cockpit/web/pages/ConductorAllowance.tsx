@@ -9,6 +9,8 @@ import { ChevronDown, TriangleAlert, CirclePause } from "lucide-react";
 import type { AntigravityPlan } from "@minsky/domain/capacity/antigravity";
 import { isAged, provisionalHorizon, type PlanRow, type Snapshot } from "../lib/conductor";
 import {
+  localDateTime as stamp,
+  clockOptions,
   NEAR_EMPTY,
   allowance,
   FIVE_HOURS,
@@ -25,13 +27,7 @@ export type GroupLoader = (signal: AbortSignal) => Promise<Reading>;
 
 const unavailable = "Limits unavailable";
 const muted = "text-xs text-muted-foreground";
-const stamp = new Intl.DateTimeFormat(undefined, {
-  month: "short",
-  day: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-});
-const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const clock = new Intl.DateTimeFormat(undefined, clockOptions);
 const visible = () => !document.hidden;
 function onVisibility(change: () => void) {
   document.addEventListener("visibilitychange", change);
@@ -494,9 +490,9 @@ export function ConductorAllowance({
       refresh={refresh}
     >
       {(rebounded) => (
-        <section aria-label="Remaining allowance" className="mb-3">
+        <section aria-label="Remaining allowance" className="border-b">
           <details>
-            <summary className="cursor-pointer py-3 text-sm font-medium text-muted-foreground hover:text-foreground">
+            <summary className="cursor-pointer py-3 text-sm font-medium hover:text-primary">
               Limits, renewals and last readings
             </summary>
             <div className="grid gap-3 lg:grid-cols-2">
