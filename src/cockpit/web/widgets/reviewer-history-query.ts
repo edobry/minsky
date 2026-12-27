@@ -177,10 +177,18 @@ export function useReviewerHistory(
   period: Period,
   filters: Filters,
   page: number,
-  request: HistoryRequest = apiFetch
+  request: HistoryRequest = apiFetch,
+  restart?: { until: string; revision: number }
 ) {
   const scope = { project: project ?? "all", period, limit: PAGE_SIZE, passes: "1" };
-  const base = useRead(request, scope, true);
+  // A restart reruns both queries, even when their source revisions are unchanged.
+  const revision = restart?.revision.toString();
+  const base = useRead(
+    request,
+    restart ? { ...scope, until: restart.until } : scope,
+    true,
+    revision
+  );
   const isFiltered = Object.keys(filters).length > 0;
   // A drill-down from the full chart must describe the exact overview the user saw.
   // A narrower search is a separate population, with its own paging snapshot.
@@ -197,13 +205,14 @@ export function useReviewerHistory(
     request,
     selection,
     isFiltered && !!base.data && !base.isFetching,
-    base.data?.snapshot
+    restart ? `restart-${revision}-${base.data?.snapshot}` : base.data?.snapshot
   );
   const first = isFiltered ? filtered : base;
   const paged = useRead(
     request,
     { ...selection, offset: (page - 1) * PAGE_SIZE, snapshot: first.data?.snapshot },
-    page > 1 && !!first.data && !first.isFetching && !base.isFetching
+    page > 1 && !!first.data && !first.isFetching && !base.isFetching,
+    revision
   );
   return { base, results: page === 1 ? first : paged, isFiltered };
 }

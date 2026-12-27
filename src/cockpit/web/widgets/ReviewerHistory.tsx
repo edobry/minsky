@@ -185,10 +185,20 @@ function HistoryWindow({ project, request }: Props) {
   const [filters, setFilters] = useState<Filters>({});
   const [page, setPage] = useState(1);
   const [detail, setDetail] = useState<string>();
-  const { base, results, isFiltered } = useReviewerHistory(project, period, filters, page, request);
+  const [pinned, setPinned] = useState<{ until: string; revision: number }>();
+  const revision = useRef(0);
+  const { base, results, isFiltered } = useReviewerHistory(
+    project,
+    period,
+    filters,
+    page,
+    request,
+    pinned
+  );
   const top = useRef<HTMLHeadingElement>(null);
   const history = results.data;
   const total = history?.total ?? 0;
+  const unknown = history?.enrichment?.unclassified ?? 0;
   const offset = (page - 1) * PAGE_SIZE;
   const shown = quantity(offset + (history?.rows.length ?? 0));
   const count =
@@ -206,7 +216,14 @@ function HistoryWindow({ project, request }: Props) {
   }
   function refresh() {
     selectInterval();
-    void base.refetch();
+    if (pinned) setPinned(undefined);
+    else void base.refetch();
+  }
+  function restart() {
+    const until = base.data?.until ?? pinned?.until;
+    if (!filters.postedFrom || !until) return refresh();
+    moveTo(1);
+    setPinned({ until, revision: ++revision.current });
   }
   return (
     <>
@@ -217,6 +234,7 @@ function HistoryWindow({ project, request }: Props) {
         postedFrom={filters.postedFrom}
         selectInterval={base.data?.enrichment && !base.isFetching ? selectInterval : undefined}
         onPeriod={(item) => {
+          setPinned(undefined);
           setPeriod(item);
           selectInterval();
         }}
@@ -275,7 +293,7 @@ function HistoryWindow({ project, request }: Props) {
               variant="outline"
               onClick={() => {
                 top.current?.focus();
-                refresh();
+                restart();
               }}
             >
               {base.isError ? "Retry history" : "Restart history"}
@@ -287,16 +305,25 @@ function HistoryWindow({ project, request }: Props) {
             {results.isPending && <LoadingState message="Loading records…" />}
             {history && (
               <>
-                {history !== base.data && history.unavailable.length > 0 && (
+                {unknown > 0 && (
                   <p role="status" className={muted}>
-                    Partial results · unavailable sources · {history.unavailable.join(", ")}
+                    {quantity(unknown)} {unknown === 1 ? "record lacks" : "records lack"} enough
+                    pass evidence to check the observed filters. Only confirmed matches are counted.
                   </p>
                 )}
+                {history !== base.data &&
+                  history.unavailable.some((source) => source !== "observed identity") && (
+                    <p role="status" className={muted}>
+                      Partial results · unavailable sources · {history.unavailable.join(", ")}
+                    </p>
+                  )}
                 {total === 0 ? (
                   <p role="status">
-                    {isFiltered
-                      ? "No matching records. Try clearing filters."
-                      : "No records in this period."}
+                    {unknown
+                      ? "No confirmed matches."
+                      : isFiltered
+                        ? "No matching records. Try clearing filters."
+                        : "No records in this period."}
                     {history.unavailable.length > 0 && " Only available sources were searched."}
                   </p>
                 ) : (

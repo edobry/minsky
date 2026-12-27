@@ -8,7 +8,7 @@ function delivery(pass: Pass) {
     scope === "incremental" ? "Incremental diff" : scope === "full" ? "Full diff" : "Scope unknown";
   const omitted = total !== null && total > supplied ? ` · ${total - supplied} omitted` : "";
   const partial = truncated || (total !== null && total > supplied);
-  const actual = partial && coverage === "complete" ? "partial" : coverage;
+  const actual = partial && (coverage === "complete" || supplied > 0) ? "partial" : coverage;
   const size = `${supplied} of ${total ?? "unknown"} ${unit}`;
   return `${label} · ${size}${omitted} · ${actual} delivery${truncated ? " · truncated" : ""}`;
 }

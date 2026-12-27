@@ -45,7 +45,33 @@ const hour = 3600000;
 const day = 24 * hour;
 const periods = { "24h": day, "7d": 7 * day, "30d": 30 * day };
 
-export async function readReviewerHistory(input: unknown, query: QueryRowsFn, nowMs = Date.now()) {
+// A missing label is uncertain only if the rest of that same pass could match.
+// One confirmed match resolves the record even if another pass is unknown.
+function matchesObservedPass(row: HistoryRow, f: z.infer<typeof filters>): boolean | null {
+  if (!row.passes) return null;
+  let unknown = false;
+  for (const pass of row.passes) {
+    if (pass.outcome === "skipped" || !pass.calls) continue;
+    const labels = [
+      [f.lens, pass.mode],
+      [f.observedProvider, pass.provider],
+      [f.observedModel, pass.model],
+    ];
+    if (labels.some(([wanted, actual]) => wanted && actual && wanted !== actual)) continue;
+    if (labels.some(([wanted, actual]) => wanted && !actual)) unknown = true;
+    else return true;
+  }
+  return unknown ? null : false;
+}
+
+type OptionalQuery = (query: QueryRowsFn) => QueryRowsFn;
+
+export async function readReviewerHistory(
+  input: unknown,
+  query: QueryRowsFn,
+  nowMs = Date.now(),
+  optional: OptionalQuery = (read) => read
+) {
   const f = filters.parse(input);
   const end = f.until ? Math.min(Date.parse(f.until), nowMs) : nowMs;
   const start = end - periods[f.period];
@@ -101,29 +127,35 @@ export async function readReviewerHistory(input: unknown, query: QueryRowsFn, no
       (!f.sha || r.sha === f.sha)
   );
   const byPass = Boolean(f.lens || f.observedModel || f.observedProvider);
-  const passes = f.passes || byPass ? await attachPasses(population, query) : undefined;
+  const passes = f.passes || byPass ? await attachPasses(population, optional(query)) : undefined;
   if (passes && passes !== "available") {
     unavailable.push("passes");
     if (byPass) return noData(passes);
   }
+  const inBar = (r: HistoryRow) =>
+    selected === null ||
+    (r.source === "post" &&
+      r.outcome !== "unknown" &&
+      Date.parse(r.at) >= selected &&
+      Date.parse(r.at) < selected + width);
+  const uncertain: HistoryRow[] = [];
   const rows = population
     .filter(
       (r) =>
         (!f.branch || r.branch?.toLowerCase().includes(f.branch.toLowerCase())) &&
-        (!byPass ||
-          r.passes?.some(
-            (p) =>
-              p.calls > 0 &&
-              p.outcome !== "skipped" &&
-              (!f.lens || f.lens === p.mode) &&
-              (!f.observedProvider || f.observedProvider === p.provider) &&
-              (!f.observedModel || f.observedModel === p.model)
-          )) &&
         (!f.model || r.model === f.model) &&
         (!f.provider || r.provider === f.provider) &&
         (!f.outcome || r.outcome === f.outcome)
     )
-    .sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
+    .sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id))
+    .filter((row) => {
+      if (!byPass) return true;
+      const match = matchesObservedPass(row, f);
+      if (match === null) uncertain.push(row);
+      return match === true;
+    });
+  const unclassified = uncertain.filter(inBar).length;
+  if (unclassified) unavailable.push("observed identity");
   const overview = new Bun.CryptoHasher("sha256")
     .update(
       JSON.stringify([
@@ -142,6 +174,7 @@ export async function readReviewerHistory(input: unknown, query: QueryRowsFn, no
         f.observedModel,
         passes,
         unavailable,
+        uncertain,
         rows,
       ])
     )
@@ -154,16 +187,7 @@ export async function readReviewerHistory(input: unknown, query: QueryRowsFn, no
   }
   // Keep the full overview when drilling into a bar. A bar counts posted verdicts
   // only. The list uses that very population, including across page boundaries.
-  const visible =
-    selected === null
-      ? rows
-      : rows.filter(
-          (r) =>
-            r.source === "post" &&
-            r.outcome !== "unknown" &&
-            Date.parse(r.at) >= selected &&
-            Date.parse(r.at) < selected + width
-        );
+  const visible = rows.filter(inBar);
   const groups = Array.from({ length: (end - start) / width }, () => ({
     events: [] as HistoryRow[],
     timings: [] as HistoryRow[],
@@ -189,7 +213,9 @@ export async function readReviewerHistory(input: unknown, query: QueryRowsFn, no
     from,
     until,
     unavailable,
-    enrichment: passes ? { passes, titles: false as const } : undefined,
+    enrichment: passes
+      ? { passes, titles: false as const, ...(unclassified ? { unclassified } : {}) }
+      : undefined,
     total: visible.length,
     rows: visible.slice(f.offset, f.offset + f.limit),
     snapshot,
@@ -217,18 +243,41 @@ function deadline() {
 }
 export function createHistoryGate(start = deadline) {
   let busy = false;
-  return async function run<T>(read: () => Promise<T>) {
+  return async function run<T>(read: (optional: OptionalQuery) => Promise<T>) {
     if (busy) return null;
     busy = true;
     const timer = start();
-    // A caller timing out does not cancel SQL. Hold the slot until the work settles.
+    let expired = false;
+    const deadlineReached = timer.elapsed.then(() => {
+      expired = true;
+      return null;
+    });
+    // Optional reads are sequential. Never start a batch after the probe timed out.
+    let pending: ReturnType<QueryRowsFn> | undefined;
+    const optional: OptionalQuery = (query) => async (sql, params, fail) => {
+      if (!expired) {
+        pending = query(sql, params, fail);
+        const rows = await Promise.race([pending, deadlineReached]);
+        if (rows !== null) return rows;
+      }
+      fail?.();
+      return [];
+    };
+    const release = () => {
+      busy = false;
+    };
     const work = Promise.resolve()
-      .then(read)
+      .then(() => read(optional))
       .finally(() => {
-        busy = false;
+        // A timeout releases the caller, not the running SQL. A late result
+        // never reaches the row assembler or mutates the response.
+        if (pending) void pending.then(release, release);
+        else release();
       });
     try {
-      return await Promise.race([work, timer.elapsed.then(() => null)]);
+      // Once the base is ready, let the optional query report its own
+      // timeout through the ordinary unavailable-source path.
+      return await Promise.race([work, deadlineReached.then(() => (pending ? work : null))]);
     } finally {
       timer.clear();
     }
@@ -259,8 +308,8 @@ export function mountReviewerHistoryRoutes(
     }
     try {
       // Use the production clock for the upper bound unless paging with an earlier until.
-      const result = await runHistory(async () =>
-        readReviewerHistory(req.query, await load(), clock())
+      const result = await runHistory(async (optional) =>
+        readReviewerHistory(req.query, await load(), clock(), optional)
       );
       if (!result) {
         res.status(503).json({ error: "Reviewer history busy or timed out" });

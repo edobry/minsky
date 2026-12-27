@@ -259,14 +259,16 @@ const secondPass = {
   coverage: "unknown",
 };
 const evidenceKey = { owner: base.owner, repo: base.repo, pr: base.pr, sha, iteration: 1 };
+const passTable = "reviewer_pass_evidence";
+const availabilityProbe = "to_regclass";
 const evidenceRow = { ...evidenceKey, passes: [firstPass, secondPass] };
 const withBranch = { ...post, branch: "feature/index" };
 
 function archive(rows: Row[], records: Row[] = [withBranch, timing], available = true) {
   const batches: unknown[] = [];
   const query: QueryRowsFn = async (sql, params, fail) => {
-    if (sql.includes("to_regclass")) return [{ available }];
-    if (sql.includes("reviewer_pass_evidence")) {
+    if (sql.includes(availabilityProbe)) return [{ available }];
+    if (sql.includes(passTable)) {
       batches.push(JSON.parse(String(params?.[0])));
       return rows;
     }
@@ -354,8 +356,8 @@ describe("Reviewer history enrichment", () => {
     const older = archive([], undefined, false);
     const empty = archive([]);
     const fail: QueryRowsFn = async (sql, params, onFailure) => {
-      if (!sql.includes("reviewer_pass_evidence")) return empty.query(sql, params, onFailure);
-      if (sql.includes("to_regclass")) return [{ available: true }];
+      if (!sql.includes(passTable)) return empty.query(sql, params, onFailure);
+      if (sql.includes(availabilityProbe)) return [{ available: true }];
       onFailure?.();
       return [];
     };
@@ -373,6 +375,76 @@ describe("Reviewer history enrichment", () => {
       expect(filtered.total).toBe(status === "available" ? 0 : null);
     }
     expect(older.batches).toEqual([]);
+  });
+
+  test.each(["probe", "lookup"])(
+    "a stalled pass %s returns base history and retains the slot until SQL settles",
+    async (stage) => {
+      const timeout = Promise.withResolvers<void>();
+      const pending = Promise.withResolvers<Row[]>();
+      const entered = Promise.withResolvers<void>();
+      let starts = 0;
+      const gate = createHistoryGate(() => ({
+        elapsed: ++starts === 1 ? timeout.promise : Promise.withResolvers<void>().promise,
+        clear: () => {},
+      }));
+      const normal = archive([evidenceRow]);
+      const query: QueryRowsFn = async (sql, params, onFailure) => {
+        if (sql.includes(passTable) && sql.includes(availabilityProbe) === (stage === "probe")) {
+          entered.resolve();
+          return pending.promise;
+        }
+        return normal.query(sql, params, onFailure);
+      };
+      const current = gate((optional) => readReviewerHistory(enhanced, query, now, optional));
+      await entered.promise;
+      timeout.resolve();
+      const result = await current;
+      expect(result).toMatchObject({
+        status: "partial",
+        total: 1,
+        rows: [{ id: post.id, passes: null }],
+      });
+      expect(result?.unavailable).toContain("passes");
+      expect(await gate(async () => 2)).toBeNull();
+      pending.resolve(stage === "probe" ? [{ available: true }] : [evidenceRow]);
+      // Finish the promise-only query chain before the next event-loop turn.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(await gate(async () => 3)).toBe(3);
+      expect(result?.rows[0]?.passes).toBeNull();
+      expect(normal.batches).toHaveLength(0);
+    }
+  );
+
+  test("an empty or mixed observed search reports otherwise eligible unknown records", async () => {
+    const filter = { ...enhanced, observedModel: "one" };
+    const empty = await readReviewerHistory(filter, archive([]).query, now);
+    expect(empty).toMatchObject({ status: "partial", total: 0, enrichment: { unclassified: 1 } });
+    const records = [
+      withBranch,
+      timing,
+      { ...withBranch, id: "next", iteration: 2, branch: "other" },
+      { ...timing, id: "later", iteration: 2 },
+    ];
+    const mixed = archive([evidenceRow], records);
+    const found = await readReviewerHistory(filter, mixed.query, now);
+    expect(found).toMatchObject({ status: "partial", total: 1, enrichment: { unclassified: 1 } });
+    expect(found.rows.map((row) => row.id)).toEqual([post.id]);
+    const scoped = await readReviewerHistory({ ...filter, branch: "index" }, mixed.query, now);
+    expect(scoped).toMatchObject({ status: "available", total: 1 });
+  });
+
+  test("a missing selected label is unknown unless another known label rules the pass out", async () => {
+    const query = archive([{ ...evidenceRow, passes: [{ ...firstPass, model: null }] }]).query;
+    const filter = { ...enhanced, observedModel: "two" };
+    expect(await readReviewerHistory(filter, query, now)).toMatchObject({
+      status: "partial",
+      total: 0,
+      enrichment: { unclassified: 1 },
+    });
+    expect(
+      await readReviewerHistory({ ...filter, observedProvider: "beta" }, query, now)
+    ).toMatchObject({ status: "available", total: 0 });
   });
 
   test("a selected posting bar includes its lower edge only and never a timing-only row", async () => {

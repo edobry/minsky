@@ -270,8 +270,11 @@ with additional filters has its own population and token.
 Request `limit` (1–100, default 50) rows, newest first with ID breaking ties. For subsequent
 pages send the same filters, the returned `until` and `snapshot`, and an `offset` equal to the
 number of rows already read. The server compares the selected evidence on each read. On 409
-(`history_changed`), discard prior pages and restart. Invalid inputs return 400. A busy reader
-or a read exceeding the status widget’s 15-second budget returns 503.
+(`history_changed`), discard prior pages and restart. For a selected bar, reload the overview
+at its original `until`, keep the filters and fetch the same interval with fresh tokens.
+Invalid inputs return 400. A busy reader or an unfinished base query at the status widget’s
+15-second deadline returns 503. If only the optional pass lookup is still running, the reader
+returns the base history with passes unavailable and holds the slot until the query settles.
 
 `total` counts evidence rows before paging. `totals` and `buckets` describe the full selection.
 A unique match on repository, PR, SHA and iteration combines timing and post evidence.
@@ -290,6 +293,10 @@ recorded. Use sample counts to distinguish missing evidence from measured zero.
 When requested, `enrichment.passes` reports `available`, `missing`, `error`, `invalid` or
 `overflow`. A missing table, unreadable batch, invalid data or overflow leaves ordinary
 history usable. A search requiring unavailable pass evidence returns unknown totals.
+When the lookup succeeds but some records lack the selected labels, the response is partial.
+`enrichment.unclassified` counts these records in the selected interval after the other
+filters. `total` then counts confirmed matches only. A pass that contradicts a selected
+label cannot qualify, even if it lacks another label.
 The reader checks table availability before a bounded batch lookup. Both queries follow
 the three ordinary history reads. Older servers omit `enrichment`, so the page keeps the
 original search controls and rejects results for unsupported filters.

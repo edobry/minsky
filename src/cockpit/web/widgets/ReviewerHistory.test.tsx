@@ -359,6 +359,61 @@ const enriched = {
   enrichment: measured,
 };
 
+test("restarts the selected bar with a fresh overview of the same window after a page changed", async () => {
+  const calls: ApiFetchParams[] = [];
+  const nextOverview = "d".repeat(64);
+  let restart = false;
+  show(async (_path, params) => {
+    calls.push(params);
+    if (params.offset) {
+      restart = true;
+      return Response.json({ code: "history_changed" }, { status: 409 });
+    }
+    if (!params.postedFrom)
+      return Response.json({ ...enriched, snapshot: restart ? nextOverview : snapshot });
+    return Response.json({
+      ...enriched,
+      ...payload(restart ? other : records, restart ? 1 : PAGE_SIZE + 1, filteredToken),
+    });
+  });
+  fireEvent.click(await screen.findByRole("button", { name: /UTC.*1 posted/ }));
+  fireEvent.click(await screen.findByRole("button", next));
+  await screen.findByText(/History changed.*first page/);
+  fireEvent.click(screen.getByRole("button", { name: "Restart history" }));
+  await waitFor(() => expect(calls[3]).toMatchObject({ until }));
+  await screen.findByRole("button", otherButton);
+  expect(calls[4]).toMatchObject({ until, postedFrom: from, overview: nextOverview });
+  expect(calls[4]).not.toHaveProperty("offset");
+  expect(screen.getByRole("button", { name: "Clear interval" })).toBeDefined();
+});
+
+test("a supplied diff with known truncation is partial even with an unknown coverage label", async () => {
+  const result = payload([{ ...records[0]!, passes: [{ ...one, coverage: "unknown" }] }]);
+  show(async () => Response.json({ ...result, enrichment: measured }));
+  fireEvent.click(await screen.findByRole("button", firstButton));
+  const record = screen.getByRole("region", { name: "Record for org/first#7" });
+  expect(record.textContent).toContain("1 of 1 diff · partial delivery · truncated");
+});
+
+test("no confirmed model match distinguishes missing evidence from zero matches", async () => {
+  show(async (_path, params) =>
+    Response.json(
+      params.observedModel
+        ? {
+            ...payload([], 0, filteredToken),
+            status: "partial",
+            unavailable: ["observed identity"],
+            enrichment: { ...measured, unclassified: 1 },
+          }
+        : enriched
+    )
+  );
+  fireEvent.change(await screen.findByLabelText("Observed model"), { target: { value: "B" } });
+  fireEvent.click(screen.getByRole("button", search));
+  await screen.findByText(/1 record lacks enough pass evidence/);
+  expect(screen.queryByText(/No matching records/)).toBeNull();
+});
+
 test("separates timing labels and branch from observed passes and reports omitted units", async () => {
   show(async () => Response.json(enriched));
   fireEvent.click(await screen.findByRole("button", firstButton));
