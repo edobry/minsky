@@ -94,8 +94,13 @@ after a restart leaves that time unchanged. A different conflicting body or a ne
 dated contradiction advances the cutoff. Only a later check matching the saved
 text can verify that capture. A new version can supply new text.
 
+The watcher keeps up to 32 post versions. It protects the current announcement and
+its conflict cutoff even when unrelated posts fill the page. A correction can take
+its place, so the watcher also keeps the incoming version. It drops an older
+uncontested follow-up first, then the oldest follow-up if all are disputed.
+
 The marker remembers at most 32 unresolved undated conflicts across all posts. It
-keeps their fingerprints separately from the saved body. A verified match clears
+keeps their fingerprints separately, favoring the active post. A verified match clears
 the fingerprints for that capture. An evicted copy that reappears counts as a new
 conflict, so the watcher waits for another check.
 

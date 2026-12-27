@@ -182,6 +182,73 @@ describe("changes between schedule checks", () => {
         };
   }
 
+  function unrelatedPost(index: number) {
+    const sourceId = String(300 + index);
+    return {
+      ...original,
+      sourceId,
+      sourceUrl: URL_PREFIX + sourceId,
+      id: `c040c6c1-ff13-4032-a02c-${sourceId.padStart(12, "0")}`,
+      sourceTimestamp: iso(POSTED + 2 * MINUTE + index),
+      textFull: conflictingText,
+    };
+  }
+
+  function unrelatedPages(before: ResetNoticeState) {
+    let state = before;
+    for (const offset of [0, 19]) {
+      const items = Array.from({ length: 19 }, (_, i) => unrelatedPost(offset + i));
+      const at = seen + offset + 1;
+      const next = restart(state);
+      const report = { kind: "ok" as const, payload: { items } };
+      next.bulletin = readBulletin(next, state, null, report, null, at, at);
+      expect(next.bulletin.feed).toBe("ok");
+      state = restart(next);
+    }
+    expect(state.bulletin?.versions).toHaveLength(RESET_NEWS_LIMIT);
+    return state;
+  }
+
+  test.each(["original", "reply"] as const)(
+    "unrelated posts cannot displace the %s cancellation conflict before a restart",
+    (kind) => {
+      const saved = cancellation(kind);
+      const conflict = { ...saved, textFull: conflictingText };
+      const held = evidenceOnly(agreed(saved), conflict);
+      const rotated = unrelatedPages(held);
+      const stale = { ...saved, ...rechecked(seen - 1) };
+      const replay = evidenceOnly(rotated, stale, seen + MINUTE);
+      expect(replay.notice).toEqual(held.notice);
+      expect(events(replay)).toEqual(events(held));
+      const repeated = evidenceOnly(restart(replay), conflict, seen + 2 * MINUTE);
+      const fresh = { ...saved, ...rechecked(seen + MINUTE) };
+      expect(evidenceOnly(restart(repeated), fresh, seen + 3 * MINUTE).notice?.status).toBe(
+        "cancelled"
+      );
+    }
+  );
+
+  test("a correction keeps its own binding when every older follow-up is disputed", () => {
+    let state = agreed(original);
+    for (let i = 0; i < RESET_NEWS_LIMIT - 1; i++) {
+      const saved = unrelatedPost(i);
+      const conflict = { ...saved, textFull: "A different update." };
+      state = evidenceOnly(evidenceOnly(state, saved), conflict);
+    }
+
+    const corrected = {
+      ...cancellation("reply"),
+      capturedAt: iso(seen + MINUTE),
+      textFull: `Correction: Codex reset by 2pm PST. ${original.sourceUrl}`,
+    };
+    const next = restart(evidenceOnly(state, corrected, seen + MINUTE));
+
+    expect(next.notice?.id).toBe(second.id);
+    expect(next.bulletin?.versions?.find((item) => item.post === second.id)?.captureId).toBe(
+      corrected.id
+    );
+  });
+
   test("replaying an undated conflict after restart preserves the original verification cutoff", () => {
     const conflict = { ...original, textFull: conflictingText };
     const held = restart(evidenceOnly(agreed(original), conflict));

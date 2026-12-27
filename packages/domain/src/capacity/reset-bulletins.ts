@@ -189,7 +189,22 @@ function record(book: ResetBulletin, input: Entry) {
   book.events = [...book.events, { ...input, seq }].slice(-RESET_NEWS_LIMIT);
 }
 
-function trackVersion(book: ResetBulletin, row: Capture, now: number) {
+// Keep the live announcement in a reserved slot even when it leaves the recent page.
+// Ordinary follow-ups rotate before unresolved conflicts. Keep the serialized bound.
+function retainEvidence<T extends { post: string; recheck?: { changed: boolean } }>(
+  entries: T[],
+  activePost: string
+): T[] {
+  if (entries.length <= RESET_NEWS_LIMIT) return entries;
+  // A new correction can become the active post immediately after insertion.
+  const ordinary = entries.findIndex(
+    (x, i) => i < entries.length - 1 && x.post !== activePost && !x.recheck?.changed
+  );
+  const other = ordinary < 0 ? entries.findIndex((x) => x.post !== activePost) : ordinary;
+  return entries.filter((_, i) => i !== Math.max(0, other));
+}
+
+function trackVersion(book: ResetBulletin, row: Capture, now: number, activePost: string) {
   const bodyHash = createHash("sha256").update(row.textFull).digest("hex");
   const versions = book.versions ?? [];
   const last = versions.find((x) => x.post === row.sourceId);
@@ -227,10 +242,13 @@ function trackVersion(book: ResetBulletin, row: Capture, now: number) {
         // Keep the saved body and its evaluation status. A restart must not let a cached
         // verification at or before this conflict restore confidence in the saved text.
         if (undated && !prior) {
-          book.undatedConflicts = [
-            ...(book.undatedConflicts ?? []),
-            { post: row.sourceId, captureId: row.id, bodyHash, at: observedAt },
-          ].slice(-RESET_NEWS_LIMIT);
+          book.undatedConflicts = retainEvidence(
+            [
+              ...(book.undatedConflicts ?? []),
+              { post: row.sourceId, captureId: row.id, bodyHash, at: observedAt },
+            ],
+            activePost
+          );
         }
         const at = Math.max(observedAt, row.unreachableAt ?? 0, last.recheck?.at ?? 0);
         book.versions = versions.map((item) =>
@@ -262,8 +280,9 @@ function trackVersion(book: ResetBulletin, row: Capture, now: number) {
         }),
     evaluated: last?.version === row.version && last.evaluated === true,
   };
-  book.versions = [...versions.filter((r) => r.post !== row.sourceId), tracked].slice(
-    -RESET_NEWS_LIMIT
+  book.versions = retainEvidence(
+    [...versions.filter((r) => r.post !== row.sourceId), tracked],
+    activePost
   );
   if (book.undatedConflicts) {
     // Retire the fingerprints on a verified match, replacement or eviction.
@@ -532,7 +551,7 @@ export function readBulletin(
   const source = active && post ? rows.find((row) => row.sourceId === post.id) : undefined;
   let revision: Entry | null = null;
   if (post && source && source.sourceTimestamp === post.announcedAt) {
-    const accepted = trackVersion(book, source, now);
+    const accepted = trackVersion(book, source, now, post.id);
     if (accepted === "body-conflict") {
       book.withheld = post.id;
       book.archive = "inconsistent";
@@ -571,7 +590,7 @@ export function readBulletin(
     const current = state.notice;
     if (!current || !activeAnnouncement(state, now)) break;
     if (row.sourceId === post.id || row.sourceTimestamp < current.announcedAt) continue;
-    const accepted = trackVersion(book, row, now);
+    const accepted = trackVersion(book, row, now, current.id);
     if (!accepted || accepted === "body-conflict") continue;
     takeFollowUp(state, book, row, current, now);
   }
