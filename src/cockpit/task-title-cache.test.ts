@@ -37,10 +37,23 @@ describe("TaskTitleCache provider initialization", () => {
   beforeEach(() => clock.useFakeTimers());
   afterEach(() => clock.useRealTimers());
 
-  test("releases the deadline when the provider is ready", async () => {
-    const cache = new TaskTitleCache(makeProvider([task]));
+  test("releases the initialization deadline while the title lookup is still pending", async () => {
+    const lookupStarted = Promise.withResolvers<void>();
+    const batch = Promise.withResolvers<(typeof task)[]>();
+    const cache = new TaskTitleCache(async () => ({
+      getTask: async () => null,
+      getTasks() {
+        lookupStarted.resolve();
+        return batch.promise;
+      },
+    }));
 
-    const titles = await cache.getTitles([task.id]);
+    const lookup = cache.getTitles([task.id]);
+    await lookupStarted.promise;
+    expect(clock.getTimerCount()).toBe(0);
+
+    batch.resolve([task]);
+    const titles = await lookup;
 
     expect(titles.get(task.id)).toBe(task.title);
     expect(clock.getTimerCount()).toBe(0);
