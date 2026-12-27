@@ -22,6 +22,7 @@ repository:
 
 # What a bare `minsky compile` writes, whether or not the outputs are there yet.
 compile:
+  shortText: codex
   targets:
     - claude-skills
     - codex-skills

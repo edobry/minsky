@@ -656,6 +656,38 @@ describe("Memory Commands", () => {
       expect(cmd?.parameters["threshold"]?.required).toBe(false);
     });
 
+    test("preserves partial and unavailable results alongside the legacy results field", async () => {
+      const hits = [{ record: makeRecord(), score: 1 }];
+      const memoryService: MemoryServiceSurface = {
+        ...makeFakeMemoryService(),
+        async similarWithStatus(_id, options) {
+          if (options?.threshold === 0.8) {
+            return {
+              results: hits,
+              backend: "embeddings",
+              degraded: false,
+              issue: "candidate-limit",
+            };
+          }
+          return { results: [], backend: "none", degraded: true, issue: "source-unindexed" };
+        },
+      };
+      const registry = createSharedCommandRegistry();
+      registerMemoryCommands(registry, { memoryService });
+      const command = registry.getCommand(SIMILAR_CMD);
+      if (!command) throw new Error("Missing memory.similar");
+      const input = { id: "mem#1", allProjects: true };
+
+      expect(await command.execute({ ...input, threshold: 0.8 }, {})).toMatchObject({
+        results: hits,
+        issue: "candidate-limit",
+      });
+      expect(await command.execute(input, {})).toMatchObject({
+        results: [],
+        issue: "source-unindexed",
+      });
+    });
+
     test("returns similar results excluding the source id", async () => {
       // Service already filters out source — we verify the command passes results through
       const sourceId = "src-mem";

@@ -16,7 +16,7 @@ import type { ReviewerConfig } from "./config";
 // but as `import type` only — erased at compile time, so no runtime cycle
 // forms. Keeping the type defined here preserves one source of truth for the
 // shape `fetchListFiles` produces.
-import { isDiffTooLargeError, reconstructDiff } from "./diff-reconstruction";
+import { isDiffTooLargeError, reconstructDiff, UnavailableDiffError } from "./diff-reconstruction";
 import {
   CHINESE_WALL_MARKER,
   countBlockingFindings,
@@ -335,18 +335,9 @@ export async function fetchPullRequestContext(
       // bound. Failing loudly is the honest outcome — an empty diff would reach
       // the model as a PR with no changes, which reads as "nothing to review"
       // rather than "I was shown nothing".
-      // Message starts with "too large" deliberately: `sanitizeReason`
-      // (status-comment.ts) allowlists reason PREFIXES and collapses anything
-      // unrecognised into "an internal error occurred. Use `/review` to retry."
-      // That collapse is the diagnostic opacity mt#4434 exists to remove, so
-      // the reason has to be one the allowlist recognises.
-      // The ACTIONABLE part leads. `sanitizeReason` truncates to 200 chars
-      // head-first, so advice placed after the diagnostic detail is cut off in
-      // the rendered comment — which is how the operator loses exactly the
-      // sentence this criterion exists to give them.
-      throw new Error(
-        `too large to review — split the PR or review it locally; retrying will not help. ` +
-          `GitHub refused the whole-PR diff for ${owner}/${repo}#${prNumber} and no per-file ` +
+      // Only the type selects public guidance. Keep diagnostic text out of the check.
+      throw new UnavailableDiffError(
+        `GitHub refused the whole-PR diff for ${owner}/${repo}#${prNumber} and no per-file ` +
           `patches are available (${fileEntries.length} file entries).`
       );
     }

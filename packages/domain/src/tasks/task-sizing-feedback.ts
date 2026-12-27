@@ -46,6 +46,7 @@ export interface WorkerReading {
   taskId: string;
   source: "codex" | "claude";
   started: number;
+  ended?: number | null;
   model: string | null;
   state: "complete" | "incomplete" | "ambiguous" | "missing";
   tokens: number | null;
@@ -114,7 +115,11 @@ function observedPr(pr: Opening | undefined) {
 }
 
 /** Unknown attempts block substitution, including a later worker that only did review fixes. */
-function observedUsage(readings: WorkerReading[], pr: Opening | undefined, task: FeedbackTask) {
+export function observedUsage(
+  readings: WorkerReading[],
+  pr: Pick<Opening, "at"> | undefined,
+  task: FeedbackTask
+) {
   const ordered = readings.toSorted((a, b) => a.started - b.started);
   const first = ordered[0];
   const tied = first && ordered[1]?.started === first.started;

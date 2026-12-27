@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { evaluateSizing, readCases } from "./evaluate-task-sizing";
+import { evaluateSizing, readCases, rollingSizing } from "./evaluate-task-sizing";
 
 const first = "2026-01-01";
 const next = "2026-01-02";
@@ -130,5 +130,48 @@ describe("chronological first-worker evaluation", () => {
     expect(() => readCases([row(-1, 4)])).toThrow();
     expect(() => readCases([{ ...row(2, 4, false, next), closed: first }])).toThrow();
     expect(() => evaluateSizing(readCases([row(2, 8), row(3, 9, true, next)]), next)).toThrow();
+  });
+});
+
+describe("rolling task sizing", () => {
+  const third = "2026-01-03";
+  const until = "2026-01-04";
+
+  test("fits each origin on earlier outcomes with no test relatives and retains uncovered starts", () => {
+    const delayed = { ...row(2000, 12), closed: next };
+    const relative = { ...row(3000, 10), family: 70 };
+    const future = row(4000, 5, true, third);
+    const known = row(70, 3, true, next);
+    const unknown = { ...row(12, 3, true, next), model: "claude-opus-5-6" };
+    const cases = readCases([...training, delayed, relative, known, unknown, future]);
+    const report = rollingSizing(cases, next, until);
+    const firstDay = report.days[0];
+    if (!firstDay) throw new Error("Expected the first origin");
+    expect(firstDay).toMatchObject({
+      day: next,
+      training: 6,
+      removedRelatives: 1,
+      unclosedAtOrigin: 1,
+      primary: { n: 2 },
+      median: { mae: 29 },
+      paired: { worker: { n: 1, mae: 35 } },
+    });
+    expect(report.days[1]).toMatchObject({ day: third, training: 10 });
+    expect(report.overall.primary.n).toBe(3);
+    expect(report.overall.paired.primary.n).toBe(2);
+    expect(
+      rollingSizing(readCases([...training, known, unknown]), next, until).days[0]?.primary
+    ).toEqual(firstDay.primary);
+  });
+
+  test("does not score outcomes observed at the exclusive end, and exposes cold starts", () => {
+    const report = rollingSizing(
+      readCases([...training, { ...row(200, 10, false, next), closed: third }]),
+      first,
+      third
+    );
+    expect(report.unscored).toEqual({ insufficientHistory: 6, notClosed: 1 });
+    expect(report.overall.primary.n).toBe(0);
+    expect(() => rollingSizing(readCases(training), third, first)).toThrow("Invalid date range");
   });
 });
