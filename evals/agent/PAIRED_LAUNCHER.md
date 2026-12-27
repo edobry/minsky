@@ -1,0 +1,64 @@
+# Exercise the three-client launcher offline
+
+Run these controls from the repository root with Python 3.13 on macOS or Linux.
+Use a different empty private directory for each command. Keep it so you can
+check the receipts. The examples use `mktemp -d` to reserve a fresh one.
+
+```sh
+control_dir="$(mktemp -d)"
+PYTHONPATH=evals python3.13 -B -m agent.paired_launch_cli one --directory "$control_dir" --approve-synthetic --case F1 --client gemini --arm minsky --tier 1
+```
+
+Choose `claude`, `codex` or `gemini`, `stock` or `minsky`, tier 1 or 2, and
+F1, F2, F3, F4, F6 or F8. The tiers select illustrative profiles from
+[the comparison](PAIRED_COMPARISON.md). They convey no price or capability claim.
+The question for a future study is whether full Minsky improves a cheaper model
+relative to that model alone, and whether it can then match a stronger model.
+
+```sh
+round_dir="$(mktemp -d)"
+PYTHONPATH=evals python3.13 -B -m agent.paired_launch_cli round --directory "$round_dir" --approve-synthetic --gemini-profiles 1
+```
+
+One Gemini profile gives 60 attempts across five profiles. Two give 72 across
+six. Each profile covers both conditions on each task. A completed pair means
+the two synthetic records could be joined. Every blind job returns a known
+synthetic miss. Neither command produces a benchmark score.
+
+## What the command checks
+
+- The proposal stays disabled. The entry point checks its digest, original
+  Claude and Codex profiles, fixture pins and a separate time-bounded local
+  approval. Absent or substituted route, billing or treatment evidence prevents
+  the start. `--approve-synthetic` permits only these local controls.
+- A child and a nested sender use private pipes. They have no inherited login
+  or client configuration. The supervisor journals each opaque identifier in
+  SQLite before delivery to a separate receiver. It records completion only
+  after acknowledgement. The sender can make an ordinary control edit in both
+  conditions. A protected edit must be absent only in the Minsky control.
+- The supervisor closes access before removing the exact synthetic workspace.
+  A fresh start refuses unresolved or foreign state. An interrupted attempt
+  remains ineligible even after recovery. Keep the directory if the command
+  fails. The test suite exercises `paired_local_lease.recover` on a named local
+  fixture after a crash. It never removes unfamiliar files.
+- The control checks a simulated 3,600-second boundary. Individual local pipe
+  operations have short timeouts. Synthetic before, active and after samples
+  exercise a 50% host and Docker load limit with a one-second sampling gap.
+  These values have no authority over a real study. Timing problems do not
+  discard correctness evidence.
+- A round closes collection before choosing an independent blind order. It
+  stores `order.json` privately before dispatch. Each fresh interpreter gets
+  only one handoff and its checked control edit, in a separate empty directory.
+  It checks the patch, task and synthetic pins. The supervisor saves
+  `evidence.json` before it joins either condition to a sealed result.
+
+## Limits
+
+The program has no provider or Docker transport. It never reads a real login,
+an allocation key, a private task or a grader image. The process separation
+checks protocol behavior with trusted scripts. It does not confine hostile code.
+A real run still requires independent evidence of OpenShell isolation,
+credential protection, model identity, billing, actual Minsky intervention,
+native traffic accounting, outside load and cleanup after a host restart.
+A full-duration trial, the chosen per-case images, real grading and current
+operator authorization remain separate. Leave the proposal disabled.
