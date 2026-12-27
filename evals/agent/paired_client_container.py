@@ -12,7 +12,7 @@ import uuid
 
 import paired_client_tree as tree
 from paired_client_boundary import Invalid, require
-from paired_client_docker import AS_TRUSTED, AS_WORKER, Docker, Plan, ends_after
+from paired_client_docker import AS_TRUSTED, AS_WORKER, Docker, Plan
 from paired_client_layout import PRIVATE, WORKER
 from paired_client_limits import CLEANUP, READ, SETUP, Limits
 from paired_client_script import probe_files
@@ -42,7 +42,7 @@ def trusted_side(docker, command, errors, limit):
         p = sp.Popen([*docker.command, *command], env=docker.env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=err)
 
         def receive(seconds):
-            with ends_after(seconds, p):
+            with docker.deadline(seconds, p):
                 line = p.stdout.readline()
             require(line, "the trusted side ended without an answer")
             return json.loads(line)
@@ -51,7 +51,7 @@ def trusted_side(docker, command, errors, limit):
             p.stdin.write(json.dumps(message).encode() + b"\n")
             p.stdin.flush()
         try:
-            with ends_after(limit, p):
+            with docker.deadline(limit, p):
                 yield receive, send
         finally:
             p.kill()
@@ -77,14 +77,14 @@ def run_native(docker, plan, prompt, process, root, ev, seconds, begun):
     command. `begun` is when the trial's setup began."""
     watcher = sp.Popen([*docker.command, *plan.watch()], env=docker.env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL)
     try:
-        with ends_after(SETUP, watcher):
+        with docker.deadline(SETUP, watcher):
             require(watcher.stdout.readline() == b"ready\n", "the process watcher did not start")
         started = time.monotonic()
         require(started - begun <= SETUP, "the setup took too long, so the client was not started")
         with process([*docker.command, *plan.client(), "--", prompt], root, docker.env, stdin=sp.DEVNULL, stdout=sp.PIPE,
                      stderr=sp.PIPE) as p:
             try:
-                out, err = p.communicate(timeout=seconds)
+                out, err = docker.wait_client(p, timeout=seconds)
             finally:
                 ev["seconds"] = dict(setup=started - begun, agent=time.monotonic() - started)
         (root / "client.jsonl").write_bytes(out)

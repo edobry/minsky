@@ -139,6 +139,13 @@ def ends_after(seconds, p):
 class Docker:
     """Runs plan commands with a fixed program, socket and environment. Errors never quote arguments or output."""
 
+    deadline = staticmethod(ends_after)
+
+    @staticmethod
+    def wait_client(child, timeout):
+        """Wait for the worker's client with its full reviewed allowance."""
+        return child.communicate(timeout=timeout)
+
     def __init__(self, home, run=sp.run):
         home.mkdir(mode=0o700)
         self.command = DOCKER
@@ -152,7 +159,7 @@ class Docker:
 
     def read(self, *args, limit, timeout=READ):
         """Output of a command that reads what the worker made, up to a size limit and within the time."""
-        with sp.Popen([*self.command, *args], env=self.env, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.DEVNULL) as p, ends_after(timeout, p):
+        with sp.Popen([*self.command, *args], env=self.env, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.DEVNULL) as p, self.deadline(timeout, p):
             data = p.stdout.read(limit + 1)
             if len(data) > limit:
                 p.kill()

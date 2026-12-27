@@ -136,6 +136,55 @@ class CodexAccount(unittest.TestCase):
         other.receive(metrics(("Stop", "completed", "a", 1), name="codex.other"))  # a stock run reports, but no hook
         self.assertEqual(problems(False, other.calls(), Counter(), Counter(), other.unread()), [])
 
+    def test_a_negative_hook_count_invalidates_the_stock_arm_even_after_a_good_report(self):
+        with HookMetrics() as m:
+            m.receive(metrics(name="codex.other"))
+            body = metrics(("Stop", "completed", "a", -1))
+            request = urllib.request.Request(f"http://127.0.0.1:{m.port}/v1/metrics", json.dumps(body).encode())
+            with self.assertRaises(urllib.error.HTTPError) as refused:
+                with urllib.request.urlopen(request, timeout=5) as response:
+                    response.read()
+            refused.exception.close()
+            self.assertEqual(refused.exception.code, 400)
+        self.assertEqual(m.reports, 1)
+        self.assertTrue(problems(False, m.calls(), Counter(), Counter(), m.unread()))
+
+    def test_invalid_counts_never_cancel_or_round_into_a_hook_call(self):
+        for temporality in (1, 2):
+            for field, bad in (("asInt", "-1"), ("asInt", True), ("asInt", 0.5), ("asInt", "0_0"),
+                               ("asDouble", -1.0), ("asDouble", 1.5), ("asDouble", False),
+                               ("both", 0), ("count", "-1"), ("count", 0.5), ("count", False),
+                               ("max", -1), ("max", True), ("max", float("nan")), ("max", float("inf"))):
+                with self.subTest(temporality=temporality, field=field, bad=bad):
+                    m = HookMetrics()
+                    m.server.server_close()
+                    body = metrics(("Stop", "completed", "a", 1), temporality=temporality)
+                    metric = body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]
+                    point = metric["sum"]["dataPoints"][0]
+                    point.pop("asInt")
+                    if field in ("count", "max"):
+                        metric["name"] = DURATION
+                        metric["histogram"] = metric.pop("sum")
+                        point.update(count="1", max=40)
+                    if field == "both":
+                        point.update(asInt="1", asDouble=bad)
+                    else:
+                        point[field] = bad
+                    with self.assertRaises(ValueError):
+                        m.receive(body)
+                    self.assertEqual((m.reports, m.calls(), m.calls(DURATION), m.slowest), (0, {}, {}, {}))
+
+    def test_whole_double_and_zero_counts_are_valid(self):
+        m = HookMetrics()
+        m.server.server_close()
+        body = metrics(("Stop", "completed", "a", 0), ("Stop", "completed", "b", 0))
+        second = body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["sum"]["dataPoints"][1]
+        second.pop("asInt")
+        second["asDouble"] = 2.0
+        m.receive(body)
+        self.assertEqual(m.calls(), {("Stop", "completed"): 2})
+        self.assertEqual(m.unread(), [])
+
     def test_a_report_that_could_not_be_read_is_a_problem_even_when_the_numbers_agree(self):
         with HookMetrics() as m:
             with self.assertRaises(urllib.error.HTTPError) as refused:

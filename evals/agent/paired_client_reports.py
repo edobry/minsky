@@ -10,6 +10,7 @@ ended. Codex names no hooks in its events. It counts each finished call, with ev
 from collections import Counter
 from http.server import BaseHTTPRequestHandler
 import json
+import math
 import threading
 
 from paired_client_hooks import MAX_REQUEST, Server
@@ -34,6 +35,18 @@ def claude_calls(events):
             calls[e["hook_event"], e["exit_code"] if finished else e.get("outcome", "no exit code")] += 1
     calls.update((event, "no answer") for event in open_calls.values())
     return calls
+
+
+def hook_count(value, *, double=False):
+    """Accept decimal integer strings and JSON integers. A double must count whole calls."""
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        value = int(value)
+    if double and isinstance(value, float) and value.is_integer():
+        value = int(value)
+    # A boolean is an int in Python. Neither it nor a truncated fraction counts calls.
+    if type(value) is not int or value < 0:
+        raise ValueError("invalid hook count")
+    return value
 
 
 class HookMetrics:
@@ -96,10 +109,15 @@ class HookMetrics:
                     if not all(call):
                         raise ValueError("unnamed call")
                     if name == METRIC:
-                        count = int(point["asInt"] if "asInt" in point else point["asDouble"])
+                        if "asInt" in point and "asDouble" in point:
+                            raise ValueError("ambiguous hook count")
+                        count = hook_count(point["asInt"]) if "asInt" in point else hook_count(point["asDouble"], double=True)
                     else:
-                        count = int(point["count"])
-                        self.slowest[call] = max(self.slowest.get(call, 0), float(point["max"]))
+                        count = hook_count(point["count"])
+                        duration = point["max"]
+                        if type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0:
+                            raise ValueError("invalid hook duration")
+                        self.slowest[call] = max(self.slowest.get(call, 0), duration)
                     if running_total:
                         self.totals[name, tuple(sorted(labels.items()))] = (call, count)
                     else:

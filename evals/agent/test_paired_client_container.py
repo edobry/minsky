@@ -188,14 +188,17 @@ class HostSide(unittest.TestCase):
         """What the trusted side reports for the tree the client left."""
         return {n: entry and [tree.sha(entry[0]), entry[1]] for n, entry in tree.change(FILES, self.after).items()}
 
-    def run_client(self, provider="codex", arm="minsky", **kw):
+    def prepare_trial(self, provider, arm):
         (self.fake / "say.json").write_text(json.dumps(self.say))
         (self.fake / "tree.tar").write_bytes(tar(self.after))
         (self.fake / "sessions.tar").write_bytes(tar({"sessions/1.jsonl": (b"{}\n", False)}))
+        return dict(workspace=self.w, root=self.root, prompt=PROMPT, dev=False, provider=provider,
+                    model="m", effort="low", arm=arm, exact_task=True)
+
+    def run_client(self, provider="codex", arm="minsky", **kw):
+        args = self.prepare_trial(provider, arm)
         with mock.patch.object(paired_client, "approved", return_value=self.settings), paired_client.container({}):
-            return paired_client.run_client(**dict(dict(
-                workspace=self.w, root=self.root, prompt=PROMPT, dev=False, provider=provider, model="m", effort="low", arm=arm,
-                mode="probe", exact_task=True), **kw))
+            return paired_client.run_client(**dict(dict(args, mode="probe"), **kw))
 
     def log(self):
         path = self.fake / "log"
@@ -303,31 +306,34 @@ class HostSide(unittest.TestCase):
                 container.verify_processes(rows, {})
 
     def outer_limits(self, provider, arm):
-        """One passing trial: (the client's limit, [every timer running beside it], the containers' lives), as really used."""
-        timers, beside, waits, real = [], [], [], paired_client.process
+        """Observe the real deadlines while the stand-in runs, including the two container lifetimes."""
+        timers, beside, waits = [], [], []
 
-        @contextmanager
-        def ends_after(seconds, p):
-            timers.append(seconds)
-            with docker.ends_after(seconds, p):
-                yield
-            timers.remove(seconds)
+        class TimedDocker(docker.Docker):
+            @contextmanager
+            def deadline(self, seconds, child):
+                with super().deadline(seconds, child):
+                    timers.append(seconds)
+                    try:
+                        yield
+                    finally:
+                        timers.pop()
 
-        @contextmanager
-        def recording(*args, **kw):
-            beside.extend(timers)
-            with real(*args, **kw) as p:
-                wait = p.communicate
-                p.communicate = lambda timeout: waits.append(timeout) or wait(timeout=timeout)
-                yield p
+            def wait_client(self, child, timeout):
+                beside.extend(timers)
+                waits.append(timeout)
+                return super().wait_client(child, timeout)
+
         self.say["rows"]["seen"]["5"] = dict(ROW, Name=provider)
-        with mock.patch.object(paired_client, "process", recording), mock.patch.object(container, "ends_after", ends_after):
-            r = self.run_client(provider, arm)
-        self.assertEqual(r["status"], "completed", r)
+        evidence = {}
+        container.run(**self.prepare_trial(provider, arm), settings=self.settings,
+                      process=paired_client.process, evidence=evidence, make_docker=TimedDocker)
+        self.assertTrue(evidence["removed"])
         lives = [int(a[-1]) for a in self.log() if a[0] == "run" and a[-2] == "sleep"]
         self.assertEqual(len(lives), 2)
+        self.assertEqual(len(waits), 1)
         client, = waits
-        self.assertEqual(r["evidence"]["limits"], dict(agent=client, trusted=beside[0], containers=lives[0]))
+        self.assertEqual(evidence["limits"], dict(agent=client, trusted=beside[0], containers=lives[0]))
         return client, beside, lives
 
     def test_no_outer_limit_is_shorter_than_setup_agent_and_cleanup_together(self):
@@ -335,6 +341,12 @@ class HostSide(unittest.TestCase):
         for seconds, provider, arm in ((reviewed, "claude", "stock"), (reviewed, "claude", "minsky"), (reviewed, "codex", "stock"),
                                        (reviewed, "codex", "minsky"), (5000, "codex", "minsky")):
             with self.subTest(seconds=seconds, provider=provider, arm=arm):
+                self.setUp()
+                self.settings = dataclasses.replace(self.settings, agent_seconds=seconds)
+                self.say["rows"]["seen"]["5"] = dict(ROW, Name=provider)
+                trial = self.run_client(provider, arm)
+                self.assertEqual(trial["status"], "completed", trial)
+                self.assertEqual(trial["evidence"]["limits"], limits.Limits(seconds).record())
                 self.setUp()
                 self.settings = dataclasses.replace(self.settings, agent_seconds=seconds)
                 client, beside, lives = self.outer_limits(provider, arm)
