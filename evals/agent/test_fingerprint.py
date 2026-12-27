@@ -289,18 +289,75 @@ class Fingerprints(unittest.TestCase):
                 finally:
                     victim.write_text(original)
 
+    # mt#6466: the project starts one tracked script outside the generated hook tree.
+    def test_compile_hook_and_its_import_are_pinned(self):
+        want = fingerprint('claude', Trial(self.stack))
+        for rel in client.CLAUDE_COMPILE_INPUTS:
+            with self.subTest(rel=rel):
+                path = self.root/rel
+                original = path.read_bytes()
+                path.write_bytes(original + b'\n// changed\n')
+                try:
+                    self.assertNotEqual(fingerprint('claude', Trial(self.stack)), want)
+                finally:
+                    path.write_bytes(original)
+
+    def test_only_plain_project_commands_and_the_session_start_bootstrap_are_accepted(self):
+        prefix = '$CLAUDE_PROJECT_DIR/'
+        bootstrap, hook = prefix+client.CLAUDE_COMPILE_HOOK, prefix+'.claude/hooks/session-start.ts'
+        trial = Trial(self.stack)
+        cfg = trial.d/'.claude/settings.json'
+        cfg.parent.mkdir()
+        for event, command in [('Stop', bootstrap), *(('SessionStart', cmd) for cmd in (
+                prefix+'scripts/other.ts', bootstrap+' --extra', bootstrap+' && true',
+                prefix+'scripts/../scripts/ensure-compiled.ts', prefix+'.claude/hooks/../../outside.ts',
+                prefix+'.claude/hooks/missing.ts', hook+' --extra', hook+'; true', hook+'\n'))]:
+            with self.subTest(event=event, command=command):
+                cfg.write_text(json.dumps({'hooks': {event: [{'hooks': [dict(type='command', command=command)]}]}}))
+                with self.assertRaises(client.HarnessInvalid):
+                    client.claude_options(trial.d, True, trial.base)
+
+    def test_linked_hook_or_compiler_input_cannot_escape_the_checkout(self):
+        outside = self.root.parent/'outside.ts'
+        outside.write_text('// outside the checkout')
+        for rel in (*client.CLAUDE_COMPILE_INPUTS, '.claude/hooks/session-start.ts'):
+            with self.subTest(rel=rel):
+                path = self.root/rel
+                saved = path.rename(path.with_suffix('.saved'))
+                try:
+                    with self.assertRaises(client.HarnessInvalid):  # missing
+                        fingerprint('claude', Trial(self.stack))
+                    path.symlink_to(outside)
+                    with self.assertRaises(client.HarnessInvalid):
+                        fingerprint('claude', Trial(self.stack))
+                finally:
+                    saved.replace(path)
+
+    def test_cannot_stage_an_uncompiled_harness(self):
+        (self.root/'.claude/hooks').rename(self.root/'missing-hooks')
+        with self.assertRaises(client.HarnessInvalid):
+            client.stage(Trial(self.stack).d, 'haiku')
+
     def test_hook_commands_name_the_relocated_checkout_as_single_words(self):
-        """The checkout is wherever it was created. Every staged hook command must still name an existing
-        hook in it as one shell word, and SessionStart must still set the activation marker."""
+        """Every hook is a single shell word, and SessionStart must still set the activation marker."""
         for provider in LEVELS:
             with self.subTest(provider=provider):
                 t = Trial(self.stack, 'job a', 'trial 1')
                 seen, _ = run_trial(provider, t)
                 hook_dir = self.root/f'.{provider}/hooks'
+                bootstrap = self.root/client.CLAUDE_COMPILE_HOOK
+                compile_commands = []
                 for c in commands(seen['generated']):
                     words = shlex.split(c)
-                    self.assertTrue(any(Path(w).parent == hook_dir and Path(w).is_file() for w in words), c)
+                    # Only the tracked SessionStart bootstrap lives outside the generated hooks.
+                    if provider == 'claude' and str(bootstrap) in words:
+                        compile_commands.append(words[-2:])
+                        self.assertTrue(bootstrap.is_file())
+                        self.assertIn('/usr/bin/sandbox-exec', words)
+                    else:
+                        self.assertTrue(any(Path(w).parent == hook_dir and Path(w).is_file() for w in words), c)
                 if provider == 'claude':
+                    self.assertEqual(compile_commands, [[str(bootstrap), '</dev/null']])
                     start = [c for c in commands(seen['generated']) if '/session-start.ts' in c]
                     self.assertTrue(start and all(c.endswith('touch "$CLAUDE_PROJECT_DIR/.pilot-started"') for c in start))
 
