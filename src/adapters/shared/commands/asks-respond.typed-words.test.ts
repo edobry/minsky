@@ -1,6 +1,7 @@
 /** An answer the operator typed in a chat, recorded by an agent and looked up by Minsky (mt#6084). */
 import { describe, expect, test } from "bun:test";
 import { waitForBlockingAsk } from "@minsky/domain/ask/blocking-wait";
+import { chatReader } from "@minsky/domain/principal-words/chat-file";
 import { editAskContent } from "@minsky/domain/ask/edit";
 import { FakeAskRepository } from "@minsky/domain/ask/repository";
 import type { Ask } from "@minsky/domain/ask/types";
@@ -221,6 +222,41 @@ describe("a yes the operator typed in a chat", () => {
     const first = secondsAfter(ask, 60, fromTerminal(WORDS, 0));
     const deps: TypedAnswerDeps = { ...chatWith(), readChat: () => [[first]] };
     expect(await answer(repo, ask, deps)).toMatchObject({ recorded: false });
+    await expectStillOpen(repo, ask);
+  });
+
+  test("a Codex reply without verified authorship keeps the original Ask and its wait open", async () => {
+    const { repo, ask } = await waitingAsk(APPROVAL);
+    const chat = "01990abc-0000-7000-8000-000000000001";
+    const before = await repo.getById(ask.id);
+    const deps = chatWith();
+    let reads = 0;
+    const reader = chatReader(chat, {
+      env: {},
+      home: "/fixture",
+      list: (dir) => (dir.includes(".codex") ? [`rollout-${chat}.jsonl`] : []),
+      read: () => {
+        reads++;
+        return JSON.stringify({
+          type: "userMessage",
+          id: "caller-id",
+          content: [{ type: "text", text: WORDS }],
+        });
+      },
+    });
+
+    const result = await answer(repo, ask, { ...deps, readChat: reader }, { chat });
+
+    expect(result).toMatchObject({ recorded: false, refusal: "no-chat-file" });
+    expect(result.notice).toContain(`minsky://ask/${ask.id}`);
+    expect(result.notice).toContain("Cockpit");
+    expect(result.notice).toContain("Codex");
+    expect(result.notice).toContain("Do not retry without");
+    expect(result.notice).not.toContain(chat);
+    expect(result.notice).not.toContain(WORDS);
+    expect(reads).toBe(0);
+    expect(deps.slept).toBe(0);
+    expect(await repo.getById(ask.id)).toEqual(before);
     await expectStillOpen(repo, ask);
   });
 

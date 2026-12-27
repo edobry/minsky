@@ -5,6 +5,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { FakeAskRepository } from "@minsky/domain/ask/repository";
 import { sharedCommandRegistry } from "../command-registry";
 import { asksCreateParams, registerAsksCommands } from "./asks";
+import { typedWordsParams } from "./asks-respond";
 
 /** `communication-contract.mdc`, "Dedupe carve-out". */
 const NOT_WHILE_ANSWERING =
@@ -57,6 +58,17 @@ describe("served texts of the ask tools", () => {
     expect(asksCreateParams.waiterId.description).toContain(
       "gates all remaining work, or a Claude chat will act on it"
     );
+  });
+
+  test("asks.respond explains how to handle an unverifiable Codex reply", () => {
+    unregisterAsks();
+    registerAsksCommands(undefined, { repo: new FakeAskRepository() });
+    const served = sharedCommandRegistry.getCommand("asks.respond")?.description;
+    expect(served).toContain("Codex");
+    expect(served).toContain("Cockpit");
+    expect(served).toContain("Do not retry without");
+    expect(typedWordsParams.chat.description).toContain("Claude");
+    expect(typedWordsParams.chat.description).toContain("Codex");
   });
 
   test("asks.respond says which ask its refusal does not protect", () => {

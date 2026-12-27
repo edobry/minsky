@@ -54,38 +54,45 @@ import { chatReader, machineChatFileIo } from "@minsky/domain/principal-words/ch
 import { detectAgentHarness } from "@minsky/domain/runtime/harness-detection";
 import { log } from "@minsky/shared/logger";
 import { z } from "zod";
+import { entityToMinskyUri } from "../../../cockpit/web/lib/entity-codec";
 
 export const OPERATOR = "operator";
 
+const CODEX_REPLY_LIMIT = "Minsky cannot verify who sent a Codex reply or when they typed it. ";
+const KEEP_ORIGINAL_ASK =
+  "Do not retry without `chat` and `quote`, answer as the agent or file another Ask.";
+
 /** The part of the `asks.respond` text that says how an answer typed in a chat is recorded. */
 export const TYPED_WORDS_HELP =
-  "An answer the operator typed in a chat: pass `chat` (its id), `quote` (some of his exact " +
-  "words) and, when the ask has options, `option`. Minsky finds the message in the chat's " +
-  "file, among those a person sent after the ask, and reads the whole message. If it " +
-  "clearly answers the ask, the answer is recorded as the operator's, with the question " +
-  "and his message side by side, and he need not answer on the ask again. Otherwise " +
-  "(not found, a question, a no or a condition on an approval, a part of the message that " +
-  "is not known, no option named) nothing is recorded, the ask stays open and the result " +
-  "says why; then ask him once more, in one line. " +
-  'A reply with numbered parts ("1. Yes. 2. No.") is split at its numbers: record each ask ' +
-  "with a call of its own. Only the part whose number is that of the chat's numbered question " +
-  "naming this ask (by a link, its short number or its exact title) is read, alone and by the " +
-  "same rules. If that tie is not certain, or words before the first number or after the last " +
-  "answer may be meant for every part, nothing is recorded. " +
-  "Without `chat` and `quote`, an agent's answer is recorded under the agent's own id, " +
-  "never as the operator's, and opens no guard; from the chat that filed the ask for the " +
-  "operator it is refused and nothing is recorded. " +
-  "This refusal works only when Minsky stored which chat filed the ask. An ask without that, " +
-  "as one filed in a terminal, is not protected: a plain answer from the filing chat closes " +
-  "it under the agent's id.";
+  `${CODEX_REPLY_LIMIT}For Codex, ask the operator to answer the original Ask in Cockpit. ${
+    KEEP_ORIGINAL_ASK
+  } For a Claude reply, pass \`chat\` (its id), \`quote\` (some of his exact ` +
+  `words) and, when the ask has options, \`option\`. Minsky finds the message in the chat's ` +
+  `file, among those a person sent after the ask, and reads the whole message. If it ` +
+  `clearly answers the ask, the answer is recorded as the operator's, with the question ` +
+  `and his message side by side, and he need not answer on the ask again. Otherwise ` +
+  `(not found, a question, a no or a condition on an approval, a part of the message that ` +
+  `is not known, no option named) nothing is recorded, the ask stays open and the result ` +
+  `says why. For \`no-chat-file\`, show the operator the Cockpit link in the notice. ` +
+  `A reply with numbered parts ("1. Yes. 2. No.") is split at its numbers: record each ask ` +
+  `with a call of its own. Only the part whose number is that of the chat's numbered question ` +
+  `naming this ask (by a link, its short number or its exact title) is read, alone and by the ` +
+  `same rules. If that tie is not certain, or words before the first number or after the last ` +
+  `answer may be meant for every part, nothing is recorded. ` +
+  `Without \`chat\` and \`quote\`, an agent's answer is recorded under the agent's own id, ` +
+  `never as the operator's, and opens no guard; from the chat that filed the ask for the ` +
+  `operator it is refused and nothing is recorded. ` +
+  `This refusal works only when Minsky stored which chat filed the ask. An ask without that, ` +
+  `as one filed in a terminal, is not protected: a plain answer from the filing chat closes ` +
+  `it under the agent's id.`;
 
 /** The parameters of `asks.respond` that name an answer typed in a chat. */
 export const typedWordsParams = {
   chat: {
     schema: z.string().trim().min(1),
-    description:
-      "Id of the Claude chat in which the operator typed the answer. Give it with `quote`: " +
-      "Minsky then finds his words in that chat's file and records the answer as his.",
+    description: `ID of the Claude chat where the operator typed the answer. Give it with \`quote\`. ${
+      CODEX_REPLY_LIMIT
+    }For Codex, keep the Ask open for the operator in Cockpit.`,
     required: false,
   },
   quote: {
@@ -478,6 +485,20 @@ export async function respondWithTypedWords(
   }
   const request = { ...params, chat: params.chat.trim() };
   const open = (verdict: Refused, others: AskTheWordsMayAnswer[] = []): RespondToAskResult => {
+    if (verdict.refusal === "no-chat-file") {
+      // The missing file does not identify the client. Link only the stored Ask.
+      const link = entityToMinskyUri("ask", ask.id);
+      return {
+        ask,
+        recorded: false,
+        refusal: verdict.refusal,
+        notice: `Nothing was recorded and the ask is still open. No matching Claude chat file was found. ${
+          CODEX_REPLY_LIMIT
+        }Please have the operator answer [${ask.shortId ?? "the original Ask"}](${link}) in Cockpit. ${
+          KEEP_ORIGINAL_ASK
+        }`,
+      };
+    }
     const { blocked } = verdict;
     // The refusal stands either way. With another ask in question, only its reason is worded anew.
     const why =

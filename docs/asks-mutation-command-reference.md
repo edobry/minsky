@@ -111,7 +111,14 @@ This refusal works only when Minsky stored which chat filed the ask. An ask with
 filed in a terminal, is not protected: a plain answer from the filing chat closes it under the
 agent's id.
 
-**With `chat` and `quote`: an answer the operator typed in a chat.** The agent passes `chat` (the id
+**Answers typed in Codex.** A Codex client can supply both the text and the message ID. The time
+a message reached a chat does not establish when someone typed it or which version of the question
+they saw. Minsky cannot verify an operator decision from that record. Leave the original Ask open
+and show the operator its Cockpit link. When the verifier finds no supported chat file, the
+`no-chat-file` notice links to that same Ask. Do not retry without `chat` and `quote`, switch to
+an agent answer or file a second Ask. The original wait still belongs to the filer.
+
+**With `chat` and `quote`: an answer the operator typed in Claude.** The agent passes `chat` (the id
 of the Claude chat), `quote` (some of his exact words, in whole words) and, when the ask has
 options, `option`. Minsky opens that chat's file itself and looks for the words among the messages a
 person sent after the ask was filed and last changed. The quote only finds the message. Whether it
