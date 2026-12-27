@@ -1648,7 +1648,9 @@ export function formatAskWaitMessage(result: AskWaitForResponseResult): string {
         `response after ${secs}s / ${result.pollCount} poll(s)`
       : `✓ Ask resolved (${result.state}) by ${result.response.responder} ` +
         `after ${secs}s / ${result.pollCount} poll(s)`;
-    return [headline, "", payloadStr].join("\n");
+    const note = result.response.note;
+    const context = note ? ["", "Note from the operator", note] : [];
+    return [headline, "", payloadStr, ...context].join("\n");
   }
   if (result.terminal) {
     return (

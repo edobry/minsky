@@ -47,6 +47,7 @@ import {
 } from "../widgets/AskDetail";
 import { isTerminal } from "@minsky/domain/ask/state-machine";
 import { TerminalAskNotice } from "../components/TerminalAskNotice";
+import { clearAskAnswerNote } from "../components/AskAnswerNote";
 import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
 import { CopyId } from "../components/CopyId";
@@ -156,11 +157,13 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
       optionLetter,
       resolvedIn = "inbox",
       words,
+      note,
     }: {
       target: AskItem;
       optionLetter: string;
       /** Set for an answer in words; `optionLetter` is then {@link WORDS_ANSWER}. */
       words?: string;
+      note?: string;
       /** Which surface the operator acted from. Defaults to the detail page's
        * own option buttons; the mt#3368 thread confirm passes its own value, so
        * the payload the proposal card SHOWS is the payload actually sent. The
@@ -173,25 +176,31 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
       await resolveAsk(
         target.id,
         words === undefined
-          ? composeResolvePayload(target, optionLetter, resolvedIn)
-          : composeWordsPayload(words, resolvedIn)
+          ? composeResolvePayload(target, optionLetter, resolvedIn, note)
+          : composeWordsPayload(words, resolvedIn, note)
       );
     },
     // A mutation-level callback still runs if the operator leaves while sending.
     onSuccess: (_result, { target, words }) => {
       if (words !== undefined) clearAskWordsDraft(target.id);
+      clearAskAnswerNote(target.id);
       settle();
     },
     onError: onFailure,
     onSettled: release,
   });
 
-  function sendAnswer(target: AskItem, optionLetter: string, resolvedIn?: string): void {
-    sendOnce(() => resolveMutation.mutate({ target, optionLetter, resolvedIn }));
+  function sendAnswer(
+    target: AskItem,
+    optionLetter: string,
+    note?: string,
+    resolvedIn?: string
+  ): void {
+    sendOnce(() => resolveMutation.mutate({ target, optionLetter, resolvedIn, note }));
   }
 
-  function sendWords(target: AskItem, words: string): void {
-    sendOnce(() => resolveMutation.mutate({ target, optionLetter: WORDS_ANSWER, words }));
+  function sendWords(target: AskItem, words: string, note?: string): void {
+    sendOnce(() => resolveMutation.mutate({ target, optionLetter: WORDS_ANSWER, words, note }));
   }
 
   /**
@@ -273,7 +282,7 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
       ) : ask ? (
         <AskDetail
           ask={ask}
-          onResolve={(target, optionLetter) => sendAnswer(target, optionLetter)}
+          onResolve={sendAnswer}
           onAnswerInWords={sendWords}
           acting={acting}
           actionError={actionError}
@@ -330,8 +339,8 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
                       error={replyLost ? null : resolveMutation.error}
                       // `resolvedIn` must match what ResolveProposalCard rendered —
                       // the card offers it as exactly what is sent.
-                      onConfirm={(optionLetter) =>
-                        sendAnswer(ask, optionLetter, RESOLVE_PROPOSAL_SURFACE)
+                      onConfirm={(optionLetter, note) =>
+                        sendAnswer(ask, optionLetter, note, RESOLVE_PROPOSAL_SURFACE)
                       }
                     />
                     {replyLost && resolveVars?.resolvedIn === RESOLVE_PROPOSAL_SURFACE ? (
