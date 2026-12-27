@@ -73,7 +73,11 @@ describe("loading shared CLI commands", () => {
 
   // The root command and registry are singletons. Use a clean process for each construction
   // so a previous command cannot make the compiler appear to register shared commands.
-  function registeredCommands(argument: string | string[], expectedPaths: string[]) {
+  function registeredCommands(
+    argument: string | string[],
+    expectedPaths: string[],
+    readSql = false
+  ) {
     const args = typeof argument === "string" ? [argument] : argument;
     const probe = `
       process.argv = [process.execPath, "minsky", ...${JSON.stringify(args)}];
@@ -91,8 +95,9 @@ describe("loading shared CLI commands", () => {
         }
         const shared = require.resolve("./src/adapters/shared/commands/index");
         const factory = require.resolve("./src/adapters/cli/cli-command-factory");
+        const parser = require.resolve("libpg-query");
         const tokenizer = require.resolve("@minsky/domain/ai/tokenization/index");
-        console.log(JSON.stringify({
+        const registration = {
           paths: pathsOf(root.commands).sort(),
           loaded: Object.hasOwn(require.cache, shared),
           factoryLoaded: Object.hasOwn(require.cache, factory),
@@ -100,12 +105,27 @@ describe("loading shared CLI commands", () => {
           tasks: names.includes("tasks"),
           compile: names.includes("compile"),
           context: names.includes("context"),
-        }));
+        };
+        // A registration might start a parser import without awaiting it. Observe it through
+        // container shutdown and the end of the child process.
+        process.once("exit", () => {
+          console.log(JSON.stringify({
+            ...registration,
+            parserLoaded: Object.hasOwn(require.cache, parser),
+          }));
+        });
+        if (${readSql}) {
+          const { readTreeFacts } = await import("./packages/domain/src/persistence/migration-rule");
+          const tree = await readTreeFacts(["CREATE TABLE example (id integer);"]);
+          if (!tree.readable || !tree.tables.includes("public.example")) {
+            throw new Error("the SQL control did not read its table");
+          }
+        }
       } finally {
         await container.close();
       }
     `;
-    const result = spawnSync(process.execPath, ["--no-env-file", "-e", probe], {
+    const result = spawnSync(process.execPath, ["--no-env-file", "--no-install", "-e", probe], {
       env: { HOME: "/nonexistent", MINSKY_SKIP_CLI_AUTORUN: "1" },
       encoding: "utf8",
       timeout: 15000,
@@ -124,10 +144,15 @@ describe("loading shared CLI commands", () => {
       loaded: false,
       factoryLoaded: false,
       tokenizerLoaded: false,
+      parserLoaded: false,
       tasks: false,
       compile: true,
       context: false,
     });
+  }, 20000);
+
+  test("the registration probe detects a real SQL read before shutdown", () => {
+    expect(registeredCommands("compile", ["compile"], true).parserLoaded).toBe(true);
   }, 20000);
 
   const nonInteractive = "--non-interactive";
@@ -136,6 +161,7 @@ describe("loading shared CLI commands", () => {
       loaded: false,
       factoryLoaded: false,
       tokenizerLoaded: false,
+      parserLoaded: false,
       tasks: false,
       compile: true,
       context: false,
@@ -198,6 +224,7 @@ describe("loading shared CLI commands", () => {
     expect(registeredCommands("tasks", sharedPaths)).toMatchObject({
       loaded: true,
       factoryLoaded: true,
+      parserLoaded: false,
       tasks: true,
     });
   }, 20000);
@@ -208,6 +235,7 @@ describe("loading shared CLI commands", () => {
       loaded: true,
       factoryLoaded: true,
       tokenizerLoaded: false,
+      parserLoaded: false,
       tasks: true,
       compile: true,
       context: true,

@@ -66,6 +66,9 @@ const COVERAGE = {
   peerTurns: 0,
   envelopesRead: 0,
   envelopesMissing: 0,
+  queuedRecords: 0,
+  queuedMissing: 0,
+  duplicateReceipts: 0,
   sendsRead: 0,
   senderTurnsNamed: 0,
   senderTurnsWithoutSend: 0,
@@ -176,6 +179,39 @@ describe("MessagesPage — the feed", () => {
     expect(screen.getByTestId("messages-direction-sent")).toBeDefined();
     expect(screen.getByTestId("messages-direction-received")).toBeDefined();
     expect(screen.getAllByTestId("messages-correlation-paired")).toHaveLength(2);
+    // The feed has two sides. Its summary counts the matching receipt only once.
+    const summary = screen.getByTestId("messages-counts").textContent;
+    expect(summary).toContain("1 matched receipt");
+    expect(summary).not.toContain("2 correlated");
+    expect(summary).not.toContain("0 sends with no delivery record");
+  });
+
+  test("long feeds keep totals and make every older row accessible on demand", async () => {
+    const entries = Array.from({ length: 103 }, (_, i) =>
+      receivedEntry({
+        key: "received:demo:" + i,
+        body: "Receipt " + i,
+        counterpartSessionId: null,
+        correlation: { state: "unmatched" },
+      })
+    );
+    mockWidgetData({ state: "ok", payload: okPayload(entries) });
+    renderPage();
+    const feed = await screen.findByTestId("messages-feed");
+    expect(feed.children).toHaveLength(50);
+    expect(screen.getByTestId("messages-counts").textContent).toContain("103 delivered");
+    expect(screen.getByText("Receipt 0")).toBeDefined();
+    expect(screen.queryByText("Receipt 50")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show 50 older rows" }));
+    expect(feed.children).toHaveLength(100);
+    expect(screen.getByText("Receipt 99")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Show 3 older rows" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Show all" }));
+    expect(feed.children).toHaveLength(103);
+    expect(screen.getByText("Receipt 102")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Show latest 50" }));
+    expect(feed.children).toHaveLength(50);
+    expect(screen.getByText("Receipt 0")).toBeDefined();
   });
 
   test("a paired row links BOTH conversations, not just its own (SC7)", async () => {
@@ -245,6 +281,73 @@ describe("MessagesPage — the feed", () => {
     expect(screen.getByTestId("messages-peer-kind-agent")).toBeDefined();
   });
 
+  test("a Desktop address and an old socket are both reported chat peers, without a verification claim", async () => {
+    const desktop = receivedEntry();
+    if (!desktop.origin) throw new Error("expected origin");
+    desktop.origin = {
+      ...desktop.origin,
+      from: "local_41ea7118-90fa-48f1-9ae1-e4226ca36208",
+      peerPid: null,
+    };
+    const socket = receivedEntry({ key: "received:receiver:15" });
+    const unknown = receivedEntry({
+      key: "received:receiver:16",
+      fromKind: "unknown",
+      origin: { ...desktop.origin, fromKind: "unknown", from: "other:address", name: "Worker" },
+    });
+    mockWidgetData({ state: "ok", payload: okPayload([desktop, socket, unknown]) });
+    renderPage();
+    await screen.findByTestId("messages-feed");
+    expect(screen.getAllByText("Chat peer")).toHaveLength(2);
+    expect(screen.getByText("Sender type unknown")).toBeDefined();
+    expect(screen.getByTestId("messages-coverage").textContent).toContain(
+      "Sender labels are unverified"
+    );
+    expect(screen.queryByTestId("messages-peer-kind-agent")).toBeNull();
+  });
+
+  test("an older widget response cannot report healthy queue coverage", async () => {
+    const { queuedRecords, queuedMissing, duplicateReceipts, ...older } = COVERAGE;
+    mockWidgetData({ state: "ok", payload: { status: "no-data", coverage: older } });
+    renderPage();
+    const notice = await screen.findByTestId("messages-coverage");
+    expect(notice.textContent).toContain("Queued coverage unavailable");
+    expect(notice.textContent).not.toContain("0 queued records");
+    expect(screen.getByTestId("messages-empty").textContent).toContain("No readable messages");
+  });
+
+  test("queue gaps remain visible on an empty feed with no known user turns", async () => {
+    mockWidgetData({
+      state: "ok",
+      payload: { status: "no-data", coverage: { ...COVERAGE, queuedRecords: 2, queuedMissing: 2 } },
+    });
+    renderPage();
+    await screen.findByTestId("messages-empty");
+    expect(screen.getByTestId("messages-coverage").textContent).toContain("2 of 2 queued records");
+    expect(screen.getByTestId("messages-empty").textContent).toContain("No readable messages");
+    expect(screen.queryByTestId("messages-envelope-gap")).toBeNull();
+  });
+
+  test("the queue, copied records and known user deliveries have separate counts", async () => {
+    mockWidgetData({
+      state: "ok",
+      payload: okPayload([receivedEntry()], {
+        ...COVERAGE,
+        peerTurns: 2,
+        envelopesRead: 1,
+        envelopesMissing: 1,
+        queuedRecords: 3,
+        queuedMissing: 1,
+        duplicateReceipts: 1,
+      }),
+    });
+    renderPage();
+    const notice = await screen.findByTestId("messages-coverage");
+    expect(notice.textContent).toContain("1 of 2 known deliveries");
+    expect(notice.textContent).toContain("1 of 3 queued records");
+    expect(notice.textContent).toContain("1 repeat record counted once");
+  });
+
   test("an unpaired send reads as 'no delivery record found' and is not totalled as undelivered", async () => {
     const unmatched = sentEntry({
       correlation: { state: "unmatched" },
@@ -257,8 +360,9 @@ describe("MessagesPage — the feed", () => {
     expect(screen.getByTestId("messages-correlation-unmatched").textContent).toBe(
       "no delivery record found"
     );
+    // The singular now agrees with its count. Missing evidence still is not a failure.
     expect(screen.getByTestId("messages-counts").textContent).toContain(
-      "1 sends with no delivery record"
+      "1 send with no delivery record"
     );
     // The words this page must never use about an unpaired send.
     const page = screen.getByTestId("messages-page").textContent ?? "";

@@ -12,6 +12,8 @@ import uuid
 from urllib.parse import quote, urlunsplit
 
 from paired_client_boundary import BUN, ROOT, environment, process, require, sandbox
+from paired_client_memory import READ_TOOLS, SEARCH, schemas
+
 
 TOOLS = ("rules_list", "rules_get", "session_read_file", "session_search_replace")
 IMAGE = "pgvector/pgvector:pg17"
@@ -80,10 +82,12 @@ def database(root, secret, evidence):
 
 
 class Service:
-    def __init__(self, p, workspace, sid, secret, evidence):
+    def __init__(self, p, workspace, sid, secret, evidence, *, reads=None):
         self.p, self.workspace, self.sid = p, workspace, sid
         self.secret, self.evidence = secret, evidence
         self.seq = 0
+        self.reads = reads
+        self.returned = False
 
     def rpc(self, method, params):
         self.seq += 1
@@ -124,6 +128,19 @@ class Service:
                            "ping", "notifications/cancelled"}, "unexpected method")
         if method == "tools/call":
             name, args = params["name"], params.get("arguments", {})
+            if name in READ_TOOLS:
+                # Memory is served only from the bound page. Even the disposable
+                # MCP service must never be asked to resolve a query or an ID.
+                require(self.reads is not None, "out-of-scope tool")
+                data = self.reads.call(name, args, self.returned)
+                text = json.dumps(data, allow_nan=False)
+                require(self.secret not in text, "unsafe memory response")
+                reply = dict(jsonrpc="2.0", id=req["id"],
+                             result=dict(content=[dict(type="text", text=text)]))
+                if name == SEARCH:
+                    self.returned = True
+                self.evidence["calls"].append(name)
+                return reply
             require(permit(name, args, self.sid), "out-of-scope tool")
             if "path" in args:
                 target = self.workspace / args["path"]
@@ -139,6 +156,8 @@ class Service:
         if method == "tools/list":
             tools = [t for t in reply["result"]["tools"] if t["name"] in TOOLS]
             require({t["name"] for t in tools} == set(TOOLS), "missing MCP tools")
+            if self.reads is not None:
+                tools.extend(schemas())
             reply["result"] = dict(tools=tools)
         if method == "tools/call":
             data = json.loads(reply["result"]["content"][0]["text"])
@@ -154,7 +173,7 @@ class Service:
 
 
 @contextmanager
-def service(root, w, evidence):
+def service(root, w, evidence, *, reads=None):
     """Register one canonical UUID pointing at the edited tree. No tasks or history."""
     sid = str(uuid.uuid4())
     secret = secrets.token_hex(32)
@@ -205,6 +224,6 @@ def service(root, w, evidence):
             require(sql("select session from sessions") == sid, "registration failed")
             with process(sandbox([ROOT], [home, w], [port]) + [*bun, CLI, "mcp", "start"],
                          w, env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL, bufsize=0) as p:
-                yield Service(p, w, sid, secret, evidence)
+                yield Service(p, w, sid, secret, evidence, reads=reads)
     finally:
         shutil.rmtree(home)

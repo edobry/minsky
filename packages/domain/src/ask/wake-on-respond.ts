@@ -14,6 +14,7 @@
  */
 
 import { log } from "@minsky/shared/logger";
+import type { GoalNotice } from "../watch/standing-goals";
 import type { WakePendingRepository } from "./wake-pending-repository";
 
 // ---------------------------------------------------------------------------
@@ -37,6 +38,10 @@ import type { WakePendingRepository } from "./wake-pending-repository";
  * identity respectively.
  */
 export interface WakeSignalPayload {
+  /** Present only on new goal.standstill rows. Older rows are advisory. */
+  notice?: GoalNotice;
+  receivedMs?: number;
+  paused?: boolean;
   /**
    * Discriminator identifying which subsystem produced this wake.
    *

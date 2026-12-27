@@ -61,11 +61,16 @@ import {
   type DiagnosticLog,
   type DiagnosticRead,
   type DiagnosticRecord,
-  type Termination,
 } from "../packages/domain/src/capacity/refresh-diagnostic";
 import { resolveClaudeJsonPath } from "../packages/domain/src/mcp/claude-code-paths";
 import { enrollment, readMarker, readMarkerOutcome } from "../src/commands/ops/conductor-marker";
 import { holdOpsLock } from "./capacity-ops-lock";
+import {
+  checkUsagePermit,
+  runGatedCommand,
+  type BeforePermit,
+  type CommandResult,
+} from "./claude-usage-permit";
 
 const home = homedir();
 const dir = join(home, ".local/state/minsky/conductor");
@@ -201,12 +206,12 @@ function checkWorkDir() {
     handle.closeSync();
   }
 }
-async function identity() {
+async function identity(signal?: AbortSignal) {
   const reader = createClaudeConfigReader({
     configPath: resolveClaudeJsonPath({}, home),
     fs: nodeLocalFs,
   });
-  const data = await reader.read(AbortSignal.timeout(REFRESH_DEADLINES.identityMs));
+  const data = await reader.read(signal ?? AbortSignal.timeout(REFRESH_DEADLINES.identityMs));
   return cacheIdentity(data, Date.now());
 }
 
@@ -278,7 +283,6 @@ const usage = [
 // Suppress the shell's additions to the client environment as well.
 const gateScript =
   'read -r permit && [ "$permit" = go ] || exit 1; exec /usr/bin/env -i "HOME=$HOME" "PATH=$PATH" "USER=$USER" "$@" </dev/null';
-const MAX_OUTPUT = 128 * 1024;
 function requireExited(pid: number) {
   try {
     process.kill(pid, 0);
@@ -317,12 +321,6 @@ function effectiveLogin(lookup: LoginLookup): string | null {
   }
 }
 
-// How the client ended and its raw stdout. The bytes stay in this process: only
-// `parsed` (the attestation input) and `diagnoseOutput` (fixed categories) read them.
-interface CommandResult {
-  termination: Termination;
-  bytes: Uint8Array | null;
-}
 // The halt that only a verified zero-turn diagnosis plus an explicit --rearm can lift.
 const GATED = "unexpected-command" as const;
 async function command(
@@ -331,14 +329,21 @@ async function command(
   login: string,
   args: string[],
   timeout: number,
-  exitGrace = 0
+  exitGrace = 0,
+  beforePermit?: BeforePermit
 ): Promise<CommandResult> {
   // A crash from here on must leave a halt. A ledger already halted with the gated
   // `unexpected-command` (a diagnosis) keeps that code: `incomplete` would replace the
   // ledger's only record of the zero-turn requirement.
   const interrupted = state.halted === GATED ? GATED : "incomplete";
-  return launch(path, login, args, timeout, exitGrace, (pid) =>
-    persist({ ...state, halted: interrupted, clientPid: pid })
+  return launch(
+    path,
+    login,
+    args,
+    timeout,
+    exitGrace,
+    (pid) => persist({ ...state, halted: interrupted, clientPid: pid }),
+    beforePermit
   );
 }
 // The one way a client starts. `reserve` runs after the gate exists and before the only write
@@ -349,7 +354,8 @@ async function launch(
   args: string[],
   timeout: number,
   exitGrace: number,
-  reserve: (pid: number) => void
+  reserve: (pid: number) => void,
+  beforePermit?: BeforePermit
 ): Promise<CommandResult> {
   const child = Bun.spawn(["/bin/sh", "-c", gateScript, "claude-gate", path, ...args], {
     cwd,
@@ -362,45 +368,7 @@ async function launch(
     stdout: "pipe",
     stderr: "ignore",
   });
-  const running = () => child.exitCode === null && child.signalCode === null;
-  // Deadlines are kept here, not delegated to the spawn option, so a kill is
-  // recorded by cause. With no output by `timeout` the client is killed as a
-  // `timeout`. With output already received it may take `exitGrace` more to exit:
-  // a result still counts only after exit 0, and a client killed in the grace is
-  // an `exit-delay`, never a success.
-  let killed: "timeout" | "exit-delay" | null = null;
-  let received = 0;
-  const kill = (cause: "timeout" | "exit-delay") => {
-    if (!running()) return;
-    killed = cause;
-    child.kill("SIGKILL");
-  };
-  let timer = setTimeout(() => {
-    if (received === 0 || exitGrace <= 0) return kill("timeout");
-    timer = setTimeout(() => kill("exit-delay"), exitGrace);
-  }, timeout);
-  try {
-    reserve(child.pid);
-    child.stdin.write("go\n");
-    child.stdin.end();
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    for await (const chunk of child.stdout) {
-      size += chunk.byteLength;
-      if (size > MAX_OUTPUT) return { termination: "output-limit", bytes: null };
-      received = size;
-      chunks.push(chunk);
-    }
-    const code = await child.exited;
-    const bytes = Buffer.concat(chunks);
-    if (killed !== null) return { termination: killed, bytes };
-    if (child.signalCode !== null) return { termination: "signal", bytes };
-    return { termination: code === 0 ? "exit-0" : "exit-nonzero", bytes };
-  } finally {
-    clearTimeout(timer);
-    if (running()) child.kill("SIGKILL");
-    await child.exited;
-  }
+  return runGatedCommand(child, timeout, exitGrace, reserve, beforePermit);
 }
 // The attestation input, unchanged in meaning: a nonzero, signalled or timed-out
 // client is null; oversized or unparseable output throws and leaves `incomplete`.
@@ -640,7 +608,12 @@ async function tick(
   if (!login) return halt(state, "auth");
   // Persist an interrupted-attempt halt before starting either client command.
   // A crash between launch and attestation must never permit automatic retries.
-  const checking = { ...state, attempts: [...attempts, now] };
+  const attemptAt = (at: number): State => ({
+    ...state,
+    attempts: [...attempts, at],
+    checkedAt: at,
+  });
+  const checking = attemptAt(now);
   const authStarted = Date.now();
   const auth = parsed(
     await command(checking, client, login, ["auth", "status", "--json"], REFRESH_DEADLINES.authMs)
@@ -649,47 +622,57 @@ async function tick(
   if (!signedIn.safeParse(auth).success) return halt(checking, "auth");
   const planTier = reportedPlan.safeParse(auth).data?.planTier;
   const planCheck = { planTier, account: state.account, startedAt: authStarted };
-  // Login may have changed, or another client may have refreshed while the
-  // preflight was running. Never launch against a stale eligibility decision.
-  const current = await identity().catch(() => null);
-  if (!current) return halt(checking, "invalid-cache");
-  if (current.account !== state.account) return halt(checking, "account-changed");
-  const started = Date.now();
-  if (started < now || started - now > 10_000) return halt(checking, "clock");
-  if (current.fetched > before.fetched) {
+  // The shell cannot exec until the post-auth check passes. Reserve the PID first so
+  // a login, fetch or update during that durable write is visible to the check.
+  const reservedAt = Date.now();
+  if (reservedAt < now) return halt(checking, "clock");
+  const result = await command(
+    attemptAt(reservedAt),
+    client,
+    login,
+    usage,
+    limits.usageMs,
+    limits.exitGraceMs,
+    (signal) =>
+      checkUsagePermit({
+        before,
+        checkedAt: now,
+        reservedAt,
+        configStat: () => lstatSync(resolveClaudeJsonPath({}, home), { bigint: true }),
+        ownerUid: process.getuid?.(),
+        identity: () => identity(signal),
+        file: () => fileSince(state.pin[0], seen),
+        now: Date.now,
+      })
+  );
+  const usageEnded = Date.now();
+  // The waiting child is gone. Only now can the ledger drop its PID and interrupted halt.
+  const { permit } = result;
+  if (!permit) return halt(checking, "incomplete");
+  if (permit.kind === "halt") return halt(checking, permit.reason);
+  if (permit.kind === "advanced") {
+    const { reading, at } = permit;
     const advanced: State = {
       ...checking,
       gate: "wait",
-      observedAt: Math.max(observedAt, current.fetched),
-      checkedAt: started,
+      observedAt: Math.max(observedAt, reading.fetched),
+      checkedAt: at,
     };
     persist(advanced);
-    // Another client fetched during the sign-in check; no usage command runs.
-    notePlan({ ...planCheck, reading: current, endedAt: authEnded });
+    notePlan({ ...planCheck, reading, endedAt: authEnded });
     return waitOutcome(
-      current.fetched,
-      started,
-      nextEligibleAt(advanced, advanced.observedAt, "demand", started)
+      reading.fetched,
+      at,
+      nextEligibleAt(advanced, advanced.observedAt, "demand", at)
     );
   }
-  if (current.fetched < before.fetched) return halt(checking, "invalid-cache");
-  // The program may have updated itself during the sign-in check. The usage command never
-  // starts with a file other than the one checked above: this pass ends, and the next one
-  // reads the new version. A file that is gone or unsafe stops the checks.
-  let again: ClientFile;
-  try {
-    again = clientFile(state.pin[0]);
-  } catch {
-    return halt(checking, "client-changed");
-  }
-  if (again.path !== client || again.fingerprint !== state.pin[1]) {
+  if (permit.kind === "client-updated") {
     // The sign-in check counted as an attempt, so the interval after it applies to a request.
     persist(checking);
-    return clientUpdated(checking, started);
+    return clientUpdated(checking, permit.at);
   }
-  const reserved = { ...state, attempts: [...attempts, started], checkedAt: started };
-  const result = await command(reserved, client, login, usage, limits.usageMs, limits.exitGraceMs);
-  const usageEnded = Date.now();
+  const started = permit.at;
+  const reserved = attemptAt(started);
   let value: unknown;
   try {
     value = parsed(result);
