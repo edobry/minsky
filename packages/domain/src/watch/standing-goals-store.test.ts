@@ -69,12 +69,19 @@ describe("the row a chat receives", () => {
     };
     const notice = { chat: "Rules supervisor", stepIds: ["mt#11"], owner };
     const { db, seen } = fakeDatabase([{ id: "row-1" }]);
-    await insertMessage(db, { ...MESSAGE, chat: notice.chat, notice });
+    // A registered recipient key includes the holder's term, just like the hourly sender.
+    const key = standstillKey(
+      MESSAGE.goalId,
+      1,
+      `${CONVERSATION}:codex:rules:${Date.parse(owner.since)}`
+    );
+    const message = { ...MESSAGE, key, chat: notice.chat, notice };
+    await insertMessage(db, message);
     const address = `com.openai.codex:conv:${CONVERSATION}`;
     expect(seen[0]?.params).toContain(address);
     expect(seen[0]?.params).toContain(
       JSON.stringify({
-        ...wakePayload(MESSAGE, address),
+        ...wakePayload(message, address),
         notice,
       })
     );
@@ -129,6 +136,8 @@ describe("atomic standstill transitions", () => {
     expect(winner.seen[0]?.params).toContain(MESSAGE.key);
     expect(winner.seen[0]?.text).toContain("update wake_pending");
     expect(winner.seen[0]?.text).toContain("paused");
+    expect(winner.seen[0]?.text).toContain("drained_at is null");
+    expect(winner.seen[0]?.text).toContain("drained_at is not null");
     expect(await advanceNotice(fakeDatabase([]).db, record, "pause")).toBe(false);
   });
 });
@@ -148,6 +157,21 @@ describe("writing it once", () => {
   test("when the row is there already, it says that it wrote nothing", async () => {
     const { db } = fakeDatabase([]);
     expect(await insertMessage(db, MESSAGE)).toBe(false);
+  });
+
+  test("a notice cannot create a conflicting copy under another recipient's key", async () => {
+    const { db, seen } = fakeDatabase([]);
+    const other = "22222222-2222-4222-8222-222222222222";
+
+    await expect(
+      insertMessage(db, {
+        ...MESSAGE,
+        conversationId: other,
+        notice: { chat: MESSAGE.chat, stepIds: ["mt#11"] },
+      })
+    ).rejects.toThrow("does not address");
+
+    expect(seen).toHaveLength(0);
   });
 
   test("a chat without a conversation id is refused, not written to nobody", async () => {
@@ -195,6 +219,11 @@ describe("reading what was told", () => {
     expect(statement?.text).toContain("not exists");
     expect(statement?.text).toContain("having min(");
     expect(statement?.text).not.toContain("jsonb_agg");
+    expect(statement?.params).toContain(`com.openai.codex:conv:${CONVERSATION}`);
+    expect(statement?.text).toContain("drained_at is null");
+    expect(statement?.text).toContain("drained_at is not null");
+    expect(statement?.text).toContain("ask_id >=");
+    expect(statement?.text).toContain("ask_id < ");
   });
 
   test("a malformed hook key cannot fall back to the hourly history", async () => {

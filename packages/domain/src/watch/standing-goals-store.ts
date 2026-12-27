@@ -67,12 +67,16 @@ export function wakePayload(message: GoalMessage, agentId: string): WakeSignalPa
   };
 }
 
-function noticeAddress(id: string, notice?: GoalNotice): string | null {
+function conversationAddress(id: string, codex: boolean): string | null {
   const claude = toConversationAgentId(id);
-  if (!claude || (notice?.owner && notice.owner.holder !== id)) return null;
-  if (notice?.owner?.app !== "codex") return claude;
+  if (!claude || !codex) return claude;
   const address = `${KNOWN_KINDS.CODEX}:conv:${id.toLowerCase()}`;
   return isValidAgentId(address) ? address : null;
+}
+
+function noticeAddress(id: string, notice?: GoalNotice): string | null {
+  if (notice?.owner && notice.owner.holder !== id) return null;
+  return conversationAddress(id, notice?.owner?.app === "codex");
 }
 
 const noticeSchema = z.object({
@@ -134,6 +138,30 @@ function msOrNull(value: unknown): number | null {
 }
 
 /**
+ * Each half uses a different partial index. Pending wakes are indexed by agent. Delivered
+ * wakes are indexed by ask_id, whose next field after the goal is a numeric timestamp.
+ * Give the B-tree explicit range bounds even for a prepared query. Check the exact prefix
+ * and the complete recipient (including app, area and term) inside that range.
+ */
+function hookNotices(key: string) {
+  const parts = parseStandstillKey(key);
+  if (!parts) return null;
+  const [id, app] = parts.conversationId.split(":");
+  const agent = id && conversationAddress(id, app === "codex");
+  if (!agent) return null;
+  const prefix = `${STANDSTILL_KEY_PREFIX}${parts.goalId}:`;
+  const match = sql`starts_with(ask_id, ${prefix})
+    and substring(ask_id from '^[^:]+:[^:]+:[^:]+:(.+)$') = ${parts.conversationId}`;
+  return sql`
+    select id, ask_id, emitted_at, drained_at from wake_pending
+      where agent_id = ${agent} and drained_at is null and ${match}
+    union all
+    select id, ask_id, emitted_at, drained_at from wake_pending
+      where agent_id = ${agent} and drained_at is not null
+        and ask_id >= ${prefix} and ask_id < ${`${prefix}A`} and ${match}`;
+}
+
+/**
  * The hourly look reads the history kept by ../ask/wake-pending-retention. A hook asks
  * for just the signalled key. A newer or tied notice for this goal and recipient disqualifies
  * it. Compare the first emission of each key and fetch a payload only for a unique row.
@@ -142,27 +170,26 @@ export async function queryTold(
   db: Pick<PostgresJsDatabase, "execute">,
   key?: string
 ): Promise<Map<string, ToldRecord>> {
-  const parts = key === undefined ? null : parseStandstillKey(key);
-  if (key !== undefined && !parts) return new Map();
-  const target = parts ? sql`ask_id = ${key}` : sql`ask_id like ${`${STANDSTILL_KEY_PREFIX}%`}`;
-  // The recipient is everything after the third colon, including app, area and term.
-  const latest = parts
+  const notices = key === undefined ? null : hookNotices(key);
+  if (key !== undefined && !notices) return new Map();
+  const scope = notices ? sql`addressed as (${notices}),` : sql``;
+  const target = notices
+    ? sql`addressed where ask_id = ${key}`
+    : sql`wake_pending where ask_id like ${`${STANDSTILL_KEY_PREFIX}%`}`;
+  const latest = notices
     ? sql`where not exists (
-        select 1 from wake_pending other
-        where starts_with(other.ask_id, ${`${STANDSTILL_KEY_PREFIX}${parts.goalId}:`})
-          and other.ask_id <> history.key
-          and substring(other.ask_id from '^[^:]+:[^:]+:[^:]+:(.+)$') = ${parts.conversationId}
+        select 1 from addressed other where other.ask_id <> history.key
         group by other.ask_id having min(other.emitted_at) >= history.first_at
       )`
     : sql``;
   const rows = [
     ...(await db.execute(sql`
-      with history as (
+      with ${scope} history as (
         select ask_id as key, min(emitted_at) as first_at,
           (extract(epoch from min(emitted_at)) * 1000)::bigint as told,
           (extract(epoch from min(drained_at)) * 1000)::bigint as picked_up,
           count(*)::int as copies, min(id::text)::uuid as id
-        from wake_pending where ${target}
+        from ${target}
         group by ask_id limit 2000
       )
       select history.key, history.told, history.picked_up, history.copies, history.id,
@@ -201,6 +228,12 @@ export async function insertMessage(
   const agentId = noticeAddress(message.conversationId, message.notice);
   if (agentId === null)
     throw new Error(`"${message.conversationId}" is no conversation id, so nobody would get it`);
+  // The hook reads by address. A key must never be published to a different address,
+  // even when two hourly looks try to insert the same notice at once.
+  const parts = parseStandstillKey(message.key);
+  const recipient = noticeRecipient({ ...message, owner: message.notice?.owner });
+  if (parts?.goalId !== message.goalId || parts.conversationId !== recipient)
+    throw new Error("The standstill key does not address the intended goal and recipient.");
   const payload = JSON.stringify(wakePayload(message, agentId));
   const written = await db.execute(sql`
     insert into wake_pending (agent_id, ask_id, payload_json)
@@ -239,11 +272,16 @@ export async function advanceNotice(
       : action === "receive"
         ? sql`drained_at is not null and payload_json->'receivedMs' is null`
         : sql`payload_json->>'receivedMs' = ${String(receivedMs)} and payload_json->'paused' is null`;
+  const notices = hookNotices(key);
+  if (!notices) return false;
   const changed = await db.execute(sql`
+    with addressed as (${notices})
     update wake_pending set ${change}
     where id = ${rowId}::uuid and ask_id = ${key} and agent_id = ${agent}
       and payload_json->'notice' = ${JSON.stringify(notice)}::jsonb and ${guard}
-      and (select count(*) from wake_pending where ask_id = ${key}) = 1
+      and (select count(*) from addressed where ask_id = ${key}) = 1
+      and not exists (select 1 from addressed other where other.ask_id <> ${key}
+        group by other.ask_id having min(other.emitted_at) >= wake_pending.emitted_at)
       and exists (select 1 from tasks where id = ${parts.goalId}
         and tags::jsonb @> ${JSON.stringify([`main-goal:${notice.chat}`])}::jsonb)
     returning id`);

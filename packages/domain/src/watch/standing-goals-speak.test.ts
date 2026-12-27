@@ -130,6 +130,21 @@ function day(read: (nowMs: number) => Reading<GoalReading[]>, messages: Messages
   };
 }
 
+test("a conflict in the hourly record withdraws the hook signal", async () => {
+  const watch = day(() => ({ ok: true, value: [goal({ steps: [step()] })] }));
+  await watch.lookAt(11);
+  const [sent] = watch.sent;
+  if (!sent) throw new Error("Expected a notice");
+  const key = sent.message.key;
+  expect(watch.memory()?.signals?.map((signal) => signal.key)).toEqual([key]);
+  watch.told.set(key, { key, toldMs: at(11), pickedUpMs: at(11), uncertain: true });
+
+  await watch.lookAt(12);
+
+  expect(watch.memory()?.signals).toEqual([]);
+  expect(watch.sent).toHaveLength(1);
+});
+
 test("the live hook index names only the intended chat and expires on an unreadable look", async () => {
   const watch = day((nowMs) =>
     nowMs === at(11)
