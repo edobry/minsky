@@ -206,27 +206,113 @@ export function resolveTargetTaskId(toolName: string, toolInput: Record<string, 
 }
 
 // Match only direct, literal reads. Strings in messages, computed scripts and unrelated
-// commands are not evidence. The first result after the runtime header belongs to this read.
+// commands are not evidence. Require exactly one result after the runtime header.
 // The WHOLE script must be the read: only an optional terminal semicolon and whitespace may
 // follow, and the id's opening and closing quote must be the same character (group 2 is the id).
 const DIRECT_READ =
-  /^\s*text\(\s*\(\s*await\s+tools\.mcp__minsky__tasks_spec_get\(\s*\{\s*taskId\s*:\s*(["'])((?:mt|md)#\d+)\1\s*\}\s*\)\s*\)\.content\[0\]\.text\s*\)\s*;?\s*$/;
+  /^\s*text\(\s*\(\s*await\s+tools\.mcp__minsky__tasks_spec_get\(\s*\{\s*taskId\s*:\s*(["'])((?:mt|md)#\d+)\1\s*(?:,\s*page\s*:\s*([1-9]\d*)\s*)?\}\s*\)\s*\)\.content\[0\]\.text\s*\)\s*;?\s*$/;
 const CLI_READ =
   /^\s*text\(\s*await\s+tools\.exec_command\(\s*\{\s*cmd\s*:\s*"minsky tasks spec get '((?:mt|md)#\d+)' --json"\s*\}\s*\)\s*\)\s*;?\s*$/;
 
+interface RequestedSpec {
+  id: string;
+  cli: boolean;
+  page?: number;
+}
+
+interface PartialSpec {
+  sha256: string;
+  total: number;
+  parts: string[];
+}
+
+// A display omission can still be valid JSON. Paged reads instead verify the original digest,
+// so they also work on a specification discussing the omission marker itself.
+const OMITTED = /…\s*\d+ tokens? truncated\s*…|\[omitted \d+ text items? \.\.\.\]/;
+
+function verifiedBody(
+  read: RequestedSpec,
+  output: unknown,
+  partial: Map<string, PartialSpec>
+): string | undefined {
+  // An invalid next page breaks the sequence. Hold only pieces actually returned, never
+  // allocate storage based on the declared total.
+  const previous = read.page === 1 ? undefined : partial.get(read.id);
+  if (read.page !== undefined) partial.delete(read.id);
+  if (!Array.isArray(output) || output.length !== 2) return;
+  const [header, body] = output;
+  if (
+    header?.type !== "input_text" ||
+    typeof header.text !== "string" ||
+    !header.text.startsWith("Script completed\n") ||
+    body?.type !== "input_text" ||
+    typeof body.text !== "string"
+  )
+    return;
+  try {
+    const response = JSON.parse(body.text);
+    if (read.cli && (response?.exit_code !== 0 || typeof response.output !== "string")) return;
+    const spec = read.cli ? JSON.parse(response.output) : response;
+    if (
+      spec?.success !== true ||
+      spec.taskId !== read.id ||
+      spec.task?.id !== read.id ||
+      spec.section !== undefined ||
+      typeof spec.content !== "string" ||
+      !spec.content.length
+    )
+      return;
+    if (read.page === undefined) {
+      if (spec.page === undefined && !OMITTED.test(spec.content)) return spec.content;
+      return;
+    }
+    const page = spec.page;
+    if (
+      !Number.isSafeInteger(page?.total) ||
+      page.number !== read.page ||
+      page.number > page.total ||
+      typeof page.sha256 !== "string" ||
+      !/^[a-f0-9]{64}$/.test(page.sha256)
+    )
+      return;
+    const sequence: PartialSpec = previous ?? { sha256: page.sha256, total: page.total, parts: [] };
+    if (
+      sequence.total !== page.total ||
+      sequence.sha256 !== page.sha256 ||
+      sequence.parts.length + 1 !== read.page
+    )
+      return;
+    sequence.parts.push(spec.content);
+    if (sequence.parts.length < sequence.total) {
+      partial.set(read.id, sequence);
+      return;
+    }
+    const full = sequence.parts.join("");
+    if (new Bun.CryptoHasher("sha256").update(full).digest("hex") === sequence.sha256) return full;
+  } catch {
+    // intentional-swallow: malformed or truncated output cannot prove a read.
+  }
+}
+
 /**
- * Validated Codex spec reads in a transcript: each a literal, standalone read whose paired output
- * is a complete, successful result. `id` is normalised; `content` is the spec body the read
- * returned, so both advisory legs (unread, falsified banner) judge the same evidence.
+ * A literal whole read or all verified pages of one revision in this transcript. Both
+ * advisories and every guarded action consume exactly the same completed bodies.
  */
 export function codexSpecReads(lines: TranscriptLine[]): Array<{ id: string; content: string }> {
   const reads: Array<{ id: string; content: string }> = [];
-  const pending = new Map<string, { id: string; cli: boolean }>();
+  const pending = new Map<string, RequestedSpec>();
+  const seenCalls = new Set<string>();
+  const partial = new Map<string, PartialSpec>();
   for (const line of lines) {
     if (line.type !== "response_item") continue;
     const payload = line.payload;
     if (!payload || typeof payload.call_id !== "string" || !payload.call_id) continue;
     if (payload.type === "custom_tool_call") {
+      if (seenCalls.has(payload.call_id)) {
+        pending.delete(payload.call_id);
+        continue;
+      }
+      seenCalls.add(payload.call_id);
       if (
         payload.name !== "exec" ||
         payload.status !== "completed" ||
@@ -235,37 +321,16 @@ export function codexSpecReads(lines: TranscriptLine[]): Array<{ id: string; con
         continue;
       const direct = DIRECT_READ.exec(payload.input);
       const id = direct ? direct[2] : CLI_READ.exec(payload.input)?.[1];
-      if (id) pending.set(payload.call_id, { id, cli: !direct });
+      const page = direct?.[3] === undefined ? undefined : Number(direct[3]);
+      if (id) pending.set(payload.call_id, { id, cli: !direct, page });
       continue;
     }
     if (payload.type !== "custom_tool_call_output") continue;
     const read = pending.get(payload.call_id);
     pending.delete(payload.call_id);
-    if (!read || !Array.isArray(payload.output)) continue;
-    const [header, body] = payload.output;
-    if (
-      header?.type !== "input_text" ||
-      typeof header.text !== "string" ||
-      !header.text.startsWith("Script completed\n") ||
-      body?.type !== "input_text" ||
-      typeof body.text !== "string"
-    )
-      continue;
-    try {
-      const response = JSON.parse(body.text);
-      if (read.cli && (response?.exit_code !== 0 || typeof response.output !== "string")) continue;
-      const spec = read.cli ? JSON.parse(response.output) : response;
-      if (
-        spec?.success === true &&
-        spec.taskId === read.id &&
-        spec.task?.id === read.id &&
-        typeof spec.content === "string" &&
-        spec.content.trim()
-      )
-        reads.push({ id: normalizeTaskId(read.id), content: spec.content });
-    } catch {
-      // intentional-swallow: malformed or truncated output cannot prove a read.
-    }
+    if (!read) continue;
+    const content = verifiedBody(read, payload.output, partial);
+    if (content?.trim()) reads.push({ id: normalizeTaskId(read.id), content });
   }
   return reads;
 }
@@ -282,6 +347,8 @@ function codexSpecRead(lines: TranscriptLine[], target: string): boolean {
 export function specWasSurfaced(lines: TranscriptLine[], targetId: string): boolean {
   if (!targetId) return false;
   for (const input of findToolUseInputs(lines, SPEC_GET_TOOL)) {
+    // A single page request never proves delivery of an entire spec.
+    if ("page" in input) continue;
     if (normalizeTaskId(input["taskId"]) === targetId) return true;
   }
   for (const input of findToolUseInputs(lines, TASKS_GET_TOOL)) {
@@ -393,6 +460,7 @@ export function cliSpecEngagements(command: string, manifest: ManifestNode): Cli
       if (!taskId) continue;
 
       if (CLI_SPEC_READ_COMMANDS.has(commandId)) {
+        if (commandId === "tasks.spec.get" && hasAnyFlag(rest, ["--page"])) continue;
         const required = CLI_SPEC_READ_COMMANDS.get(commandId) ?? null;
         if (required === null || hasAnyFlag(rest, required)) {
           engagements.push({ kind: "read", taskId });
@@ -841,6 +909,7 @@ export function falsifiedAskTaskIds(
 
       // The MCP surface.
       if (call.toolName === SPEC_GET_TOOL || call.toolName === TASKS_GET_TOOL) {
+        if (call.toolName === SPEC_GET_TOOL && "page" in call.input) continue;
         const normalized = normalizeTaskId(call.input["taskId"]);
         if (!normalized) continue;
         const raw = pending.get(normalized);
@@ -934,6 +1003,10 @@ export function buildDenialReason(toolName: string, rawTaskId: unknown): string 
     ...(/^(mt|md)#\d+$/.test(id)
       ? [
           `In Codex, run this as a separate exec call to record the full result:\ntext((await tools.mcp__minsky__tasks_spec_get({taskId:"${id}"})).content[0].text)`,
+          "For a long or clipped spec, run this first, without an output directive:",
+          `text((await tools.mcp__minsky__tasks_spec_get({taskId:"${id}",page:1})).content[0].text)`,
+          "Repeat in separate exec calls for pages 2 through page.total in order. Check that",
+          "every page has the same sha256. Restart at 1 if the text changes or a page is lost.",
         ]
       : []),
     "  - the spec is read in full",
