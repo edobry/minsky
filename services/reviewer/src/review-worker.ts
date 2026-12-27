@@ -112,7 +112,7 @@ import type { ReviewerToolContext } from "./tools";
 import { sanitizeReviewBody, redactForLog } from "./sanitize";
 import { extractFixCommitDiff, type FixCommitLineRangeMap } from "./diff-scoper";
 import { resolveDiffScope } from "./incremental-diff-scope";
-import { submitReviewWithGuards } from "./guarded-submit";
+import { pinReviewToHead, submitReviewWithGuards } from "./guarded-submit";
 import { classifyFailedReview, type FailedReviewClass } from "./failed-review";
 import type { OpenAIStreamError } from "./subscription-limit-error";
 import { recordFailedReview } from "./submission-failure-tracker";
@@ -906,6 +906,29 @@ async function runReviewBody(
     if (secondReview !== null) secondReview.postingStarted = true;
     return (deps.guardedSubmitter ?? submitReviewWithGuards)(input);
   };
+  const submitNotice = (body: string) => {
+    // The substantive review heading is also the prior-findings filter. A service
+    // error settles only its own head for recovery and contributes no findings.
+    const { reviewBody, reviewedHead } = pinReviewToHead({
+      owner,
+      repo,
+      prNumber,
+      baseBranch: pr.baseBranch,
+      headSha: pr.headSha,
+      body,
+    });
+    return (deps.reviewSubmitter ?? submitReview)(
+      octokit,
+      owner,
+      repo,
+      prNumber,
+      "COMMENT",
+      reviewBody,
+      config.githubTimeoutMs,
+      undefined,
+      reviewedHead
+    );
+  };
   // Confirm the reviewer identity is distinct from the PR author. If they
   // happen to match (misconfiguration, same App used for both roles), we
   // cannot APPROVE and must fall back to COMMENT — GitHub blocks
@@ -1462,15 +1485,7 @@ async function runReviewBody(
     // status=error return + GitHub silent" against a submission-side cause
     // (rate limit, transient 5xx, identity issue) rather than guessing.
     try {
-      await submitReview(
-        octokit,
-        owner,
-        repo,
-        prNumber,
-        "COMMENT",
-        skipNotice,
-        config.githubTimeoutMs
-      );
+      await submitNotice(skipNotice);
     } catch (submitErr) {
       log.info(
         "reviewer.submit_skip_notice_failed",
@@ -1888,22 +1903,7 @@ async function runReviewBody(
     // As for empty output above: the second review posts no notice of its own.
     if (secondReview !== null) return finalizeReviewError(reviewRunContext, outcome.reason);
     try {
-      await (deps.reviewSubmitter ?? submitReview)(
-        octokit,
-        owner,
-        repo,
-        prNumber,
-        outcome.event,
-        annotateReviewBody(
-          sanitized.body,
-          output,
-          tier,
-          isSelfReview,
-          undefined,
-          config.route?.note
-        ),
-        config.githubTimeoutMs
-      );
+      await submitNotice(sanitized.body);
     } catch (submitErr) {
       // Log the secondary failure (mt#1370). Without this, a CoT-leak followed
       // by a submitReview failure leaves zero trace on GitHub and only the
