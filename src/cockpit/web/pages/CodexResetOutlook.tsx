@@ -1,14 +1,7 @@
 import type { WorkLane } from "@minsky/shared/work-outlook";
-import { duration } from "./WorkTimeline";
+import { localDateTime as local, timeLeft } from "../lib/conductor-allowance";
 import type { ResetView } from "../lib/conductor-reset";
 
-const local = new Intl.DateTimeFormat(undefined, {
-  month: "short",
-  day: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
 const pace = {
   hold: "On hold",
   reduced: "Slower",
@@ -70,7 +63,7 @@ export function resetImpact(view: ResetView, lane: WorkLane, now: number) {
         <span className="font-medium">Should last through the announced reset.</span>
       ) : (
         <strong className="text-warn-amber">
-          Runs out {duration(deadline - lane.until)} before the announced reset.
+          Runs out {timeLeft(deadline - lane.until)} before the announced reset.
         </strong>
       )}
       <a
@@ -90,10 +83,13 @@ export function CodexResetOutlook({
   view,
   now,
   lane,
+  compared = false,
 }: {
   view: ResetView;
   now: number;
   lane?: WorkLane;
+  /** The attributed announcement is already next to the measured Codex run-out. */
+  compared?: boolean;
 }) {
   if (!hasAnnouncement(view, now)) return null;
   const { expiresAt, usablePoints, deadline } = view;
@@ -120,24 +116,23 @@ export function CodexResetOutlook({
   const issued = applied && view.appliedAt != null ? local.format(view.appliedAt) : null;
   const minutes = active && applied === "reduced" && issued ? view.appliedMinutesPerHour : null;
   return (
-    <section
-      aria-label="Codex reset"
-      className="mt-4 rounded-xl border bg-card px-3 py-3 text-sm sm:px-5"
-    >
+    <section aria-label="Codex reset" className="border-b py-4 text-sm">
       <div className="grid gap-3 lg:grid-cols-[1.5fr_1fr] lg:gap-6">
         <div className="space-y-1">
           <div className="flex items-baseline gap-2">
-            <h2 className="font-semibold">Codex reset</h2>
-            <a
-              className="text-xs text-muted-foreground underline underline-offset-2"
-              href={view.sourceUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              @thsottiaux
-            </a>
+            <h2 className="font-semibold">{compared ? "Codex pace" : "Codex reset"}</h2>
+            {!compared && (
+              <a
+                className="text-xs text-muted-foreground underline underline-offset-2"
+                href={view.sourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                @thsottiaux
+              </a>
+            )}
           </div>
-          <p className="font-medium tabular-nums">{timing(view, now)}</p>{" "}
+          {!compared && <p className="font-medium tabular-nums">{timing(view, now)}</p>}
           {view.confirmation !== "observed" &&
             (view.status === "scheduled" || view.status === "uncertain") &&
             deadline !== null &&
@@ -148,7 +143,7 @@ export function CodexResetOutlook({
           {current && (
             <p className="mt-2">
               {view.confirmation !== "pending" || usablePoints === null || expiresAt === null ? (
-                "Extra room unknown"
+                "No estimate for extra work"
               ) : (
                 <>
                   <strong>
