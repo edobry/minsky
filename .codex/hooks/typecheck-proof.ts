@@ -332,9 +332,13 @@ export function fingerprintRoot(
     const [top, head] = rev.stdout.split("\n");
     if (!top || !head) return { ok: false, reason: "git rev-parse gave no commit" };
 
+    // Parallel index preload spent more CPU than it saved in elapsed time on a warm
+    // checkout. Disable it for this scan only, keeping the full set of paths.
     const status = exec(
       [
         "git",
+        "-c",
+        "core.preloadIndex=false",
         "--no-optional-locks",
         "status",
         "--porcelain=v2",
