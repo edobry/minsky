@@ -9,6 +9,7 @@ import { readBulletin } from "./reset-bulletins";
 
 const MINUTE = 60_000;
 const CADENCE = 5 * MINUTE;
+const CANCELLED_TEXT = "Codex reset cancelled.";
 const POSTED = Date.parse("2026-12-25T19:39:35Z");
 const DEADLINE = Date.parse("2026-12-25T21:00:00Z");
 const SECOND_POST = Date.parse("2026-12-25T22:49:48Z");
@@ -129,8 +130,91 @@ describe("changes between schedule checks", () => {
     expect(events(evidenceOnly(held, changed, seen + MINUTE))).toEqual(events(held));
   });
 
+  test("a changed recheck cannot confirm the old cancellation after restart", () => {
+    const old = {
+      ...revision,
+      textFull: CANCELLED_TEXT,
+      capturedAt: iso(POSTED + MINUTE),
+    };
+    const before = agreed(old);
+    expect(before.bulletin?.archive).toBe("historical");
+    const changed = { ...old, lastRecheckAt: iso(seen), recheckResult: "changed" };
+    const held = evidenceOnly(before, changed);
+    expect(held.notice).toEqual(before.notice);
+    expect(held.bulletin).toMatchObject({ archive: "inconsistent", withheld: first.id });
+    expect(events(held).map((e) => e.kind)).toEqual(["announced", "revision"]);
+
+    const older = { ...old, lastRecheckAt: iso(seen - 1), recheckResult: "unchanged" };
+    const replay = evidenceOnly(held, older, seen + MINUTE);
+    expect(replay.notice).toEqual(before.notice);
+    expect(events(replay)).toEqual(events(held));
+    const later = seen + 2 * MINUTE;
+    const current = evidenceOnly(replay, { ...older, lastRecheckAt: iso(later) }, later);
+    expect(current.notice?.status).toBe("cancelled");
+  });
+
+  test("an invalidated linked reply must be verified before it cancels a schedule", () => {
+    const before = agreed(original);
+    const reply = {
+      ...original,
+      sourceId: second.id,
+      sourceUrl: second.source.url,
+      sourceTimestamp: iso(seen),
+      capturedAt: iso(seen),
+      id: revision.id,
+      textFull: `${CANCELLED_TEXT} ${original.sourceUrl}`,
+      lastRecheckAt: iso(seen),
+      recheckResult: "changed",
+    };
+    const pending = evidenceOnly(before, reply);
+    expect(pending.notice).toEqual(before.notice);
+    expect(events(pending)).toEqual(events(before));
+    const later = seen + MINUTE;
+    const verified = { ...reply, lastRecheckAt: iso(later), recheckResult: "unchanged" };
+    expect(evidenceOnly(pending, verified, later).notice?.status).toBe("cancelled");
+  });
+
+  test("losing the original during a clock dispute independently signals one hold", () => {
+    const state = start(checked);
+    if (!state.notice) throw new Error("Expected a scheduled post");
+    state.notice.status = "uncertain";
+    state.notice.suspendedFor = "tracker-dispute";
+    state.corroboration = "disagreed";
+    state.beaconCursor = checked;
+    state.health = "conflict";
+    state.reason = "tracker-dispute";
+    const otherDeadline = DEADLINE + MINUTE;
+    state.bulletin = readBulletin(
+      state,
+      null,
+      ok(checked, initial),
+      page(original),
+      { comparison: "conflict", otherDeadline },
+      checked,
+      checked
+    );
+    expect(events(state).map((event) => event.kind)).toEqual(["conflict"]);
+    const removed = { ...original, unreachableAt: iso(seen) };
+    const held = evidenceOnly(state, removed);
+    expect(held.notice).toEqual(state.notice);
+    expect(held.bulletin).toMatchObject({
+      withheld: first.id,
+      otherDeadline,
+      comparison: "conflict",
+    });
+    expect(events(held).map((event) => event.kind)).toEqual(["conflict", "revision"]);
+    expect(events(held).at(-1)).toMatchObject({
+      post: first.id,
+      deadline: DEADLINE,
+      otherDeadline,
+      withheld: true,
+      detectedAt: seen,
+    });
+    expect(events(evidenceOnly(held, removed, seen + MINUTE))).toEqual(events(held));
+  });
+
   test.each([
-    ["Codex reset cancelled.", "cancelled", "cancelled"],
+    [CANCELLED_TEXT, "cancelled", "cancelled"],
     ["Codex reset by 2pm PST.", "corrected", "uncertain"],
   ] as const)(
     "applies a rechecked historical revision once after restart: %s",
@@ -411,7 +495,7 @@ describe("changes to announcements", () => {
 
   test("a cancellation ends the promise even if its original copy reappears", () => {
     const at = POSTED + CADENCE;
-    const cancelled = { ...initial, text: "Codex reset cancelled." };
+    const cancelled = { ...initial, text: CANCELLED_TEXT };
     const ended = updateResetNotice(start(), ok(at, cancelled), at);
     expect(ended.notice).toMatchObject({ id: first.id, status: "cancelled", updatedAt: at });
     const later = at + CADENCE;

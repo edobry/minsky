@@ -90,6 +90,7 @@ const resetEvent = z
     minutes: z.int().positive().max(60).optional(),
     deadline: epoch.optional(),
     bound: z.enum(["by", "at"]).optional(),
+    withheld: z.literal(true).optional(),
     otherDeadline: epoch.optional(),
   })
   .refine(
@@ -107,8 +108,9 @@ const revision = z
     captureId: z.uuid(),
     removed: z.boolean(),
     evaluated: z.boolean().optional(),
+    recheck: z.strictObject({ at: epoch, changed: z.boolean() }).optional(),
   })
-  .refine((r) => r.publishedAt <= r.capturedAt);
+  .refine((r) => r.publishedAt <= r.capturedAt && (!r.recheck || r.capturedAt <= r.recheck.at));
 const bulletin = z.strictObject({
   versions: z.array(revision).max(RESET_NEWS_LIMIT).optional(),
   withheld: id.optional(),

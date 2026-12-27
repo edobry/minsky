@@ -56,6 +56,10 @@ function time(row: Capture) {
   return row.lastRecheckAt ?? row.capturedAt;
 }
 
+function currentBody(row: Capture) {
+  return row.unreachableAt === null && row.recheckResult !== "changed";
+}
+
 function recent(input: Report, now: number) {
   const parsed = page.safeParse(input.kind === "ok" ? input.payload : null);
   if (!parsed.success) return null;
@@ -89,7 +93,12 @@ function recent(input: Report, now: number) {
         invalid = true;
         continue;
       }
-      if (prev.version > v.version || (same && time(prev) >= time(v))) continue;
+      if (prev.version > v.version) continue;
+      if (
+        same &&
+        (time(prev) > time(v) || (time(prev) === time(v) && prev.recheckResult === "changed"))
+      )
+        continue;
     }
     rows.set(v.sourceId, v);
   }
@@ -168,6 +177,7 @@ function record(book: ResetBulletin, input: Entry) {
     (last.publishedAt !== input.publishedAt ||
       (input.version !== undefined && last.version !== undefined && input.version < last.version) ||
       (last.kind === input.kind &&
+        last.withheld === input.withheld &&
         last.minutes === input.minutes &&
         last.deadline === input.deadline &&
         last.bound === input.bound &&
@@ -188,7 +198,11 @@ function trackVersion(book: ResetBulletin, row: Capture) {
       if (
         row.id !== last.captureId ||
         row.capturedAt !== last.capturedAt ||
-        (last.removed && !removed)
+        (last.removed && !removed) ||
+        (!removed &&
+          last.recheck &&
+          (time(row) < last.recheck.at ||
+            (time(row) === last.recheck.at && last.recheck.changed && currentBody(row))))
       )
         return false;
     } else if (
@@ -206,6 +220,11 @@ function trackVersion(book: ResetBulletin, row: Capture) {
     version: row.version,
     captureId: row.id,
     removed,
+    ...(row.lastRecheckAt === null
+      ? {}
+      : {
+          recheck: { at: row.lastRecheckAt, changed: row.recheckResult === "changed" },
+        }),
     evaluated: last?.version === row.version && last.evaluated === true,
   };
   book.versions = [...versions.filter((r) => r.post !== row.sourceId), tracked].slice(
@@ -240,6 +259,7 @@ function takeFollowUp(
       });
     return;
   }
+  if (!currentBody(row)) return;
   // A previously visible version can still be served by a lagging cache after deletion.
   if (last && row.version <= (last.version ?? 1)) return;
   // A reply may refer to the preceding post even after a correction took its place.
@@ -295,7 +315,7 @@ function assessArchive(
   primary: Report | null,
   now: number
 ) {
-  if (row.sourceTimestamp !== post.announcedAt || row.unreachableAt !== null) {
+  if (row.sourceTimestamp !== post.announcedAt || !currentBody(row)) {
     book.archive = "inconsistent";
     return;
   }
@@ -351,12 +371,16 @@ function scheduleEvent(
     const before = old && scheduleState(old, previous?.bulletin);
     const after = scheduleState(post, book);
     const statusChanged = before !== after;
+    // The source can disappear while the two clocks continue to disagree.
+    const held = book.withheld === post.id;
+    const newHold = held && previous?.bulletin?.withheld !== post.id;
     if (
-      (!unresolved || moved) &&
-      (changed ||
-        statusChanged ||
-        (disagreement && book.otherDeadline !== previous?.bulletin?.otherDeadline) ||
-        !previous?.bulletin)
+      newHold ||
+      ((!unresolved || moved) &&
+        (changed ||
+          statusChanged ||
+          (disagreement && book.otherDeadline !== previous?.bulletin?.otherDeadline) ||
+          !previous?.bulletin))
     ) {
       const copy = rows.find(
         (r) => r.sourceId === post.id && r.sourceTimestamp === post.announcedAt
@@ -368,15 +392,17 @@ function scheduleEvent(
             ? "confirmed"
             : post.suspendedFor === "withdrawn"
               ? "withdrawn"
-              : disagreement
-                ? "conflict"
-                : changed && old?.id === post.id
-                  ? "corrected"
-                  : after !== "scheduled"
-                    ? "revision"
-                    : old?.id === post.id && before !== "scheduled"
-                      ? "restored"
-                      : "announced";
+              : newHold && old?.id === post.id
+                ? "revision"
+                : disagreement
+                  ? "conflict"
+                  : changed && old?.id === post.id
+                    ? "corrected"
+                    : after !== "scheduled"
+                      ? "revision"
+                      : old?.id === post.id && before !== "scheduled"
+                        ? "restored"
+                        : "announced";
       record(book, {
         post: post.id,
         target: post.id,
@@ -386,6 +412,7 @@ function scheduleEvent(
         kind,
         association: "same",
         deadline: post.deadline,
+        ...(held ? { withheld: true as const } : {}),
         ...(post.bound ? { bound: post.bound } : {}),
         ...(book.otherDeadline !== undefined ? { otherDeadline: book.otherDeadline } : {}),
       });
@@ -466,9 +493,7 @@ export function readBulletin(
     if (accepted) {
       assessArchive(book, source, post, primary, now);
       const evaluate =
-        !accepted.evaluated &&
-        source.unreachableAt === null &&
-        time(source) >= now - RESET_NOTICE_FRESH_MS;
+        !accepted.evaluated && currentBody(source) && time(source) >= now - RESET_NOTICE_FRESH_MS;
       if (evaluate) accepted.evaluated = true;
       if (book.archive === "inconsistent") {
         book.withheld = post.id;
