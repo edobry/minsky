@@ -3,7 +3,7 @@
  *
  * Backs the cockpit `/messages` page. Claude Code's cross-session messaging
  * leaves BOTH halves of every message in the JSONL Minsky already ingests: the
- * sender's `SendMessage` tool call, and the receiver's `user` line carrying a
+ * sender's `SendMessage` tool call, and the receiver's user line or queued command carrying a
  * structured `origin` object. This widget reads both and correlates them; it
  * adds no capture layer, and it parses no envelope text.
  *
@@ -21,9 +21,9 @@
  *
  * **Received.** The envelope is NOT in `agent_transcript_turns`. That table has
  * `user_origin` (mt#4289) but not `origin`; the structured object survives only
- * on the raw line in `transcript_lines` (ADR-045). So `user_origin = 'peer'` is
- * used as the cheap index to find which sessions received messages, and the
- * envelope is then read from the raw line for those sessions.
+ * on the raw line in `transcript_lines` (ADR-045). A peer turn or a queued
+ * peer in the attachment table identifies a receiving conversation. Read
+ * both representations from the same raw source so ordinals are comparable.
  *
  * ## The coverage gap this reports rather than hides
  *
@@ -39,8 +39,8 @@
  *
  * The first gap is ingest coverage — `transcript_lines` only backfills forward
  * from mt#4573 (mt#4590 owns the backfill). The second is the turns-first
- * design's own blind spot: a delivery whose turn was never classified is out of
- * this query's reach by construction.
+ * design's own blind spot. The attachment index now also discovers
+ * queue-only conversations. Receivers absent from both indexes are unseen.
  *
  * Per `src/cockpit/types.ts`'s mt#2758 convention, a widget must not let one
  * source's shortfall resolve to the same empty value as genuine no-data. This
@@ -65,19 +65,22 @@
  * @see @minsky/domain/transcripts/peer-message-correlation — the pairing rules
  * @see @minsky/domain/transcripts/peer-message-origin — the envelope projection
  */
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { WidgetModule, WidgetContext, WidgetData } from "../types";
 import { getContextInspectorDb, describeWidgetDegradedReason } from "../db-providers";
 import { agentTranscriptTurnsTable } from "@minsky/domain/storage/schemas/agent-transcript-turns-schema";
 import { agentToolCallProjectionTable } from "@minsky/domain/storage/schemas/agent-tool-call-projection-schema";
 import { agentTranscriptsTable } from "@minsky/domain/storage/schemas/agent-transcripts-schema";
+import { agentTranscriptAttachmentsTable } from "@minsky/domain/storage/schemas/agent-transcript-attachments-schema";
+import { QUEUED_COMMAND_ATTACHMENT_TYPE } from "@minsky/domain/transcripts/queued-message";
 import { transcriptLinesTable } from "@minsky/domain/storage/schemas/transcript-lines-schema";
 import { readPeerMessageOrigin } from "@minsky/domain/transcripts/peer-message-origin";
 import {
   correlatePeerMessages,
+  distinctPeerReceipts,
   SEND_MESSAGE_TOOL_NAME,
   type PeerMessageFeed,
-  type ReceivedPeerMessage,
+  type PeerReceipt,
   type SentPeerMessage,
 } from "@minsky/domain/transcripts/peer-message-correlation";
 import type { ScopeResolverDb } from "@minsky/domain/project/scope-resolver";
@@ -97,13 +100,15 @@ import type { ConversationId } from "@minsky/domain/ids";
 export interface MessagesCoverage {
   /** Turns classified `user_origin = 'peer'` — deliveries we know occurred. */
   peerTurns: number;
-  /** Of those, how many had a readable `origin` envelope in `transcript_lines`. */
+  /** Readable user-line origins before folding copies, never queued records. */
   envelopesRead: number;
-  /**
-   * `peerTurns - envelopesRead`: deliveries known to have happened whose
-   * envelope is not indexed, so they cannot be shown in detail. Never negative.
-   */
+  /** Shortfall against classified turns, calculated separately for each receiver. */
   envelopesMissing: number;
+  /** Queued peer records, including those lacking a readable raw origin. */
+  queuedRecords?: number;
+  queuedMissing?: number;
+  /** Repeated raw representations removed before send/receive matching. */
+  duplicateReceipts?: number;
   /** `SendMessage` blocks read from the scanned turns. */
   sendsRead: number;
   /** Distinct turns the tool-call index named as containing a send, in scope. */
@@ -220,22 +225,78 @@ export interface MessagesDb {
   select(fields?: any): any;
 }
 
-interface TurnRef {
+interface ReceiverRef {
   agentSessionId: string;
+}
+
+interface TurnRef extends ReceiverRef {
   turnIndex: number;
 }
 
-function emptyCoverage(overrides: Partial<MessagesCoverage> = {}): MessagesCoverage {
+interface QueuedRef extends ReceiverRef {
+  records: number;
+}
+
+interface PeerLine extends ReceiverRef {
+  lineOrdinal: number;
+  line: unknown;
+}
+
+/** Keep the two source counts separate from the number of unique receipts. */
+function projectReceipts(turns: ReceiverRef[], queued: QueuedRef[], lines: PeerLine[]) {
+  const empty = () => ({ turns: 0, users: 0, queued: 0, rawQueued: 0, readableQueued: 0 });
+  const receivers = new Map<string, ReturnType<typeof empty>>();
+  function count({ agentSessionId }: ReceiverRef, source: "turns" | "queued", amount = 1) {
+    const entry = receivers.get(agentSessionId) ?? empty();
+    entry[source] += amount;
+    receivers.set(agentSessionId, entry);
+  }
+  for (const turn of turns) count(turn, "turns");
+  for (const ref of queued) count(ref, "queued", ref.records);
+
+  const records: PeerReceipt[] = [];
+  for (const { agentSessionId, lineOrdinal, line } of lines) {
+    const counts = receivers.get(agentSessionId);
+    if (!counts) continue;
+    const isQueued = readStringField(line, "type") === "attachment";
+    if (isQueued) counts.rawQueued++;
+    const origin = readPeerMessageOrigin(line);
+    if (!origin) continue;
+    if (isQueued) counts.readableQueued++;
+    else counts.users++;
+    records.push({
+      agentSessionId,
+      lineOrdinal,
+      origin,
+      queued: isQueued,
+      lineUuid: readStringField(line, "uuid"),
+      receivedAtMs: readLineTimestampMs(line),
+    });
+  }
+
+  let envelopesRead = 0,
+    envelopesMissing = 0,
+    queuedRecords = 0,
+    queuedMissing = 0;
+  for (const counts of receivers.values()) {
+    envelopesRead += counts.users;
+    envelopesMissing += Math.max(0, counts.turns - counts.users);
+    const expected = Math.max(counts.queued, counts.rawQueued);
+    queuedRecords += expected;
+    queuedMissing += expected - counts.readableQueued;
+  }
+
+  const received = distinctPeerReceipts(records);
   return {
-    peerTurns: 0,
-    envelopesRead: 0,
-    envelopesMissing: 0,
-    sendsRead: 0,
-    senderTurnsNamed: 0,
-    senderTurnsWithoutSend: 0,
-    senderScanLimit: SENDER_SCAN_LIMIT,
-    senderScanTruncated: false,
-    ...overrides,
+    received,
+    coverage: {
+      peerTurns: turns.length,
+      envelopesRead,
+      envelopesMissing,
+      queuedRecords,
+      queuedMissing,
+      duplicateReceipts: records.length - received.length,
+    },
   };
 }
 
@@ -283,39 +344,52 @@ export function createMessagesWidget(
           .from(agentTranscriptTurnsTable)
           .where(eq(agentTranscriptTurnsTable.userOrigin, "peer"))) as TurnRef[];
 
-        const senderSessionIds = [...new Set(sendRefs.map((r) => r.agentSessionId))];
-        const receiverSessionIds = [...new Set(peerTurnRows.map((r) => r.agentSessionId))];
-        const allSessionIds = [...new Set([...senderSessionIds, ...receiverSessionIds])];
-
-        if (allSessionIds.length === 0) {
-          return { state: "ok", payload: { status: "no-data", coverage: emptyCoverage() } };
-        }
-
-        // --- Project scope. `agent_transcripts.project_id` is resolved at
-        // ingest from the transcript's own cwd and is nullable; a transcript
-        // with no project cannot satisfy a specific project filter, the same
-        // way task-list.ts drops an unscoped task.
+        // Start with in-scope conversations, even if neither turn index has
+        // seen them. A lateral count uses the (agent_session_id, attachment_type)
+        // index before reading JSON, including when viewing all projects.
+        const chats = agentTranscriptsTable;
+        const attachments = agentTranscriptAttachmentsTable;
+        const knownIds = [...new Set([...sendRefs, ...peerTurnRows].map((r) => r.agentSessionId))];
+        const queuedCount = sql<number>`peer_queue.records`;
         const scopeRows = (await db
           .select({
-            agentSessionId: agentTranscriptsTable.agentSessionId,
-            projectId: agentTranscriptsTable.projectId,
+            agentSessionId: chats.agentSessionId,
+            projectId: chats.projectId,
+            queuedRecords: queuedCount,
           })
-          .from(agentTranscriptsTable)
-          // `agent_transcripts.agent_session_id` is branded `ConversationId`
-          // while the sibling tables' matching columns are plain `text`, so the
-          // ids collected above are `string[]`. The values are the same ids —
-          // this narrows for the column's brand, it does not reinterpret them.
+          .from(chats)
+          .innerJoin(
+            sql`lateral (
+              select count(*)::integer as records from ${attachments}
+              where ${attachments.agentSessionId} = ${chats.agentSessionId}
+                and ${attachments.attachmentType} = ${QUEUED_COMMAND_ATTACHMENT_TYPE}
+                and ${attachments.rawJsonlType} = 'attachment'
+                and ${attachments.content}->'attachment'->'origin'->>'kind' = 'peer'
+            ) as peer_queue`,
+            sql`true`
+          )
           .where(
-            inArray(agentTranscriptsTable.agentSessionId, allSessionIds as ConversationId[])
+            and(
+              isAllProjects(projectScope) ? undefined : eq(chats.projectId, projectScope),
+              or(
+                inArray(chats.agentSessionId, knownIds as ConversationId[]),
+                sql`${queuedCount} > 0`
+              )
+            )
           )) as Array<{
           agentSessionId: string;
           projectId: string | null;
+          queuedRecords: number;
         }>;
 
         const inScope = new Set<string>();
+        const scopedQueue: QueuedRef[] = [];
         for (const row of scopeRows) {
           if (isAllProjects(projectScope) || row.projectId === projectScope) {
             inScope.add(row.agentSessionId);
+            if (row.queuedRecords > 0) {
+              scopedQueue.push({ agentSessionId: row.agentSessionId, records: row.queuedRecords });
+            }
           }
         }
 
@@ -385,10 +459,12 @@ export function createMessagesWidget(
         }
 
         // --- Receiver side, step 2: read the envelope off the RAW line.
-        const received: ReceivedPeerMessage[] = [];
-        const scopedReceiverSessionIds = [...new Set(scopedPeerTurns.map((r) => r.agentSessionId))];
+        const scopedReceiverSessionIds = [
+          ...new Set([...scopedPeerTurns, ...scopedQueue].map((r) => r.agentSessionId)),
+        ];
+        let lineRows: PeerLine[] = [];
         if (scopedReceiverSessionIds.length > 0) {
-          const lineRows = (await db
+          lineRows = (await db
             .select({
               agentSessionId: transcriptLinesTable.agentSessionId,
               lineOrdinal: transcriptLinesTable.lineOrdinal,
@@ -398,27 +474,28 @@ export function createMessagesWidget(
             .where(
               and(
                 inArray(transcriptLinesTable.agentSessionId, scopedReceiverSessionIds),
-                eq(transcriptLinesTable.lineType, "user"),
-                sql`${transcriptLinesTable.line}->'origin'->>'kind' = 'peer'`
+                or(
+                  and(
+                    eq(transcriptLinesTable.lineType, "user"),
+                    sql`${transcriptLinesTable.line}->'origin'->>'kind' = 'peer'`
+                  ),
+                  and(
+                    eq(transcriptLinesTable.lineType, "attachment"),
+                    sql`${transcriptLinesTable.line}->'attachment'->>'type' = ${QUEUED_COMMAND_ATTACHMENT_TYPE}`,
+                    sql`${transcriptLinesTable.line}->'attachment'->'origin'->>'kind' = 'peer'`
+                  )
+                )
               )
-            )) as Array<{ agentSessionId: string; lineOrdinal: number; line: unknown }>;
-
-          for (const row of lineRows) {
-            const origin = readPeerMessageOrigin(row.line);
-            if (origin === null) continue;
-            received.push({
-              agentSessionId: row.agentSessionId,
-              lineOrdinal: row.lineOrdinal,
-              receivedAtMs: readLineTimestampMs(row.line),
-              origin,
-            });
-          }
+            )) as PeerLine[];
         }
 
+        const { received, coverage: receiptCoverage } = projectReceipts(
+          scopedPeerTurns,
+          scopedQueue,
+          lineRows
+        );
         const coverage: MessagesCoverage = {
-          peerTurns: scopedPeerTurns.length,
-          envelopesRead: received.length,
-          envelopesMissing: Math.max(0, scopedPeerTurns.length - received.length),
+          ...receiptCoverage,
           sendsRead: sent.length,
           senderTurnsNamed,
           senderTurnsWithoutSend,
