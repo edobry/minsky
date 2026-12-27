@@ -137,7 +137,7 @@ describe("AskPage deeplink resolution (mt#2669)", () => {
   test("terminal ask renders a state-specific message with the recorded response", async () => {
     const ask = makeAsk({
       state: "closed",
-      response: { responder: "operator", payload: { option: "flip" } },
+      response: { responder: "operator", payload: { option: "flip" }, note: "Use <demo> only." },
       respondedAt: "2026-07-08T05:00:00.000Z",
       closedAt: "2026-07-08T05:00:00.000Z",
     });
@@ -153,6 +153,7 @@ describe("AskPage deeplink resolution (mt#2669)", () => {
       expect(screen.getByText(/This ask was resolved/)).toBeDefined();
     });
     expect(screen.getByText(/by operator/)).toBeDefined();
+    expect(screen.getByText("Use <demo> only.")).toBeDefined();
     expect(screen.queryByText(/no longer pending/i)).toBeNull();
   });
 
@@ -744,6 +745,24 @@ describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", ()
       return jsonResponse({ state: "degraded" });
     }) as unknown as typeof globalThis.fetch;
   }
+
+  test("a proposal preview includes only the note the operator adds", async () => {
+    const captured: unknown[] = [];
+    stub("B", captured);
+    renderAskPage(ID);
+
+    const confirm = await screen.findByRole("button", { name: /confirm and answer/i });
+    fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Note for the requester" }), {
+      target: { value: "  Keep the original link.  " },
+    });
+    const displayed = screen.getByLabelText("Proposed resolve payload").textContent;
+    expect(captured).toEqual([]);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(captured).toHaveLength(1));
+    expect(captured[0]).toMatchObject({ note: "Keep the original link." });
+    expect(JSON.stringify(captured[0], null, 2)).toBe(displayed);
+  });
 
   test("confirm sends exactly what the card rendered", async () => {
     const captured: unknown[] = [];
@@ -1528,6 +1547,31 @@ describe("AskPage takes an answer in words (mt#6344)", () => {
 
     expect((await answerField()).value).toBe("");
     expect(bodies).toEqual([]);
+  });
+
+  test("a written answer and its context survive a failed send and stay separate on retry", async () => {
+    const { bodies } = standIn(() => jsonResponse({ error: "try again" }, 500));
+    const page = renderAskPage(ID);
+    await writeAnswer(WORDS);
+    fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+    const note = "Only for the demo.\nLeave the original alone.";
+    const label = "Note for the requester";
+    const field = screen.getByRole("textbox", { name: label });
+    fireEvent.change(field, { target: { value: note } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(bodies).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: SEND_LABEL }));
+    await screen.findByTestId("ask-action-error");
+    expect(bodies[0]).toMatchObject({ payload: { message: WORDS }, note });
+    page.unmount();
+
+    renderAskPage(ID);
+    const restored = await screen.findByRole("textbox", { name: label });
+    expect((restored as HTMLTextAreaElement).value).toBe(note);
+    fireEvent.click(screen.getByRole("button", { name: "Remove note" }));
+    fireEvent.click(screen.getByRole("button", { name: SEND_LABEL }));
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[1]).not.toHaveProperty("note");
   });
 
   test("writing sends nothing, and a double tap on Send posts the words once", async () => {

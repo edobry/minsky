@@ -156,6 +156,21 @@ describe("buildAskStateSnapshot carries the consumer's fields", () => {
     unsafe: async () => rows,
   });
 
+  test("the bounded notification includes accompanying context, distinct from the choice", async () => {
+    const response = {
+      responder: "operator",
+      payload: { approved: false },
+      note: "Wait until Monday.",
+    };
+    const snapshot = await buildAskStateSnapshot(
+      sqlReturning([{ id: ASK_A, state: "closed", response }]),
+      [ASK_A]
+    );
+    expect(snapshot?.[ASK_A]).toMatchObject({
+      chosen: JSON.stringify({ payload: response.payload, note: response.note }),
+    });
+  });
+
   test("maps title, respondedAt and chosen onto a found entry", async () => {
     const snapshot = await buildAskStateSnapshot(
       sqlReturning([

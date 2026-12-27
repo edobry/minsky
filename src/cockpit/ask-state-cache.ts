@@ -51,6 +51,7 @@ import * as path from "path";
 import { getStateDir, atomicWriteJSON } from "./lifecycle";
 import { log } from "@minsky/shared/logger";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { answerPreviewValue } from "@minsky/domain/ask/answer-preview";
 import {
   calibrationReviewStorePath,
   WATERMARK_STORE_FILENAME,
@@ -394,11 +395,7 @@ export async function buildAskStateSnapshot(
       // stub tests use; normalize both to ISO-8601 rather than letting the shape of
       // the driver leak into the cache file.
       const respondedAt = toIsoOrUndefined(row.responded_at);
-      const chosen = renderChosen(
-        row.response && typeof row.response === "object"
-          ? (row.response as { payload?: unknown }).payload
-          : undefined
-      );
+      const chosen = renderChosen(answerPreviewValue(row.response));
       const wakeDeliveredAt = toIsoOrUndefined(row.wake_delivered_at);
       asks[id] = {
         found: true,

@@ -72,6 +72,18 @@ describe("emitAnsweredAskWakeBestEffort (mt#4476 AT1)", () => {
     expect(payload?.reviewAuthor).toBe("operator");
   });
 
+  test("the owner receives both the choice and its context once, without identity evidence", async () => {
+    const { sink, emitted } = recordingSink();
+    const payload = { chosen: "decline" };
+    const note = "Ask again after the demo.\nUse the preview account.";
+    const ask = answeredAsk({
+      response: { responder: "operator", answeredVia: "cockpit-local", payload, note },
+    });
+    await emitAnsweredAskWakeBestEffort(async () => sink, ask);
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]?.reviewBody).toBe(JSON.stringify({ payload, note }));
+  });
+
   test("a sink failure leaves the caller's result intact (SC4)", async () => {
     const failingSink: WakeSignalSink = {
       async emit(): Promise<void> {

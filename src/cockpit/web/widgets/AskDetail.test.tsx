@@ -57,7 +57,11 @@ function baseAsk(overrides: Partial<AskItem> = {}): AskItem {
 
 function renderAsk(
   ask: AskItem,
-  actionState: { acting?: AskActionInFlight | null; actionError?: unknown } = {}
+  actionState: {
+    acting?: AskActionInFlight | null;
+    actionError?: unknown;
+    onResolve?: (ask: AskItem, letter: string, note?: string) => void;
+  } = {}
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -65,7 +69,7 @@ function renderAsk(
       <MemoryRouter>
         <AskDetail
           ask={ask}
-          onResolve={() => {}}
+          onResolve={actionState.onResolve ?? (() => {})}
           onAnswerInWords={() => {}}
           acting={actionState.acting ?? null}
           actionError={actionState.actionError}
@@ -319,6 +323,24 @@ describe("AskDetail — credential-request render mode (mt#4030)", () => {
       return fallback();
     }) as unknown as typeof fetch;
   }
+
+  test("a decline can carry context without reading or sending a credential", async () => {
+    mockProviders();
+    const received: unknown[] = [];
+    const ask = baseAsk({ ...CREDENTIAL_REQUEST_ASK, id: "note-decline" });
+    renderAsk(ask, { onResolve: (...args) => received.push(args) });
+    const decline = await screen.findByTestId("credential-request-decline");
+    fireEvent.click(screen.getByRole("button", { name: "Add a note to your decline" }));
+    const field = screen.getByRole("textbox", { name: "Note for the requester" });
+    const note = "We no longer use that service.";
+    fireEvent.change(field, { target: { value: note } });
+    expect(received).toEqual([]);
+    expect((screen.getByTestId("credential-request-token-input") as HTMLInputElement).value).toBe(
+      ""
+    );
+    fireEvent.click(decline);
+    expect(received).toEqual([[ask, "B", note]]);
+  });
 
   test("a credential-request ask renders the masked form instead of approve/deny", async () => {
     mockProviders();

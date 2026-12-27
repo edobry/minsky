@@ -15,6 +15,7 @@
 
 import { log } from "@minsky/shared/logger";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { answerPreviewValue } from "@minsky/domain/ask/answer-preview";
 import type { Ask } from "@minsky/domain/ask/types";
 import type { WakeSignalSink } from "@minsky/domain/ask/wake-on-respond";
 import type { SystemEventInput } from "@minsky/domain/events/emitter";
@@ -163,7 +164,7 @@ export async function emitAnsweredAskWakeBestEffort(
       // the middleware renders is a JSON line an agent reads, so carrying the answer
       // in `reviewBody` needs no consumer change, where a new field shape would need
       // one in every reader.
-      reviewBody: renderAnswerForWake(ask.response?.payload),
+      reviewBody: renderAnswerForWake(answerPreviewValue(ask.response)),
       reviewState: "responded",
       reviewAuthor: ask.response?.responder ?? null,
       prNumber: 0,

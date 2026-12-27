@@ -949,6 +949,36 @@ describe("AsksPage choose, then send (mt#5804)", () => {
     expect(sent).toEqual([]);
   });
 
+  test("adds context to the chosen answer only, even across row expansion", async () => {
+    const { sent } = renderInbox([askWithLongOptions()], ok);
+    await shown();
+    expect(screen.queryByRole("button", { name: "Add note" })).toBeNull();
+    fireEvent.click(radio(1));
+    fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+    const note = "This works for the preview.\nCheck again before release.";
+    const field = () =>
+      screen.getByRole("textbox", { name: "Note for the requester" }) as HTMLTextAreaElement;
+    fireEvent.change(field(), { target: { value: note } });
+    fireEvent.click(screen.getByRole("button", { name: /^Expand question:/ }));
+    expect(field().value).toBe(note);
+    fireEvent.click(radio(2));
+    expect(screen.queryByRole("textbox", { name: "Note for the requester" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+    fireEvent.change(field(), { target: { value: "  Keep a copy.  " } });
+    fireEvent.click(radio(1));
+    expect(field().value).toBe(note);
+    fireEvent.click(radio(2));
+    expect(field().value).toBe("  Keep a copy.  ");
+    expect(sent).toHaveLength(0);
+    fireEvent.click(sendButton());
+    await settleRequests();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.body).toMatchObject({
+      payload: { chosen: "c", option: "c" },
+      note: "Keep a copy.",
+    });
+  });
+
   test("send goes out once, with the chosen option, and a second tap adds nothing", async () => {
     let release: (res: Response) => void = () => {};
     const { sent } = renderInbox(
