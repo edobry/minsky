@@ -14,7 +14,7 @@
  */
 
 import { describe, test, expect, afterAll, beforeEach } from "bun:test";
-import { GenericContainer, type WaitStrategy } from "testcontainers";
+import { startPostgresContainer } from "./postgres-container";
 import postgres from "postgres";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import {
@@ -24,27 +24,6 @@ import {
   evaluatePointingQuery,
   listPointings,
 } from "../../packages/domain/src/tasks/pointings-store";
-
-/** No-op wait strategy — the built-in ones hang under Bun; readiness is the SQL probe below. */
-function makeNoOpWaitStrategy(defaultTimeoutMs: number): WaitStrategy {
-  let storedTimeoutMs: number | undefined;
-  const strategy: WaitStrategy = {
-    async waitUntilReady() {
-      // Intentionally empty — readiness is the SQL probe below.
-    },
-    withStartupTimeout(timeoutMs: number) {
-      storedTimeoutMs = timeoutMs;
-      return strategy;
-    },
-    isStartupTimeoutSet() {
-      return storedTimeoutMs !== undefined;
-    },
-    getStartupTimeout() {
-      return storedTimeoutMs ?? defaultTimeoutMs;
-    },
-  };
-  return strategy;
-}
 
 const POSTGRES_IMAGE = "postgres:16-alpine";
 const PROJECT_ID = "3ac3d147-2b6f-4cf9-a52a-2b6e32d3c5fe";
@@ -90,16 +69,14 @@ const DDL = `
 if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
   process.stdout.write(`[mt5129/testcontainer] starting ${POSTGRES_IMAGE}\n`);
 
-  const container = await new GenericContainer(POSTGRES_IMAGE)
-    .withEnvironment({
+  const container = await startPostgresContainer({
+    image: POSTGRES_IMAGE,
+    environment: {
       POSTGRES_PASSWORD: "postgres",
       POSTGRES_USER: "postgres",
       POSTGRES_DB: "postgres",
-    })
-    .withExposedPorts(5432)
-    .withWaitStrategy(makeNoOpWaitStrategy(120_000))
-    .withStartupTimeout(120_000)
-    .start();
+    },
+  });
 
   const host = container.getHost();
   const port = container.getMappedPort(5432);

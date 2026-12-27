@@ -1,5 +1,5 @@
 /**
- * peer-message-origin — read a delivered cross-session message off a `user` line.
+ * peer-message-origin — read a peer delivery from a user line or queued command.
  *
  * Sibling of {@link ./user-line-origin}, which answers WHO authored a line. This
  * answers WHAT a `peer`-kind line carries: sender, transport, correlation key,
@@ -17,7 +17,7 @@
  * | field              | present | what it is |
  * | ------------------ | ------- | ---------- |
  * | `kind`             | 11/11   | always `"peer"` for this class |
- * | `from`             | 11/11   | `uds:/tmp/cc-socks/<pid>.sock`, or a bare agent name |
+ * | `from`             | 11/11   | socket address or agent name in this early sample |
  * | `name`             | 11/11   | the sender's session name |
  * | `body`             | 11/11   | the message text, unwrapped |
  * | `verifiedPeerPid`  | 7/11    | the sender's pid — **not** a session id |
@@ -34,9 +34,8 @@
  * specified, and the harness may change or drop any of them without a version
  * note.
  *
- * That is why {@link readPeerMessageOrigin} fails OPEN on every field
- * independently rather than validating a schema: a missing `msg_id` must degrade
- * to "not correlatable", never to "this is not a peer message". The alternative
+ * Once a peer has a sender address, a missing optional field such as `msg_id`
+ * removes that piece of identity evidence but leaves the receipt visible. The alternative
  * — parsing the text — depends on the same undocumented surface AND is less
  * stable, since the tag varies across the corpus while `origin` does not.
  *
@@ -45,25 +44,18 @@
  *   is what makes a `peer` line findable at all (mt#4875)
  */
 
+import { promptLine } from "./queued-message";
 import { readField } from "./transcript-line-fields";
 
 /**
- * Where a peer message came from.
- *
- * `session` means another Claude Code SESSION on this machine — `origin.from`
- * carries a `uds:` socket path. `agent` means a teammate or subagent INSIDE one
- * session, where `from` is a bare agent name like `implementer`.
- *
- * The distinction is load-bearing for any surface showing these: `origin.kind`
- * is `peer` for both, so a consumer that does not split them presents an
- * in-session subagent's message as if it came from another of the operator's
- * terminals.
+ * Reported address format only. The existing "session" wire value represents a
+ * chat peer over either Desktop or a socket. It does not authenticate a sender.
  */
-export type PeerFromKind = "session" | "agent";
+export type PeerFromKind = "session" | "agent" | "unknown";
 
 /** A delivered cross-session message, projected off the harness's `origin` object. */
 export interface PeerMessageOrigin {
-  /** Raw `origin.from` — a `uds:` socket path, or a bare agent name. */
+  /** Reported address or worker name from the structured origin. */
   from: string;
   /** Which sense of "peer" this is; derived from {@link from}. */
   fromKind: PeerFromKind;
@@ -83,8 +75,9 @@ export interface PeerMessageOrigin {
   body: string | null;
 }
 
-/** The `uds:` prefix that marks a socket transport, i.e. a genuine cross-SESSION message. */
-const SOCKET_PREFIX = "uds:";
+const DESKTOP_ADDRESS = /^local_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const SOCKET_ADDRESS = /^uds:\/.+/;
+const WORKER_NAME = /^[a-z][\w.-]*$/i;
 
 /** A trimmed non-empty string, or null. Everything else — numbers, objects, "" — is null. */
 function readString(source: unknown, key: string): string | null {
@@ -94,19 +87,11 @@ function readString(source: unknown, key: string): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-/**
- * `from` decides the kind, and `verifiedPeerPid` only corroborates it.
- *
- * Both were checked against the whole local corpus and agree there — exactly the
- * 7 `uds:` lines are the 7 carrying a pid. But they answer different questions:
- * `from` names the TRANSPORT, `verifiedPeerPid` reports a verification the
- * harness performed. A message whose pid could not be verified is still a
- * cross-session message, so keying on the pid would silently reclassify it as an
- * in-session agent. Agreement in one corpus is not a reason to key on the
- * weaker signal.
- */
+/** A display name and process metadata cannot promote an unknown address. */
 function classifyFrom(from: string): PeerFromKind {
-  return from.startsWith(SOCKET_PREFIX) ? "session" : "agent";
+  if (DESKTOP_ADDRESS.test(from) || SOCKET_ADDRESS.test(from)) return "session";
+  if (/^local_/i.test(from) || !WORKER_NAME.test(from)) return "unknown";
+  return "agent";
 }
 
 /** Read `hopChain` as a string array, dropping non-string members rather than failing. */
@@ -120,20 +105,21 @@ function readHopChain(origin: unknown): string[] | null {
 }
 
 /**
- * Project a `user` line's `origin` into {@link PeerMessageOrigin}, or null when
+ * Project a user line or queued command's `origin` into {@link PeerMessageOrigin}, or null when
  * the line is not a delivered peer message.
  *
  * Takes `unknown` for the same reason `classifyUserLineOrigin` does: several
  * types describe this line across the codebase and each drops a different subset
  * of the fields read here.
  *
- * **Null means "not a peer message", and nothing else.** A peer line missing
- * every optional field still returns an object — that is the fail-open posture
- * this module's header argues for, and it is what keeps an un-correlatable
- * message visible instead of invisible.
+ * Without a sender address the caller accounts for a missing receipt. Other
+ * missing fields leave the record visible, even when it cannot be paired.
  */
 export function readPeerMessageOrigin(line: unknown): PeerMessageOrigin | null {
-  const origin = readField(line, "origin");
+  const type = readField(line, "type");
+  if (type !== undefined && type !== "user" && type !== "attachment") return null;
+  const prompt = type === "attachment" ? promptLine(line) : line;
+  const origin = readField(prompt, "origin");
   if (!origin || typeof origin !== "object") return null;
   if (readString(origin, "kind") !== "peer") return null;
 

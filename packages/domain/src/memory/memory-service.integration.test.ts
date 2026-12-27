@@ -19,12 +19,14 @@
  */
 
 import { describe, test, expect, beforeEach } from "bun:test";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { MemoryService } from "./memory-service";
 import type { MemoryServiceDb } from "./memory-service";
 import type { EmbeddingService } from "../ai/embeddings/types";
 import type { VectorStorage } from "../storage/vector/types";
 import { MemoryVectorStorage } from "../storage/vector/memory-vector-storage";
 import type { MemoryCreateInput } from "./types";
+import { MEMORY_CANDIDATE_LIMIT } from "./semantic-search";
 
 // ---------------------------------------------------------------------------
 // Test infrastructure
@@ -40,6 +42,7 @@ import type { MemoryCreateInput } from "./types";
 function createTestDb(): { db: MemoryServiceDb; rows: Map<string, Record<string, unknown>> } {
   const rows: Map<string, Record<string, unknown>> = new Map();
 
+  const dialect = new PgDialect();
   const db: MemoryServiceDb = {
     select(_fields?: any) {
       return {
@@ -47,10 +50,16 @@ function createTestDb(): { db: MemoryServiceDb; rows: Map<string, Record<string,
           const allRows = () => Array.from(rows.values());
           return {
             where(_cond: any) {
-              const r = allRows();
+              const query = _cond && dialect.sqlToQuery(_cond);
+              const ids = new Set(query?.params);
+              const r = query?.sql.includes('"id" in (')
+                ? allRows().filter((row) => ids.has(row.id))
+                : allRows();
               return {
-                orderBy(_ord: any) {
-                  return Promise.resolve(r);
+                orderBy(_ord: unknown) {
+                  return {
+                    limit: (n: number) => Promise.resolve(r.slice(0, n)),
+                  };
                 },
                 then(
                   resolve: (v: Record<string, unknown>[]) => unknown,
@@ -194,6 +203,190 @@ describe("MemoryService create-search round-trip", () => {
     const testDb = createTestDb();
     db = testDb.db;
     rows = testDb.rows;
+  });
+
+  test("distinguishes no neighbors, a missing source vector and provider failures", async () => {
+    const warnings: unknown[] = [];
+    const sourceId = "01a11234-5678-4000-8000-0123456789ab";
+    const input = {
+      type: "feedback",
+      scope: "user",
+      content: "private memory body",
+      name: "source",
+      description: "sample",
+    };
+    rows.set(sourceId, { id: sourceId, ...input });
+    const deps = { db, vectorStorage: memoryVectorStorage, embeddingService };
+    const service = new MemoryService(deps);
+    const broken = new MemoryService({
+      ...deps,
+      embeddingWarnings: { warn: (...args) => warnings.push(args) },
+      embeddingService: {
+        ...embeddingService,
+        async generateEmbedding(text) {
+          throw new Error(`provider echoed ${text}`);
+        },
+      },
+    });
+
+    const unindexed = await service.similarWithStatus(sourceId);
+    await memoryVectorStorage.store(sourceId, [0, 0, 0], { memoryId: sourceId });
+    const zero = await service.similarWithStatus(sourceId);
+    expect(zero.issue).toBe("source-unindexed");
+    await memoryVectorStorage.store(sourceId, [1, 0, 0]);
+    const empty = await service.similarWithStatus(sourceId);
+    const failure = await broken.similarWithStatus(sourceId);
+
+    expect(unindexed).toMatchObject({ issue: "source-unindexed", degraded: true, results: [] });
+    expect(empty).toEqual({ backend: "embeddings", degraded: false, results: [] });
+    expect(failure).toMatchObject({ issue: "embedding-unavailable", degraded: true, results: [] });
+    expect(warnings).toHaveLength(1);
+    expect(Bun.inspect(warnings)).not.toContain(input.content);
+    expect(Bun.inspect(warnings)).not.toContain("provider echoed");
+    expect(await broken.similar(sourceId)).toEqual([]);
+  });
+
+  test("finds the closest row beyond the ID window and labels both pages incomplete", async () => {
+    const scoreCounts: number[] = [];
+    class ObservedVectors extends MemoryVectorStorage {
+      override async cosineScores(vector: number[], ids: readonly string[]) {
+        scoreCounts.push(ids.length);
+        return super.cosineScores(vector, ids);
+      }
+    }
+    const candidates = new ObservedVectors(DIMENSION);
+    const source = "00000000-0000-4000-8000-000000000000";
+    const target = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+    const query = "nearest";
+    const vector = [1, 0, 0];
+    const sample = { content: query, type: "feedback", scope: "user" };
+    rows.set(source, { ...sample, id: source });
+    await candidates.store(source, vector);
+    for (let i = 1; i <= 5000; i++) {
+      const id = `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+      rows.set(id, { ...sample, id });
+      await candidates.store(id, [0, 1, 0]);
+    }
+    rows.set(target, { ...sample, id: target });
+    await candidates.store(target, vector);
+    const service = new MemoryService({
+      db,
+      vectorStorage: candidates,
+      embeddingService: { ...embeddingService, generateEmbedding: async () => vector },
+    });
+
+    const search = await service.search(query, { limit: 2 });
+    const similar = await service.similarWithStatus(source, { limit: 1 });
+
+    expect(search.issue).toBe("candidate-limit");
+    expect(search.results.map((hit) => hit.record.id)).toEqual([source, target]);
+    expect(similar.issue).toBe("candidate-limit");
+    expect(similar.results.map((hit) => hit.record.id)).toEqual([target]);
+    expect(scoreCounts).toHaveLength(2);
+    for (const count of scoreCounts) {
+      expect(count).toBeGreaterThan(2048);
+      expect(count).toBeLessThanOrEqual(4096);
+    }
+  });
+
+  test("keeps exact hits for search and similar when extra discovery fails", async () => {
+    const driverDetail = "private neighbor query";
+    class MissingNeighbors extends MemoryVectorStorage {
+      override async search(): Promise<never> {
+        throw new Error(driverDetail);
+      }
+    }
+    const vectors = new MissingNeighbors(DIMENSION);
+    const source = "10000000-0000-4000-8000-000000000000";
+    const best = "10000000-0000-4000-8000-000000000001";
+    const sample = { content: "private test text", type: "feedback", scope: "user" };
+    const vector = [1, 0, 0];
+    rows.set(source, { ...sample, id: source });
+    rows.set(best, { ...sample, id: best });
+    await vectors.store(source, vector);
+    await vectors.store(best, vector);
+    for (let i = 0; i < MEMORY_CANDIDATE_LIMIT; i++) {
+      const id = `20000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+      rows.set(id, { ...sample, id });
+      await vectors.store(id, [0, 1, 0]);
+    }
+    const warnings: unknown[] = [];
+    const service = new MemoryService({
+      db,
+      vectorStorage: vectors,
+      embeddingService: { ...embeddingService, generateEmbedding: async () => vector },
+      embeddingWarnings: { warn: (...args) => warnings.push(args) },
+    });
+
+    const search = await service.search(sample.content, { threshold: 1 });
+    const similar = await service.similarWithStatus(source, { threshold: 1 });
+
+    const partial = { backend: "embeddings", degraded: false, issue: "candidate-limit" };
+    expect(search).toMatchObject(partial);
+    expect(search.results.map((hit) => hit.record.id)).toEqual([source, best]);
+    expect(similar).toMatchObject(partial);
+    expect(similar.results.map((hit) => hit.record.id)).toEqual([best]);
+    expect(warnings).toHaveLength(2);
+    expect(Bun.inspect(warnings)).not.toContain(driverDetail);
+    expect(Bun.inspect(warnings)).not.toContain(sample.content);
+  });
+
+  test("reports a storage failure when the eligible window itself cannot be scored", async () => {
+    class BrokenScoring extends MemoryVectorStorage {
+      override async cosineScores(): Promise<never> {
+        throw new Error("private score parameters");
+      }
+    }
+    const id = "30000000-0000-4000-8000-000000000001";
+    rows.set(id, { id, content: "example", type: "feedback", scope: "user" });
+    const warnings: unknown[] = [];
+    const service = new MemoryService({
+      db,
+      vectorStorage: new BrokenScoring(DIMENSION),
+      embeddingService,
+      embeddingWarnings: { warn: (...args) => warnings.push(args) },
+    });
+
+    const page = await service.search("example");
+
+    expect(page).toEqual({
+      backend: "none",
+      results: [],
+      degraded: true,
+      issue: "storage-unavailable",
+    });
+    expect(warnings).toHaveLength(1);
+    expect(Bun.inspect(warnings)).not.toContain("private score parameters");
+  });
+
+  test("a failed source read is distinct from a missing source and never echoes input", async () => {
+    const id = "10000000-0000-4000-8000-000000000000";
+    const available = new MemoryService({
+      db,
+      vectorStorage: memoryVectorStorage,
+      embeddingService,
+    });
+    const warnings: unknown[] = [];
+    const privateError = "driver detail";
+    const failed = new MemoryService({
+      db: {
+        ...db,
+        select() {
+          throw new Error(privateError);
+        },
+      },
+      vectorStorage: memoryVectorStorage,
+      embeddingService,
+      embeddingWarnings: { warn: (...args) => warnings.push(args) },
+    });
+
+    expect((await available.similarWithStatus(id)).issue).toBe("source-not-found");
+    expect(await failed.similarWithStatus(id)).toMatchObject({
+      issue: "storage-unavailable",
+      degraded: true,
+    });
+    expect(warnings).toHaveLength(1);
+    expect(Bun.inspect(warnings)).not.toContain(privateError);
   });
 
   test("Test 1: create then search finds the new memory by UUID", async () => {

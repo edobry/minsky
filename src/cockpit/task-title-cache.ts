@@ -11,6 +11,8 @@
  * a pure extraction, not a redesign.
  */
 
+import { raceAgainstTimeout } from "@minsky/shared/timeout";
+
 /**
  * Minimal interface for task title look-up. Keeps coupling thin and test
  * doubles trivial.
@@ -39,6 +41,7 @@ export interface TaskMeta {
 }
 
 const DEFAULT_TASK_TITLE_TTL_MS = 60_000;
+const PROVIDER_INIT_TIMEOUT_MS = 5_000;
 
 export class TaskTitleCache {
   private cache = new Map<string, string>();
@@ -145,12 +148,9 @@ export class TaskTitleCache {
 
   private async populate(taskIds: string[]): Promise<void> {
     try {
-      const taskProvider = await Promise.race([
-        this.getTaskProvider(),
-        new Promise<TaskProviderLike>((_resolve, reject) =>
-          setTimeout(() => reject(new Error("Task provider init timeout (5s)")), 5000)
-        ),
-      ]);
+      const init = await raceAgainstTimeout(this.getTaskProvider(), PROVIDER_INIT_TIMEOUT_MS);
+      if (init.timedOut) return;
+      const taskProvider = init.value;
 
       if (typeof taskProvider.getTasks === "function") {
         const tasks = await taskProvider.getTasks(taskIds);
