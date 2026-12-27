@@ -89,9 +89,15 @@ trimmed and runs of whitespace collapsed to a single space. A recheck can refres
 that capture only if the fingerprint matches. A conflicting copy or an older record
 without a fingerprint cannot cancel the reset. After a text conflict, the watcher
 remembers when the conflict was checked. If the copy has no recheck time, the
-watcher uses the time it saw the conflict. That record survives a restart. Only a
-later check that matches the saved text can verify that capture. A new version
-can supply new text.
+watcher uses the time it first saw that conflicting text. Replaying the same copy
+after a restart leaves that time unchanged. A different conflicting body or a newer
+dated contradiction advances the cutoff. Only a later check matching the saved
+text can verify that capture. A new version can supply new text.
+
+The marker remembers at most 32 unresolved undated conflicts across all posts. It
+keeps their fingerprints separately from the saved body. A verified match clears
+the fingerprints for that capture. An evicted copy that reappears counts as a new
+conflict, so the watcher waits for another check.
 
 A check that says the body changed puts the old text in doubt. A replay of an older
 check cannot make it current. Both schedules must agree and a fresh

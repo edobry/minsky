@@ -197,24 +197,41 @@ function trackVersion(book: ResetBulletin, row: Capture, now: number) {
   if (last) {
     if (row.sourceTimestamp !== last.publishedAt || row.version < last.version) return false;
     if (row.version === last.version) {
-      const conflict = last.bodyHash !== bodyHash;
-      // A capture dates the original text. If a conflicting copy has no dated check,
-      // its first usable timestamp is when we saw it, even after a previous recheck.
-      const observedAt = conflict && row.lastRecheckAt === null ? now : time(row);
       if (
         row.id !== last.captureId ||
         row.capturedAt !== last.capturedAt ||
-        (last.removed && !removed) ||
-        (!removed &&
-          last.recheck &&
-          (observedAt < last.recheck.at ||
-            (observedAt === last.recheck.at && last.recheck.changed && currentBody(row))))
+        (last.removed && !removed)
+      )
+        return false;
+      const conflict = last.bodyHash !== bodyHash;
+      const undated = conflict && row.lastRecheckAt === null;
+      // A cached copy is evidence of the same conflict. Only its first discovery
+      // or a new observation can advance the cutoff for verifying the saved body.
+      const prior =
+        undated && last.recheck?.changed
+          ? book.undatedConflicts?.find(
+              (x) => x.post === row.sourceId && x.captureId === row.id && x.bodyHash === bodyHash
+            )
+          : undefined;
+      const observedAt = undated ? (prior?.at ?? now) : time(row);
+      if (
+        !removed &&
+        !prior &&
+        last.recheck &&
+        (observedAt < last.recheck.at ||
+          (observedAt === last.recheck.at && last.recheck.changed && !conflict && currentBody(row)))
       )
         return false;
       // A recheck dates the saved text only. Never rebind the same capture to a different body.
       if (conflict) {
         // Keep the saved body and its evaluation status. A restart must not let a cached
         // verification at or before this conflict restore confidence in the saved text.
+        if (undated && !prior) {
+          book.undatedConflicts = [
+            ...(book.undatedConflicts ?? []),
+            { post: row.sourceId, captureId: row.id, bodyHash, at: observedAt },
+          ].slice(-RESET_NEWS_LIMIT);
+        }
         const at = Math.max(observedAt, row.unreachableAt ?? 0, last.recheck?.at ?? 0);
         book.versions = versions.map((item) =>
           item === last ? { ...item, recheck: { at, changed: true } } : item
@@ -248,6 +265,15 @@ function trackVersion(book: ResetBulletin, row: Capture, now: number) {
   book.versions = [...versions.filter((r) => r.post !== row.sourceId), tracked].slice(
     -RESET_NEWS_LIMIT
   );
+  if (book.undatedConflicts) {
+    // Retire the fingerprints on a verified match, replacement or eviction.
+    book.undatedConflicts = book.undatedConflicts.filter((x) =>
+      book.versions?.some(
+        (v) => v.post === x.post && v.captureId === x.captureId && v.recheck?.changed
+      )
+    );
+    if (!book.undatedConflicts.length) delete book.undatedConflicts;
+  }
   return tracked;
 }
 
@@ -473,6 +499,7 @@ export function readBulletin(
   const saved = same ? prior : undefined;
   const book: ResetBulletin = {
     versions: prior?.versions ?? [],
+    ...(prior?.undatedConflicts ? { undatedConflicts: prior.undatedConflicts } : {}),
     ...(observation ?? {
       comparison: saved?.comparison ?? "unknown",
       ...(saved?.otherDeadline === undefined ? {} : { otherDeadline: saved.otherDeadline }),

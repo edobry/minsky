@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  RESET_NEWS_LIMIT,
   RESET_NOTICE_MAX_BACKOFF_MS,
   resetNoticeStateSchema,
   updateResetNotice,
@@ -153,6 +154,108 @@ describe("changes between schedule checks", () => {
     return resetNoticeStateSchema.parse(JSON.parse(JSON.stringify(state)));
   }
 
+  function checkBoth(previous: ResetNoticeState, verifiedAt: number, now: number) {
+    const next = { ...start(now), corroboration: "agreed" as const, beaconCursor: now };
+    next.bulletin = readBulletin(
+      next,
+      previous,
+      ok(now, initial),
+      page({ ...original, ...rechecked(verifiedAt) }),
+      { comparison: "same-post" },
+      now,
+      now
+    );
+    return restart(next);
+  }
+
+  function cancellation(kind: "original" | "reply") {
+    return kind === "original"
+      ? { ...historical, textFull: CANCELLED_TEXT }
+      : {
+          ...original,
+          sourceId: second.id,
+          sourceUrl: second.source.url,
+          sourceTimestamp: historical.capturedAt,
+          capturedAt: historical.capturedAt,
+          id: revision.id,
+          textFull: `${CANCELLED_TEXT} ${original.sourceUrl}`,
+        };
+  }
+
+  test("replaying an undated conflict after restart preserves the original verification cutoff", () => {
+    const conflict = { ...original, textFull: conflictingText };
+    const held = restart(evidenceOnly(agreed(original), conflict));
+    const replay = restart(evidenceOnly(held, conflict, seen + 2 * MINUTE));
+    expect(replay.bulletin?.withheld).toBe(first.id);
+    expect(events(replay)).toEqual(events(held));
+    expect(JSON.stringify(replay)).not.toContain(conflictingText);
+
+    const tied = checkBoth(replay, seen, seen + 3 * MINUTE);
+    expect(tied.bulletin?.withheld).toBe(first.id);
+    const restored = checkBoth(tied, seen + MINUTE, seen + 4 * MINUTE);
+    expect(restored.bulletin?.archive).toBe("matched");
+    expect(restored.bulletin?.withheld).toBeUndefined();
+  });
+
+  test("the conflict history is bounded and a verified capture clears its earlier conflicts", () => {
+    let state = agreed(original);
+    const changed = (n: number) => ({ ...original, textFull: `Several changes ${n}` });
+    for (let i = 0; i <= RESET_NEWS_LIMIT; i++) {
+      state = restart(evidenceOnly(state, changed(i), seen + i));
+    }
+    const pending = state.bulletin?.undatedConflicts;
+    expect(pending).toHaveLength(RESET_NEWS_LIMIT);
+    expect(pending?.[0]?.at).toBe(seen + 1);
+    expect(pending?.at(-1)?.at).toBe(seen + RESET_NEWS_LIMIT);
+
+    const replay = evidenceOnly(state, changed(0), seen + MINUTE);
+    const held = checkBoth(restart(replay), seen + MINUTE, seen + 2 * MINUTE);
+    expect(held.bulletin?.withheld).toBe(first.id);
+    const resolved = checkBoth(held, seen + 2 * MINUTE, seen + 3 * MINUTE);
+    expect(resolved.bulletin?.archive).toBe("matched");
+    expect(resolved.bulletin?.withheld).toBeUndefined();
+    expect(resolved.bulletin?.undatedConflicts).toBeUndefined();
+  });
+
+  test.each(["original", "reply"] as const)(
+    "a matching %s cancellation verified between two copies of an undated conflict still applies",
+    (kind) => {
+      const saved = cancellation(kind);
+      const conflict = { ...saved, textFull: conflictingText };
+      const held = restart(evidenceOnly(agreed(saved), conflict));
+      const copy = { ...conflict, textFull: "An  unrelated\nupdate." };
+      const replay = restart(evidenceOnly(held, copy, seen + 2 * MINUTE));
+      expect(replay.notice?.status).not.toBe("cancelled");
+
+      const proof = { ...saved, ...rechecked(seen + MINUTE) };
+      const current = evidenceOnly(replay, proof, seen + 3 * MINUTE);
+      expect(current.notice?.status).toBe("cancelled");
+    }
+  );
+
+  test.each(["different text", "later check", "changed recheck"])(
+    "a new conflict advances the cutoff but a replay does not (%s)",
+    (evidence) => {
+      const conflict = { ...original, textFull: conflictingText };
+      const held = restart(evidenceOnly(agreed(original), conflict));
+      const later = seen + MINUTE;
+      const next =
+        evidence === "different text"
+          ? { ...original, textFull: "A second unrelated update." }
+          : evidence === "later check"
+            ? { ...conflict, ...rechecked(later) }
+            : { ...original, lastRecheckAt: iso(later), recheckResult: "changed" };
+      const updated = restart(evidenceOnly(held, next, later));
+      const replay = restart(evidenceOnly(updated, conflict, later + MINUTE));
+
+      const stale = checkBoth(replay, later, later + 2 * MINUTE);
+      expect(stale.bulletin?.withheld).toBe(first.id);
+      const verified = checkBoth(stale, later + 1, later + 3 * MINUTE);
+      expect(verified.bulletin?.withheld).toBeUndefined();
+      expect(verified.bulletin?.archive).toBe("matched");
+    }
+  );
+
   test.each(["dated", "undated", "undated after a recheck"])(
     "after restart both clocks must wait for verification newer than the %s text conflict",
     (timing) => {
@@ -168,20 +271,6 @@ describe("changes between schedule checks", () => {
       };
       const held = restart(evidenceOnly(before, conflict));
       expect(held.bulletin?.withheld).toBe(first.id);
-
-      function checkBoth(previous: ResetNoticeState, verifiedAt: number, now: number) {
-        const next = { ...start(now), corroboration: "agreed" as const, beaconCursor: now };
-        next.bulletin = readBulletin(
-          next,
-          previous,
-          ok(now, initial),
-          page({ ...original, ...rechecked(verifiedAt) }),
-          { comparison: "same-post" },
-          now,
-          now
-        );
-        return restart(next);
-      }
 
       const older = checkBoth(held, seen - 1, seen + MINUTE);
       expect(older.bulletin?.withheld).toBe(first.id);
@@ -202,18 +291,7 @@ describe("changes between schedule checks", () => {
   ] as const)(
     "a cached %s cancellation needs newer proof after conflicting text (%s) and restart",
     (kind, timing) => {
-      const saved =
-        kind === "original"
-          ? { ...historical, textFull: CANCELLED_TEXT }
-          : {
-              ...original,
-              sourceId: second.id,
-              sourceUrl: second.source.url,
-              sourceTimestamp: historical.capturedAt,
-              capturedAt: historical.capturedAt,
-              id: revision.id,
-              textFull: `${CANCELLED_TEXT} ${original.sourceUrl}`,
-            };
+      const saved = cancellation(kind);
       const before = agreed(saved);
       expect(before.notice?.status).not.toBe("cancelled");
       const conflict = {

@@ -99,6 +99,7 @@ const resetEvent = z
       (e.capturedAt ?? e.detectedAt) <= e.detectedAt
   );
 // Newest accepted revision per post, independent of the bounded delivery log.
+const fingerprint = z.string().regex(/^[a-f0-9]{64}$/);
 const revision = z
   .strictObject({
     post: id,
@@ -107,10 +108,7 @@ const revision = z
     version: z.int().positive(),
     captureId: z.uuid(),
     // Unbound cache entries can establish order but cannot verify a recheck.
-    bodyHash: z
-      .string()
-      .regex(/^[a-f0-9]{64}$/)
-      .optional(),
+    bodyHash: fingerprint.optional(),
     removed: z.boolean(),
     evaluated: z.boolean().optional(),
     recheck: z.strictObject({ at: epoch, changed: z.boolean() }).optional(),
@@ -118,6 +116,11 @@ const revision = z
   .refine((r) => r.publishedAt <= r.capturedAt && (!r.recheck || r.capturedAt <= r.recheck.at));
 const bulletin = z.strictObject({
   versions: z.array(revision).max(RESET_NEWS_LIMIT).optional(),
+  // Bound conflict evidence across the whole bulletin, not per version.
+  undatedConflicts: z
+    .array(z.strictObject({ post: id, captureId: z.uuid(), bodyHash: fingerprint, at: epoch }))
+    .max(RESET_NEWS_LIMIT)
+    .optional(),
   withheld: id.optional(),
   nextAt: epoch,
   comparison: z.enum(["other-post", "unknown", "same-post", "conflict", "withdrawn"]),
