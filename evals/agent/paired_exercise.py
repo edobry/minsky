@@ -42,16 +42,6 @@ STUDY_OPENER = functools.partial(fb.open_case, exact_prompt=True)  # frozen task
 JOIN_VARIANT = dict(brp.VARIANT, F6='semantic')
 NEGATIVE_VARIANT = dict(F6='deletion')
 
-def launch_client(wrap_process, *, backend=paired_client, **kwargs):
-    """Connect the exercise observer to the client's native process boundary for one call."""
-    process = backend.process
-    backend.process = wrap_process(process)
-    try:
-        return backend.run_client(**kwargs)
-    finally:
-        backend.process = process
-
-
 def code_revision():
     """(commit, tree hash of evals/) of the code being exercised. Refuses uncommitted or untracked changes under
     evals/, so recorded evidence always names code that exists in history. The tree hash stays valid across a
@@ -185,7 +175,8 @@ class ExerciseDependencies:
     measure: Callable = measure_case
     controls: Callable = controls
     grader: Callable = make_grader
-    client: Callable = launch_client
+    client: Callable = paired_client._run_client
+    native_process: Callable = paired_client.process
     run_entry: Callable = pr.run_entry
 
 
@@ -207,18 +198,15 @@ def probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args, man
 
     def checked_client(blind_id, **kwargs):
         """Reject a completed client whose actual native prompt differs from the frozen bytes, before grading."""
-        def wrap_process(process):
-            @contextlib.contextmanager
-            def record(command, *args, **kwargs):
-                prompt = command[-1].encode()
-                argv_prompts[blind_id] = dict(
-                    sha256=bh.sha256(prompt), length=len(prompt), afterSeparator=command[-2] == '--')
-                with process(command, *args, **kwargs) as running:
-                    yield running
+        @contextlib.contextmanager
+        def record(command, *args, **options):
+            prompt = command[-1].encode()
+            argv_prompts[blind_id] = dict(
+                sha256=bh.sha256(prompt), length=len(prompt), afterSeparator=command[-2] == '--')
+            with dependencies.native_process(command, *args, **options) as running:
+                yield running
 
-            return record
-
-        result = dependencies.client(wrap_process, **kwargs)
+        result = dependencies.client(record, **kwargs)
         if result.get('status') == 'completed' and argv_prompts.get(blind_id, {}).get('sha256') != frozen_sha:
             return dict(result, status='invalid', reason='native task argument differs from the frozen bytes')
         return result

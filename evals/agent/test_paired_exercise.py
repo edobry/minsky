@@ -3,7 +3,6 @@
 The exercise uses synthetic inputs and an in-memory native-command stand-in. Run from evals/.
 """
 import contextlib
-import functools
 import json
 import tempfile
 import unittest
@@ -36,7 +35,7 @@ class Exercise(unittest.TestCase):
         self.seals = []
         self.real_process = paired_client.process
         self.native_process = self.native
-        self.backend = SimpleNamespace(process=self.native_process, run_client=self.client)
+        self.launches = []
 
     def frozen(self, key, seconds=SECONDS):
         """A frozen operator folder with this one synthetic case."""
@@ -94,10 +93,11 @@ class Exercise(unittest.TestCase):
             raise RuntimeError("synthetic launch failed")
         yield None
 
-    def client(self, *, prompt, **kw):
+    def client(self, launcher, *, prompt, provider, model, effort, arm, mode, exact_task, **kw):
+        self.launches.append((provider, model, effort, arm, mode, exact_task, paired_client.CONTAINER.get().agent_seconds))
         self.assertEqual(prompt, PROMPT)
         if self.launch:
-            with self.backend.process(["synthetic-client", "--", self.native_prompt]):
+            with launcher(["synthetic-client", "--", self.native_prompt]):
                 pass
         return dict(status="completed")
 
@@ -122,18 +122,23 @@ class Exercise(unittest.TestCase):
         if production:
             code = ex.main(argv)
         else:
-            dependencies = ex.ExerciseDependencies(
+            self.dependencies = ex.ExerciseDependencies(
                 revision=lambda: dict(commit="a" * 40), loader=self.loader, spec_for=lambda *a: {},
                 locks=self.locks, measure=lambda *a: (TREE, PROMPT), controls=self.control, grader=lambda *a: self,
-                client=functools.partial(ex.launch_client, backend=self.backend), run_entry=self.run_entry,
+                client=self.client, native_process=self.native_process, run_entry=self.run_entry,
             )
-            code = ex.main(argv, dependencies=dependencies)
+            code = ex.main(argv, dependencies=self.dependencies)
         return code, json.loads((self.out / "evidence.json").read_text())
 
     def test_the_clients_run_in_the_reviewed_containers_and_the_grader_keeps_its_own_image(self):
         code, evidence = self.main("F1", "--lock-wait", "29")
         self.assertEqual(code, 0, evidence.get("error"))
         self.assertEqual(len(self.entries), 4)
+        self.assertCountEqual(self.launches, [
+            (provider, model, "low", arm, "probe", True, SECONDS)
+            for provider, model in (("claude", "claude-haiku-5-5"), ("codex", "gpt-6-luna"))
+            for arm in ("stock", "minsky")
+        ])
         case, trusted = SETTINGS["cases"]["F1"], SETTINGS["trusted"]
         for e in self.entries:
             self.assertEqual((e["contained"], e["extra"]), ("F1", dict(exact_task=True)))
@@ -144,7 +149,7 @@ class Exercise(unittest.TestCase):
         self.assertEqual(evidence["clientImages"]["workerImageDigest"], case["agent_image"])
         self.assertIsNone(paired_client.CONTAINER.get())
         self.assertIs(paired_client.process, self.real_process)
-        self.assertIs(self.backend.process, self.native_process)
+        self.assertIs(self.dependencies.native_process, self.native_process)
         self.assertEqual(self.purged, [True])
         self.assertEqual(self.docker, [
             ("loader", str(self.base)), ("locks", str(self.base), 29), ("loaded", ex.brp.RANKS["F1"]),
@@ -179,14 +184,14 @@ class Exercise(unittest.TestCase):
         self.assertEqual(failed["probes"]["surface"], [])
         self.assertIsNone(paired_client.CONTAINER.get())
         self.assertIs(paired_client.process, self.real_process)
-        self.assertIs(self.backend.process, self.native_process)
+        self.assertIs(self.dependencies.native_process, self.native_process)
         self.client_raises = False
         self.launch = False
         code, subsequent = self.main("F1")
         self.assertEqual(code, 1)
         self.assertEqual(subsequent["probes"]["argvPrompts"], {})
         self.assertEqual(subsequent["probes"]["surface"], [])
-        self.assertIs(self.backend.process, self.native_process)
+        self.assertIs(self.dependencies.native_process, self.native_process)
         self.assertEqual(self.purged, [False, False])
         self.assertTrue(failed["teardown"]["ok"])
         self.assertTrue(subsequent["teardown"]["ok"])

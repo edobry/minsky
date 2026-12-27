@@ -195,10 +195,13 @@ class HostSide(unittest.TestCase):
         return dict(workspace=self.w, root=self.root, prompt=PROMPT, dev=False, provider=provider,
                     model="m", effort="low", arm=arm, exact_task=True)
 
-    def run_client(self, provider="codex", arm="minsky", **kw):
+    def run_client(self, provider="codex", arm="minsky", *, launcher=None, **kw):
         args = self.prepare_trial(provider, arm)
         with mock.patch.object(paired_client, "approved", return_value=self.settings), paired_client.container({}):
-            return paired_client.run_client(**dict(dict(args, mode="probe"), **kw))
+            options = dict(dict(args, mode="probe"), **kw)
+            if launcher is not None:
+                return paired_client._run_client(launcher, **options)
+            return paired_client.run_client(**options)
 
     def log(self):
         path = self.fake / "log"
@@ -226,16 +229,17 @@ class HostSide(unittest.TestCase):
                 self.assertEqual([p.name for k in ("containers", "volumes") for p in (self.fake / k).iterdir()], [])
 
     def test_the_recorded_native_command_ends_in_the_exact_prompt(self):
-        """paired_exercise.py replaces paired_client.process to check the task bytes at the launch."""
+        """The exercise observes the actual launch command through a per-call launcher."""
         seen, real = [], paired_client.process
 
         @contextmanager
         def recording(*args, **kw):
+            self.assertIs(paired_client.process, real)
             seen.append(args[0])
             with real(*args, **kw) as p:
                 yield p
-        with mock.patch.object(paired_client, "process", recording):
-            self.assertEqual(self.run_client()["status"], "completed")
+        self.assertEqual(self.run_client(launcher=recording)["status"], "completed")
+        self.assertIs(paired_client.process, real)
         self.assertEqual([c[-2:] for c in seen], [["--", PROMPT]])
         launched = next(a for a in self.log() if "--" in a)
         self.assertEqual(launched[-2:], ["--", PROMPT])

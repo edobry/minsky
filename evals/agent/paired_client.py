@@ -173,6 +173,13 @@ def execute(w, root, prompt, dev, provider, model, effort, arm, ev, exact_task=F
 def run_client(*, workspace: Path, root: Path, prompt: str, dev: bool, provider: str,
                model: str, effort: str, arm: str, mode: str, exact_task: bool = False,
                memory: MemoryTrial | None = None) -> dict:
+    return _run_client(process, workspace=workspace, root=root, prompt=prompt, dev=dev, provider=provider,
+                       model=model, effort=effort, arm=arm, mode=mode, exact_task=exact_task, memory=memory)
+
+
+def _run_client(native_process, *, workspace, root, prompt, dev, provider, model, effort, arm, mode,
+                exact_task=False, memory=None):
+    """Use the supplied launcher for this contained client only. The host backend keeps its own launcher."""
     start = time.monotonic()
     evidence = dict(hooks=[], usage=None, dev_ok=None)
     try:
@@ -184,11 +191,9 @@ def run_client(*, workspace: Path, root: Path, prompt: str, dev: bool, provider:
         if contained:
             require(memory is None, "memory trials require the host backend")
             verify_roots(workspace, root)
-            # `process` is looked up here on every call, so a caller that replaces it to record the native command
-            # line sees the contained client too. Its last argument is the prompt the client receives.
             paired_client_container.run(
                 workspace=workspace, root=root, prompt=prompt, dev=dev, exact_task=exact_task, provider=provider,
-                model=model, effort=effort, arm=arm, settings=contained, process=process, evidence=evidence)
+                model=model, effort=effort, arm=arm, settings=contained, process=native_process, evidence=evidence)
         else:
             execute(workspace, root, prompt, dev, provider, model, effort, arm, evidence, exact_task, memory=memory)
         status, reason = "completed", "offline protocol verified"
