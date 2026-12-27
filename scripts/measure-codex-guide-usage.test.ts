@@ -266,6 +266,53 @@ describe("guide exposure at the first owned response", () => {
     }
   });
 
+  test("keeps a competing claim even when its own usage cannot be measured", () => {
+    const claim = { response_id: `reply-${owner}` };
+    const independent = [header(third), receipt(third, from, counters(80, 0))];
+    for (const bad of [
+      receipt(child, from, counters(), {
+        ...claim,
+        usage: { ...counters(), cached_input_tokens: undefined },
+      }),
+      receipt(child, "invalid", counters(), claim),
+      receipt(child, from, counters(), { ...claim, model: privateText }),
+      receipt(child, from, counters(0, 0), claim),
+      receipt(child, from, counters(), { ...claim, thread_token_usage: counters(60, 0) }),
+    ]) {
+      const malformed = [header(child), bad, receipt(child)];
+      for (const pair of [
+        [parent, malformed],
+        [malformed, parent],
+      ]) {
+        const report = measureGuideUsage(config, [...pair, independent]);
+        expect(report.coverage).toMatchObject({
+          conflicting: 1,
+          malformed: 1,
+          disputedOwners: 2,
+        });
+        expect(report.before.n).toBe(1);
+        expect(report.before.groups[0]?.medianInput).toBe(80);
+        expect(report.after.n).toBe(0);
+        expect(JSON.stringify(report)).not.toContain(claim.response_id);
+      }
+    }
+  });
+
+  test("requires an owned receipt with a nonempty response ID to challenge another start", () => {
+    const report = measureGuideUsage(config, [
+      parent,
+      [header(child), receipt(), receipt(child, from, counters(), { response_id: "  " })],
+      [header(third), receipt(owner, from, counters(), { thread_id: undefined })],
+    ]);
+    expect(report.coverage).toMatchObject({
+      conflicting: 0,
+      malformed: 2,
+      copiedResponses: 1,
+      disputedOwners: 0,
+    });
+    expect(report.before.versions.base).toBe(1);
+  });
+
   test("counts duplicate copies consistently even when a conflicting copy is interleaved", () => {
     const other = [header(), message(instructions(short)), receipt()];
     for (const files of [

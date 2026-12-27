@@ -49,8 +49,8 @@ const counters = z
     (c) =>
       c.cached_input_tokens <= c.input_tokens && c.input_tokens + c.output_tokens === c.total_tokens
   );
+const responseId = z.string().trim().min(1);
 const charge = z.object({
-  response_id: z.string().trim().min(1),
   // Model is the only label from a rollout that reaches the report.
   model: z
     .string()
@@ -187,6 +187,9 @@ function firstResponse(lines: Iterable<string>, config: Config) {
       guide = { guide: "missing", bytes: null };
       continue;
     }
+    // Ownership is evidence even when this receipt's usage, model or time is unusable.
+    response = responseId.safeParse(data.response_id).data;
+    if (!response) return finish("malformed");
     const parsed = charge.safeParse(data);
     const stamp = time.safeParse(record.timestamp);
     if (!parsed.success || !stamp.success) return finish("malformed");
@@ -203,8 +206,6 @@ function firstResponse(lines: Iterable<string>, config: Config) {
     ) {
       return finish("malformed");
     }
-    // Another project conversation can claim the same receipt, even outside the report window.
-    response = parsed.data.response_id;
     if (total.total_tokens !== usage.total_tokens) return finish("inherited");
     // Filtering individual events first would turn a resumed conversation into a fresh start.
     if (started < Date.parse(config.from) || at >= Date.parse(config.until)) {
@@ -321,7 +322,8 @@ export function measureGuideUsage(config: Config, files: Iterable<Iterable<strin
   const after: Observation[] = [];
   const split = Date.parse(config.split);
   for (const [conversation, { first: row, copies }] of byConversation) {
-    if (copies.size !== 1 || disputed.has(conversation)) {
+    // A malformed receipt still disqualifies rival claims. Keep its own exclusion reason visible.
+    if (copies.size !== 1 || (disputed.has(conversation) && row !== "malformed")) {
       coverage.conflicting++;
       continue;
     }
@@ -332,7 +334,12 @@ export function measureGuideUsage(config: Config, files: Iterable<Iterable<strin
     if (row.started < split && row.at >= split) coverage.crossingSplit++;
     (row.at < split ? before : after).push(row);
   }
-  return { coverage, before: summarize(before), after: summarize(after) };
+  return {
+    // This diagnostic overlaps the exclusion reasons and never adds observations.
+    coverage: { ...coverage, disputedOwners: disputed.size },
+    before: summarize(before),
+    after: summarize(after),
+  };
 }
 
 function* readLines(path: string) {
