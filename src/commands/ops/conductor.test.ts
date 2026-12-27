@@ -22,7 +22,22 @@ import {
   createNoticesTick,
   createRefreshTick,
   type Child,
+  capacityHelper,
 } from "./conductor";
+
+describe("Mac Ops helper programs", () => {
+  test("a packaged daemon runs only its own release's compiled helper", () => {
+    expect(capacityHelper("/release/dist", "sample-capacity.ts", true)).toBe(
+      "/release/dist/ops/sample-capacity.js"
+    );
+  });
+
+  test("a source daemon keeps its development scripts", () => {
+    expect(capacityHelper("/source/src/commands/ops", "notice-capacity.ts", false)).toBe(
+      "/source/scripts/notice-capacity.ts"
+    );
+  });
+});
 
 const refreshName = "capacity-claude-refresh";
 const samplerName = "capacity-sampler";

@@ -13,7 +13,23 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { readWebBundleIdentity } from "./health";
+import { cockpitCommit, readWebBundleIdentity } from "./health";
+
+describe("Cockpit backend identity", () => {
+  test("a release reports the build, even when the project checkout differs", () => {
+    const commit = "c".repeat(40);
+    expect(
+      cockpitCommit({ MINSKY_RUN_MODE: "bundle", MINSKY_BUILD_COMMIT: commit }, () => "0123456")
+    ).toBe(commit);
+    expect(
+      cockpitCommit({ MINSKY_RUN_MODE: "source", MINSKY_BUILD_COMMIT: commit }, () => "0123456")
+    ).toBe("0123456");
+  });
+
+  test("source launches keep their existing Git identity", () => {
+    expect(cockpitCommit({}, () => "0123456")).toBe("0123456");
+  });
+});
 
 /** A reader whose contents can change between calls, like the real file's can. */
 function mutableReader(initial: string): { read: (p: string) => string; set: (s: string) => void } {

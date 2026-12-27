@@ -2,6 +2,7 @@
 import { enrollment, readMarker, refreshOptedIn } from "./conductor-marker";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { readBuildCommit } from "@minsky/shared/build-commit";
 import { z } from "zod";
 import type { EventEmitter } from "node:events";
 
@@ -169,6 +170,13 @@ type SpawnJob = (
   }
 ) => Child;
 
+/** A promoted bundle has its own helpers. Never fall through to the operator's working tree. */
+export function capacityHelper(moduleDir: string, script: string, packaged: boolean): string {
+  return packaged
+    ? join(moduleDir, "ops", script.replace(/\.ts$/, ".js"))
+    : resolve(moduleDir, "../../../scripts", script);
+}
+
 export function conductorLoops(
   settings: OpsDaemonSettings,
   read: () => string | null = readMarker,
@@ -209,10 +217,12 @@ export function conductorLoops(
     if (database === null) throw new Error("invalid capacity database configuration");
     return { ...options.env, ...database };
   };
+  const packaged = process.env.MINSKY_RUN_MODE === "bundle" && readBuildCommit() !== null;
   const command = (name: string) => [
     bun,
     "--no-env-file",
-    resolve(import.meta.dir, "../../../scripts", name),
+    ...(packaged ? ["--no-install"] : []),
+    capacityHelper(import.meta.dir, name, packaged),
   ];
   const loops: HostedLoopDefinition[] = [
     {
