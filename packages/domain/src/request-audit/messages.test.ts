@@ -10,6 +10,7 @@ import { readChats } from "./messages";
 
 const CHAT = "chat-1";
 const REPLY_TAG = "send_user_message_question_reply";
+const paste = (text: string) => `<pasted_content id="1a2">\n${text}\n</pasted_content id="1a2">`;
 const PAINT = "Paint the shed.";
 /** That message as `read` below shows it. */
 const HE_SAID_PAINT = `him: ${PAINT}`;
@@ -173,7 +174,6 @@ describe("words of others inside a message of his", () => {
     const { text, own, how } = messages[0] ?? {};
     return { text, own, how };
   }
-  const paste = (text: string) => `<pasted_content id="1a2">\n${text}\n</pasted_content id="1a2">`;
 
   test("a message he only typed carries no mark", () => {
     expect(only(typed(PAINT))).toEqual({ text: PAINT, own: undefined, how: undefined });
@@ -489,6 +489,39 @@ describe("Codex conversations", () => {
     expect(messages).toMatchObject([{ from: "unverified", text }]);
     expect(messages[0]?.how).toBeUndefined();
     expect(messages[0]?.own).toBeUndefined();
+  });
+
+  const quotedCard = `${labelled}\n<${REPLY_TAG}>[{"question":"Paint?","answer":"Yes."}]</${REPLY_TAG}>`;
+
+  test.each([labelled, quotedCard])(
+    "keeps a whole pasted sender message intact and the previous question open for %s",
+    (body) => {
+      const question = "Also paint the door?";
+      const text = paste(body);
+      const lines = [meta(), finalAnswer(question), start("queue"), his(text)];
+      const { messages, chats } = readChats([{ id: CHAT, lines }]);
+
+      expect(messages).toMatchObject([
+        { from: "unverified", text },
+        { from: "chat", text: question },
+      ]);
+      expect(messages[0]?.own).toBeUndefined();
+      expect(messages[0]?.how).toBeUndefined();
+      expect(chats[0]?.his).toBe(0);
+    }
+  );
+
+  test("his prose around a pasted sender message stays his without answering the quoted card", () => {
+    const text = `Please explain ${paste(quotedCard)} first.`;
+    const { messages } = readChats([{ id: CHAT, lines: [meta(), his(text)] }]);
+
+    expect(messages).toMatchObject([
+      {
+        from: "him",
+        text: `Please explain [pasted]\n${quotedCard}\n[end of paste] first.`,
+        how: "pasted",
+      },
+    ]);
   });
 
   test("keeps paste delimiters inside a disputed body for review", () => {

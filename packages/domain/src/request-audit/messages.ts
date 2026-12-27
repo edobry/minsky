@@ -202,11 +202,12 @@ const PASTE = /<pasted_content\b[^>]*>\s*([\s\S]*?)\s*<\/pasted_content\b[^>]*>/
 const QUOTED_PASSAGE = /<!-- (?:reply|attach)\b[^>]*-->\s*((?:^>.*(?:\n|$))+)/gm;
 
 /** His own words in a prompt, or null when the app wrote all of it. */
-function hisWords(raw: string): HisWords | null {
-  const written = sentText(raw);
+function hisWords(raw: string, written: string, quotedSender: boolean): HisWords | null {
   if (TYPED_COMMAND.test(raw)) return { text: written };
   if (!written) return null;
-  const answers = sentAnswers(written);
+  // A card inside a pasted sender message is quoted material, even if the
+  // surrounding prose is his. Keep it in the paste instead of decoding an answer.
+  const answers = quotedSender ? null : sentAnswers(written);
   if (answers) return answers;
 
   const pasted = written.search(PASTE) >= 0;
@@ -226,6 +227,19 @@ const COMPACT_COMMAND = /^\/compact(?=\s|$)/;
 // and an exact paste can have user provenance, even in a composer turn. A label
 // is a reason to review the input, never proof of who sent it.
 const CODEX_SENDER_LABEL = /^\[from [^\]\r\n]+\](?=\s|$)/;
+
+// Check the complete input before decoding answer cards or erasing paste boundaries.
+// Prose beside a paste is his, but a card in the quoted message is not his answer.
+function senderContext(raw: string, written: string): "disputed" | "quoted" | undefined {
+  if (CODEX_SENDER_LABEL.test(raw.trimStart())) return "disputed";
+  if (CODEX_SENDER_LABEL.test(written)) return "disputed";
+  for (const [, body] of written.matchAll(PASTE)) {
+    if (body && CODEX_SENDER_LABEL.test(body)) {
+      return written.replace(PASTE, "").trim() ? "quoted" : "disputed";
+    }
+  }
+  return undefined;
+}
 
 /**
  * Writers whose lines do not start a new turn: a hook's remark, a loaded skill
@@ -299,22 +313,22 @@ export function readChats(chats: Iterable<ChatLines>): {
       const raw = card?.text ?? promptText(prompt);
       if (!raw.trim()) continue;
       const writer = classifyUserLineOrigin(prompt);
-      // A peer can quote a card or paste inside the body. Keep that evidence
-      // intact instead of interpreting it as an answer from the person.
-      const labelled = codex && CODEX_SENDER_LABEL.test(raw.trimStart());
-      const words =
-        writer === OPERATOR_ORIGIN ? (labelled ? { text: raw } : (card ?? hisWords(raw))) : null;
+      const personal = writer === OPERATOR_ORIGIN;
+      const written = personal && !card ? sentText(raw) : "";
+      const sender = codex && personal ? senderContext(raw, written) : undefined;
+      let words: HisWords | null = null;
+      if (sender === "disputed") words = { text: raw };
+      else if (personal) words = card ?? hisWords(raw, written, sender === "quoted");
       const drafted = words !== null && COMPACT_COMMAND.test(words.text);
       if (!words?.text || drafted) {
-        const byApp = writer === OPERATOR_ORIGIN;
-        leaveOut(drafted ? "compact_command" : byApp ? "app_text" : writer);
-        if (!byApp && !WITHIN_A_TURN.includes(writer)) {
+        leaveOut(drafted ? "compact_command" : personal ? "app_text" : writer);
+        if (!personal && !WITHIN_A_TURN.includes(writer)) {
           unanswered = unanswered.filter((said) => holdsQuestion(said.text));
         }
         continue;
       }
-      if (labelled || (codex && CODEX_SENDER_LABEL.test(words.text))) {
-        if (!add(toMessage(line, "unverified", words))) leaveOut("copy");
+      if (sender === "disputed" || (codex && CODEX_SENDER_LABEL.test(words.text))) {
+        if (!add(toMessage(line, "unverified", { text: raw }))) leaveOut("copy");
         // Only a confirmed reply can clear a question the chat put to him.
         continue;
       }
