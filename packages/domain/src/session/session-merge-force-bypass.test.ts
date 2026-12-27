@@ -362,7 +362,7 @@ describe("session merge — taking turns", () => {
   const target = { baseRef: "main", baseSha: "base", headSha: "checked-head" };
   const params = { session: botPrSession.sessionId, json: true };
 
-  function appOnlyMerge() {
+  function appOnlyMerge(hasScopedRecord = true) {
     const { deps, mocks } = buildDeps({ ...approved, prState: "open", rawReviews: [] });
     const calls: number[] = [];
     const service = "fixture-app";
@@ -382,7 +382,8 @@ describe("session merge — taking turns", () => {
         predicates.push(new PgDialect().sqlToQuery(where).params);
         return db;
       },
-      limit: async () => [{ authorshipTier: AuthorshipTier.AGENT_AUTHORED }],
+      limit: async () =>
+        hasScopedRecord ? [{ authorshipTier: AuthorshipTier.AGENT_AUTHORED }] : [],
     };
     deps.persistenceProvider.getDatabaseConnection = async () => db;
     deps.tierTokenProvider = {
@@ -409,6 +410,14 @@ describe("session merge — taking turns", () => {
     const { deps, predicates } = appOnlyMerge();
     await mergeSessionPr(params, deps);
     expect(predicates).toContainEqual(["github.com/test/repo#1447", "pr"]);
+  });
+
+  it("never reaches the judging path for a legacy-only PR, even before the flag check", async () => {
+    const { deps, predicates } = appOnlyMerge(false);
+    await mergeSessionPr(params, deps);
+    expect(predicates).toContainEqual(["github.com/test/repo#1447", "pr"]);
+    // A single workspace ID is the conversation-link query that starts judging.
+    expect(predicates).not.toContainEqual([botPrSession.sessionId]);
   });
 
   it("keeps the unknown-tier route when the merge target disagrees with the stored PR", async () => {

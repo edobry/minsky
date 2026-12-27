@@ -410,6 +410,7 @@ export async function mergeSessionPr(
   let labelProvider: Pick<TokenProvider, "getUserToken" | "getServiceToken"> | undefined;
   if (reviewPrecondition) mergeOptions.reviewPrecondition = reviewPrecondition;
   let prArtifactId: string | undefined;
+  let judgmentTarget: string | undefined;
   if (sessionRecord.pullRequest && sessionRecord.backendType === "github") {
     const { url, number } = sessionRecord.pullRequest;
     try {
@@ -443,6 +444,7 @@ export async function mergeSessionPr(
         if (db) {
           const provenanceService = new ProvenanceService(db);
           const provenance = await provenanceService.getProvenanceForArtifact(prArtifactId, "pr");
+          if (provenance) judgmentTarget = prArtifactId;
           if (provenance?.authorshipTier != null) {
             authorshipTier = provenance.authorshipTier;
             log.debug(`Tier-aware merge: tier=${authorshipTier} for PR #${prNumber}`);
@@ -735,7 +737,8 @@ export async function mergeSessionPr(
   // started a completion call on every merge, which the operator explicitly
   // declined (ask#5581: "fix the lookup, leave judging off"). The flag is the
   // switch that decision maps to; the lookup below is correct either way.
-  if (prArtifactId && deps.persistenceProvider) {
+  // Only a scoped row can receive a judgment. Never call a model on a lookup miss.
+  if (judgmentTarget && deps.persistenceProvider) {
     try {
       const provider = deps.persistenceProvider as SqlCapablePersistenceProvider;
       if (typeof provider.getDatabaseConnection === "function") {
@@ -770,7 +773,7 @@ export async function mergeSessionPr(
                   initiationMode: "dispatched",
                 });
                 const provenanceService = new ProvenanceService(db);
-                await provenanceService.updateWithJudgment(prArtifactId, "pr", judgment);
+                await provenanceService.updateWithJudgment(judgmentTarget, "pr", judgment);
                 log.cli(
                   `✍️  Authorship tier: ${judgment.tier} (${judgment.rationale.slice(0, 100)}...)`
                 );
