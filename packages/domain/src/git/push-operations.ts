@@ -4,20 +4,10 @@ import { raceAgainstTimeout } from "@minsky/shared/timeout";
 import { safeShellQuote } from "@minsky/shared/exec";
 import { CommandStoppedError, type StartedCommand } from "@minsky/shared/process-tree";
 import type { ClaimPush, PushClaim, RunningPush } from "./push-claims";
+import type { PushOptions as GitPushOptions } from "./types";
 
-/**
- * Options for push operations.
- * Session resolution must be done before calling pushImpl — pass resolved repoPath.
- */
-export interface PushOptions {
-  repoPath?: string;
-  remote?: string;
-  force?: boolean;
-  debug?: boolean;
-  /** GitHub App installation token for push authentication (mt#1477).
-   * When set, overrides the system credential helper with an HTTP
-   * Authorization header — same approach as actions/checkout. */
-  authToken?: string;
+/** The bounded runner adds its own process controls to the Git service options. */
+export interface PushOptions extends GitPushOptions {
   /** Stops the push and every process it started, its hooks included (mt#3881). */
   stopSignal?: AbortSignal;
   /** Called with the push's process as soon as it exists. */
@@ -257,9 +247,29 @@ export async function pushImpl(options: PushOptions, deps: PushDependencies): Pr
     pushCmd += ` -c credential.helper= -c http.https://github.com/.extraheader=${safeShellQuote(`AUTHORIZATION: basic ${encoded}`)}`;
   }
 
-  pushCmd += ` push ${qRemote} ${qBranch}`;
-  if (options.force) {
-    pushCmd += " --force";
+  if (options.guardedUpdate) {
+    const { branch: checkedBranch, destinationTip, outgoingCommit } = options.guardedUpdate;
+    if (options.force) throw new Error("Cannot force a guarded workspace push.");
+    if (branch !== checkedBranch) throw new Error("Current branch changed before the push.");
+    const objectId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+    if (!objectId.test(destinationTip) || !objectId.test(outgoingCommit)) {
+      throw new Error("A guarded push needs both checked commit IDs.");
+    }
+    // A lease alone permits rewriting history. Prove the exact pair is a fast-forward,
+    // then have Git compare the old ID atomically when it writes the new ID.
+    const from = safeShellQuote(destinationTip);
+    const to = safeShellQuote(outgoingCommit);
+    await deps.execAsync(
+      `git -C ${qWorkdir} --no-replace-objects merge-base --is-ancestor ${from} ${to}`,
+      { stopSignal: options.stopSignal }
+    );
+    const ref = `refs/heads/${branch}`;
+    const lease = safeShellQuote(`--force-with-lease=${ref}:${destinationTip}`);
+    const refspec = safeShellQuote(`${outgoingCommit}:${ref}`);
+    pushCmd += ` push --no-follow-tags ${lease} -- ${qRemote} ${refspec}`;
+  } else {
+    pushCmd += ` push ${qRemote} ${qBranch}`;
+    if (options.force) pushCmd += " --force";
   }
 
   // 4. Execute push
@@ -277,7 +287,9 @@ export async function pushImpl(options: PushOptions, deps: PushDependencies): Pr
     if (gitError.stderr && gitError.stderr.includes("[rejected]")) {
       throw withGitReason(
         err,
-        "Push was rejected by the remote. You may need to pull or use --force if you intend to overwrite remote history.",
+        options.guardedUpdate
+          ? "Guarded push rejected. Re-run the workspace update to recheck the destination."
+          : "Push was rejected by the remote. You may need to pull or use --force if you intend to overwrite remote history.",
         gitError.stderr
       );
     }
@@ -330,6 +342,21 @@ export interface RemoteRefVerification {
   timedOut?: boolean;
 }
 
+/** ls-remote also matches a suffix. An absent branch and an unreadable listing differ. */
+export function advertisedTip(listed: string | null, ref: string): string | null | undefined {
+  if (listed === null) return null;
+  if (!listed) return undefined;
+  let tip: string | undefined;
+  for (const line of listed.split("\n")) {
+    const match = /^([0-9a-f]{40}(?:[0-9a-f]{24})?)\t(\S+)$/.exec(line);
+    if (!match) return null;
+    if (match[2] !== ref) continue;
+    if (tip !== undefined) return null;
+    tip = match[1];
+  }
+  return tip;
+}
+
 /**
  * Bounded, direct check of whether `<remote>`'s `<branch>` head already
  * matches `expectedSha` (mt#3177). Uses `git ls-remote`, which queries the
@@ -355,7 +382,8 @@ export async function verifyRemoteRefAdvanced(
   const timeoutMs = options.timeoutMs ?? DEFAULT_REMOTE_VERIFY_TIMEOUT_MS;
   const qWorkdir = safeShellQuote(workdir);
   const qRemote = safeShellQuote(remote);
-  const qRef = safeShellQuote(`refs/heads/${branch}`);
+  const ref = `refs/heads/${branch}`;
+  const qRef = safeShellQuote(ref);
 
   try {
     const raced = await raceAgainstTimeout(
@@ -369,11 +397,10 @@ export async function verifyRemoteRefAdvanced(
         timedOut: true,
       };
     }
-    const firstLine = raced.value.stdout
-      .split("\n")
-      .map((line) => line.trim())
-      .find((line) => line.length > 0);
-    const remoteSha = firstLine ? firstLine.split(/\s+/)[0] : undefined;
+    const remoteSha = advertisedTip(raced.value.stdout.trim(), ref);
+    if (remoteSha === null) {
+      return { confirmed: false, checkError: "Could not identify the remote branch tip." };
+    }
     if (!remoteSha) {
       return {
         confirmed: false,
@@ -713,7 +740,9 @@ export async function pushWithConfirmation(
     pushTimeoutMs,
   });
 
-  const target = await resolveVerificationTarget(workdir, deps, config);
+  const target = options.guardedUpdate
+    ? { branch: options.guardedUpdate.branch, expectedSha: options.guardedUpdate.outgoingCommit }
+    : await resolveVerificationTarget(workdir, deps, config);
   let claim: PushClaim | undefined;
   if (target) {
     const { branch, expectedSha: commit } = target;

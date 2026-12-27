@@ -128,6 +128,8 @@ export interface SmartUpdateOptions {
 
 export interface SmartUpdateResult {
   workdir: string;
+  /** Commit used for divergence analysis and the merge, including a skipped merge. */
+  integrationCommit?: string;
   updated: boolean;
   skipped: boolean;
   reason?: string;

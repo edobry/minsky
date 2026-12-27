@@ -256,14 +256,18 @@ function extract(chats: readonly string[], io: AuditIo): number {
     leftOut[writer] = (leftOut[writer] ?? 0) + count;
   }
   const his = found.messages.filter((message) => message.from === "him").length;
+  const unverified = found.messages.filter((message) => message.from === "unverified");
+  const disputedChats = new Set(unverified.map((message) => message.chat));
+  const unanswered = found.messages.filter((message) => message.from === "chat").length;
   const silent = found.chats
-    .filter((chat) => chat.his === 0 && !chat.antigravity)
+    .filter((chat) => chat.his === 0 && !chat.antigravity && !disputedChats.has(chat.id))
     .map((chat) => chat.title || chat.id);
   const files = found.chats.reduce((sum, chat) => sum + chat.files, 0);
   const counts = Object.entries(leftOut).map(([writer, count]) => `${count} ${writer}`);
   io.print(
     [
-      `${his} messages of his in ${found.chats.length} chats (${files} files), and ${found.messages.length - his} messages to him that he has not answered.`,
+      `${his} messages of his in ${found.chats.length} chats (${files} files), and ${unanswered} messages to him that he has not answered.`,
+      ...(unverified.length ? [`Inputs with unverified authorship: ${unverified.length}.`] : []),
       `Other or unresolved inputs: ${counts.join(", ") || "nothing"}.`,
       ...(silent.length > 0 ? [`He typed nothing in: ${silent.join(", ")}.`] : []),
       `Listed in ${join(folder, MESSAGES)}`,
