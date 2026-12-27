@@ -10,6 +10,13 @@ Before launch, check current ownership, available slots, any hold, the subscript
 requested model in the worker picker. Verify the host can provide the required access and
 isolation. Stop if anything is missing. A catalog entry and a prompt confer no authority.
 
+Preparing an explicit handoff neither declares a workspace read-only nor signals the start
+of a worker. Verify the scoped rules for the assigned files on the target host at launch.
+For a read-only assignment, verify the active declaration and trusted enforcement or an
+independently enforced read-only boundary. If the host cannot enforce it, withhold launch.
+A review or audit defaults to read-only on this path. An explicit `intent` sets the requested
+capability. It does not change what the assignment or the project permits.
+
 ## Choose the destination
 
 | Target client | Model and effort                                                                   | How the parent delivers the assignment                                                                                |
@@ -88,9 +95,10 @@ For a project worker use `workerContext: "project"` and keep the generated works
 instructions intact. Check the actual instruction source, assigned files, `memory_search`
 and an exact `memory_get` on an authorized record. Check whether a trusted hook ran and
 whether read-only access was enforced. Sending instructions cannot establish either fact.
-A read-only assignment must remain read-only even on a client without the hook. If
-enforcement is required and cannot be verified, withhold launch. Check each generated
-batch separately using `handoff.batchIdentities`. Normal review and merge rules still apply.
+If the hook could not be observed, record `unknown`. Project receipts preserve that value,
+including after acceptance. All other checks still apply. Restricted runs require evidence
+of an absent hook. Check each generated batch separately using `handoff.batchIdentities`.
+Normal review and merge rules still apply.
 
 ## Reconcile the host's evidence
 
@@ -121,9 +129,17 @@ bun scripts/verify-worker-handoff.ts --matrix
 The receipt check exits 0 for accepted, 2 for incomplete or confirmed pre-launch refusal,
 and 1 for inconsistent or malformed evidence. Check `mayRetry` and the live host before a
 retry. A lost response, timeout or missing completion is never a confirmed refusal.
-Replaying the same evidence has no effect on a live task or worker. The matrix exercises both
-command handlers against installed model lists. A simulated worker checks the launch
-arguments and returns a known answer. The project cases exercise the Minsky search and
-exact lookup commands on a synthetic record held in memory. Restricted cases receive
-only the assignment. The matrix never starts a model. It cannot verify the permissions,
-billing, tools or hooks on a real worker.
+Replaying the same evidence has no effect on a live task or worker. The matrix checks every supported
+launch plan against the installed lists using both command handlers.
+
+For each distinct assignment per handler and profile, the matrix starts a separate scripted
+Bun process. The project child reads a fresh lookup name from its instruction file, discovers
+two tools over MCP, searches and opens the returned ID. The parent runs Minsky's two read
+commands on a disposable record and checks the observed requests, answer and process exit.
+A restricted child gets only the assignment in an empty directory without an MCP connection.
+The output counts these processes separately from preparations. Repeated model choices
+with identical text do not trigger repeated child runs.
+
+The client profiles, model start and billing fields are synthetic. The matrix starts no model.
+It exercises the message and tool boundaries. It cannot certify a provider's live permissions,
+billing, tools, sandbox or automatic hooks.

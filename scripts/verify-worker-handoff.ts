@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Verify preparation against this installation without launching workers. Only the two
+ * Verify preparation against this installation without launching model workers. Only the two
  * fixed model-list commands contact clients. Workspace and task state are disposable.
  */
 import "reflect-metadata";
@@ -13,9 +13,7 @@ import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provide
 import { SessionStatus } from "@minsky/domain/session/types";
 import type { WorkerClient, WorkerModel } from "@minsky/domain/session/worker-preparation";
 import { checkWorkerReceipt, textDigest } from "@minsky/domain/session/worker-receipt";
-import type { MemoryRecord, MemorySearchResult } from "@minsky/domain/memory/types";
-import { createSharedCommandRegistry } from "../src/adapters/shared/command-registry";
-import { registerMemoryCommands } from "../src/adapters/shared/commands/memory";
+import { probeChild } from "./worker-handoff/probe";
 import type { preparedWorker } from "../src/adapters/shared/commands/session/worker-handoff";
 import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
 import { TASK_STATUS } from "@minsky/domain/tasks/taskConstants";
@@ -86,81 +84,7 @@ function handlers() {
 
 type PreparedResult = ReturnType<typeof preparedWorker>;
 
-// The child sees only the two read commands, backed by a single in-memory record.
-// No database connection, embeddings, file writes or provider calls are needed.
-function memoryFixture() {
-  const record: MemoryRecord = {
-    id: "7244ce50-8a81-44c5-b381-642245120c53",
-    type: "user",
-    scope: "user",
-    name: "Pair",
-    description: "Example inputs",
-    content: "13,27",
-    projectId: null,
-    tags: [],
-    sourceAgentId: null,
-    sourceSessionId: null,
-    confidence: null,
-    supersededBy: null,
-    metadata: null,
-    associations: {},
-    createdAt: new Date(0),
-    updatedAt: new Date(0),
-    lastAccessedAt: null,
-    accessCount: 0,
-  };
-  const forbidden = (): never => {
-    throw new Error("Unexpected memory action");
-  };
-  const registry = createSharedCommandRegistry();
-  registerMemoryCommands(registry, {
-    memoryService: {
-      search: async (query) => ({
-        results: query === record.name ? [{ record, score: 1 }] : [],
-        backend: "embeddings",
-        degraded: false,
-      }),
-      getWithStaleness: async (id) => (id === record.id ? { record } : null),
-      get: forbidden,
-      getWithoutAccessTracking: forbidden,
-      list: forbidden,
-      create: forbidden,
-      update: forbidden,
-      delete: forbidden,
-      similar: forbidden,
-      supersede: forbidden,
-      lineage: forbidden,
-    },
-  });
-  const search = registry.getCommand("memory.search");
-  const get = registry.getCommand("memory.get");
-  if (!search || !get) throw new Error("Missing memory command");
-  return { search, get };
-}
-
-async function projectReply(prompt: string, client: WorkerClient) {
-  const rules = client === "claude-code" ? "CLAUDE.md" : "AGENTS.md";
-  if (
-    ![rules, "memory_search", "memory_get", instructions].every((needed) => prompt.includes(needed))
-  ) {
-    throw new Error("Missing project instructions");
-  }
-  const { search, get } = memoryFixture();
-  const hits = (await search.execute({ query: "Pair" }, {})) as { results: MemorySearchResult[] };
-  const id = hits.results[0]?.record.id;
-  if (!id) throw new Error("No result");
-  const record = (await get.execute({ id }, {})) as MemoryRecord;
-  if (record.id !== id || record.name !== "Pair") throw new Error("Wrong memory");
-  return String(Math.max(...record.content.split(",").map(Number)));
-}
-
-/** A scripted host exercises the protocol. None of these events is a provider receipt. */
-async function simulateReturn(
-  result: PreparedResult,
-  client: WorkerClient,
-  model: string,
-  effort?: string
-) {
+function checkLaunch(result: PreparedResult, client: WorkerClient, model: string, effort?: string) {
   const { prepared, launch } = result.handoff;
   const isolated = prepared.target.workerContext === "synthetic";
   const expectedTool = { codex: "spawn_agent", "claude-code": "Agent", antigravity: "agy" }[client];
@@ -182,9 +106,24 @@ async function simulateReturn(
   ) {
     throw new Error("Invalid native model selection");
   }
-  const reply = isolated ? String(Math.max(13, 27)) : await projectReply(result.prompt, client);
-  const attemptId = "fixture-2";
-  const binding = { preparationId: prepared.preparationId, attemptId, launchId: "scripted-child" };
+  if (prepared.promptDigest !== textDigest(result.prompt)) throw new Error("Prompt changed");
+}
+
+// The child actually reads the fixture and uses MCP. Only the route, billing and
+// provider start in the receipt are simulated. Never count this as a model run.
+async function checkChild(result: PreparedResult) {
+  const { prepared } = result.handoff;
+  const { client, model, reasoningEffort: effort } = prepared.target;
+  const isolated = prepared.target.workerContext === "synthetic";
+  const child = await probeChild(client, result.prompt, isolated ? "restricted" : "project");
+  if (!child.reply || child.pid === process.pid)
+    throw new Error("Missing independent child result");
+  const attemptId = crypto.randomUUID();
+  const binding = {
+    preparationId: prepared.preparationId,
+    attemptId,
+    launchId: `fixture-${child.pid}`,
+  };
   const events = [
     {
       ...binding,
@@ -195,20 +134,22 @@ async function simulateReturn(
       provider: { "claude-code": "anthropic", codex: "openai", antigravity: "google" }[client],
       billingRoute: "subscription",
       creditsDisabled: true,
-      promptDigest: textDigest(result.prompt),
+      promptDigest: child.promptDigest,
     },
     {
       ...binding,
       state: "completed",
       streamVerified: true,
       normalExit: true,
-      answerDigest: textDigest(reply),
+      answerDigest: textDigest(child.reply),
       inheritedContext: false,
       isolated,
-      files: 0,
-      hook: "absent",
-      tools: isolated ? [] : ["memory_search", "memory_get"],
-      ...(!isolated && { instructionsRead: true, memorySearch: true, memoryGet: true }),
+      files: child.files,
+      hook: child.hook,
+      tools: child.tools,
+      instructionsRead: child.instructionsRead,
+      memorySearch: child.memorySearch,
+      memoryGet: child.memoryGet,
     },
   ];
   const completed = checkWorkerReceipt({ prepared, attemptId, events });
@@ -226,7 +167,9 @@ async function exercise(targetClient: WorkerClient, rows: WorkerModel[], project
   const paths = handlers();
   let prepared = 0;
   let unsupported = 0;
-  let simulatedAccepted = 0;
+  // Exercise every launch plan. Only start another scripted process when the
+  // command or the assignment changes. No receipt is reused for another pin.
+  const checked = new Set<string>();
   for (const row of rows) {
     const restricted = targetClient === "antigravity" && !project;
     const supported =
@@ -279,12 +222,24 @@ async function exercise(targetClient: WorkerClient, rows: WorkerModel[], project
           throw new Error("Unexpected handoff");
         }
         prepared++;
-        await simulateReturn(answer, targetClient, row.model, reasoningEffort);
-        simulatedAccepted++;
+        checkLaunch(answer, targetClient, row.model, reasoningEffort);
+        const entry = "task" in fields ? "direct" : "dispatch";
+        const key = `${entry}/${answer.handoff.prepared.promptDigest}`;
+        if (!checked.has(key)) {
+          await checkChild(answer);
+          checked.add(key);
+        }
       }
     }
   }
-  return { choices: rows.length, prepared, simulatedAccepted, unsupported };
+  if (checked.size < paths.length) throw new Error("Missing child exercise");
+  return {
+    choices: rows.length,
+    prepared,
+    scriptedChildrenAccepted: checked.size,
+    unsupported,
+    hook: targetClient === "antigravity" && !project ? "absent" : "unknown",
+  };
 }
 
 async function matrix() {
@@ -302,7 +257,7 @@ async function matrix() {
       codex: await exercise("codex", codex),
       antigravity: await exercise("antigravity", antigravity),
       antigravityProject: await exercise("antigravity", antigravity, true),
-      launched: 0,
+      modelsLaunched: 0,
     };
   } finally {
     if (prior === undefined) delete process.env.MINSKY_STATE_DIR;

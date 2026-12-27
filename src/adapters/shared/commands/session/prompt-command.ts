@@ -154,6 +154,12 @@ export function createSessionGeneratePromptCommand(
             "Check the current workspace and task identity before preparing a worker."
           );
         }
+        const current = await deps.taskService.getTask(qualified);
+        if (!current || normalizeTaskIdInput(current.id) !== qualified) {
+          throw new MinskyError(
+            "The task must exist and match the current workspace before preparation."
+          );
+        }
         const stored = await deps.sessionProvider.getSession(sessionId);
         checkWorkerWorkspace(stored, qualified, sessionId, "direct");
         if (plan.target.workerContext === "synthetic") {
@@ -209,7 +215,8 @@ export function createSessionGeneratePromptCommand(
       // failure — the declaration is defense-in-depth, not correctness-
       // critical for the prompt text itself (which already states the
       // read-only bound regardless of whether the write succeeded).
-      if (intent === "read-only") {
+      // Explicit plans have no launch yet. A workspace-wide restriction here could block the owner.
+      if (!plan && intent === "read-only") {
         try {
           const { declareReadOnlyIntent } = await import(
             "@minsky/domain/session/dispatch-intent-writer"

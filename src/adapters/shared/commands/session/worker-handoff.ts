@@ -6,6 +6,7 @@ import { SessionStatus } from "@minsky/domain/session/types";
 import { clientFromAgentId } from "@minsky/domain/runtime/harness-detection";
 import {
   selectWorker,
+  workerReadOnly,
   WORKER_CLIENTS,
   type WorkerSelection,
   type WorkerTarget,
@@ -205,8 +206,7 @@ export function preparedWorker(
 ) {
   const isolated = plan.target.workerContext === "synthetic";
   if (!isolated && !generated) throw new ValidationError("Generate the project prompt first.");
-  const readOnly =
-    input.intent === "read-only" || input.type === "review" || input.type === "audit";
+  const readOnly = workerReadOnly(input);
   const prompt = generated?.prompt ?? input.instructions;
   const bind = (body: string) =>
     prepareIdentity({
@@ -227,6 +227,13 @@ export function preparedWorker(
         : "handoff-required";
   const hostStep =
     delivery === "handoff-required" ? "Arrange a handoff to the target client first. " : "";
+  const safeguards = isolated
+    ? "Verify isolation with no tools, files or inherited context."
+    : `Verify scoped rules at launch and check actual tool access.${
+        readOnly
+          ? " Confirm read-only enforcement before sending. Preparation writes no workspace declaration."
+          : ""
+      }`;
   const required = isolated
     ? [
         "approved-synthetic-input",
@@ -237,6 +244,7 @@ export function preparedWorker(
       ]
     : [
         "workspace-instructions",
+        "verify-scoped-rules-at-launch",
         "memory_search",
         "memory_get",
         "verify-hooks",
@@ -262,7 +270,7 @@ export function preparedWorker(
       ...(generated?.batches && {
         batchIdentities: generated.batches.map((batch) => bind(batch.prompt)),
       }),
-      nextStep: `${hostStep}Check ownership, slot, authorization, current model and subscription on the target host. Verify isolation and tools. Stop on uncertainty. Send only prompt, then verify the observed launch and return.`,
+      nextStep: `${hostStep}Check ownership, slot, authorization, current model and subscription on the target host. ${safeguards} Stop on uncertainty. Send only prompt, then verify the observed launch and return.`,
     },
   };
 }

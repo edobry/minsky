@@ -136,10 +136,9 @@ export function checkWorkerReceipt(input: unknown) {
   if (
     finish.state !== "completed" ||
     finish.launchId !== start.launchId ||
-    finish.answerDigest === textDigest("") ||
-    finish.hook === "unknown"
+    finish.answerDigest === textDigest("")
   ) {
-    return rejected("Expected a complete reply and hook observation on this launch.");
+    return rejected("Expected a complete reply for this launch.");
   }
   if (route.workerContext === "synthetic") {
     if (

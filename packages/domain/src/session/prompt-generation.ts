@@ -19,6 +19,7 @@ import { join } from "path";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { markPrompt } from "@minsky/shared/prompt-watermark";
 import { detectAgentHarness, type AgentHarness } from "../runtime/harness-detection";
+import { workerReadOnly } from "./worker-preparation";
 import { DEFAULT_DISPATCH_MODEL_ID } from "../ai/dispatch-models";
 import { ValidationError } from "../errors/index";
 import { GENERATE_COMMAND_HINT } from "../rules/rule-bundles";
@@ -718,7 +719,7 @@ function generateSinglePrompt(
   totalBatches?: number
 ): string {
   const { type, scope, sessionId, taskId, omitOperatingEnvelope, intent } = params;
-  const readOnlyIntent = intent === "read-only";
+  const readOnlyIntent = params.workerTarget ? workerReadOnly(params) : intent === "read-only";
   const effectiveScope = batchScope ?? scope;
 
   const sections: string[] = [];
@@ -855,7 +856,7 @@ Commit this batch before proceeding to the next.
 function launchRole({ type, intent, workerTarget }: GeneratePromptParams): string | undefined {
   if (workerTarget === "antigravity") return undefined;
   if (workerTarget === "codex") {
-    return intent === "read-only" || type === "review" || type === "audit" ? "explorer" : "worker";
+    return workerReadOnly({ intent, type }) ? "explorer" : "worker";
   }
   return PROMPT_TYPE_TO_AGENT_TYPE[type];
 }
@@ -867,12 +868,12 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
   const skillLoader = params.skillLoader ?? defaultSkillLoader;
   const agentType = launchRole(params);
 
-  // mt#6159: a prompt is generated to start a worker, which reports its parent's
-  // conversation id. Signalled here so that no command preparing a worker can
-  // leave it out. The default never throws.
-  const workerStarting =
-    params.workerStarting ?? ((dir: string) => defaultScopedRuleDelivery().workerStarting(dir));
-  workerStarting(params.sessionDir);
+  // Legacy dispatch signals the worker start here. A plan may never be launched.
+  if (!params.workerTarget) {
+    const workerStarting =
+      params.workerStarting ?? ((dir: string) => defaultScopedRuleDelivery().workerStarting(dir));
+    workerStarting(params.sessionDir);
+  }
 
   const { nameSkills } = params;
   const skillPlan = planSkillSection(

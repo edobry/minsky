@@ -726,7 +726,8 @@ export function createTasksDispatchCommand(
       // prompt to the caller — see the parallel comment in
       // session/prompt-command.ts for the full rationale. Best-effort;
       // never blocks dispatch on a store-write failure.
-      if (p.intent === "read-only") {
+      // Explicit plans have no launch yet. A workspace-wide restriction here could block the owner.
+      if (!plan && p.intent === "read-only") {
         try {
           const { declareReadOnlyIntent } = await import(
             "@minsky/domain/session/dispatch-intent-writer"

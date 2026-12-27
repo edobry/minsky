@@ -376,3 +376,13 @@ test("a native handoff says when another approved host is needed", async () => {
     handoff: { delivery: "local-cli" },
   });
 });
+
+test("a surviving workspace cannot stand in for a deleted task", async () => {
+  const { direct, taskService } = fixture();
+  await taskService.deleteTask(taskId);
+  for (const workerContext of ["project", "synthetic"]) {
+    await expect(direct.execute({ task: taskId, ...review, workerContext }, {})).rejects.toThrow(
+      /task.*exist/i
+    );
+  }
+});

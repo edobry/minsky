@@ -26,6 +26,15 @@ export interface WorkerSelection {
   omitOperatingEnvelope?: boolean;
 }
 
+// The capability requested of the host and the scope of a review are separate.
+export function workerReadOnly({
+  intent,
+  type,
+}: Pick<WorkerSelection, "intent" | "type">): boolean {
+  if (intent !== undefined) return intent === "read-only";
+  return type === "review" || type === "audit";
+}
+
 export interface WorkerTarget {
   client: WorkerClient;
   provider: "anthropic" | "google" | "openai";

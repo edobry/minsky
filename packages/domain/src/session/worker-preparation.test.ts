@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { generateSubagentPrompt } from "./prompt-generation";
 import { DISPATCH_MODELS } from "../ai/dispatch-models";
 import { parseWorkerModels, selectWorker, type WorkerSelection } from "./worker-preparation";
 
@@ -226,6 +227,15 @@ describe("project handoff evidence", () => {
     }
     expect(verify([{ ...begin, reasoningEffort: "medium" }, end, approval]).state).toBe("rejected");
   });
+  test("unknown hook remains unverified on a project with independently checked access", () => {
+    const unseen = { ...end, hook: "unknown" };
+    expect(verify([begin, unseen])).toMatchObject({ state: "completed", hook: "unknown" });
+    expect(verify([begin, unseen, approval])).toMatchObject({ state: "accepted", hook: "unknown" });
+    expect(verify([begin, { ...unseen, readOnlyEnforced: false }, approval]).state).toBe(
+      "rejected"
+    );
+  });
+
   test("a different workspace invalidates even a structurally correct record", () => {
     expect(
       checkWorkerReceipt({
@@ -235,4 +245,22 @@ describe("project handoff evidence", () => {
       }).state
     ).toBe("rejected");
   });
+});
+
+test("preparation leaves workspace rule freshness alone until the worker actually starts", () => {
+  const starts: string[] = [];
+  const input = {
+    ...pinned,
+    taskId: "8897",
+    sessionId: "test",
+    sessionDir: "/test",
+    harness: "claude-code" as const,
+    workerStarting: (dir: string) => {
+      starts.push(dir);
+    },
+  };
+  generateSubagentPrompt({ ...input, workerTarget: "claude-code" });
+  expect(starts).toEqual([]);
+  generateSubagentPrompt(input);
+  expect(starts).toEqual(["/test"]);
 });
