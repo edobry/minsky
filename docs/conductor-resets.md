@@ -84,6 +84,11 @@ A minute check that puts a schedule on hold alerts the supervisor immediately. I
 not renew the older schedule. Losing the original while two clocks already disagree
 issues a separate warning and keeps both times. A stale edit sets the source order.
 It can take effect once if the source later verifies that exact version as unchanged.
+Each saved capture includes a SHA-256 fingerprint of its text with whitespace
+trimmed and runs of whitespace collapsed to a single space. A recheck can refresh
+that capture only if the fingerprint matches. A conflicting copy or an older record
+without a fingerprint cannot cancel the reset. A new version can supply new text.
+
 A check that says the body changed puts the old text in doubt. A replay of an older
 check cannot make it current. Both schedules must agree and a fresh
 matching capture must clear the hold before the supervisor hears that timing is restored.

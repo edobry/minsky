@@ -1,4 +1,5 @@
 /** One author's public updates. A repeated copy can date a hint, never confirm a refill. */
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   RESET_NEWS_LIMIT,
@@ -22,6 +23,7 @@ const ROOT = "https://x.com/thsottiaux/status/";
 const date = z.iso.datetime({ offset: true }).transform(Date.parse).pipe(z.int().nonnegative());
 const postId = z.string().regex(/^[1-9]\d{0,19}$/);
 const page = z.object({ items: z.array(z.unknown()).max(20) });
+const normalized = (text: string) => text.trim().replace(/\s+/g, " ");
 const capture = z
   .object({
     id: z.uuid(),
@@ -29,7 +31,7 @@ const capture = z
     sourceKind: z.literal("x_post"),
     sourceId: postId,
     sourceUrl: z.string(),
-    textFull: z.string().trim().min(1).max(4096),
+    textFull: z.string().trim().min(1).max(4096).transform(normalized),
     sourceTimestamp: date,
     capturedAt: date,
     version: z.int().positive(),
@@ -122,7 +124,6 @@ export function activeAnnouncement(state: ResetNoticeState | null, now: number) 
   );
 }
 
-const normalized = (text: string) => text.trim().replace(/\s+/g, " ");
 const reply = /^@[\w]{1,15}\s+/;
 const relative =
   /^(?:give it ([1-9]\d?) mins?(?:, should be all set)?|you have ([1-9]\d?) mins?)[.!]?$/i;
@@ -130,7 +131,7 @@ const imminent = /^it is time[.!]?$/i;
 
 function describe(row: Capture, post: Notice, now: number, referenceUrl: string): Entry | null {
   const { sourceTimestamp: publishedAt, sourceId: id } = row;
-  const body = normalized(row.textFull);
+  const body = row.textFull;
   const text = body.replace(reply, "");
   const reference = ` ${referenceUrl}`;
   const linked = body.endsWith(reference) && !reply.test(body);
@@ -189,6 +190,7 @@ function record(book: ResetBulletin, input: Entry) {
 }
 
 function trackVersion(book: ResetBulletin, row: Capture) {
+  const bodyHash = createHash("sha256").update(row.textFull).digest("hex");
   const versions = book.versions ?? [];
   const last = versions.find((x) => x.post === row.sourceId);
   const removed = row.unreachableAt !== null;
@@ -205,6 +207,11 @@ function trackVersion(book: ResetBulletin, row: Capture) {
             (time(row) === last.recheck.at && last.recheck.changed && currentBody(row))))
       )
         return false;
+      // A recheck dates the saved text only. Never rebind the same capture to a different body.
+      if (last.bodyHash !== bodyHash) {
+        book.feed = "invalid";
+        return "body-conflict" as const;
+      }
     } else if (
       row.id === last.captureId ||
       row.capturedAt <= last.capturedAt ||
@@ -219,6 +226,7 @@ function trackVersion(book: ResetBulletin, row: Capture) {
     capturedAt: row.capturedAt,
     version: row.version,
     captureId: row.id,
+    bodyHash,
     removed,
     ...(row.lastRecheckAt === null
       ? {}
@@ -265,9 +273,7 @@ function takeFollowUp(
   // A reply may refer to the preceding post even after a correction took its place.
   const parent = state.archive.findLast(
     (x) =>
-      x.kind === "promise" &&
-      x.supersededBy === post.id &&
-      normalized(row.textFull).endsWith(` ${x.sourceUrl}`)
+      x.kind === "promise" && x.supersededBy === post.id && row.textFull.endsWith(` ${x.sourceUrl}`)
   );
   const ref = parent?.sourceUrl ?? post.sourceUrl;
   const next = describe(row, post, now, ref);
@@ -297,7 +303,7 @@ function takeFollowUp(
     const timing =
       next.kind === "corrected"
         ? readDeadline({
-            text: normalized(row.textFull)
+            text: row.textFull
               .slice(0, -ref.length)
               .trim()
               .replace(/^correction: /i, ""),
@@ -335,7 +341,7 @@ function assessArchive(
   }
   if (schedule.success && schedule.data.data.scheduled_reset.id === post.id) {
     book.archive =
-      normalized(schedule.data.data.scheduled_reset.text) === normalized(row.textFull)
+      normalized(schedule.data.data.scheduled_reset.text) === row.textFull
         ? "matched"
         : "inconsistent";
   }
@@ -490,7 +496,10 @@ export function readBulletin(
   let revision: Entry | null = null;
   if (post && source && source.sourceTimestamp === post.announcedAt) {
     const accepted = trackVersion(book, source);
-    if (accepted) {
+    if (accepted === "body-conflict") {
+      book.withheld = post.id;
+      book.archive = "inconsistent";
+    } else if (accepted) {
       assessArchive(book, source, post, primary, now);
       const evaluate =
         !accepted.evaluated && currentBody(source) && time(source) >= now - RESET_NOTICE_FRESH_MS;
@@ -524,12 +533,9 @@ export function readBulletin(
   for (const row of rows) {
     const current = state.notice;
     if (!current || !activeAnnouncement(state, now)) break;
-    if (
-      row.sourceId === post.id ||
-      row.sourceTimestamp < current.announcedAt ||
-      !trackVersion(book, row)
-    )
-      continue;
+    if (row.sourceId === post.id || row.sourceTimestamp < current.announcedAt) continue;
+    const accepted = trackVersion(book, row);
+    if (!accepted || accepted === "body-conflict") continue;
     takeFollowUp(state, book, row, current, now);
   }
   if (state.notice?.id !== post.id) {

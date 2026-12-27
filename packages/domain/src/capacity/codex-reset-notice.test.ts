@@ -130,6 +130,67 @@ describe("changes between schedule checks", () => {
     expect(events(evidenceOnly(held, changed, seen + MINUTE))).toEqual(events(held));
   });
 
+  const rechecked = (at: number) => ({ lastRecheckAt: iso(at), recheckResult: "unchanged" });
+  const historical = { ...revision, capturedAt: iso(POSTED + MINUTE) };
+
+  test("a fresh recheck cannot substitute a cancellation for the saved body", () => {
+    const old = { ...historical, textFull: "No further schedule update." };
+    const wire = JSON.stringify(agreed(old));
+    expect(wire).not.toContain(old.textFull);
+    const before = resetNoticeStateSchema.parse(JSON.parse(wire));
+    const forged = { ...old, ...rechecked(seen), textFull: CANCELLED_TEXT };
+    const held = evidenceOnly(before, forged);
+    expect(held.notice).toEqual(before.notice);
+    expect(held.bulletin).toMatchObject({ archive: "inconsistent", withheld: first.id });
+    expect(events(held).map((e) => e.kind)).toEqual(["announced", "revision"]);
+    const replay = evidenceOnly(held, forged, seen + MINUTE);
+    expect(replay.notice).toEqual(before.notice);
+    expect(events(replay)).toEqual(events(held));
+  });
+
+  test("a cached version without a body fingerprint cannot validate a cancellation", () => {
+    const old = { ...historical, textFull: CANCELLED_TEXT };
+    const legacy = JSON.stringify(agreed(old), (key, value) =>
+      key === "bodyHash" ? undefined : value
+    );
+    const before = resetNoticeStateSchema.parse(JSON.parse(legacy));
+    const held = evidenceOnly(before, { ...old, ...rechecked(seen) });
+    expect(held.notice).toEqual(before.notice);
+    expect(held.bulletin?.withheld).toBe(first.id);
+  });
+
+  const spaced = "Codex  reset\n cancelled.";
+  test.each([
+    [spaced, CANCELLED_TEXT],
+    [CANCELLED_TEXT, spaced],
+  ])("a verified capture survives whitespace changes from %j to %j", (saved, checkedText) => {
+    const old = { ...historical, textFull: saved };
+    const before = resetNoticeStateSchema.parse(JSON.parse(JSON.stringify(agreed(old))));
+    const verified = evidenceOnly(before, { ...old, ...rechecked(seen), textFull: checkedText });
+    expect(verified.notice?.status).toBe("cancelled");
+  });
+
+  test("a linked reply cannot turn into a cancellation under the same capture ID", () => {
+    const old = {
+      ...original,
+      id: revision.id,
+      sourceId: second.id,
+      sourceUrl: second.source.url,
+      sourceTimestamp: iso(POSTED + MINUTE),
+      capturedAt: iso(POSTED + MINUTE),
+      textFull: "More information later.",
+    };
+    const before = resetNoticeStateSchema.parse(JSON.parse(JSON.stringify(agreed(old))));
+    const forged = {
+      ...old,
+      ...rechecked(seen),
+      textFull: `${CANCELLED_TEXT} ${original.sourceUrl}`,
+    };
+    const pending = evidenceOnly(before, forged);
+    expect(pending.notice).toEqual(before.notice);
+    expect(events(pending)).toEqual(events(before));
+  });
+
   test("a changed recheck cannot confirm the old cancellation after restart", () => {
     const old = {
       ...revision,
@@ -144,7 +205,7 @@ describe("changes between schedule checks", () => {
     expect(held.bulletin).toMatchObject({ archive: "inconsistent", withheld: first.id });
     expect(events(held).map((e) => e.kind)).toEqual(["announced", "revision"]);
 
-    const older = { ...old, lastRecheckAt: iso(seen - 1), recheckResult: "unchanged" };
+    const older = { ...old, ...rechecked(seen - 1) };
     const replay = evidenceOnly(held, older, seen + MINUTE);
     expect(replay.notice).toEqual(before.notice);
     expect(events(replay)).toEqual(events(held));
@@ -170,7 +231,7 @@ describe("changes between schedule checks", () => {
     expect(pending.notice).toEqual(before.notice);
     expect(events(pending)).toEqual(events(before));
     const later = seen + MINUTE;
-    const verified = { ...reply, lastRecheckAt: iso(later), recheckResult: "unchanged" };
+    const verified = { ...reply, ...rechecked(later) };
     expect(evidenceOnly(pending, verified, later).notice?.status).toBe("cancelled");
   });
 
@@ -223,7 +284,7 @@ describe("changes between schedule checks", () => {
       const before = agreed(old);
       expect(before.bulletin?.archive).toBe("historical");
       expect(before.notice?.status).toBe("scheduled");
-      const fresh = { ...old, lastRecheckAt: iso(seen), recheckResult: "unchanged" };
+      const fresh = { ...old, ...rechecked(seen) };
       const applied = evidenceOnly(before, fresh);
       expect(applied.notice?.status).toBe(status);
       expect(applied.bulletin?.events.map((event) => event.kind)).toEqual(["announced", kind]);

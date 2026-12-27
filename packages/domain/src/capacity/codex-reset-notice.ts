@@ -106,6 +106,11 @@ const revision = z
     capturedAt: epoch,
     version: z.int().positive(),
     captureId: z.uuid(),
+    // Unbound cache entries can establish order but cannot verify a recheck.
+    bodyHash: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
     removed: z.boolean(),
     evaluated: z.boolean().optional(),
     recheck: z.strictObject({ at: epoch, changed: z.boolean() }).optional(),
