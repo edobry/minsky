@@ -5,6 +5,8 @@ import {
   RESET_NOTICE_FRESH_MS,
   retryResetRead,
   readDeadline,
+  supersedeReset,
+  revisedReset,
   type ResetNoticeState,
   type ResetNews,
   type ResetBulletin,
@@ -117,11 +119,11 @@ const relative =
   /^(?:give it ([1-9]\d?) mins?(?:, should be all set)?|you have ([1-9]\d?) mins?)[.!]?$/i;
 const imminent = /^it is time[.!]?$/i;
 
-function describe(row: Capture, post: Notice, now: number): Entry | null {
+function describe(row: Capture, post: Notice, now: number, referenceUrl: string): Entry | null {
   const { sourceTimestamp: publishedAt, sourceId: id } = row;
   const body = normalized(row.textFull);
   const text = body.replace(reply, "");
-  const reference = ` ${post.sourceUrl}`;
+  const reference = ` ${referenceUrl}`;
   const linked = body.endsWith(reference) && !reply.test(body);
   const phrase = linked ? body.split(" ").slice(0, -1).join(" ") : text;
   const base = {
@@ -176,7 +178,47 @@ function record(book: ResetBulletin, input: Entry) {
   book.events = [...book.events, { ...input, seq }].slice(-RESET_NEWS_LIMIT);
 }
 
-function takeFollowUp(book: ResetBulletin, row: Capture, post: Notice, now: number) {
+function trackVersion(book: ResetBulletin, row: Capture) {
+  const versions = book.versions ?? [];
+  const last = versions.find((x) => x.post === row.sourceId);
+  const removed = row.unreachableAt !== null;
+  if (last) {
+    if (row.sourceTimestamp !== last.publishedAt || row.version < last.version) return false;
+    if (row.version === last.version) {
+      if (
+        row.id !== last.captureId ||
+        row.capturedAt !== last.capturedAt ||
+        (last.removed && !removed)
+      )
+        return false;
+    } else if (
+      row.id === last.captureId ||
+      row.capturedAt <= last.capturedAt ||
+      (row.version === last.version + 1 && row.previousVersionId !== last.captureId)
+    )
+      return false;
+  }
+  book.versions = [
+    ...versions.filter((r) => r.post !== row.sourceId),
+    {
+      post: row.sourceId,
+      publishedAt: row.sourceTimestamp,
+      capturedAt: row.capturedAt,
+      version: row.version,
+      captureId: row.id,
+      removed,
+    },
+  ].slice(-RESET_NEWS_LIMIT);
+  return true;
+}
+
+function takeFollowUp(
+  state: ResetNoticeState,
+  book: ResetBulletin,
+  row: Capture,
+  post: Notice,
+  now: number
+) {
   if (row.sourceTimestamp <= post.announcedAt || row.sourceId === post.id) return;
   const last = book.events.findLast((e) => e.post === row.sourceId && e.target === post.id);
   if (last && (row.version < (last.version ?? 1) || row.capturedAt < (last.capturedAt ?? 0)))
@@ -198,7 +240,15 @@ function takeFollowUp(book: ResetBulletin, row: Capture, post: Notice, now: numb
   }
   // A previously visible version can still be served by a lagging cache after deletion.
   if (last && row.version <= (last.version ?? 1)) return;
-  const next = describe(row, post, now);
+  // A reply may refer to the preceding post even after a correction took its place.
+  const parent = state.archive.findLast(
+    (x) =>
+      x.kind === "promise" &&
+      x.supersededBy === post.id &&
+      normalized(row.textFull).endsWith(` ${x.sourceUrl}`)
+  );
+  const ref = parent?.sourceUrl ?? post.sourceUrl;
+  const next = describe(row, post, now, ref);
   if (!next) {
     if (last && row.version > (last.version ?? 0))
       record(book, {
@@ -221,6 +271,19 @@ function takeFollowUp(book: ResetBulletin, row: Capture, post: Notice, now: numb
     if (now >= until) return;
   }
   record(book, next);
+  if (next.association === "same") {
+    const timing =
+      next.kind === "corrected"
+        ? readDeadline({
+            text: normalized(row.textFull)
+              .slice(0, -ref.length)
+              .trim()
+              .replace(/^correction: /i, ""),
+            announced_at: next.publishedAt,
+          })
+        : null;
+    supersedeReset(state, next, timing?.zone);
+  }
 }
 
 function assessArchive(
@@ -269,12 +332,15 @@ function scheduleEvent(
     const changed =
       old?.id !== post.id || old.deadline !== post.deadline || old.bound !== post.bound;
     const disagreement = book.comparison === "conflict";
+    const unresolved = post.suspendedFor === "tracker-dispute" && !disagreement;
+    const moved = old?.id === post.id && old.deadline !== post.deadline;
     const statusChanged = old?.status !== post.status || old?.suspendedFor !== post.suspendedFor;
     if (
-      changed ||
-      statusChanged ||
-      (disagreement && book.otherDeadline !== previous?.bulletin?.otherDeadline) ||
-      !previous?.bulletin
+      (!unresolved || moved) &&
+      (changed ||
+        statusChanged ||
+        (disagreement && book.otherDeadline !== previous?.bulletin?.otherDeadline) ||
+        !previous?.bulletin)
     ) {
       const copy = rows.find(
         (r) => r.sourceId === post.id && r.sourceTimestamp === post.announcedAt
@@ -290,9 +356,13 @@ function scheduleEvent(
                 ? "conflict"
                 : changed && old?.id === post.id
                   ? "corrected"
-                  : old?.status === "uncertain" && post.status === "scheduled" && old.id === post.id
-                    ? "restored"
-                    : "announced";
+                  : post.status === "uncertain"
+                    ? "revision"
+                    : old?.status === "uncertain" &&
+                        post.status === "scheduled" &&
+                        old.id === post.id
+                      ? "restored"
+                      : "announced";
       record(book, {
         post: post.id,
         target: post.id,
@@ -342,10 +412,13 @@ export function readBulletin(
 ): ResetBulletin {
   const prior = previous?.bulletin;
   const active = activeAnnouncement(state, now);
+  const same = state.notice?.id === previous?.notice?.id;
+  const saved = same ? prior : undefined;
   const book: ResetBulletin = {
+    versions: prior?.versions ?? [],
     ...(observation ?? {
-      comparison: prior?.comparison ?? "unknown",
-      ...(prior?.otherDeadline === undefined ? {} : { otherDeadline: prior.otherDeadline }),
+      comparison: saved?.comparison ?? "unknown",
+      ...(saved?.otherDeadline === undefined ? {} : { otherDeadline: saved.otherDeadline }),
     }),
     // The poll interval separates starts. A slow transfer must not cost an extra Ops tick.
     nextAt: input ? started + MINUTE : (prior?.nextAt ?? started),
@@ -353,6 +426,12 @@ export function readBulletin(
     archive: "unknown",
     feed: active ? (prior?.feed ?? "unavailable") : "inactive",
   };
+  if (
+    state.notice?.suspendedFor === "tracker-dispute" &&
+    saved?.otherDeadline !== undefined &&
+    book.comparison !== "conflict"
+  )
+    book.otherDeadline = saved.otherDeadline;
   const parsed = input?.kind === "ok" ? recent(input, now) : null;
   if (input) {
     book.feed =
@@ -367,20 +446,34 @@ export function readBulletin(
   if (prior?.withheld && prior.withheld === post?.id) book.withheld = prior.withheld;
   if (!active || !post) return book;
   for (const row of rows) {
-    if (row.sourceId === post.id) assessArchive(book, row, post, primary, now);
-    else takeFollowUp(book, row, post, now);
+    const current = state.notice;
+    if (!current || !activeAnnouncement(state, now)) break;
+    if (row.sourceTimestamp < current.announcedAt || !trackVersion(book, row)) continue;
+    if (row.sourceId === current.id) {
+      assessArchive(book, row, current, primary, now);
+      if (book.archive === "inconsistent") {
+        book.withheld = current.id;
+        if (row.unreachableAt === null && time(row) >= now - RESET_NOTICE_FRESH_MS) {
+          const revised = revisedReset(state, row, now);
+          if (revised) record(book, revised);
+        }
+      } else if (
+        book.archive === "matched" &&
+        state.corroboration === "agreed" &&
+        state.cursor !== previous?.cursor &&
+        state.cursor !== null &&
+        state.cursor >= row.capturedAt &&
+        state.beaconCursor !== undefined &&
+        state.beaconCursor >= row.capturedAt
+      )
+        delete book.withheld;
+    } else takeFollowUp(state, book, row, current, now);
   }
-  // Pin the hold across page turnover. Re-reading the superseded copy is not a correction.
-  if (
-    book.archive === "inconsistent" ||
-    book.events.some(
-      (e) =>
-        e.target === post.id &&
-        e.association === "same" &&
-        e.post !== post.id &&
-        (e.kind === "cancelled" || e.kind === "corrected" || e.kind === "revision")
-    )
-  )
-    book.withheld = post.id;
+  if (state.notice?.id !== post.id) {
+    delete book.withheld;
+    delete book.otherDeadline;
+    book.comparison = "unknown";
+    book.archive = "unknown";
+  }
   return book;
 }

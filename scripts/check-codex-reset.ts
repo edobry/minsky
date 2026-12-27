@@ -21,7 +21,7 @@ export interface ResetCheckIo {
   now(): number;
   read(): Promise<ResetNoticeState | null>;
   beacon(now: number): Promise<ResetTransportResult>;
-  evidence?(now: number): Promise<ResetTransportResult>;
+  evidence?(now: number, remainingMs?: number): Promise<ResetTransportResult>;
   fetch(now: number): Promise<ResetTransportResult>;
   write(state: ResetNoticeState): Promise<void>;
 }
@@ -75,6 +75,29 @@ function differentTopic(
   );
 }
 
+function attributed(
+  report: z.infer<typeof beaconReport>,
+  post: NonNullable<ResetNoticeState["notice"]>
+) {
+  const { answer, publicationState } = report;
+  const [source] = answer.posts;
+  if (
+    answer.posts.length !== 1 ||
+    source?.postId !== post.id ||
+    source.publishedAt !== post.announcedAt ||
+    source.authorHandle !== "thsottiaux" ||
+    source.sourceUrl !== post.sourceUrl
+  )
+    return false;
+  return (
+    publicationState === "withdrawn" ||
+    (publicationState === "scheduled" &&
+      answer.state === "scheduled" &&
+      answer.deadline !== null &&
+      answer.deadline > post.announcedAt)
+  );
+}
+
 function comparison(state: ResetNoticeState, beacon: ResetTransportResult | null) {
   const post = state.notice;
   const parsed = beaconReport.safeParse(beacon?.kind === "ok" ? beacon.payload : null);
@@ -88,17 +111,12 @@ function comparison(state: ResetNoticeState, beacon: ResetTransportResult | null
     return { comparison: "unknown" } as const;
   if (differentTopic(parsed.data, post)) return { comparison: "other-post" } as const;
   const { answer } = parsed.data;
-  const [one] = answer.posts;
-  if (state.corroboration === "disagreed") {
-    const linked =
-      answer.posts.length === 1 &&
-      one?.postId === post.id &&
-      one.publishedAt === post.announcedAt &&
-      one.authorHandle === "thsottiaux" &&
-      one.sourceUrl === post.sourceUrl;
+  if (state.corroboration === "disagreed" && attributed(parsed.data, post)) {
     return {
       comparison: "conflict",
-      ...(linked && answer.deadline !== null && answer.deadline !== post.deadline
+      ...(parsed.data.publicationState === "scheduled" &&
+      answer.deadline !== null &&
+      answer.deadline !== post.deadline
         ? { otherDeadline: answer.deadline }
         : {}),
     } as const;
@@ -142,26 +160,29 @@ function crossCheck(
   // Each tracker has its own clock. Remember the latest usable generation even
   // after recovering, so a cache replay cannot act like a fresh withdrawal.
   const generation = { beaconCursor: calculatedAt };
-  const [source] = answer.posts;
   const until = Math.min(post.deadline, state.cursor + RESET_NOTICE_FRESH_MS, validUntil);
-  if (differentTopic(parsed.data, post)) {
+  if (!attributed(parsed.data, post)) {
     return {
       ...generation,
       ...unavailable,
       ...(valid ? { nextCheckAt: refreshBefore(state, until) } : {}),
     };
   }
+  // A copy of the old clock can outlive a verified in-place revision on both feeds.
+  // Keep it retired. A new, attributed withdrawal still has to be processed.
   if (
-    publicationState !== "scheduled" ||
-    answer.state !== "scheduled" ||
-    answer.deadline !== post.deadline ||
-    answer.posts.length !== 1 ||
-    !source ||
-    source.authorHandle !== "thsottiaux" ||
-    source.postId !== post.id ||
-    source.sourceUrl !== post.sourceUrl ||
-    source.publishedAt !== post.announcedAt
-  ) {
+    publicationState !== "withdrawn" &&
+    answer.deadline !== post.deadline &&
+    state.archive.some(
+      (old) =>
+        old.kind === "promise" &&
+        old.id === post.id &&
+        old.supersededBy === post.id &&
+        old.deadline === answer.deadline
+    )
+  )
+    return { ...generation, ...unavailable };
+  if (publicationState === "withdrawn" || answer.deadline !== post.deadline) {
     if (
       calculatedAt === state.beaconCursor &&
       post.suspendedFor === "tracker-dispute" &&
@@ -231,20 +252,33 @@ export async function runResetCheck(io: ResetCheckIo, mode: "tick" | "preview" =
     const page = await io.evidence(started);
     const now = io.now();
     if (now < started) throw new Error("reset reader clock regressed");
-    const state = {
-      ...previous,
-      bulletin: readBulletin(previous, previous, null, page, null, now, started),
-    };
+    const state = { ...previous };
+    state.bulletin = readBulletin(state, previous, null, page, null, now, started);
     await io.write(state);
     return { checked: true, state };
   }
 
   const backoff = previous?.beaconBackoff;
-  const [response, beacon, page] = await Promise.all([
+  const [response, beacon, concurrent] = await Promise.all([
     io.fetch(started),
     backoff && started < backoff.until ? null : io.beacon(started),
     io.evidence && due && (live || !previous) ? io.evidence(started) : null,
   ]);
+  let page = concurrent;
+  let pollAt = started;
+  if (!page && io.evidence && due && previous && !live) {
+    // A replacement can already have a reply. Keep this one extra read inside the
+    // original child deadline, leaving one second to validate and persist the result.
+    pollAt = io.now();
+    const remaining = RESET_TICK_BUDGET_MS - (pollAt - started) - 1000;
+    if (
+      pollAt >= started &&
+      activeAnnouncement(updateResetNotice(previous, response, pollAt), pollAt)
+    ) {
+      page =
+        remaining > 0 ? await io.evidence(pollAt, remaining) : { kind: "error", reason: "network" };
+    }
+  }
   const received = io.now();
   if (received < started) throw new Error("reset reader clock regressed");
   const reading = updateResetNotice(previous, response, received);
@@ -271,7 +305,7 @@ export async function runResetCheck(io: ResetCheckIo, mode: "tick" | "preview" =
       page,
       comparison(state, beacon),
       received,
-      started
+      pollAt
     );
   if (mode === "tick") await io.write(state);
   return { checked: true, state };
@@ -290,7 +324,8 @@ async function main() {
       read: readResetCache,
       fetch: fetchResetStatus,
       beacon: fetchResetBeacon,
-      evidence: fetchResetEvidence,
+      evidence: (at, remaining) =>
+        fetchResetEvidence(at, fetch, (ms) => AbortSignal.timeout(Math.min(ms, remaining ?? ms))),
       write: writeResetCache,
     },
     preview ? "preview" : "tick"

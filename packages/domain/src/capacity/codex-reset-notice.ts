@@ -97,7 +97,19 @@ const resetEvent = z
       e.publishedAt <= (e.capturedAt ?? e.detectedAt) &&
       (e.capturedAt ?? e.detectedAt) <= e.detectedAt
   );
+// Newest accepted revision per post, independent of the bounded delivery log.
+const revision = z
+  .strictObject({
+    post: id,
+    publishedAt: epoch,
+    capturedAt: epoch,
+    version: z.int().positive(),
+    captureId: z.uuid(),
+    removed: z.boolean(),
+  })
+  .refine((r) => r.publishedAt <= r.capturedAt);
 const bulletin = z.strictObject({
+  versions: z.array(revision).max(RESET_NEWS_LIMIT).optional(),
   withheld: id.optional(),
   nextAt: epoch,
   comparison: z.enum(["other-post", "unknown", "same-post", "conflict"]),
@@ -301,6 +313,119 @@ function remember(state: ResetNoticeState, row: Entry) {
 
 function terminal(current: Notice) {
   return current.status === "confirmed" || current.status === "cancelled";
+}
+
+/** Accept only an explicit, linked update. Keep the displaced identity in the archive.
+ * A correction is a provisional target, never a second attestation or a grant. */
+export function supersedeReset(
+  state: ResetNoticeState,
+  change: Omit<ResetNews, "seq">,
+  zoneName?: Notice["zone"]
+) {
+  const old = state.notice;
+  if (
+    !old ||
+    terminal(old) ||
+    change.target !== old.id ||
+    change.association !== "same" ||
+    change.publishedAt <= old.announcedAt
+  )
+    return;
+  const cancelled = change.kind === "cancelled";
+  if (!cancelled && (change.kind !== "corrected" || !change.deadline || !zoneName)) return;
+  const action = { updatedAt: change.detectedAt, supersededBy: change.post };
+  state.health = "unknown";
+  state.corroboration = "unavailable";
+  delete state.corroboratedUntil;
+  if (cancelled) {
+    state.notice = { ...old, ...action, status: "cancelled" };
+    state.reason = "cancelled";
+    return;
+  }
+  if (!zoneName || !change.deadline) return;
+  remember(state, { ...old, ...action, status: "uncertain" });
+  state.notice = {
+    id: change.post,
+    sourceUrl: SOURCE + change.post,
+    kind: "promise",
+    status: "uncertain",
+    zone: zoneName,
+    announcedAt: change.publishedAt,
+    deadline: change.deadline,
+    bound: change.bound,
+    firstSeenAt: change.detectedAt,
+    updatedAt: change.detectedAt,
+    supersededBy: null,
+    suspendedFor: "ambiguous-time",
+    disputedAt: change.detectedAt,
+  };
+  state.reason = "needs-agreement";
+}
+
+/** A verified version of the announcement can precede the primary schedule cache. */
+export function revisedReset(
+  state: ResetNoticeState,
+  row: {
+    sourceId: string;
+    sourceTimestamp: number;
+    capturedAt: number;
+    version: number;
+    textFull: string;
+  },
+  now: number
+): Omit<ResetNews, "seq"> | null {
+  const old = state.notice;
+  if (
+    !old ||
+    terminal(old) ||
+    row.version <= 1 ||
+    row.sourceId !== old.id ||
+    row.sourceTimestamp !== old.announcedAt ||
+    row.capturedAt <= old.updatedAt
+  )
+    return null;
+  const post: Post = {
+    id: old.id,
+    announced_at: old.announcedAt,
+    text: row.textFull,
+    reset_type: "regular",
+    source: { type: "x_post", author: "thsottiaux", url: old.sourceUrl },
+  };
+  const kind = classify(post, true);
+  const when = kind === "promise" ? readDeadline(post) : null;
+  const change = {
+    post: old.id,
+    target: old.id,
+    association: "same" as const,
+    publishedAt: old.announcedAt,
+    capturedAt: row.capturedAt,
+    version: row.version,
+    detectedAt: now,
+  };
+  if (kind === "cancellation") {
+    state.notice = { ...old, updatedAt: now, status: "cancelled", supersededBy: old.id };
+    state.health = "unknown";
+    state.reason = "cancelled";
+    state.corroboration = "unavailable";
+    delete state.corroboratedUntil;
+    return { ...change, kind: "cancelled" };
+  }
+  if (!when || when.deadline <= now || (when.deadline === old.deadline && when.bound === old.bound))
+    return null;
+  remember(state, { ...old, updatedAt: now, status: "uncertain", supersededBy: old.id });
+  state.notice = {
+    ...old,
+    ...when,
+    status: "uncertain",
+    suspendedFor: "time-mismatch",
+    updatedAt: now,
+    disputedAt: now,
+  };
+  state.health = "unknown";
+  state.reason = "needs-agreement";
+  state.corroboration = "unavailable";
+  delete state.corroboratedUntil;
+  return { ...change, kind: "corrected", deadline: when.deadline, bound: when.bound };
 }
 
 function reconcileLatest(state: ResetNoticeState, latest: Post | null, scheduledId?: string) {

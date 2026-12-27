@@ -55,8 +55,12 @@ Ops checks the due time each minute. Most reads are five minutes apart. While bo
 trackers agree on a future announcement, the service aims to refresh one minute and
 fifteen seconds before the earliest expiry. That allows a scheduling tick and the full
 child budget. It never extends the evidence or requests a new copy more than once per
-minute. Network requests run together with an eight-second
-budget each, a 64 KiB response limit and no redirects. The child has fifteen seconds.
+minute. The primary feed and forecast run together. When an announcement is active or
+there is no saved record, a due evidence request starts with them. If an expired record
+is replaced by a new announcement, the service checks for replies on that same tick.
+That request uses the time left in the fifteen-second child budget, reserving one second
+to validate and save the result. Each request has at most eight seconds, a 64 KiB
+response limit and no redirects.
 A failed request increases the wait up to an hour. One overdue check suffices after sleep.
 
 The private Conductor directory holds `codex-reset-notice.json` with up to 64 historical
