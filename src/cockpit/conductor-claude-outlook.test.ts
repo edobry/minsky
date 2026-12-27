@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import { CLAUDE_USAGE_SOURCE } from "@minsky/domain/capacity/claude-source";
 import { accountBindingFor } from "@minsky/domain/capacity/promotions";
 import type { AssessmentDeps } from "@minsky/domain/capacity/provider-assessment";
@@ -74,6 +75,26 @@ function timing(history: ConductorPace["history"] = async () => [shared, fable])
   };
 }
 
+function readingExchange() {
+  const loopback = "127.0.0.1";
+  const host = "localhost:3737";
+  const request = {
+    method: "POST",
+    path: CONDUCTOR_CLAUDE_READING_PATH,
+    originalUrl: CONDUCTOR_CLAUDE_READING_PATH,
+    socket: { localPort: 3737, localAddress: loopback, remoteAddress: loopback },
+    headers: { host, origin: `http://${host}`, "content-type": "application/json" },
+    body: other,
+  };
+  const response = {
+    setHeader: mock((_name: string, value: string) => value),
+    status: mock((code: number) => code),
+    json: mock((payload: unknown) => payload),
+  };
+
+  return { request, response };
+}
+
 describe("Claude work outlook", () => {
   test("checks the collected account around one lookup of shared timing", async () => {
     const calls: string[] = [];
@@ -136,21 +157,7 @@ describe("Claude work outlook", () => {
     const account = mock(async () => owner);
     const assess = mock(() => assessClaudeReading(assessmentDeps(), { pace, account }));
     const handler = createConductorClaudeReadingHandler({ identityPolicy: null, assess });
-    const loopback = "127.0.0.1";
-    const host = "localhost:3737";
-    const request = {
-      method: "POST",
-      path: CONDUCTOR_CLAUDE_READING_PATH,
-      originalUrl: CONDUCTOR_CLAUDE_READING_PATH,
-      socket: { localPort: 3737, localAddress: loopback, remoteAddress: loopback },
-      headers: { host, origin: `http://${host}`, "content-type": "application/json" },
-      body: other,
-    };
-    const response = {
-      setHeader: mock((_name: string, value: string) => value),
-      status: mock((code: number) => code),
-      json: mock((payload: unknown) => payload),
-    };
+    const { request, response } = readingExchange();
 
     await handler({ ...request, headers: {} }, response);
 
@@ -171,6 +178,90 @@ describe("Claude work outlook", () => {
         outlook: expect.objectContaining({ assessedAt: NOW }),
       })
     );
+  });
+
+  test("a stalled history lookup cannot hold the balance or a due visit refresh", async () => {
+    const resume = Promise.withResolvers<void>();
+    const pace = timing(async () => {
+      await resume.promise;
+      return [shared, fable];
+    });
+    const account = mock(async () => owner);
+    const requestRefresh = mock(async () => {});
+    const { request, response } = readingExchange();
+    const handler = createConductorClaudeReadingHandler({
+      identityPolicy: null,
+      requestRefresh,
+      assess: async () => {
+        const result = await assessClaudeReading(assessmentDeps(), { pace, account });
+        if (result.kind !== "assessment") throw new Error("missing assessment");
+        return {
+          ...result,
+          automaticChecks: "enabled",
+          visitDueAt: NOW,
+          observations: result.observations.map((observation) => ({
+            ...observation,
+            expiresAt: NOW,
+          })),
+          freshness: {
+            ...result.freshness,
+            nextCheck: { kind: "eligible", basis: "heartbeat" },
+          },
+        };
+      },
+    });
+
+    clock.useFakeTimers();
+    const visit = handler(
+      {
+        ...request,
+        headers: { ...request.headers, "x-minsky-conductor-refresh": "visit" },
+      },
+      response
+    );
+    try {
+      await pass(1_000, { stepMs: 1_000 });
+
+      expect(pace.history).toHaveBeenCalledTimes(1);
+      expect(response.status).toHaveBeenCalledWith(200);
+      expect(response.json).toHaveBeenCalledWith(
+        expect.objectContaining({ status: "ok", refresh: { state: "updating", earliestAt: null } })
+      );
+      expect(response.json.mock.calls[0]?.[0]).not.toHaveProperty("outlook");
+      expect(requestRefresh).toHaveBeenCalledTimes(1);
+    } finally {
+      resume.resolve();
+      clock.useRealTimers();
+      await visit;
+    }
+    expect(response.json).toHaveBeenCalledTimes(1);
+    expect(account).toHaveBeenCalledTimes(1);
+  });
+
+  test("the same deadline includes the initial and confirming sign-in checks", async () => {
+    const baseline = await assessClaudeReading(assessmentDeps());
+    for (const stopAt of [1, 2]) {
+      const stalled = Promise.withResolvers<void>();
+      const pace = timing();
+      let reads = 0;
+      const account = async () => {
+        if (++reads === stopAt) await stalled.promise;
+        return owner;
+      };
+      clock.useFakeTimers();
+      const pending = assessClaudeReading(assessmentDeps(), { pace, account });
+      try {
+        await pass(1_000, { stepMs: 1_000 });
+
+        expect(reads).toBe(stopAt);
+        expect(await Promise.race([pending, Promise.resolve("still waiting")])).toEqual(baseline);
+      } finally {
+        stalled.resolve();
+        clock.useRealTimers();
+        await pending;
+      }
+      expect(pace.history).toHaveBeenCalledTimes(stopAt - 1);
+    }
   });
 
   test("does not count a Fable-only reading as shared capacity", async () => {

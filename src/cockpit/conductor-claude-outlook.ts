@@ -19,6 +19,9 @@ interface ClaudeOutlookSource {
 export type ClaudeAssessment = ProviderAssessment & { readonly outlook?: RouteTiming };
 
 const CLAUDE = "claude";
+// Match the private reading's notice budget. The client allows ten seconds for
+// the entire response, including collection, so history cannot use its SQL limits here.
+const OUTLOOK_DEADLINE_MS = 1_000;
 
 function sharedObservations(assessment: Extract<ProviderAssessment, { kind: "assessment" }>) {
   return assessment.observations.filter(
@@ -67,24 +70,38 @@ export async function assessClaudeReading(
   );
   if (!source || !nativeId || assessment.kind !== "assessment") return assessment;
 
+  const collectedId = nativeId;
   const binding = assessment.resets?.accountBinding;
   const observations = sharedObservations(assessment);
   if (binding === undefined || !observations.length) return assessment;
 
   const sameAccount = async () => {
     const current = await source.account();
-    return current !== null && current.nativeId === nativeId && current.binding === binding;
+    return current !== null && current.nativeId === collectedId && current.binding === binding;
   };
-  try {
-    if (!(await sameAccount())) return assessment;
+  let expired = false;
+  const project = async () => {
+    if (!(await sameAccount()) || expired) return assessment;
     const outlook = await readRouteTiming(
-      { route: CLAUDE, nativeId, assessedAt: assessment.assessedAt, observations },
+      { route: CLAUDE, nativeId: collectedId, assessedAt: assessment.assessedAt, observations },
       source.pace
     );
-    // Confirm the sign-in after the bounded query, including an unavailable history.
-    return (await sameAccount()) && outlook ? { ...assessment, outlook } : assessment;
+    // A late query can finish and release its client, but must not start a new sign-in check.
+    if (expired || !(await sameAccount()) || !outlook) return assessment;
+    return { ...assessment, outlook };
+  };
+
+  const deadline = Promise.withResolvers<ClaudeAssessment>();
+  const timer = setTimeout(() => {
+    expired = true;
+    deadline.resolve(assessment);
+  }, OUTLOOK_DEADLINE_MS);
+  try {
+    return await Promise.race([project(), deadline.promise]);
   } catch {
     // intentional-swallow: an identity read can fail with private paths. Keep the balance alone.
     return assessment;
+  } finally {
+    clearTimeout(timer);
   }
 }
