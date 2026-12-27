@@ -35,6 +35,9 @@
  * @see ../../widgets/messages.ts — payload shape + the coverage accounting
  * @see @minsky/domain/transcripts/peer-message-correlation — the pairing rules
  */
+import { List, Network } from "lucide-react";
+import { Link, useSearchParams } from "react-router-dom";
+import { MessageNetwork } from "./MessageNetwork";
 import { EntityRef } from "../components/EntityRef";
 import { useMessages } from "../hooks/useMessages";
 import { relativeTime } from "../lib/format";
@@ -343,18 +346,53 @@ export function MessageRow({ entry }: { entry: PeerMessageFeedEntry }) {
 // Page
 // ---------------------------------------------------------------------------
 
+function MessageViews({ network }: { network: boolean }) {
+  const [params] = useSearchParams();
+  function view(showNetwork: boolean) {
+    const next = new URLSearchParams(params);
+    if (showNetwork) next.set("view", "network");
+    else next.delete("view");
+    return { search: next.toString() };
+  }
+  const item =
+    "inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground aria-[current=page]:bg-muted aria-[current=page]:text-foreground";
+  return (
+    <nav
+      aria-label="Messages views"
+      className="inline-flex gap-1 rounded-md border border-border p-0.5"
+    >
+      <Link to={view(false)} aria-current={!network ? "page" : undefined} className={item}>
+        <List aria-hidden className="size-3.5" />
+        Feed
+      </Link>
+      <Link to={view(true)} aria-current={network ? "page" : undefined} className={item}>
+        <Network aria-hidden className="size-3.5" />
+        Network
+      </Link>
+    </nav>
+  );
+}
+
 export function MessagesPage() {
   const { data, isLoading, isError, error } = useMessages();
+  const [params] = useSearchParams();
+  const network = params.get("view") === "network";
 
   return (
-    <div className="p-4 w-full max-w-5xl mx-auto" data-testid="messages-page">
-      <header className="mb-4">
-        <h1 className="text-h1 font-semibold text-foreground m-0">Messages</h1>
-        <p className="text-xs text-muted-foreground mt-1">
-          Cross-session peer messages for this project — what was sent, what was delivered, and
-          which halves line up. Both sides come from transcripts already ingested; nothing here
-          binds a socket or intercepts a message in flight.
-        </p>
+    <div
+      className={`p-4 w-full ${network ? "max-w-7xl" : "max-w-5xl"} mx-auto`}
+      data-testid="messages-page"
+    >
+      <header className="mb-4 flex flex-wrap gap-2 justify-between items-center">
+        <div>
+          <h1 className="text-h1 font-semibold text-foreground m-0">Messages</h1>
+          <p className="text-xs text-muted-foreground mt-1">
+            {network
+              ? "Choose a conversation to trace its contacts and inspect the receipts."
+              : "Sends and receipts in project transcripts. Open Network to see who exchanged messages."}
+          </p>
+        </div>
+        <MessageViews network={network} />
       </header>
 
       {isLoading ? (
@@ -377,6 +415,10 @@ export function MessagesPage() {
         </div>
       ) : null}
 
+      {network && data?.status === "ok" ? (
+        <MessageNetwork entries={data.feed.entries} limited={data.coverage.senderScanTruncated} />
+      ) : null}
+
       {data !== undefined ? <CoverageNotice coverage={data.coverage} /> : null}
 
       {data?.status === "no-data" ? (
@@ -395,7 +437,7 @@ export function MessagesPage() {
         </div>
       ) : null}
 
-      {data?.status === "ok" ? (
+      {!network && data?.status === "ok" ? (
         <>
           <div
             className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground mb-2"

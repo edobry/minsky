@@ -129,7 +129,7 @@ export interface PeerReceipt extends ReceivedPeerMessage {
  * visible, so an ambiguous match cannot become a pair by guessing.
  */
 export function distinctPeerReceipts(records: readonly PeerReceipt[]): PeerReceipt[] {
-  const ordered = [...records].sort(
+  const ordered = supportedCopies(records).sort(
     (a, b) =>
       Number(a.origin.body === null) - Number(b.origin.body === null) ||
       Number(a.queued) - Number(b.queued) ||
@@ -142,11 +142,69 @@ export function distinctPeerReceipts(records: readonly PeerReceipt[]): PeerRecei
   }));
   // A line without a message ID can still have a copy with one. Resolve
   // line IDs first, then join the resulting groups on their peer IDs.
-  const byLine = foldCopies(groups, ({ record }) => record.lineUuid);
-  return foldCopies(byLine, ({ msgId }) => msgId).map(({ record, times }) => {
+  const byLine = foldCopies(groups, "line");
+  return foldCopies(byLine, "message").map(({ record, times }) => {
     if (record.receivedAtMs !== null) times.delete(record.receivedAtMs);
     return times.size ? { ...record, copyTimesMs: [...times] } : record;
   });
+}
+
+function receiptKey(record: PeerReceipt, kind: "line" | "message", id: string): string {
+  return JSON.stringify([record.agentSessionId, record.origin.from, kind, id]);
+}
+
+function receiptKeys(record: PeerReceipt): string[] {
+  const keys: string[] = [];
+  if (record.lineUuid) keys.push(receiptKey(record, "line", record.lineUuid));
+  if (record.origin.msgId) keys.push(receiptKey(record, "message", record.origin.msgId));
+  return keys;
+}
+
+/**
+ * A copy without text can connect a line ID to a peer message ID. Check
+ * every record connected by either ID before learning a new alias or time.
+ * In a conflict, keep all readable records but no inference from a blank
+ * copy. With no readable evidence, keep the original textless receipts.
+ */
+function supportedCopies(records: readonly PeerReceipt[]): PeerReceipt[] {
+  const blank = records.filter((r) => r.origin.body === null);
+  if (!blank.length) return [...records];
+
+  const byKey = new Map<string, PeerReceipt[]>();
+  for (const record of records) {
+    for (const key of receiptKeys(record)) {
+      const known = byKey.get(key);
+      if (known) known.push(record);
+      else byKey.set(key, [record]);
+    }
+  }
+
+  const seen = new Set<PeerReceipt>();
+  const conflicts = new Set<PeerReceipt>();
+  for (const start of blank) {
+    if (seen.has(start)) continue;
+    const connected = new Set([start]);
+    const bodies = new Set<string>();
+    const messages = new Set<string>();
+    // Set iteration visits newly discovered members. Consume each key once.
+    for (const record of connected) {
+      seen.add(record);
+      if (record.origin.body !== null) bodies.add(record.origin.body);
+      if (record.origin.msgId) messages.add(record.origin.msgId);
+      for (const key of receiptKeys(record)) {
+        const copies = byKey.get(key);
+        if (!copies) continue;
+        byKey.delete(key);
+        for (const copy of copies) connected.add(copy);
+      }
+    }
+    if (bodies.size > 0 && (bodies.size > 1 || messages.size > 1)) {
+      for (const record of connected) {
+        if (record.origin.body === null) conflicts.add(record);
+      }
+    }
+  }
+  return records.filter((record) => !conflicts.has(record));
 }
 
 interface ReceiptGroup {
@@ -155,13 +213,13 @@ interface ReceiptGroup {
   times: Set<number>;
 }
 
-function foldCopies(groups: ReceiptGroup[], keyOf: (group: ReceiptGroup) => string | null) {
+function foldCopies(groups: ReceiptGroup[], kind: "line" | "message") {
   const aliases = new Map<string, ReceiptGroup[]>();
   return groups.filter((group) => {
-    const id = keyOf(group);
+    const id = kind === "line" ? group.record.lineUuid : group.msgId;
     if (!id) return true;
-    const { agentSessionId, origin } = group.record;
-    const key = JSON.stringify([agentSessionId, origin.from, id]);
+    const { origin } = group.record;
+    const key = receiptKey(group.record, kind, id);
     const known = aliases.get(key) ?? [];
     // Readable records sort first. Conflicting text stays independent even
     // with a reused ID. A copy cannot overwrite an existing peer ID.
@@ -175,7 +233,6 @@ function foldCopies(groups: ReceiptGroup[], keyOf: (group: ReceiptGroup) => stri
     }
     // A repeat with conflicting evidence cannot contribute a timestamp
     // or an alias to one arbitrarily selected receipt.
-    if (origin.body === null && known.length > 1) return false;
     if (match.msgId !== null && group.msgId !== null && match.msgId !== group.msgId) return false;
     match.msgId ??= group.msgId;
     for (const time of group.times) match.times.add(time);

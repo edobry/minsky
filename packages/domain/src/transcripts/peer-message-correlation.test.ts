@@ -374,6 +374,79 @@ describe("distinctPeerReceipts — identity before matching", () => {
     expect(correlatePeerMessages([makeSent()], receipts).counts.paired).toBe(0);
   });
 
+  test("a textless link between two conflicting records cannot supply an ID or timestamp", () => {
+    const direct = { ...first, origin: makeOrigin({ msgId: null }), receivedAtMs: null };
+    const bridge = { ...queued, lineUuid: direct.lineUuid, origin: makeOrigin({ body: null }) };
+    const other = { ...queued, lineOrdinal: 13, origin: makeOrigin({ body: "different" }) };
+    for (const records of [
+      [direct, bridge, other],
+      [other, bridge, direct],
+    ]) {
+      const receipts = distinctPeerReceipts(records);
+      expect(receipts).toEqual([direct, other]);
+      const feed = correlatePeerMessages([makeSent()], receipts);
+      expect(feed.counts).toMatchObject({ received: 2, paired: 0, sentUnmatched: 1 });
+      expect(feed.entries.every((e) => e.counterpartSessionId === null)).toBe(true);
+    }
+  });
+
+  test("conflicting bodies on separate lines cannot borrow a common textless peer ID", () => {
+    const direct = { ...first, origin: makeOrigin({ msgId: null }), receivedAtMs: null };
+    const other = {
+      ...queued,
+      origin: makeOrigin({ body: "different", msgId: null }),
+      receivedAtMs: null,
+    };
+    const bridge = { ...queued, lineUuid: direct.lineUuid, origin: makeOrigin({ body: null }) };
+    const otherBridge = { ...bridge, lineUuid: other.lineUuid, lineOrdinal: 14 };
+    const receipts = distinctPeerReceipts([direct, bridge, other, otherBridge]);
+    expect(receipts).toEqual([direct, other]);
+    expect(correlatePeerMessages([makeSent()], receipts).counts.paired).toBe(0);
+  });
+
+  test("a textless copy can contribute an observed time when both IDs agree", () => {
+    const direct = { ...first, origin: makeOrigin({ msgId: null }), receivedAtMs: null };
+    const bridge = { ...queued, lineUuid: direct.lineUuid, origin: makeOrigin({ body: null }) };
+    const other = { ...queued, lineOrdinal: 13, receivedAtMs: null };
+    const receipts = distinctPeerReceipts([direct, bridge, other]);
+    expect(receipts).toHaveLength(1);
+    const feed = correlatePeerMessages([makeSent()], receipts);
+    expect(feed.counts).toMatchObject({ received: 1, paired: 2 });
+    expect(feed.entries.find((e) => e.direction === "received")).toMatchObject({
+      key: receivedKey(direct),
+      at: null,
+    });
+  });
+
+  test("a blank record cannot pick a message ID when two different IDs claim its line", () => {
+    const own = { ...first, origin: makeOrigin({ msgId: null }), receivedAtMs: null };
+    const bare = { ...queued, lineUuid: own.lineUuid, origin: makeOrigin({ body: null }) };
+    const conflict = {
+      ...bare,
+      lineOrdinal: 14,
+      origin: makeOrigin({ body: null, msgId: "other-id" }),
+    };
+    const receipts = distinctPeerReceipts([own, bare, conflict]);
+    expect(receipts).toEqual([own]);
+    expect(correlatePeerMessages([makeSent()], receipts).counts.paired).toBe(0);
+  });
+
+  test("an unrelated sender with the same identifiers cannot invalidate a supported time", () => {
+    const direct = { ...first, receivedAtMs: null };
+    const bare = { ...queued, origin: makeOrigin({ body: null }) };
+    const other = {
+      ...queued,
+      lineOrdinal: 18,
+      origin: makeOrigin({ from: "worker", body: "other" }),
+    };
+    const receipts = distinctPeerReceipts([direct, bare, other]);
+    const feed = correlatePeerMessages([makeSent()], receipts);
+    expect(feed.counts).toMatchObject({ received: 2, paired: 2, receivedUnmatched: 1 });
+    expect(feed.entries.find((e) => e.key === receivedKey(direct))?.correlation.state).toBe(
+      "paired"
+    );
+  });
+
   test("two sends cannot claim the same receipt even with a duplicate in the queue", () => {
     const receipts = distinctPeerReceipts([first, queued]);
     const feed = correlatePeerMessages([makeSent(), makeSent({ ordinal: 1 })], receipts);

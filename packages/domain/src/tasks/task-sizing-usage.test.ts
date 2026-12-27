@@ -58,6 +58,15 @@ function codex(lines: string[], tasks = [task]) {
 }
 
 describe("Codex task usage", () => {
+  test("a resumed worker carries its final completion time and missing times remain unknown", () => {
+    const later = JSON.stringify({ ...JSON.parse(done), timestamp: "2026-12-26T00:00:00Z" });
+    const untimed = JSON.stringify({ type: "event_msg", payload: { type: "task_complete" } });
+    expect(codex([...ok, start, charge("extra", 200), later])[0]?.ended).toBe(
+      Date.parse("2026-12-26T00:00:00Z")
+    );
+    expect(codex([...ok, start, charge("extra", 200), untimed])[0]?.ended).toBeNull();
+  });
+
   test("pairs an actual child with its creator and the sole workspace in tool calls, counts a response once", () => {
     const lines = [
       header,
@@ -80,6 +89,7 @@ describe("Codex task usage", () => {
         cached: 120,
         weighted: null,
         started: time,
+        ended: time,
         state: "complete",
       },
     ]);
@@ -168,6 +178,7 @@ describe("Claude task usage", () => {
       cached: 20,
       weighted: 46,
       started: launch.started,
+      ended: launch.ended,
       state: "complete",
     });
   });

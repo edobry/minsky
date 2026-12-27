@@ -349,6 +349,36 @@ remaining count) for the next batch, or **Show all** to display everything
 returned for this project. **Show latest 50** returns to the short list.
 The counts and matching use the full result even when older rows are hidden.
 
+### Reading the network
+
+Open **Messages → Network** to see conversations linked by matched receipts.
+**Feed** is the default. Return to it to see both rows or investigate traffic
+outside the map. Switching views preserves the selected project.
+
+Each circle represents a conversation. Activity determines its size. An arrow
+runs from the sending conversation to the receiving one and grows thicker with
+the count in that direction. One paired send and receipt count as **one**
+message. Repeated deliveries count separately. A two-way pair has traffic in
+both directions, which by itself says nothing about replies or work completed.
+
+The date picker uses the **UTC date of the receipt**. A send just before
+midnight can appear on the following day. Choose **All receipt dates** to
+include undated receipts. The counts outside the map cover the entire feed even
+when a day is selected. Unmatched, ambiguous, incomplete and same-conversation
+records stay out of the graph. Native Codex and Antigravity routes are outside
+this feed.
+
+Select a circle or search the directory by name or ID. The contact list breaks
+down sent and received counts by sender kind. **Unknown kind** means the feed
+could not identify a sender type. **Agent (uncertain)** means the feed called
+a sender an agent but recorded an address that could belong to a Desktop chat.
+The map keeps the reported conversation IDs in both cases. A name is a label
+observed on a receipt and does not authenticate the sender.
+
+Choose a contact to narrow the evidence to that pair. **See matching receipts**
+jumps to timestamps, sender kinds, message text and links to both conversations.
+**All conversations** returns to the directory with your search intact.
+
 ### Reading a row
 
 A **Sent** row records a `SendMessage` call. A **Received** row records a
