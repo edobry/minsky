@@ -170,21 +170,37 @@ when the transcript carries any of these for the target task id:
 | CLI read | `minsky tasks get <id> --include-spec` | the CLI spelling of the second, gated on the same flag |
 
 **Codex exec reads (`response_item` transcripts).** Codex records MCP and CLI calls as
-`exec` scripts, so two further forms are credited, via `codexSpecReads()`. Claude
-behavior (the MCP and CLI rows above) is unchanged.
+`exec` scripts. The guard checks the following forms through `codexSpecReads()`.
+Ordinary Claude reads still count. A request for one page alone never counts as
+an ordinary MCP or CLI read.
 
-| Channel   | Accepted script (the ENTIRE `exec` input)                                          |
-| --------- | ---------------------------------------------------------------------------------- |
-| Codex MCP | `text((await tools.mcp__minsky__tasks_spec_get({taskId:"mt#N"})).content[0].text)` |
-| Codex CLI | `text(await tools.exec_command({cmd:"minsky tasks spec get 'mt#N' --json"}))`      |
+| Channel        | Accepted script (the ENTIRE `exec` input)                                                 |
+| -------------- | ----------------------------------------------------------------------------------------- |
+| Codex MCP      | `text((await tools.mcp__minsky__tasks_spec_get({taskId:"mt#N"})).content[0].text)`        |
+| Codex MCP page | `text((await tools.mcp__minsky__tasks_spec_get({taskId:"mt#N",page:1})).content[0].text)` |
+| Codex CLI      | `text(await tools.exec_command({cmd:"minsky tasks spec get 'mt#N' --json"}))`             |
 
-Constraints: the script must be exactly that literal call — an optional terminal
+For long specifications, use the page form. Replace `mt#N` with the task ID and
+start at page 1. Read each response in a separate exec call, increasing the
+literal page number through `page.total`. Omit any output-budget directive or
+section filter. Each part holds up to 4,096 bytes of JSON-escaped content. Only
+the first can include directions. A missing or changed page means starting
+again at 1. Keep the stored specification intact.
+
+The guard joins consecutive pages of the same task in the same transcript.
+It checks each page number, the total and the SHA-256 of the complete text.
+Until every page arrives and the joined text matches that digest, the guard
+gives no credit. A complete set qualifies for both advancement and workspace
+creation. A single page qualifies only when it is the complete set.
+
+The script must be exactly that literal call. An optional terminal
 semicolon and whitespace are the only extras, the id's quotes must match, and any
 additional statement (before or after) disqualifies it, because the paired output
 only says which script produced the JSON, not which statement. The call must be a
 `completed` `exec` `custom_tool_call` in the SAME transcript as a
-`custom_tool_call_output` with the same `call_id`; the output must start with
-`Script completed`, and its body must parse as a complete result
+`custom_tool_call_output` with the same unique `call_id`. The output must have
+a `Script completed` header and exactly one body. A mixed result or a clipped
+ordinary read bearing a token omission marker cannot count. The body must parse as a complete result
 (`success: true`, `taskId` and `task.id` equal to the requested id, non-empty
 `content`; for the CLI form `exit_code: 0` with the same JSON in `output`). The
 validated body feeds BOTH ask advisories: the unread check credits it, and the
